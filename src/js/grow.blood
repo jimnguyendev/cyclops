@@ -99,6 +99,8 @@ struct Grow {
     /// When each register was used last.
     used: Vec<u64>
     clock: u64
+    /// The object whose address was put into T1 last, and where the code was then.
+    addressed: (Home, u64)
     wrote: Vec<Wrote>
     /// Texts that the code mentions, for the collector, and objects. See `weak.blood`.
     held: Vec<Value>
@@ -196,10 +198,10 @@ fn Grow.real(mut g: Grow) -> u32 {
 
 /// Sees to it that some registers are free before an instruction begins, by writing what was not
 /// used for longest to its slot.
-fn Grow.make_room(mut g: Grow) {
+fn Grow.make_room(mut g: Grow, need: u32) {
     while true {
         let (ints, reals) = g.x.taken()
-        let few_ints = (INTS & ~ints).popcount() < 8
+        let few_ints = (INTS & ~ints).popcount() < need
         if !few_ints && (REALS & ~reals).popcount() >= 5 { return }
         let oldest: u32 = 0
         let since = std.u64.MAX
@@ -283,12 +285,17 @@ fn Grow.take_value(mut g: Grow, base: u32, at: u32, hint: Value) -> Option<Item>
         .Int => {
             // Whether converting it and back gives the same bits.
             let r = g.int()
-            g.c.ldr_x(T0, base, at + 8)
-            g.c.fmov_dx(0, T0)
-            g.c.fcvtzs_w(r, 0)
-            g.c.scvtf_w(1, r)
-            g.c.fmov_xd(T2, 1)
-            g.c.cmp_x(T0, T2)
+            if g.m.space.converts {
+                g.c.ldr_d(0, base, at + 8)
+                g.c.fjcvtzs(r, 0)
+            } else {
+                g.c.ldr_x(T0, base, at + 8)
+                g.c.fmov_dx(0, T0)
+                g.c.fcvtzs_w(r, 0)
+                g.c.scvtf_w(1, r)
+                g.c.fmov_xd(T2, 1)
+                g.c.cmp_x(T0, T2)
+            }
             g.check(cyclops.machine.NE)
             .Int(r)
         },
@@ -394,6 +401,10 @@ fn Grow.bits_in(mut g: Grow, i: u64) -> u32 {
     }
     let from = g.real_of(i)
     let r = g.int()
+    if g.m.space.converts {
+        g.c.fjcvtzs(r, from)
+        return r
+    }
     g.c.fcvtzs_x(r, from)
     // Beyond 64 bits the processor answers the largest number there is, or the smallest.
     g.c.cls_x(T0, r)
@@ -457,10 +468,23 @@ fn Grow.noted(g: Grow, kind: u32, id: u32, at: u32, otherwise: Value) -> Value {
 
 // Pieces
 
+/// How many registers an instruction may need, if it is not one of the simple ones.
+const MANY: u32 = 8
+const FEW: u32 = 6
+
+fn Op.needs_registers(op: Op) -> u32 {
+    match op {
+        .Int(_) | .GetLocal(_) | .GetLocals(_, _) | .SetLocal(_) | .Pop | .Dup | .This | .Bin(_) | .BinLocals(_, _, _) | .BinLocalInt(_, _, _) | .BinLocal(_, _) | .BinInt(_, _)
+        | .BinSet(_, _) | .BinLocalsTo(_, _, _, _) | .StepLocal(_, _) | .StepJump(_, _, _) | .GetIndex | .SetIndex | .GetUp(_) | .GetCell(_) | .SetCell(_) | .SetUp(_)
+        | .Jump(_) | .JumpIfFalse(_) | .JumpIfTrue(_) | .Return => FEW,
+        _ => MANY,
+    }
+}
+
 /// Before each instruction.
-fn Grow.begin(mut g: Grow) {
+fn Grow.begin(mut g: Grow, need: u32) {
     g.clock += 1
-    g.make_room()
+    g.make_room(need)
     g.before = g.x.twin()
     g.guard = NONE
     g.leave = NONE
@@ -517,18 +541,20 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         context.items[i].hint = hint
     }
     let before = context.twin()
-    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, wrote: [], held: [], mentioned: [] }
+    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: [] }
     if way is .Widen(i) {
-        g.begin()
+        g.begin(MANY)
         let r = g.real_of(i.to_u64())
         g.x.items[i.to_u64()] = item_of(.Double, .Real(r), g.x.items[i.to_u64()].hint)
     }
     let can_meet = way != Way.Guard && way != Way.Pause
     while true {
-        g.begin()
+        let need = vm.first_op(g.x.pc.to_u64()).needs_registers()
+        g.begin(need)
         if can_meet && g.m.targets.contains(g.x.pc) {
-            if g.join() { break }
-            g.begin()
+            let level = g.x.level()
+            if g.join((level.base + vm.program.codes[level.code.to_u64()].slots).to_u64(), vm.epoch) { break }
+            g.begin(need)
         }
         can_meet = true
         if g.c.here() > MAX_PIECE {

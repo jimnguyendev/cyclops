@@ -8,8 +8,8 @@
 /// What the values were is not saved. Whoever goes on from here has new ones at hand.
 namespace cyclops.js
 
-/// The numbers `pc`, `done`, whether it is current and how many levels, how many items; three for
-/// each level; then the items, each as one word and what `has_more` says.
+/// The numbers `pc`, `done`, whether there is an epoch and how many levels, how many items; three for
+/// each level; then the items, each as one word and what `has_more` says; the epoch, if there is one.
 struct Saved { words: Vec<u32> }
 
 priv const LEVELS_AT: u64 = 4
@@ -46,7 +46,7 @@ fn Context.save(x: Context) -> Saved {
     let words: Vec<u32> = Vec.with_capacity(LEVELS_AT + LEVEL_WORDS * x.levels.len() + x.items.len() / 2 + 4)
     words.push(x.pc)
     words.push(x.done)
-    words.push((x.levels.len().to_u32() << 1) | (if x.is_current { 1 } else { 0 }))
+    words.push((x.levels.len().to_u32() << 1) | (if x.epoch != 0 { 1 } else { 0 }))
     words.push(x.items.len().to_u32())
     for level in x.levels {
         words.push(level.code)
@@ -94,6 +94,7 @@ fn Context.save(x: Context) -> Saved {
         if item.shape != NONE { words.push(item.shape) }
         if item.proto != NONE { words.push(item.proto) }
     }
+    if x.epoch != 0 { words.push(x.epoch) }
     // A copy has no room to spare.
     Saved { words: words[..].to_vec() }
 }
@@ -111,7 +112,8 @@ fn Saved.open(s: Saved) -> Context {
     }
     let items: Vec<Item> = Vec.with_capacity(s.words[3].to_u64())
     let at = LEVELS_AT + LEVEL_WORDS * count
-    while at < s.words.len() {
+    let end = s.words.len() - (s.words[2] & 1).to_u64()
+    while at < end {
         let word = s.words[at]
         at += 1
         let r = word >> REGISTER_AT & 31
@@ -154,9 +156,10 @@ fn Saved.open(s: Saved) -> Context {
         let item = Item { kind: ITEM_KINDS[(word & 15).to_u64()], home, bits: word >> BITS_AT & 63, sort, shape, proto, hint: .Unset }
         for _ in 0..(word >> AGAIN_AT) + 1 { items.push(item) }
     }
-    Context { pc: s.words[0], levels: move levels, items: move items, is_current: s.words[2] & 1 == 1, done: s.words[1] }
+    Context { pc: s.words[0], levels: move levels, items: move items, epoch: s.epoch(), done: s.words[1] }
 }
 
+@inline fn Saved.epoch(s: Saved) -> u32 { if s.words[2] & 1 == 1 { s.words[s.words.len() - 1] } else { 0 } }
 @inline fn Saved.pc(s: Saved) -> u32 { s.words[0] }
 
 /// Where the variables of the innermost function begin.
@@ -180,11 +183,11 @@ test "a context comes out as it went in" {
     items.push(Item { sort: .Typed(.Float64), ..item_of(.Thing, .Int(6), .Null) })
     items.push(item_of(.Double, .Real(31), .Null))
     for _ in 0..200 { items.push(NOWHERE) }
-    let x = Context { pc: 5, levels: [Running { code: 1, base: 2, back: 0, is_new: false }, Running { code: 3, base: 40, back: 9, is_new: true }], items: move items, is_current: true, done: 12 }
+    let x = Context { pc: 5, levels: [Running { code: 1, base: 2, back: 0, is_new: false }, Running { code: 3, base: 40, back: 9, is_new: true }], items: move items, epoch: 3, done: 12 }
     let s = x.save()
     assert s.words.len() < 40 && s.is_beside(x) && s.base() == 40 && s.pc() == 5
     let y = s.open()
-    assert y.pc == 5 && y.done == 12 && y.is_current && y.levels.len() == 2 && y.levels[1].is_new && y.levels[1].back == 9 && y.items.len() == x.items.len()
+    assert y.pc == 5 && y.done == 12 && y.epoch == 3 && y.levels.len() == 2 && y.levels[1].is_new && y.levels[1].back == 9 && y.items.len() == x.items.len()
     for i in 0..x.items.len() {
         let (a, b) = (x.items[i], y.items[i])
         assert a.kind == b.kind && is_same_home(a.home, b.home) && a.bits == b.bits && a.sort == b.sort && a.shape == b.shape && a.proto == b.proto

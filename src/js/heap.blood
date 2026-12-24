@@ -160,6 +160,8 @@ pub struct Vm {
     seen: Vec<Seen>
     epoch: u32
     pub cells: Vec<Value>
+    /// What is known of each cell: `CHANGES`, `FIXED`, or nothing.
+    marks: Vec<u8>
     free_strings: Vec<u32>
     pub bigs: Vec<Big>
     free_bigs: Vec<u32>
@@ -437,7 +439,26 @@ pub fn Vm.new_cell(mut vm: Vm, value: Value) -> Value {
         return .Cell(id)
     }
     vm.cells.push(value)
+    vm.marks.push(0)
     .Cell((vm.cells.len() - 1).to_u32())
+}
+
+/// Most variables that inner functions use never change: functions, modules, constants. Machine code
+/// makes them a part of itself and marks them as `FIXED`. If one gets another value nevertheless,
+/// `epoch` counts on, and all code that was made like this finds out before it goes on.
+const FIXED: u8 = 1
+/// It had a value and got another one, so there will be more.
+const CHANGES: u8 = 2
+
+@inline
+fn Vm.set_cell(mut vm: Vm, id: u32, value: Value) {
+    if vm.marks[id.to_u64()] != CHANGES { vm.mark_change(id.to_u64()) }
+    vm.cells[id.to_u64()] = value
+}
+
+fn Vm.mark_change(mut vm: Vm, c: u64) {
+    if vm.marks[c] == FIXED { vm.epoch += 1 } else if vm.cells[c] is .Unset | .Undefined { return }
+    vm.marks[c] = CHANGES
 }
 
 /// Sets an own property without asking setters or prototypes.

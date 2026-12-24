@@ -43,6 +43,8 @@ pub struct Space {
     switch_: u64
     /// Tells the processor that there are other instructions now.
     flush: u64
+    /// Whether the processor can turn a number into 32 bits in the way of JavaScript.
+    converts: bool
 }
 
 const SPACE: u64 = 8 * 1024 * 1024
@@ -67,7 +69,7 @@ priv fn space_of_switches(size: u64) -> Option<Space> needs { Cpu } {
     let at = Cpu.map(0, size, 7, 0x1802, -1, 0)
     if at == 0 || at == std.u64.MAX { return .None }
     let _ = Cpu.call(switch_, 1, 0)
-    .Some(Space { at, len: size / 4, used: 0, size, switch_, flush })
+    .Some(Space { at, len: size / 4, used: 0, size, switch_, flush, converts: true })
 }
 
 /// What `flush` is where the system has no function for it that a program can find. A processor has
@@ -89,7 +91,7 @@ priv fn space_of_pages(size: u64) -> Option<Space> needs { Cpu } {
     // that a page is clean when it becomes one that runs.
     let flush = at + size - PAGE
     let _ = Cpu.write(flush, FLUSH, FLUSH.len * 4)
-    let space = Space { at, len: (size - PAGE) / 4, used: 0, size, switch_: 0, flush }
+    let space = Space { at, len: (size - PAGE) / 4, used: 0, size, switch_: 0, flush, converts: false }
     if Cpu.protect(at, size, RUNS) != 0 {
         space.free()
         return .None

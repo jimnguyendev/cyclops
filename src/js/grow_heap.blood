@@ -4,8 +4,25 @@
 /// compares the shape once, and then reads slot number so and so.
 namespace cyclops.js
 
-/// Puts the address of an object into T1. Uses T0.
+/// Puts the address of an object into T1. Uses T0. Often it is still there from the last check.
 fn Grow.address_of(mut g: Grow, item: Item) {
+    if item.home is .Slot || (is_same_home(item.home, g.addressed.0) && !g.is_written(g.addressed.1, item.home)) { return }
+    g.write_address(item)
+    g.addressed = (item.home, g.c.here())
+}
+
+/// Whether an instruction since number `from` may have written T1, or the register `home`. All that
+/// write a register have its number in the lowest five bits. In others something else is there, and
+/// then this can say yes where nothing was written.
+priv fn Grow.is_written(g: Grow, from: u64, home: Home) -> bool {
+    for i in from..g.c.here() {
+        let to = g.c.words[i] & 31
+        if to == T1 || (home is .Int(r) && to == r) { return true }
+    }
+    false
+}
+
+priv fn Grow.write_address(mut g: Grow, item: Item) {
     if item.home is .Whole(id) {
         g.c.constant(T1, id.to_u64() * g.m.map.stride.to_u64())
         g.c.add_x(T1, OBJECTS, T1)
@@ -73,12 +90,12 @@ fn Grow.know(mut g: Grow, i: u64, id: u32) {
 
 /// Makes sure that the prototypes are as they were.
 fn Vm.grow_epoch(vm: Vm, mut g: Grow) {
-    if g.x.is_current { return }
+    if g.x.epoch == vm.epoch { return }
     g.c.ldr_w(T0, STATE, (S_EPOCH * 8).to_u32())
     g.c.constant(T2, vm.epoch.to_u64())
     g.c.cmp_w(T0, T2)
     g.check(cyclops.machine.NE)
-    g.x.is_current = true
+    g.x.epoch = vm.epoch
 }
 
 // Variables of the functions around
@@ -118,9 +135,15 @@ fn Grow.cell_address(mut g: Grow, cell: Item) {
     } else if cell.home is .Int(r) { g.c.add_uxtw(T1, CELLS, r, 4) }
 }
 
-fn Vm.grow_get_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
+fn Vm.grow_get_cell(mut vm: Vm, mut g: Grow, cell: Item) -> bool {
     if cell.kind != Kind.Cell { return g.stop() }
     let .Cell(id) = cell.hint else { return g.pause() }
+    if cell.is_constant() && vm.marks[id.to_u64()] != CHANGES && g.fixed_item(vm.cells[id.to_u64()]) is .Some(item) {
+        vm.marks[id.to_u64()] = FIXED
+        vm.grow_epoch(mut g)
+        g.x.items.push(item)
+        return true
+    }
     let hint = g.noted(W_CELL, id, 0, vm.cells[id.to_u64()])
     if hint is .Unset { return g.pause() }
     g.cell_address(cell)
@@ -129,15 +152,43 @@ fn Vm.grow_get_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
     true
 }
 
-fn Vm.grow_set_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
+/// A variable that will not change as a part of the code. `None` if it is not set yet, or nothing
+/// that can be written into code.
+priv fn Grow.fixed_item(mut g: Grow, value: Value) -> Option<Item> {
+    match value {
+        .Object(id) => {
+            g.mentioned.push(id)
+            .Some(known_object(id))
+        },
+        .Number(x) => .Some(number_item(x)),
+        .Bool(yes) => .Some(truth_item(yes)),
+        .Null => .Some(item_of(.Null, .Whole(0), .Null)),
+        _ => .None,
+    }
+}
+
+fn Vm.grow_set_cell(mut vm: Vm, mut g: Grow, cell: Item) -> bool {
     if cell.kind != Kind.Cell { return g.stop() }
     let .Cell(id) = cell.hint else { return g.pause() }
     if g.noted(W_CELL, id, 0, vm.cells[id.to_u64()]) is .Unset { return g.pause() }
+    if vm.marks[id.to_u64()] == FIXED {
+        vm.epoch += 1
+        g.m.state[S_EPOCH] = vm.epoch.to_u64()
+        g.x.epoch = 0
+    }
+    vm.marks[id.to_u64()] = CHANGES
     let i = g.height() - 1
-    g.cell_address(cell)
-    g.c.ldr_w(T0, T1, 0)
-    g.c.cmp_wi(T0, Kind.Unset.tag())
-    g.check(cyclops.machine.EQ)
+    if cell.home is .Int(r) {
+        // Of the many cells that this could be, another one may be part of some code.
+        g.c.ldr_x(T0, STATE, (S_MARKS * 8).to_u32())
+        g.c.load(.U8, T0, T0, r)
+        g.c.cmp_wi(T0, FIXED.to_u32())
+        g.check(cyclops.machine.EQ)
+        g.cell_address(cell)
+        g.c.ldr_w(T0, T1, 0)
+        g.c.cmp_wi(T0, Kind.Unset.tag())
+        g.check(cyclops.machine.EQ)
+    } else { g.cell_address(cell) }
     g.put_value(T1, 0, g.x.items[i], i)
     g.note(W_CELL, id, 0, g.x.items[i].hint)
     g.x.items.truncate(i)
@@ -146,43 +197,38 @@ fn Vm.grow_set_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
 
 // Global variables
 
-/// Finds a variable of a script or of `window`, and leaves its address less `at` in T1. `None` if
-/// it is not that simple. The other answers are the kind and number of the place, for guesses.
-fn Vm.grow_global(mut vm: Vm, mut g: Grow, name: u32, writes: bool) -> Option<(u32, u32, u32, u32)> {
-    let place = vm.look_up_bare(name) ?? return .None
-    if writes && place.flags & WRITABLE == 0 { return .None }
+/// Finds a property of `window`, and leaves its address less the second answer in T1. The first is
+/// its slot. `None` if it is not that simple.
+fn Vm.grow_global(vm: Vm, mut g: Grow, place: Place) -> (u32, u32) {
     let world = known_object(vm.global)
     g.address_of(world)
     // The names of `window` are looked at once in each function.
     g.expect_word(g.m.map.shape, vm.objects[vm.global.to_u64()].names.shape)
-    if place.holder != HERE {
-        g.cell_address(item_of(.Cell, .Whole(place.slot.to_i64()), .Cell(place.slot)))
-        return .Some((0, W_CELL, place.slot, 0))
-    }
     g.c.ldr_x(T1, T1, g.m.map.slots)
-    let at = g.reach(place.slot)
-    .Some((at, W_FIELD, vm.global, place.slot))
+    (place.slot, g.reach(place.slot))
 }
 
+/// The cell of a variable of a script, which is not a property of `window`.
+fn cell_at(place: Place) -> Item { item_of(.Cell, .Whole(place.slot.to_i64()), .Cell(place.slot)) }
+
 fn Vm.grow_get_global(mut vm: Vm, mut g: Grow, name: u32) -> bool {
-    let (at, kind, id, slot) = vm.grow_global(mut g, name, false) ?? return g.stop()
-    let hint = g.noted(kind, id, slot, if kind == W_CELL { vm.cells[id.to_u64()] } else { vm.objects[id.to_u64()].slots[slot.to_u64()] })
+    let place = vm.look_up_bare(name) ?? return g.stop()
+    if place.holder != HERE { return vm.grow_get_cell(mut g, cell_at(place)) }
+    let (slot, at) = vm.grow_global(mut g, place)
+    let hint = g.noted(W_FIELD, vm.global, slot, vm.objects[vm.global.to_u64()].slots[slot.to_u64()])
     let item = g.take_value(T1, at, hint) ?? return g.pause()
     g.x.items.push(item)
     true
 }
 
 fn Vm.grow_set_global(mut vm: Vm, mut g: Grow, name: u32) -> bool {
-    let (at, kind, id, slot) = vm.grow_global(mut g, name, true) ?? return g.stop()
+    let place = vm.look_up_bare(name) ?? return g.stop()
+    if place.flags & WRITABLE == 0 { return g.stop() }
+    if place.holder != HERE { return vm.grow_set_cell(mut g, cell_at(place)) }
     let i = g.height() - 1
-    if kind == W_CELL {
-        if g.noted(kind, id, slot, vm.cells[id.to_u64()]) is .Unset { return g.pause() }
-        g.c.ldr_w(T0, T1, at)
-        g.c.cmp_wi(T0, Kind.Unset.tag())
-        g.check(cyclops.machine.EQ)
-    }
+    let (slot, at) = vm.grow_global(mut g, place)
     g.put_value(T1, at, g.x.items[i], i)
-    g.note(kind, id, slot, g.x.items[i].hint)
+    g.note(W_FIELD, vm.global, slot, g.x.items[i].hint)
     g.x.items.truncate(i)
     true
 }
@@ -325,7 +371,7 @@ priv fn Vm.grow_parent(mut vm: Vm, mut g: Grow, i: u64, id: u32, place: Place) -
 /// Some object has another parent now, and it can be any of those here.
 fn Grow.forget_parents(mut g: Grow) {
     for k in 0..g.x.items.len() { g.x.items[k].proto = NONE }
-    g.x.is_current = false
+    g.x.epoch = 0
 }
 
 /// Gives the object `i`, which has this shape, one property more, with the top value.
@@ -371,7 +417,7 @@ fn Vm.grow_append(mut vm: Vm, mut g: Grow, i: u64, key: u32, shape: u32) -> bool
     g.learn(i, .Shape(to))
     // The object does not have it yet while this is made, so it is no example any more.
     g.learn(i, .Unlike)
-    g.x.is_current = false
+    g.x.epoch = 0
     true
 }
 

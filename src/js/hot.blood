@@ -200,6 +200,7 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
 priv fn Vm.point(vm: Vm, mut m: Made, low: u64) needs { Cpu } {
     m.state[S_STACK] = Cpu.of_values(vm.stack.at[low..low + 1], 0, 0)
     m.state[S_CELLS] = if vm.cells.is_empty() { 0 } else { Cpu.of_values(vm.cells[0..1], 0, 0) }
+    m.state[S_MARKS] = if vm.marks.is_empty() { 0 } else { Cpu.of_bytes(vm.marks[0..1], 0, 0) }
     m.state[S_OBJECTS] = Cpu.of_names(vm.objects[0].names, 0, 0) - m.map.stride.to_u64()
     m.state[S_BUFFERS] = (Cpu.of_anchor(vm.buffers.anchor, 0, 0).to_i64() + m.map.buffers).to_u64()
 }
@@ -217,7 +218,7 @@ priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
     let is_one = vm.program.codes[frame.code.to_u64()].made <= 1
     items[1] = if is_one { known_object(frame.function) } else { Item { sort: .Code(frame.code), ..item_of(.Thing, .Slot, .Object(frame.function)) } }
     if is_one { let _ = vm.hot.mentioned.insert(frame.function) }
-    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, is_current: false, done: 0 })
+    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, epoch: 0, done: 0 })
     vm.hot.entries[k].starts.push((if is_one { frame.function } else { NONE }, id))
     .Some(id)
 }
@@ -294,7 +295,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
     let (_, slot, count) = vm.first_op(x.pc.to_u64()).effect() ?? return r.exit
     let height = vm.stack.len() - r.low
     x.pc = vm.pc.to_u32()
-    x.is_current = false
+    x.epoch = 0
     x.done = 0
     x.items.truncate(height - 1)
     while x.items.len() < height { x.items.push(NOWHERE) }

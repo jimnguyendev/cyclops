@@ -125,13 +125,13 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
             .SetCell(s) => {
                 let .Cell(id) = stack[base + s.to_u64()] else { break }
                 top -= 1
-                vm.cells[id.to_u64()] = stack[top]
+                vm.set_cell(id, stack[top])
             },
             .SetCellCheck(s) => {
                 let .Cell(id) = stack[base + s.to_u64()] else { break }
                 if vm.cells[id.to_u64()] is .Unset { break }
                 top -= 1
-                vm.cells[id.to_u64()] = stack[top]
+                vm.set_cell(id, stack[top])
             },
             .GetUp(i) | .GetUpCheck(i) => {
                 let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
@@ -143,13 +143,13 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
             .SetUp(i) => {
                 let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
                 top -= 1
-                vm.cells[id.to_u64()] = stack[top]
+                vm.set_cell(id, stack[top])
             },
             .SetUpCheck(i) => {
                 let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
                 if vm.cells[id.to_u64()] is .Unset { break }
                 top -= 1
-                vm.cells[id.to_u64()] = stack[top]
+                vm.set_cell(id, stack[top])
             },
 
             .GetGlobal(name) => {

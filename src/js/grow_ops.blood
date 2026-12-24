@@ -270,6 +270,11 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.x.items.truncate(h - 2)
         },
 
+        .GetIter(s) => return vm.grow_iterator(mut g, base + s.to_u64()),
+        .IterNext(s) => return vm.grow_next(mut g, base + s.to_u64(), false),
+        .ForNext(s) => return vm.grow_next(mut g, base + s.to_u64(), true),
+        .IterClose(s) => return vm.grow_close(mut g, base + s.to_u64()),
+
         .Jump(to) => {
             if to <= pc { g.count_turn() }
             g.x.pc = to

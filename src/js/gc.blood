@@ -235,6 +235,8 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
     for i in 0..vm.cells.len() {
         if m.cells[i] { memory += VALUE_BYTES } else {
             vm.cells[i] = .Undefined
+            // No code reaches it any more: that would go through a function which holds it.
+            vm.marks[i] = 0
             vm.free_cells.push(i.to_u32())
         }
     }

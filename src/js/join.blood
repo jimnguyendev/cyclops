@@ -10,13 +10,18 @@ namespace cyclops.js
 
 priv const MAX_VERSIONS: u64 = 5
 
-/// Answers whether the code goes on somewhere else, and this piece is finished.
-fn Grow.join(mut g: Grow) -> bool {
-    g.narrow()
+/// Answers whether the code goes on somewhere else, and this piece is finished. The variables of
+/// the running function end before item `end`.
+fn Grow.join(mut g: Grow, end: u64, epoch: u32) -> bool {
+    g.addressed = (.Slot, 0)
+    g.narrow(end)
     let pc = g.x.pc
     // A small function that is called from many places has hundreds of versions, though few for
     // each of the places. So the list is taken out and looked through once, and not copied.
     let all = g.m.versions.remove(pc) ?? []
+    // Nobody can get to code any more that counts on an earlier state of things.
+    let i: u64 = 0
+    while i < all.len() { if all[i].context.epoch() is 0 || all[i].context.epoch() == epoch { i += 1 } else { let _ = all.try_remove(i) } }
     let beside = [i for i in 0..all.len() if all[i].context.is_beside(g.x)]
     let known: Vec<Context> = [all[i].context.open() for i in beside]
     let best: Option<u64> = .None
@@ -34,7 +39,7 @@ fn Grow.join(mut g: Grow) -> bool {
             let hint = g.x.items[i].hint
             g.x.items[i] = Item { hint, ..NOWHERE }
         }
-        g.x.is_current = false
+        g.x.epoch = 0
         for k in 0..known.len() { if loss(g.x, known[k]) is .Some(_) { best = .Some(k) } }
     } else if least > 0 && !is_full { best = .None }
     if best is .Some(k) {
@@ -49,7 +54,7 @@ fn Grow.join(mut g: Grow) -> bool {
         if !g.x.items[i].is_constant() || !g.x.items[i].is_number() { continue }
         for to in known {
             if !is_same_home(to.items[i].home, g.x.items[i].home) {
-                g.begin()
+                g.begin(MANY)
                 g.loosen(i)
                 break
             }
@@ -66,17 +71,28 @@ fn Grow.loosen(mut g: Grow, i: u64) {
     g.x.items[i].home = if item.kind == Kind.Int { .Int(g.int_of(i)) } else { .Real(g.real_of(i)) }
 }
 
-/// Between pieces all whole numbers have 32 bits, or else every sum in a loop would need one more.
-fn Grow.narrow(mut g: Grow) {
+/// What a sum in one of the usual formulas can grow to. A number for a version is rounded up to it, so
+/// that there is not one version for each size.
+priv const WIDE: u32 = 40
+
+/// Between pieces variables that are whole numbers have 32 bits, or else every sum in a loop would
+/// need one more. What only waits to be used in a formula, or belongs to a function that waits for
+/// this one, does not change in a loop here, and may be larger.
+fn Grow.narrow(mut g: Grow, end: u64) {
+    let from = g.x.level().base.to_u64()
     for i in 0..g.x.items.len() {
         let item = g.x.items[i]
         if item.kind != Kind.Int || item.bits <= 31 { continue }
+        if item.home is .Int(_) && (i < from || i >= end) && item.bits <= WIDE {
+            g.x.items[i].bits = WIDE
+            continue
+        }
         match item.home {
             .Whole(n) => g.x.items[i] = item_of(.Double, .Fraction(n.to_f64()), item.hint),
             // In memory every number is a floating-point number.
             .Slot => g.x.items[i] = item_of(.Double, .Slot, item.hint),
             .Int(r) => {
-                g.begin()
+                g.begin(MANY)
                 if item.hint is .Number(x) && !fits_32(x) {
                     let d = g.real_of(i)
                     g.x.items[i] = item_of(.Double, .Real(d), item.hint)
@@ -105,7 +121,7 @@ fn is_same_home(a: Home, b: Home) -> bool {
 /// How much of what is known in `from` is forgotten in code made for `to`. `None` if that code
 /// expects something that is not known.
 priv fn loss(from: Context, to: Context) -> Option<u32> {
-    if to.is_current && !from.is_current { return .None }
+    if to.epoch != 0 && to.epoch != from.epoch { return .None }
     let lost: u32 = 0
     for i in 0..to.items.len() {
         let s = from.items[i]
@@ -126,6 +142,10 @@ priv fn loss(from: Context, to: Context) -> Option<u32> {
         if t.is_constant() {
             if !is_same_home(s.home, t.home) { return .None }
         } else if s.is_constant() { lost += 1 }
+        if t.kind == Kind.Int && !t.is_constant() && t.bits != s.bits && !s.is_constant() {
+            if t.bits < s.bits { return .None }
+            lost += 1
+        }
         if t.shape != NONE && t.shape != s.shape { return .None }
         if t.proto != NONE && t.proto != s.proto { return .None }
         if t.sort != Sort.Unsure && t.sort != s.sort { return .None }
@@ -134,7 +154,7 @@ priv fn loss(from: Context, to: Context) -> Option<u32> {
     .Some(lost)
 }
 
-priv struct Move { is_real: bool, to: u32, from: Item, i: u64 }
+priv struct Move { is_real: bool, to: u32, from: Item, i: u64, is_wide: bool }
 
 /// Brings all values to where code made for `to` looks for them.
 fn Grow.move_to(mut g: Grow, to: Context) {
@@ -145,10 +165,19 @@ fn Grow.move_to(mut g: Grow, to: Context) {
     for i in 0..to.items.len() {
         let from = g.x.items[i]
         let (is_real, r) = match to.items[i].home { .Int(r) => (false, r), .Real(r) => (true, r), _ => continue }
-        if is_same_home(from.home, to.items[i].home) { continue }
+        if is_same_home(from.home, to.items[i].home) {
+            // The upper half begins to count.
+            if from.kind == Kind.Int && from.bits == 31 && to.items[i].bits > 31 { g.c.sxtw(r, r) }
+            continue
+        }
+        let is_wide = to.items[i].kind == Kind.Int && to.items[i].bits > 31
         let is_there = false
-        for m in left { if m.is_real == is_real && m.to == r { is_there = true } }
-        if !is_there { left.push(Move { is_real, to: r, from, i }) }
+        for k in 0..left.len() {
+            if left[k].is_real != is_real || left[k].to != r { continue }
+            is_there = true
+            if is_wide { left[k].is_wide = true }
+        }
+        if !is_there { left.push(Move { is_real, to: r, from, i, is_wide }) }
     }
     // One after the other, but none may write over what another still has to read.
     while !left.is_empty() {
@@ -181,7 +210,7 @@ priv fn Grow.bring(mut g: Grow, m: Move) {
     if m.is_real {
         match m.from.home {
             .Real(r) => g.c.fmov_d(m.to, r),
-            .Int(r) => g.c.scvtf_w(m.to, r),
+            .Int(r) => if m.from.bits > 31 { g.c.scvtf_x(m.to, r) } else { g.c.scvtf_w(m.to, r) },
             .Slot => g.c.ldr_d(m.to, STACK, slot_of(m.i) + 8),
             .Whole(n) => {
                 g.c.constant(T0, std.f64.to_bits(n.to_f64()))
@@ -195,7 +224,7 @@ priv fn Grow.bring(mut g: Grow, m: Move) {
         return
     }
     match m.from.home {
-        .Int(r) => g.c.mov_x(m.to, r),
+        .Int(r) => if m.is_wide && m.from.bits == 31 { g.c.sxtw(m.to, r) } else { g.c.mov_x(m.to, r) },
         .Whole(n) => g.c.constant(m.to, n.to_u64()),
         .Slot => if kind == Kind.Int {
             g.c.ldr_d(0, STACK, slot_of(m.i) + 8)

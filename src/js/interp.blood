@@ -547,7 +547,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             .GetCell(s) => if vm.stack.at[vm.base + s.to_u64()] is .Cell(id) { vm.push(vm.cells[id.to_u64()]) },
             .SetCell(s) => if vm.stack.at[vm.base + s.to_u64()] is .Cell(id) {
                 let value = vm.pop()
-                vm.cells[id.to_u64()] = value
+                vm.set_cell(id, value)
             },
             .GetCellCheck(s) => if vm.stack.at[vm.base + s.to_u64()] is .Cell(id) {
                 let value = vm.cells[id.to_u64()]
@@ -557,7 +557,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             .SetCellCheck(s) => if vm.stack.at[vm.base + s.to_u64()] is .Cell(id) {
                 if vm.cells[id.to_u64()] is .Unset { fail vm.too_early() }
                 let value = vm.pop()
-                vm.cells[id.to_u64()] = value
+                vm.set_cell(id, value)
             },
             .NewCell(s) => {
                 let cell = vm.new_cell(.Unset)
@@ -571,7 +571,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             .SetUp(i) => {
                 let value = vm.pop()
                 let cell = vm.outer_cell(i)
-                vm.cells[cell] = value
+                vm.set_cell(cell.to_u32(), value)
             },
             .GetUpCheck(i) => {
                 let value = vm.cells[vm.outer_cell(i)]
@@ -582,7 +582,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
                 let cell = vm.outer_cell(i)
                 if vm.cells[cell] is .Unset { fail vm.too_early() }
                 let value = vm.pop()
-                vm.cells[cell] = value
+                vm.set_cell(cell.to_u32(), value)
             },
             .GetGlobal(name) => {
                 let value = vm.get_global(name)? ?? fail vm.error(.ReferenceError, "${vm.atoms.text(name).to_utf8()} is not defined")
@@ -601,7 +601,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             .DeclareConst(name) => vm.declare_let(name, true)?,
             .InitGlobal(name) => {
                 let value = vm.pop()
-                if vm.lets.lookup(name) is .Some(found) { vm.cells[found.0.to_u64()] = value } else { vm.define(vm.global, name, value, OPEN) }
+                if vm.lets.lookup(name) is .Some(found) { vm.set_cell(found.0, value) } else { vm.define(vm.global, name, value, OPEN) }
             },
             .ThrowConst(name) => fail vm.type_error("Assignment to constant variable '${vm.atoms.text(name).to_utf8()}'"),
 
@@ -1193,7 +1193,7 @@ fn Vm.set_global_name(mut vm: Vm, name: u32, is_strict: bool) needs { Cpu } fail
         } else {
             if vm.cells[place.slot.to_u64()] is .Unset { fail vm.too_early() }
             if place.flags & WRITABLE == 0 { fail vm.type_error("Assignment to constant variable '${vm.atoms.text(name).to_utf8()}'") }
-            vm.cells[place.slot.to_u64()] = value
+            vm.set_cell(place.slot, value)
             return
         }
     }

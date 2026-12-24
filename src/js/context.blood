@@ -116,13 +116,14 @@ struct Context {
     levels: Vec<Running>
     /// The stack from two below the variables of the first function on.
     items: Vec<Item>
-    /// Whether the code has checked that no prototype changed since it was made.
-    is_current: bool
+    /// The `Vm.epoch` that the code has found when it looked, so that all prototypes are as they were
+    /// then. 0 if it did not look, or something has happened since.
+    epoch: u32
     /// How many instructions the interpreter was spared on the way here, not counting loops.
     done: u32
 }
 
-fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), is_current: c.is_current, done: c.done } }
+fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), epoch: c.epoch, done: c.done } }
 @inline fn Context.level(c: Context) -> Running { c.levels[c.levels.len() - 1] }
 
 // Registers. 0 to 5 always hold the same; 15 to 17 are for in between; 18 belongs to the system.
@@ -152,6 +153,7 @@ const S_OBJECTS: u64 = 2
 const S_BUFFERS: u64 = 3
 const S_STEPS: u64 = 4
 const S_EPOCH: u64 = 5
+const S_MARKS: u64 = 6
 /// Followed by one word for each register.
 const S_INTS: u64 = 8
 const S_REALS: u64 = 40
