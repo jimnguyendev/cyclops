@@ -1,4 +1,4 @@
-# Notes on Blood 0.0.21
+# Notes on Blood 0.0.22
 
 What we ran into while writing Cyclops. The language changes quickly; `blood guide` describes the version you have installed.
 

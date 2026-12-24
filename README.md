@@ -20,7 +20,7 @@ curl -fsSL https://github.com/jimnguyendev/cyclops/releases/latest/download/cycl
 
 The Linux programs are built and tested on Ubuntu 22.04 and need its glibc (2.35) or a newer one. On x86-64 they need a processor from 2013 or later (AVX2). `SHA256SUMS` is next to the downloads.
 
-To build it yourself you need [Blood](https://blood-lang.org/) 0.0.21, and Node 22 or newer for the build script and the tests:
+To build it yourself you need [Blood](https://blood-lang.org/) 0.0.22, and Node 22 or newer for the build script and the tests:
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
