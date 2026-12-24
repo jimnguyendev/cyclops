@@ -18,12 +18,13 @@ fn Grow.join(mut g: Grow) -> bool {
     // each of the places. So the list is taken out and looked through once, and not copied.
     let all = g.m.versions.remove(pc) ?? []
     let beside = [i for i in 0..all.len() if all[i].context.is_beside(g.x)]
+    let known: Vec<Context> = [all[i].context.open() for i in beside]
     let best: Option<u64> = .None
     let least = std.u32.MAX
-    for i in beside {
-        if loss(g.x, all[i].context) is .Some(lost) && lost < least {
+    for k in 0..known.len() {
+        if loss(g.x, known[k]) is .Some(lost) && lost < least {
             least = lost
-            best = .Some(i)
+            best = .Some(k)
         }
     }
     let is_full = beside.len() >= MAX_VERSIONS
@@ -34,28 +35,27 @@ fn Grow.join(mut g: Grow) -> bool {
             g.x.items[i] = Item { hint, ..NOWHERE }
         }
         g.x.is_current = false
-        for i in beside { if loss(g.x, all[i].context) is .Some(_) { best = .Some(i) } }
+        for k in 0..known.len() { if loss(g.x, known[k]) is .Some(_) { best = .Some(k) } }
     } else if least > 0 && !is_full { best = .None }
-    if best is .Some(i) {
-        let to = all[i].context.twin()
-        let at = all[i].at
+    if best is .Some(k) {
+        let at = all[beside[k]].at
         g.m.versions.insert(pc, move all)
-        g.move_to(to)
+        g.move_to(known[k])
         g.go_to(at)
         return true
     }
     // What is known as one number here and as another there changes from turn to turn.
     for i in 0..g.x.items.len() {
         if !g.x.items[i].is_constant() || !g.x.items[i].is_number() { continue }
-        for k in beside {
-            if !is_same_home(all[k].context.items[i].home, g.x.items[i].home) {
+        for to in known {
+            if !is_same_home(to.items[i].home, g.x.items[i].home) {
                 g.begin()
                 g.loosen(i)
                 break
             }
         }
     }
-    all.push(Version { at: g.origin + g.c.here(), context: g.x.twin() })
+    all.push(Version { at: g.origin + g.c.here(), context: g.x.save() })
     g.m.versions.insert(pc, move all)
     false
 }
@@ -83,7 +83,7 @@ fn Grow.narrow(mut g: Grow) {
                     continue
                 }
                 g.c.cmp_sxtw(r, r)
-                let id = g.new_exit(.Widen(i.to_u32()), g.x.twin())
+                let id = g.new_exit(.Widen(i.to_u32()), g.x.save())
                 g.cut(cyclops.machine.NE, id)
                 for k in 0..g.x.items.len() { if g.x.items[k].kind == Kind.Int && is_same_home(g.x.items[k].home, item.home) { g.x.items[k].bits = 31 } }
             },

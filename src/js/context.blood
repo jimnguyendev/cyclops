@@ -125,13 +125,6 @@ struct Context {
 fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), is_current: c.is_current, done: c.done } }
 @inline fn Context.level(c: Context) -> Running { c.levels[c.levels.len() - 1] }
 
-/// Whether both are in the same functions, called from the same places.
-fn Context.is_beside(c: Context, other: Context) -> bool {
-    if c.pc != other.pc || c.levels.len() != other.levels.len() || c.items.len() != other.items.len() { return false }
-    for i in 0..c.levels.len() { if c.levels[i].code != other.levels[i].code || c.levels[i].back != other.levels[i].back || c.levels[i].base != other.levels[i].base { return false } }
-    true
-}
-
 // Registers. 0 to 5 always hold the same; 15 to 17 are for in between; 18 belongs to the system.
 
 const STATE: u32 = 0

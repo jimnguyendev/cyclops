@@ -181,7 +181,8 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     let last = vm.frames.len() - 1
     let done: u64 = 0
     m.exits[id].taken += 1
-    if m.saved[m.exits[id].context.to_u64()] is .Some(context) {
+    if m.saved[m.exits[id].context.to_u64()] is .Some(saved) {
+        let context = saved.open()
         done = context.done.to_u64()
         vm.put_back(context, low, m.state)
     }
@@ -221,8 +222,8 @@ priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
     .Some(id)
 }
 
-fn Made.begin_at(mut m: Made, move context: Context) -> u32 {
-    m.saved.push(.Some(move context))
+fn Made.begin_at(mut m: Made, context: Context) -> u32 {
+    m.saved.push(.Some(context.save()))
     m.exits.push(Exit { way: .Branch, context: (m.saved.len() - 1).to_u32(), ..NO_EXIT })
     (m.exits.len() - 1).to_u32()
 }
@@ -278,8 +279,8 @@ priv const BACK: u32 = 8
 priv fn Vm.is_back(vm: Vm, m: Made, r: Rest) -> bool {
     if vm.frames.len() != r.frames || (!r.is_call && vm.steps != r.steps) { return false }
     let .Some(x) = m.saved[m.exits[r.exit.to_u64()].context.to_u64()] else { return false }
-    let (size, _, _) = vm.first_op(x.pc.to_u64()).effect() ?? return false
-    if vm.pc != (x.pc + size).to_u64() || vm.base != r.low + x.level().base.to_u64() { return false }
+    let (size, _, _) = vm.first_op(x.pc().to_u64()).effect() ?? return false
+    if vm.pc != (x.pc() + size).to_u64() || vm.base != r.low + x.base().to_u64() { return false }
     let exit = m.exits[r.exit.to_u64()]
     exit.next == NONE || exit.height.to_u64() == vm.stack.len() - r.low
 }
@@ -289,7 +290,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
     let e = r.exit.to_u64()
     if m.exits[e].next != NONE { return m.exits[e].next }
     let .Some(old) = m.saved[m.exits[e].context.to_u64()] else { return r.exit }
-    let x = old.twin()
+    let x = old.open()
     let (_, slot, count) = vm.first_op(x.pc.to_u64()).effect() ?? return r.exit
     let height = vm.stack.len() - r.low
     x.pc = vm.pc.to_u32()
@@ -306,7 +307,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
         if !(x.items[i].sort is .Code(_)) { x.items[i].sort = .Unsure }
     }
     m.exits[e].height = height.to_u32()
-    m.exits[e].next = m.begin_at(move x)
+    m.exits[e].next = m.begin_at(x)
     m.exits[e].next
 }
 
@@ -435,7 +436,7 @@ pub fn Vm.machine_report(mut vm: Vm) -> str {
         out.push("${m.space.used} instructions, ${m.exits.len()} exits, ${m.held_contexts()} contexts\n")
         for e in 0..m.exits.len() {
             if m.exits[e].taken == 0 { continue }
-            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { out.push("${m.exits[e].taken} stops at ${x.pc} ${vm.first_op(x.pc.to_u64())}, ${m.exits[e].hits} back, ${if m.exits[e].way == Way.Leave { "for good" } else { "" }}\n") }
+            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { out.push("${m.exits[e].taken} stops at ${x.pc()} ${vm.first_op(x.pc().to_u64())}, ${m.exits[e].hits} back, ${if m.exits[e].way == Way.Leave { "for good" } else { "" }}\n") }
         }
         for pc in m.failed.keys() { out.push("made again at ${pc} ${vm.first_op(pc.to_u64())} x${m.failed.lookup(pc) ?? 0}\n") }
     }

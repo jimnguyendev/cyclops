@@ -1,0 +1,192 @@
+/// Contexts put away in few bytes.
+///
+/// Behind every exit of machine code lies a context, and most exits are never taken. A large page
+/// has a hundred thousand of them. As they are worked with, each takes over a thousand bytes; but
+/// most values are in their slots or not there yet, and of those one word says how many follow each
+/// other. So a saved one takes about a tenth.
+///
+/// What the values were is not saved. Whoever goes on from here has new ones at hand.
+namespace cyclops.js
+
+/// The numbers `pc`, `done`, whether it is current and how many levels, how many items; three for
+/// each level; then the items, each as one word and what `has_more` says.
+struct Saved { words: Vec<u32> }
+
+priv const LEVELS_AT: u64 = 4
+priv const LEVEL_WORDS: u64 = 3
+
+// The word of an item, from the lowest bit on: 4 for the kind, 3 for the home, 5 for the register,
+// 6 for `bits`, 2 for the sort, 4 for the kind of a typed array, 1 for a shape, 1 for a prototype,
+// and 6 for how many more items are the same.
+priv const REGISTER_AT: u32 = 7
+priv const BITS_AT: u32 = 12
+priv const SORT_AT: u32 = 18
+priv const TYPED_AT: u32 = 20
+priv const HAS_SHAPE: u32 = 0x100_0000
+priv const HAS_PROTO: u32 = 0x200_0000
+priv const AGAIN_AT: u32 = 26
+priv const MOST_AGAIN: u32 = 63
+
+priv const IN_SLOT: u32 = 0
+priv const IN_INT: u32 = 1
+priv const IN_REAL: u32 = 2
+/// A constant that fits into one word, one that takes two, and one with a fraction.
+priv const IS_SMALL: u32 = 3
+priv const IS_WHOLE: u32 = 4
+priv const IS_FRACTION: u32 = 5
+
+priv const ITEM_KINDS: [Kind; 10] = [.Any, .Undefined, .Null, .Bool, .Int, .Double, .Text, .Thing, .Cell, .Unset]
+priv const TYPED_KINDS: [TypedKind; 11] = [.Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float32, .Float64, .BigInt64, .BigUint64]
+
+priv fn Kind.number(kind: Kind) -> u32 {
+    match kind { .Any => 0, .Undefined => 1, .Null => 2, .Bool => 3, .Int => 4, .Double => 5, .Text => 6, .Thing => 7, .Cell => 8, .Unset => 9 }
+}
+
+fn Context.save(x: Context) -> Saved {
+    let words: Vec<u32> = Vec.with_capacity(LEVELS_AT + LEVEL_WORDS * x.levels.len() + x.items.len() / 2 + 4)
+    words.push(x.pc)
+    words.push(x.done)
+    words.push((x.levels.len().to_u32() << 1) | (if x.is_current { 1 } else { 0 }))
+    words.push(x.items.len().to_u32())
+    for level in x.levels {
+        words.push(level.code)
+        words.push(level.back)
+        words.push(level.base << 1 | (if level.is_new { 1 } else { 0 }))
+    }
+    // Where the last word is that can stand for one item more.
+    let last = std.u64.MAX
+    for item in x.items {
+        let word = item.kind.number() | item.bits << BITS_AT
+        match item.home {
+            .Slot => word |= IN_SLOT << 4,
+            .Int(r) => word |= IN_INT << 4 | r << REGISTER_AT,
+            .Real(r) => word |= IN_REAL << 4 | r << REGISTER_AT,
+            .Whole(n) => word |= (if n >= -2147483648 && n <= 2147483647 { IS_SMALL } else { IS_WHOLE }) << 4,
+            .Fraction(_) => word |= IS_FRACTION << 4,
+        }
+        match item.sort {
+            .Unsure => {},
+            .List => word |= 1 << SORT_AT,
+            .Typed(kind) => word |= 2 << SORT_AT | kind.number() << TYPED_AT,
+            .Code(_) => word |= 3 << SORT_AT,
+        }
+        if item.shape != NONE { word |= HAS_SHAPE }
+        if item.proto != NONE { word |= HAS_PROTO }
+        if !has_more(word) && last != std.u64.MAX && words[last] & ((1 << AGAIN_AT) - 1) == word && words[last] >> AGAIN_AT < MOST_AGAIN {
+            words[last] += 1 << AGAIN_AT
+            continue
+        }
+        last = if has_more(word) { std.u64.MAX } else { words.len() }
+        words.push(word)
+        match item.home {
+            .Whole(n) => {
+                words.push((n & 0xffff_ffff).to_u32())
+                if n < -2147483648 || n > 2147483647 { words.push((n >> 32 & 0xffff_ffff).to_u32()) }
+            },
+            .Fraction(f) => {
+                let bits = std.f64.to_bits(f)
+                words.push((bits & 0xffff_ffff).to_u32())
+                words.push((bits >> 32).to_u32())
+            },
+            _ => {},
+        }
+        if item.sort is .Code(code) { words.push(code) }
+        if item.shape != NONE { words.push(item.shape) }
+        if item.proto != NONE { words.push(item.proto) }
+    }
+    // A copy has no room to spare.
+    Saved { words: words[..].to_vec() }
+}
+
+/// Whether other words follow that belong to the same item.
+@inline
+priv fn has_more(word: u32) -> bool { word >> 4 & 7 >= IS_SMALL || word >> SORT_AT & 3 == 3 || word & (HAS_SHAPE | HAS_PROTO) != 0 }
+
+fn Saved.open(s: Saved) -> Context {
+    let count = (s.words[2] >> 1).to_u64()
+    let levels: Vec<Running> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = LEVELS_AT + LEVEL_WORDS * i
+        levels.push(Running { code: s.words[at], base: s.words[at + 2] >> 1, back: s.words[at + 1], is_new: s.words[at + 2] & 1 == 1 })
+    }
+    let items: Vec<Item> = Vec.with_capacity(s.words[3].to_u64())
+    let at = LEVELS_AT + LEVEL_WORDS * count
+    while at < s.words.len() {
+        let word = s.words[at]
+        at += 1
+        let r = word >> REGISTER_AT & 31
+        let home: Home = match word >> 4 & 7 {
+            IN_INT => .Int(r),
+            IN_REAL => .Real(r),
+            IS_SMALL => {
+                at += 1
+                .Whole(s.words[at - 1].to_i32().to_i64())
+            },
+            IS_WHOLE => {
+                at += 2
+                .Whole((s.words[at - 2].to_u64() | s.words[at - 1].to_u64() << 32).to_i64())
+            },
+            IS_FRACTION => {
+                at += 2
+                .Fraction(std.f64.from_bits(s.words[at - 2].to_u64() | s.words[at - 1].to_u64() << 32))
+            },
+            _ => .Slot,
+        }
+        let sort: Sort = match word >> SORT_AT & 3 {
+            1 => .List,
+            2 => .Typed(TYPED_KINDS[(word >> TYPED_AT & 15).to_u64()]),
+            3 => {
+                at += 1
+                .Code(s.words[at - 1])
+            },
+            _ => .Unsure,
+        }
+        let shape = NONE
+        if word & HAS_SHAPE != 0 {
+            shape = s.words[at]
+            at += 1
+        }
+        let proto = NONE
+        if word & HAS_PROTO != 0 {
+            proto = s.words[at]
+            at += 1
+        }
+        let item = Item { kind: ITEM_KINDS[(word & 15).to_u64()], home, bits: word >> BITS_AT & 63, sort, shape, proto, hint: .Unset }
+        for _ in 0..(word >> AGAIN_AT) + 1 { items.push(item) }
+    }
+    Context { pc: s.words[0], levels: move levels, items: move items, is_current: s.words[2] & 1 == 1, done: s.words[1] }
+}
+
+@inline fn Saved.pc(s: Saved) -> u32 { s.words[0] }
+
+/// Where the variables of the innermost function begin.
+fn Saved.base(s: Saved) -> u32 { s.words[LEVELS_AT + LEVEL_WORDS * (s.words[2] >> 1).to_u64() - 1] >> 1 }
+
+/// Whether both are in the same functions, called from the same places.
+fn Saved.is_beside(s: Saved, x: Context) -> bool {
+    if s.words[0] != x.pc || (s.words[2] >> 1).to_u64() != x.levels.len() || s.words[3].to_u64() != x.items.len() { return false }
+    for i in 0..x.levels.len() {
+        let at = LEVELS_AT + LEVEL_WORDS * i
+        if s.words[at] != x.levels[i].code || s.words[at + 1] != x.levels[i].back || s.words[at + 2] >> 1 != x.levels[i].base { return false }
+    }
+    true
+}
+
+fn Saved.weight(s: Saved) -> u64 { std.mem.size_of<Saved>() + s.words.cap() * 4 }
+
+test "a context comes out as it went in" {
+    let items: Vec<Item> = [NOWHERE, NOWHERE, known_object(7), whole_item(-5), whole_item(1i64 << 40), number_item(0.5), missing_item(), missing_item(), missing_item()]
+    items.push(Item { shape: 9, proto: 11, sort: .Code(77), ..item_of(.Thing, .Int(28), .Null) })
+    items.push(Item { sort: .Typed(.Float64), ..item_of(.Thing, .Int(6), .Null) })
+    items.push(item_of(.Double, .Real(31), .Null))
+    for _ in 0..200 { items.push(NOWHERE) }
+    let x = Context { pc: 5, levels: [Running { code: 1, base: 2, back: 0, is_new: false }, Running { code: 3, base: 40, back: 9, is_new: true }], items: move items, is_current: true, done: 12 }
+    let s = x.save()
+    assert s.words.len() < 40 && s.is_beside(x) && s.base() == 40 && s.pc() == 5
+    let y = s.open()
+    assert y.pc == 5 && y.done == 12 && y.is_current && y.levels.len() == 2 && y.levels[1].is_new && y.levels[1].back == 9 && y.items.len() == x.items.len()
+    for i in 0..x.items.len() {
+        let (a, b) = (x.items[i], y.items[i])
+        assert a.kind == b.kind && is_same_home(a.home, b.home) && a.bits == b.bits && a.sort == b.sort && a.shape == b.shape && a.proto == b.proto
+    }
+}
