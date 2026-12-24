@@ -16,41 +16,47 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@800;900&family=Sofia+Sans:wght@400;600;700&family=Martian+Mono:wght@400;600&display=swap">
 <style>
-:root { --night: #140504; --coal: #210a07; --ember: #e8321a; --hot: #fff1d6; --text: #f3d9c6; --dim: #c19684; --line: #4a1a12; --big: "Sofia Sans Extra Condensed", "Arial Narrow", Impact, sans-serif; --sans: "Sofia Sans", "Helvetica Neue", Arial, sans-serif; --mono: "Martian Mono", ui-monospace, Menlo, monospace; }
+:root { --paper: #fff; --panel: #f4f5f7; --ink: #15161a; --text: #3b3e46; --dim: #646872; --line: #e2e4e8; --ruby: #c8102e; --code: #17181c; --code-text: #d9dbe0; --code-dim: #989ca8; --big: "Sofia Sans Extra Condensed", "Arial Narrow", Impact, sans-serif; --sans: "Sofia Sans", "Helvetica Neue", Arial, sans-serif; --mono: "Martian Mono", ui-monospace, Menlo, monospace; }
 * { box-sizing: border-box; margin: 0; }
-html { background: var(--night); color-scheme: dark; }
-body { font: 400 1.1875rem/1.6 var(--sans); color: var(--text); padding: 1.5rem 1.25rem 6rem; }
-nav, article { max-width: 42rem; margin: 0 auto; }
-nav { font-weight: 600; }
-a { color: inherit; text-underline-offset: .22em; text-decoration-thickness: 1px; }
-a:hover { color: var(--hot); }
-:focus-visible { outline: 2px solid var(--hot); outline-offset: 4px; border-radius: 2px; }
-h1, h2 { font-family: var(--big); font-weight: 900; text-transform: uppercase; color: var(--hot); text-wrap: balance; }
-h1 { font-size: clamp(3.5rem, 12vw, 6.5rem); line-height: .86; margin-top: clamp(3rem, 10vw, 6rem); }
-h2 { font-size: clamp(2.2rem, 6vw, 3rem); line-height: .95; margin-top: 4rem; }
-h3 { font-size: 1.1875rem; font-weight: 700; color: var(--hot); margin-top: 2rem; }
+html { background: var(--paper); color-scheme: light; }
+body { font: 400 1.1875rem/1.65 var(--sans); color: var(--text); padding-bottom: 6rem; }
+.sky { height: clamp(12rem, 38vh, 24rem); background: #140504 url(still.jpg) 80% 34% / cover; }
+nav, article { max-width: 44.5rem; margin: 0 auto; padding: 0 1.25rem; }
+nav { padding-top: 1.5rem; font-weight: 600; color: var(--ink); }
+a { color: var(--ruby); text-underline-offset: .22em; text-decoration-thickness: 1px; }
+nav a { color: inherit; text-decoration: none; }
+@media (hover: hover) { a:hover { text-decoration-thickness: 2px; } nav a:hover { color: var(--ruby); } }
+:focus-visible { outline: 2px solid var(--ruby); outline-offset: 4px; border-radius: 2px; }
+::selection { background: var(--ruby); color: #fff; }
+h1 { font: 900 clamp(3.5rem, 12vw, 6.5rem)/.86 var(--big); text-transform: uppercase; color: var(--ink); text-wrap: balance; margin-top: clamp(2.5rem, 7vw, 4rem); }
+h2 { font-size: 1.75rem; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; color: var(--ink); text-wrap: balance; margin-top: 3.75rem; }
+h3 { font-size: 1.1875rem; font-weight: 700; color: var(--ink); margin-top: 2rem; }
 p, ul { margin-top: 1rem; text-wrap: pretty; }
-h3 + p { margin-top: .35rem; }
+h3 + p { margin-top: .25rem; }
 ul { padding-left: 1.2rem; }
 li + li { margin-top: .5rem; }
-li::marker { color: var(--ember); }
+li::marker { color: var(--dim); }
 .by { color: var(--dim); margin-top: 1.5rem; }
-.lead { font-size: 1.375rem; line-height: 1.5; color: var(--hot); margin-top: 2rem; }
-code { font: .8em var(--mono); }
+.lead { font-size: 1.375rem; line-height: 1.5; color: var(--ink); margin-top: 2rem; }
+code { font: .8em var(--mono); color: var(--ink); background: var(--panel); border-radius: 4px; padding: .15em .35em; overflow-wrap: anywhere; }
 .wide { overflow-x: auto; margin-top: 1.5rem; }
 table { border-collapse: collapse; width: 100%; font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-th, td { text-align: right; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+th, td { text-align: right; padding: .65rem .75rem; border-bottom: 1px solid var(--line); }
+th:last-child, td:last-child { padding-right: 0; }
 th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; min-width: 10rem; }
-th, b { color: var(--hot); }
+th, b { color: var(--ink); }
+th { font-weight: 600; border-color: var(--ink); }
+td b { color: var(--ruby); }
 </style>
 </head>
 <body>
-<nav><a href="./">Cyclops</a></nav>
+<div class="sky" aria-hidden="true"></div>
+<nav><a href="./" translate="no">← Cyclops</a></nav>
 <article>
 <h1>Building a browser with one eye</h1>
 <p class="by">24 December 2026 · <a href="https://github.com/jimnguyendev/cyclops">Cyclops on GitHub</a></p>
 
-<p class="lead">Cyclops is a headless browser written from scratch in Blood, a language that is still at version 0.0.21. It parses HTML, runs JavaScript, matches CSS, lays pages out and speaks the DevTools protocol. It is one file of 5 MB. This is how it came together, including the parts that went wrong.</p>
+<p class="lead">Cyclops is a headless browser written from scratch in Blood, a language that is still at version 0.0.21. It parses HTML, runs JavaScript, matches CSS, lays pages out and speaks the DevTools protocol. It is one file of 5 MB. This is how it came together, including the parts that went wrong.</p>
 
 <p>I wanted two things: a light browser for my agents, and to understand how a browser works. The second one set the rule. No engine from somewhere else, only Blood's own TLS package. Claude, an AI model, wrote most of the code. I set the goals, chose the trade-offs and sent things back.</p>
 
@@ -73,9 +79,9 @@ th, b { color: var(--hot); }
 <h3>Bytecode, then shapes</h3>
 <p>Scripts became bytecode for a stack machine. Objects with the same properties share one description of their layout, so a lookup that worked once is a number the next time. The most common pairs of instructions were fused into one.</p>
 <h3>Ship the prelude compiled</h3>
-<p>Reading and compiling those web APIs took two thirds of the start of a page, with the same result every time. The build now runs the browser once, saves the bytecode and builds again with it inside. Together with starting one page instead of two, that took a cold start from 45 to 18 ms.</p>
+<p>Reading and compiling those web APIs took two thirds of the start of a page, with the same result every time. The build now runs the browser once, saves the bytecode and builds again with it inside. Together with starting one page instead of two, that took a cold start from 45 to 18 ms.</p>
 <h3>Remember where you were</h3>
-<p>Reversing 2,000 rows took 754 ms, because <code>children[i]</code> built the whole list again after every move. Remembering the last position brought it to 5 ms.</p>
+<p>Reversing 2,000 rows took 754 ms, because <code>children[i]</code> built the whole list again after every move. Remembering the last position brought it to 5 ms.</p>
 <h3>Move styles out of JavaScript</h3>
 <p>The site of the Blood language itself kept Cyclops busy for 54 seconds. Rules and layout were in the JavaScript part, and every change to the page threw all of it away. Keeping what had not changed brought that to 14 seconds. Writing it again in Blood brought it to 2.</p>
 
@@ -85,17 +91,18 @@ th, b { color: var(--hot); }
 <h3>A page that was already done</h3>
 <p>The BBC's site printed nothing after exactly five seconds. The server had not answered, which was not our fault. What came next was: a new tab counted as loaded because its blank page was, so a slow server was taken for a finished page, and reading the text hit an empty machine and crashed. It now says <code>ERR_TIMED_OUT</code>.</p>
 <h3>Half of the memory was packing material</h3>
-<p>A blank page held 23,389 objects. Only 12,343 were in use. The rest were small descriptions made while setting up classes, thrown away at once and never collected, since the collector waits for 48 MB. There was also a copy of the prelude's source in every tab. Without both, and without a machine for blank tabs nobody uses, one open large page went from 45 to 25 MB.</p>
+<p>A blank page held 23,389 objects. Only 12,343 were in use. The rest were small descriptions made while setting up classes, thrown away at once and never collected, since the collector waits for 48 MB. There was also a copy of the prelude's source in every tab. Without both, and without a machine for blank tabs nobody uses, one open large page went from 45 to 25 MB.</p>
 
 <h2>Where it stands</h2>
 <div class="wide"><table>
 <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
-<tr><td>Install size</td><td><b>5.1 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
-<tr><td>Start and print a small page</td><td><b>18.3 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
-<tr><td>App that renders 2,000 rows</td><td><b>260 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
-<tr><td>JavaScript computation</td><td>115 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
-<tr><td>10 large pages open</td><td>157 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
+<tr><td>Install size</td><td><b>5.1 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
+<tr><td>Start and print a small page</td><td><b>18.3 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
+<tr><td>App that renders 2,000 rows</td><td><b>260 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
+<tr><td>JavaScript computation</td><td>115 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
+<tr><td>10 large pages open</td><td>157 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
 </table></div>
+<p class="by">The best of each row is red.</p>
 <p>The start is a tie with obscura. V8 wins wherever a script computes for long, and Cyclops still needs too much memory for each page. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> have the method and every loss.</p>
 <p>On 15 of 24 sites it prints at least 97% of the words Chrome does. It has no screenshots, no WebAssembly and no HTTP/2. Sites that check for bots show it the check, and it will not pretend to be somebody else.</p>
 
