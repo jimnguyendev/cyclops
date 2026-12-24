@@ -1,6 +1,6 @@
 // Compares pictures of the pages in tools/pictures with those Chrome takes of them.
 //
-//   CYCLOPS=build/cyclops node tools/pictures.mjs
+//   CYCLOPS=./cyclops node tools/pictures.mjs
 //   node tools/pictures.mjs --record DIR_WITH_PUPPETEER_CORE CHROME     take Chrome's pictures anew
 //
 // The pages hold shapes and no text: letters depend on the fonts of the machine.
@@ -49,7 +49,7 @@ const dir = mkdtempSync(join(tmpdir(), "cyclops-pictures-")); let bad = 0;
 try {
   for (const name of pages) {
     const file = join(dir, "one.png");
-    execFileSync(process.env.CYCLOPS ?? "build/cyclops", ["fetch", "file://" + folder + name, "--screenshot", file], { timeout: 20000 });
+    execFileSync(process.env.CYCLOPS ?? "./cyclops", ["fetch", "file://" + folder + name, "--screenshot", file], { timeout: 20000 });
     const ours = read(readFileSync(file)), theirs = read(readFileSync(folder + name.replace(".html", ".png")));
     let far = 0;
     for (let y = 0; y < theirs.height; y++) for (let x = 0; x < theirs.width; x++) if ([0, 1, 2].some((k) => Math.abs(ours.at(x, y, k) - theirs.at(x, y, k)) > 64)) far++;
@@ -57,7 +57,7 @@ try {
     console.log(`${ok ? "ok  " : "BAD "} ${name}: ${share.toFixed(3)} % of the pixels are far off`);
   }
   const photo = join(dir, "one.jpg");
-  execFileSync(process.env.CYCLOPS ?? "build/cyclops", ["fetch", "file://" + folder + pages[0], "--screenshot", photo], { timeout: 20000 });
+  execFileSync(process.env.CYCLOPS ?? "./cyclops", ["fetch", "file://" + folder + pages[0], "--screenshot", photo], { timeout: 20000 });
   const d = readFileSync(photo), ok = d[0] === 0xff && d[1] === 0xd8 && d.at(-2) === 0xff && d.at(-1) === 0xd9; if (!ok) bad++;
   console.log(`${ok ? "ok  " : "BAD "} a JPEG file`);
 } finally { rmSync(dir, { recursive: true }); }
