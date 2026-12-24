@@ -5,7 +5,7 @@ namespace cyclops.js
 
 @derive(Copy, Eq, bind.Pack)
 pub enum HostFn {
-    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Defer
+    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, BytesHave, Defer
     SetUrl, FunctionInfo, Report, IsClass, Digest, RunJobs, Pack, Unpack, SplitCss, CssRules
     BytesOf, TextOf, FromBase64, ToBase64
 }
@@ -14,7 +14,7 @@ fn host_table() -> Vec<(str, HostFn)> {
     [
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
-        ("load", .Load), ("loadModule", .LoadModule), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
+        ("load", .Load), ("loadModule", .LoadModule), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
         ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
     ]
@@ -102,10 +102,15 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
             return vm.load_module(source, url)?
         },
         .Load => {
-            // Runs a script by its text, as an inserted `<script>` does.
-            let source = vm.to_utf8(a)?
+            // Runs a script by its text or by the bytes that came for it, as an inserted `<script>` does.
+            let source = if vm.view_of(a) is .Some(v) { script_text(vm.buffers[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(a)? }
             let url = vm.to_utf8(b)?
             return vm.run_script(source, url)?
+        },
+        .BytesHave => {
+            let word = vm.to_utf8(b)?
+            let v = vm.view_of(a) ?? return .Bool(false)
+            return .Bool(std.bytes.find(vm.buffers[v.0].view_of(), v.1, v.1 + v.2, word) < v.1 + v.2)
         },
         .Defer => vm.jobs.push_back(.Call(a)),
         .SetUrl => vm.url = vm.to_utf8(a)?,
@@ -489,4 +494,10 @@ fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 fails { Throw } {
             fail vm.error(.SyntaxError, "not a valid selector")
         },
     }
+}
+
+/// The bytes of a script as text, without the mark that some files begin with.
+fn script_text(bytes: [u8]) -> str {
+    let start: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    cyclops.html.decode_utf8(bytes[start..bytes.len])
 }

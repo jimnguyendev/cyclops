@@ -36,10 +36,10 @@ class Worker extends EventTarget {
     this.#load(to, (text, at) => { if (text === null) { this.#end(); this.#fail("", at); } else { link.to = at; this.#start(text); } });
   }
   #load(url, then) {
-    const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : host.decode(known.bytes), url)); return; }
-    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : host.decode(bytes), head?.url ?? url); });
+    const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; }
+    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : bytes, head?.url ?? url); });
   }
-  #start(text) { const w = this.#link; if (windows.get(w.number) !== w) return; if (text !== undefined) w.text = text; const { files, name, type } = w, sent = new Set(), blobs = blobsIn([w.text, ...Object.values(files)].join("\n"), sent); w.sent = sent; w.starts++; ask("worker", { window: w.number, url: w.to }, host.toBytes({ text: w.text, files, blobs, name, type, isLast: w.starts >= MOST_STARTS })); }
+  #start(text) { const w = this.#link; if (windows.get(w.number) !== w) return; if (text !== undefined) w.text = text; const { files, name, type } = w, sent = new Set(), blobs = [w.text, ...Object.values(files)].flatMap((b) => b !== null && host.blobs.size > 0 && host.bytesHave(b, "blob:") ? blobsIn(host.decode(b), sent) : []); w.sent = sent; w.starts++; ask("worker", { window: w.number, url: w.to }, host.toBytes({ text: w.text, files, blobs, name, type, isLast: w.starts >= MOST_STARTS })); }
   #fail(message, filename = "", lineno = 0, colno = 0) { host.fire(this, "error", { message, filename, lineno, colno, cancelable: true }, window.ErrorEvent); }
   #end() { const w = this.#link; if (windows.get(w.number) !== w) return false; windows.delete(w.number); w.queue = w.text = undefined; return true; }
   #take(m, data, ports) {
@@ -47,7 +47,7 @@ class Worker extends EventTarget {
     switch (m.note) {
       case undefined: host.fire(this, "message", { data, ports }, window.MessageEvent); break;
       case "blobs": keepBlobs(data, w.sent); break;
-      case "ready": { const q = w.queue; w.queue = null; for (const send of q ?? []) send(); break; }
+      case "ready": { const q = w.queue; w.queue = null; w.text = undefined; w.files = {}; for (const send of q ?? []) send(); break; }
       case "error": this.#fail(...data); break;
       case "close": this.terminate(); break;
       case "needs": { let left = data.length; for (const url of data) this.#load(url, (text) => { w.files[url] = text; if (--left === 0) this.#start(); }); break; }
@@ -78,7 +78,7 @@ host.beWorker = (owner) => {
   for (const k of Object.getOwnPropertyNames(window)) if (/^on/.test(k) ? !HANDLERS.test(k) : NOT_HERE.test(k)) delete window[k];
   setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
   const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
-  const textAt = (url) => { const known = host.localAnswer(url); return known !== null ? known.error ? undefined : host.decode(known.bytes) : files[url]; };
+  const textAt = (url) => { const known = host.localAnswer(url); return known !== null ? known.error ? undefined : known.bytes : files[url]; };
   const { postMessage, close, importScripts } = {
     postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent); },
     close() { if (!isOver) { note("close"); isOver = true; } },
@@ -100,7 +100,7 @@ host.beWorker = (owner) => {
   /** Runs the script. Answers "again" if it must start over. */
   host.setHook("work", (buffer) => {
     const job = host.fromBytes(new Uint8Array(buffer)); keepBlobs(job.blobs, sent); files = job.files; isLast = job.isLast; own({ name: job.name });
-    if (job.type === "module") { host.runModuleScript(null, job.text, (e) => { if (e !== undefined) host.report(e.reason); ready(); }, (e) => host.report(e.reason)); return ""; }
+    if (job.type === "module") { host.runModuleScript(null, host.decode(job.text), (e) => { if (e !== undefined) host.report(e.reason); ready(); }, (e) => host.report(e.reason)); return ""; }
     host.isStarting = true; try { host.load(job.text, info.url); } catch (e) { if (needs === null) host.report(e); } host.isStarting = false;
     if (needs !== null) return "again"; ready(); return "";
   });

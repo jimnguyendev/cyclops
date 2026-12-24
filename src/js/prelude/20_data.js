@@ -280,18 +280,39 @@ defineProperty(dateProto, Symbol.toPrimitive, { value: { [Symbol.toPrimitive](hi
 alias(dateProto, "toGMTString", "toUTCString");
 expose({ Date });
 
-// Intl: English and Vietnamese patterns, no other languages, no time zones but fixed ones.
+// Intl: English and Vietnamese patterns, no other languages, and time zones as they are today, also for the past.
 
 const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"], LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const localeOf = (l) => { const v = Array.isArray(l) ? l[0] : l; if (v === undefined) return "en-US"; const t = String(v); if (!/^[a-zA-Z]{2,8}([-_][a-zA-Z0-9]{1,8})*$/.test(t)) throw new RangeError(`Incorrect locale information provided`); return t; };
-const ZONES = { UTC: 0, GMT: 0, "Etc/UTC": 0, "Asia/Ho_Chi_Minh": 420, "Asia/Saigon": 420, "Asia/Bangkok": 420, "Asia/Singapore": 480, "Asia/Shanghai": 480, "Asia/Tokyo": 540, "Asia/Seoul": 540, "Asia/Kolkata": 330 };
+/**
+ * A time zone by its name in any case, or by a distance such as `+07:00`; `undefined` if there is none.
+ * `at(t)` answers how many minutes it is ahead at that moment, and what it calls itself then.
+ */
+const zones = new Map(), zoneOf = (wanted) => {
+  const key = String(wanted).toLowerCase(); if (zones.has(key)) return zones.get(key);
+  let name, rule; const far = /^([-+])([01]\d|2[0-3])(?::?([0-5]\d))?$/.exec(key);
+  if (far) { const m = (+far[2] * 60 + +(far[3] ?? 0)) * (far[1] === "-" ? -1 : 1); name = `${m < 0 ? "-" : "+"}${far[2]}:${far[3] ?? "00"}`; rule = `<>${-m / 60 | 0}:${p2(Math.abs(m) % 60)}`; if (m !== 0 && Math.abs(m) < 60) rule = `<>${m < 0 ? "" : "-"}0:${p2(Math.abs(m))}`; }
+  else if (/^[a-z][\w+/-]*$/.test(key)) for (const line of host.zoneRules.split("\n")) { const all = line.split(" "), at = all.findIndex((n, k) => k > 0 && n.toLowerCase() === key); if (at > 0) { name = /^(UTC|GMT|Etc\/(UTC|GMT|UCT|Zulu|Universal|Greenwich)|UCT|Zulu|Universal|Greenwich)$/.test(all[at]) ? "UTC" : all[at]; rule = all[0]; break; } }
+  if (rule === undefined) return undefined;
+  const zone = { name, at: clockOf(rule) }; zones.set(key, zone); return zone;
+};
+/** Reads a rule like `EST5EDT,M3.2.0,M11.1.0`: the names, how far behind, and when summer begins and ends. */
+const clockOf = (rule) => {
+  const minutes = (t) => { const [, sign, h, m = 0] = /^([-+]?)(\d+)(?::(\d+))?/.exec(t); return (+h * 60 + +m) * (sign === "-" ? -1 : 1); };
+  const [zone, ...edges] = rule.split(","), [, usual, behind, summer, less] = /^(<.*?>|[a-z]+)([-+]?[\d:]+)(?:(<.*?>|[a-z]+)([-+]?[\d:]+)?)?$/i.exec(zone);
+  const winter = [-minutes(behind), usual]; if (summer === undefined) return () => winter;
+  const hot = [less === undefined ? winter[0] + 60 : -minutes(less), summer];
+  // The `week`th such weekday of a month; the fifth is the last there is.
+  const edge = (text, year, shift) => { const [date, time = "2"] = text.split("/"), [month, week, day] = date.slice(1).split(".").map(Number), first = Date.UTC(year, month - 1, 1), last = new Date(Date.UTC(year, month, 0)).getUTCDate(); let n = 1 + (day - new Date(first).getUTCDay() + 7) % 7 + (week - 1) * 7; if (n > last) n -= 7; return first + (n - 1) * 864e5 + (minutes(time) - shift) * 6e4; };
+  return (t) => { const year = split(t + winter[0] * 6e4)[0], from = edge(edges[0], year, winter[0]), to = edge(edges[1], year, hot[0]); return (from < to ? t >= from && t < to : t >= from || t < to) ? hot : winter; };
+};
 class DateTimeFormat {
-  #o; #locale; #shift;
+  #o; #locale; #zone;
   constructor(locale, options, usual = "date") {
     this.#locale = localeOf(locale); const o = this.#o = { ...options };
-    const shift = o.timeZone === undefined ? 0 : ZONES[o.timeZone];
-    if (shift === undefined) throw new RangeError(`Invalid time zone specified: ${o.timeZone}`);
-    this.#shift = shift;
+    this.#zone = zoneOf(o.timeZone ?? "UTC");
+    if (this.#zone === undefined) throw new RangeError(`Invalid time zone specified: ${o.timeZone}`);
+    o.timeZone = this.#zone.name;
     const has = ["weekday", "year", "month", "day", "hour", "minute", "second", "dateStyle", "timeStyle", "fractionalSecondDigits", "dayPeriod"].some((k) => o[k] !== undefined);
     if (o.dateStyle !== undefined) { const s = o.dateStyle; o.year = s === "short" ? "2-digit" : "numeric"; o.month = s === "short" ? "numeric" : s === "medium" ? "short" : "long"; o.day = "numeric"; if (s === "full") o.weekday = "long"; }
     if (o.timeStyle !== undefined) { o.hour = "numeric"; o.minute = "2-digit"; if (o.timeStyle !== "short") o.second = "2-digit"; }
@@ -300,7 +321,7 @@ class DateTimeFormat {
   formatToParts(d) {
     const o = this.#o, t = d === undefined ? host.wallTime() : +d;
     if (t !== t) throw new RangeError("Invalid time value");
-    const a = split(t + this.#shift * 60000), vi = this.#locale.startsWith("vi"), us = this.#locale.startsWith("en"), out = [];
+    const [shift, title] = this.#zone.at(t), a = split(t + shift * 60000), vi = this.#locale.startsWith("vi"), us = this.#locale.startsWith("en"), out = [];
     const lit = (value) => out.push({ type: "literal", value }), put = (type, value) => out.push({ type, value: String(value) });
     const year = o.year === "2-digit" ? p2(a[0] % 100) : a[0], day = o.day === "2-digit" ? p2(a[2]) : a[2];
     const words = o.month === "long" || o.month === "short";
@@ -320,12 +341,12 @@ class DateTimeFormat {
       if (o.fractionalSecondDigits) { lit("."); put("fractionalSecond", p3(a[6]).slice(0, o.fractionalSecondDigits)); }
       if (half && o.hour) { lit(" "); put("dayPeriod", a[3] < 12 ? "AM" : "PM"); }
     }
-    if (o.timeZoneName) { lit(" "); put("timeZoneName", this.#shift === 0 ? "UTC" : `GMT+${this.#shift / 60}`); }
+    if (o.timeZoneName) { lit(" "); const m = Math.abs(shift); put("timeZoneName", this.#zone.name === "UTC" ? "UTC" : us && /^(E|C|M|P|AK|H)[SD]?T$/.test(title) && /^(America\/(?!Havana)|US\/|Pacific\/)/.test(this.#zone.name) ? title : m === 0 ? "GMT" : `GMT${shift < 0 ? "-" : "+"}${m / 60 | 0}${m % 60 ? ":" + p2(m % 60) : ""}`); }
     return out;
   }
   get format() { return (d) => this.formatToParts(d).map((p) => p.value).join(""); }
   formatRange(a, b) { return `${this.format(a)} – ${this.format(b)}`; }
-  resolvedOptions() { return { locale: this.#locale, calendar: "gregory", numberingSystem: "latn", timeZone: this.#o.timeZone ?? "UTC", ...this.#o }; }
+  resolvedOptions() { return { locale: this.#locale, calendar: "gregory", numberingSystem: "latn", ...this.#o }; }
 }
 const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", VND: "₫", CNY: "CN¥", KRW: "₩", INR: "₹" };
 class NumberFormat {
