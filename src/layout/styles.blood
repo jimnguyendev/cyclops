@@ -18,17 +18,21 @@ struct Item {
     far: bool
 }
 
-/// The rules of one tree, by the id, class or tag that their last part asks for.
-struct Index {
-    items: Vec<Item>
+/// Rules by the id, class or tag that their last part asks for.
+struct Keys {
     ids: Map<str, Vec<u32>>
     classes: Map<str, Vec<u32>>
     tags: Map<str, Vec<u32>>
     rest: Vec<u32>
     /// `:host`: rules of a shadow tree for the element that holds it.
     host: Vec<u32>
-    has_far: bool
+    count: u64
 }
+
+fn Keys.new() -> Keys { Keys { ids: Map.new(), classes: Map.new(), tags: Map.new(), rest: [], host: [], count: 0 } }
+
+/// The rules of one tree. Those for `::before` and its like are kept apart.
+struct Index { items: Vec<Item>, plain: Keys, pseudo: Keys, has_far: bool }
 
 struct Declaration { name: u32, value: u32, important: bool }
 
@@ -64,6 +68,9 @@ pub struct Styles {
     merged: Vec<Merged>
     merged_ids: Map<u64, u32>
     known: Vec<Known>
+    /// The rules for `::before` (twice the number of the element) and `::after` (one more), and
+    /// their table once it is there.
+    ghosts: Map<u64, (Vec<u32>, u32)>
     /// Blocks that were needed and are not here yet.
     needs: Vec<Need>
     slots: Vec<u32>
@@ -81,13 +88,13 @@ pub struct Styles {
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], needs: [], slots: [], looks: [], supplies: 1, families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
+        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
     }
 }
 
 /// Starts the index of a tree anew.
 pub fn Styles.start_index(mut s: Styles, root: u64) -> u32 {
-    let fresh = Index { items: [], ids: Map.new(), classes: Map.new(), tags: Map.new(), rest: [], host: [], has_far: false }
+    let fresh = Index { items: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false }
     s.generation += 1
     if s.roots.lookup(root) is .Some(old) {
         s.indexes[old.to_u64()] = fresh
@@ -124,17 +131,22 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
         let at = index.to_u64()
         let item = s.indexes[at].items.len().to_u32()
         if far && pseudo.is_empty() { s.indexes[at].has_far = true }
+        let is_plain = pseudo.is_empty()
         s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { 0 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
-        if is_host { s.indexes[at].host.push(item) } else {
-            match move key {
-                .Id(name) => put(mut s.indexes[at].ids, name, item),
-                .Class(name) => put(mut s.indexes[at].classes, name, item),
-                .Tag(name) => put(mut s.indexes[at].tags, cyclops.html.lower(name), item),
-                .Any => s.indexes[at].rest.push(item),
-            }
-        }
+        if is_plain { s.indexes[at].plain.add(move key, is_host, item) } else { s.indexes[at].pseudo.add(move key, is_host, item) }
     }
     reads_style
+}
+
+fn Keys.add(mut k: Keys, move key: cyclops.css.Key, is_host: bool, item: u32) {
+    k.count += 1
+    if is_host { return k.host.push(item) }
+    match move key {
+        .Id(name) => put(mut k.ids, name, item),
+        .Class(name) => put(mut k.classes, name, item),
+        .Tag(name) => put(mut k.tags, cyclops.html.lower(name), item),
+        .Any => k.rest.push(item),
+    }
 }
 
 /// `a:hover::before` as `a:hover` and `before`.
@@ -211,6 +223,7 @@ pub fn Styles.tidy(mut s: Styles) {
     s.merged = []
     s.merged_ids = Map.new()
     s.known = []
+    s.ghosts = Map.new()
 }
 
 fn Styles.hits(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, list: Vec<u32>, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
@@ -223,21 +236,30 @@ fn Styles.hits(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, list
 
 /// The rules that match `node`, as places in an index.
 fn Styles.matching(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, inner: u32, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
+    let is_plain = pseudo.is_empty()
     if index != NONE {
         let i = index.to_u64()
-        for attr in doc.nodes[node].attrs {
-            if attr.name == "id" { if s.indexes[i].ids.get_view(attr.value) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
-            if attr.name == "class" {
-                for class in cyclops.css.classes(attr.value) { if s.indexes[i].classes.get_view(class) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
-            }
-        }
-        let name = doc.nodes[node].name
-        if s.indexes[i].tags.get_view(name) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } else if doc.nodes[node].space != cyclops.dom.Space.Html {
-            if s.indexes[i].tags.get_view(cyclops.html.lower(name)) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) }
-        }
-        s.hits(doc, node, index, s.indexes[i].rest, pseudo, far, mut out)
+        // Not `search(if …)`: an `if` makes a value of its own, a copy of all rules.
+        if is_plain { s.search(doc, node, index, s.indexes[i].plain, pseudo, far, mut out) } else { s.search(doc, node, index, s.indexes[i].pseudo, pseudo, far, mut out) }
     }
-    if inner != NONE { s.hits(doc, node, inner, s.indexes[inner.to_u64()].host, pseudo, far, mut out) }
+    if inner == NONE { return }
+    let k = inner.to_u64()
+    if is_plain { s.hits(doc, node, inner, s.indexes[k].plain.host, pseudo, far, mut out) } else { s.hits(doc, node, inner, s.indexes[k].pseudo.host, pseudo, far, mut out) }
+}
+
+fn Styles.search(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, k: Keys, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
+    if k.count == 0 { return }
+    for attr in doc.nodes[node].attrs {
+        if attr.name == "id" { if k.ids.get_view(attr.value) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
+        if attr.name == "class" {
+            for class in cyclops.css.classes(attr.value) { if k.classes.get_view(class) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
+        }
+    }
+    let name = doc.nodes[node].name
+    if k.tags.get_view(name) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } else if doc.nodes[node].space != cyclops.dom.Space.Html {
+        if k.tags.get_view(cyclops.html.lower(name)) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) }
+    }
+    s.hits(doc, node, index, k.rest, pseudo, far, mut out)
 }
 
 /// Rule numbers, the weakest first.
@@ -266,6 +288,7 @@ fn Styles.index_at(s: Styles, root: u64) -> u32 { s.roots.lookup(root) ?? NONE }
 
 /// The table of declarations for `node`, or `NONE` while blocks are missing.
 fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 {
+    if doc.is_ghost(node) { return s.ghost_table(doc.nodes[node].parent, doc.nodes[node].name == "::after") }
     let now = doc.changes + 1
     while s.known.len() <= node { s.known.push(Known { at: 0, generation: 0, merged: NONE, far: [], rules: [], own: NONE }) }
     let is_current = s.known[node].at == now && s.known[node].generation == s.generation
@@ -281,6 +304,7 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
         s.known[node].at = now
         if stays { return s.known[node].merged }
         s.matching(doc, node, index, inner, "", false, mut far)
+        s.find_ghosts(doc, node, index, inner)
         s.known[node].rules = s.in_order(far)
         s.known[node].far = far_rules
         s.known[node].generation = s.generation
@@ -292,6 +316,34 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
     if merged == NONE { s.known[node].rules = rules }
     s.known[node].merged = merged
     merged
+}
+
+fn Styles.has_pseudo(s: Styles) -> bool {
+    for i in 0..s.indexes.len() { if s.indexes[i].pseudo.count > 0 { return true } }
+    false
+}
+
+/// Notes which rules `node` has for `::before` and `::after`.
+fn Styles.find_ghosts(mut s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, inner: u32) {
+    let is_quote = doc.nodes[node].name == "q"
+    if !is_quote && (index == NONE || s.indexes[index.to_u64()].pseudo.count == 0) && (inner == NONE || s.indexes[inner.to_u64()].pseudo.count == 0) { return }
+    for (side, pseudo) in [(0u64, "before"), (1u64, "after")] {
+        let hits: Vec<(u32, u32)> = []
+        s.matching(doc, node, index, inner, pseudo, false, mut hits)
+        s.matching(doc, node, index, inner, pseudo, true, mut hits)
+        if hits.is_empty() && !is_quote { let _ = s.ghosts.remove(node * 2 + side) } else { s.ghosts.insert(node * 2 + side, (s.in_order(hits), NONE)) }
+    }
+}
+
+/// The table of declarations for `::before` or `::after`, or `NONE`.
+fn Styles.ghost_table(mut s: Styles, node: u64, is_after: bool) -> u32 {
+    if s.ghosts.len() == 0 { return NONE }
+    let key = node * 2 + (if is_after { 1 } else { 0 })
+    let (rules, table) = s.ghosts.lookup(key) ?? return NONE
+    if table != NONE { return table }
+    let made = s.merge(rules, NONE)
+    if made != NONE { s.ghosts.insert(key, (rules, made)) }
+    made
 }
 
 fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {

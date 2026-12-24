@@ -1,0 +1,91 @@
+/// `::before` and `::after`: text and boxes that a style sheet adds to an element.
+///
+/// For the layout they are elements like others, with a node of their own in the DOM's arena, see
+/// `Document.ghosts`. This file decides who has one, and reads what `content` puts into it.
+namespace cyclops.layout
+
+/// Brings `::before` and `::after` of `node` up to date.
+fn Layout.raise_ghosts(mut l: Layout, mut doc: cyclops.dom.Document, node: u64) {
+    let is_quote = doc.nodes[node].name == "q"
+    for is_after in [false, true] {
+        let key = node * 2 + (if is_after { 1 } else { 0 })
+        if !is_quote && !l.styles.ghosts.contains(key) {
+            doc.set_ghost(node, is_after, .None)
+            continue
+        }
+        let table = l.styles.ghost_table(node, is_after)
+        // Its rules are not here yet.
+        if table == NONE { continue }
+        let value = l.styles.merged[table.to_u64()].values.lookup(P_CONTENT) ?? NONE
+        if value != NONE && l.styles.words.has_var[value.to_u64()] { value = l.styles.without_vars(doc, node, P_CONTENT, value) }
+        let text = if value != NONE { l.styles.words.text(value) } else if is_quote { if is_after { "close-quote" } else { "open-quote" } } else { "none" }
+        let shown = read_content(doc, node, text)
+        doc.set_ghost(node, is_after, shown)
+    }
+}
+
+/// The text of `content: "a" attr(b)`. `None` if there is to be no box at all.
+fn read_content(doc: cyclops.dom.Document, node: u64, value: str) -> Option<str> {
+    if value is "none" | "normal" | "" | "initial" | "unset" | "inherit" { return .None }
+    let out = ""
+    for part in cyclops.css.split(value, ' ') {
+        let src: [u8] = part
+        if src.len == 0 { continue }
+        // What follows is for those who cannot see it.
+        if part == "/" { break }
+        if src[0] is '"' | '\'' { out = "${out}${unquoted(part)}" } else if part.starts_with("attr(") && part.ends_with(")") {
+            out = "${out}${doc.attr(node, part[5..part.len() - 1].trim().clone()) ?? ""}"
+        } else if part == "open-quote" { out = "${out}“" } else if part == "close-quote" { out = "${out}”" }
+    }
+    .Some(out)
+}
+
+/// A string of CSS without its quotes, with `\2014 ` and the like as the characters they stand for.
+fn unquoted(part: str) -> str {
+    let src: [u8] = part
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < src.len && src[i] != src[0] {
+        if src[i] != '\\' {
+            out.push(src[i])
+            i += 1
+            continue
+        }
+        i += 1
+        let code: u32 = 0
+        let digits: u64 = 0
+        while i < src.len && digits < 6 && hex_digit(src[i]) is .Some(d) {
+            code = code * 16 + d
+            digits += 1
+            i += 1
+        }
+        if digits > 0 {
+            if i < src.len && src[i] == ' ' { i += 1 }
+            put_char(mut out, code)
+        } else if i < src.len {
+            out.push(src[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a').to_u32() + 10) } else if c >= 'A' && c <= 'F' { .Some((c - 'A').to_u32() + 10) } else { .None }
+}
+
+fn put_char(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 { out.push(c.to_u8()) } else if c < 0x800 {
+        out.push((0xc0 + (c >> 6)).to_u8())
+        out.push((0x80 + (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xe0 + (c >> 12)).to_u8())
+        out.push((0x80 + (c >> 6 & 63)).to_u8())
+        out.push((0x80 + (c & 63)).to_u8())
+    } else if c < 0x110000 {
+        out.push((0xf0 + (c >> 18)).to_u8())
+        out.push((0x80 + (c >> 12 & 63)).to_u8())
+        out.push((0x80 + (c >> 6 & 63)).to_u8())
+        out.push((0x80 + (c & 63)).to_u8())
+    }
+}

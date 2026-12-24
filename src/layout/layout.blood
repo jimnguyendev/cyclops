@@ -171,7 +171,7 @@ fn fresh(run: u64, rect: Rect) -> Placed {
 }
 
 /// Brings the boxes up to date. `false` if declarations are missing, see `Styles.take_needs`.
-pub fn Layout.run(mut l: Layout, doc: cyclops.dom.Document, view: (f64, f64), scroll: (f64, f64)) -> bool {
+pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64), scroll: (f64, f64)) -> bool {
     if view.0 != l.styles.view.0 || view.1 != l.styles.view.1 {
         l.styles.view = view
         l.styles.supplies += 1
@@ -189,7 +189,7 @@ pub fn Layout.run(mut l: Layout, doc: cyclops.dom.Document, view: (f64, f64), sc
     l.has_fixed = false
     l.gauges = Map.new()
     if root != NIL {
-        l.prepare(doc, root)
+        l.prepare(mut doc, root)
         if !l.styles.needs.is_empty() { return false }
         while l.placed.len() < doc.nodes.len() { l.placed.push(NOTHING) }
         while l.texts.len() < doc.nodes.len() { l.texts.push((0, 0)) }
@@ -204,13 +204,18 @@ pub fn Layout.run(mut l: Layout, doc: cyclops.dom.Document, view: (f64, f64), sc
 }
 
 /// Finds the rules of everything first, so that all missing declarations are asked for at once.
-fn Layout.prepare(mut l: Layout, doc: cyclops.dom.Document, root: u64) {
+fn Layout.prepare(mut l: Layout, mut doc: cyclops.dom.Document, root: u64) {
+    let has_ghosts = l.styles.has_pseudo() || doc.has_ghosts() || doc.first_by_tag("q").is_some()
     let at = root
     while at != NIL {
         if doc.nodes[at].kind == cyclops.dom.Kind.Element {
             let _ = l.styles.merged_of(doc, at)
+            if has_ghosts { l.raise_ghosts(mut doc, at) }
             let shadow = doc.shadow_of(at)
-            if shadow != NIL { for inside in doc.descendants(shadow) { if doc.is_element(inside) { let _ = l.styles.merged_of(doc, inside) } } }
+            if shadow != NIL { for inside in doc.descendants(shadow) { if doc.is_element(inside) {
+                let _ = l.styles.merged_of(doc, inside)
+                if has_ghosts { l.raise_ghosts(mut doc, inside) }
+            } } }
         }
         at = doc.after(at, root)
     }
@@ -367,12 +372,16 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     if look.clips { l.placed[e].scroll = content + extra_y }
     if l.scrolled.len() > 0 && l.scrolled.lookup(e) is .Some(by) { for child in doc.shown(e) { l.move_by(doc, child, 0.0 - by.0, 0.0 - by.1, 0) } }
     if is_holder { l.escaped = false }
+    // What stands out of the flow has no part in the line.
+    let lines = (l.base, l.first)
     for entry in later {
         let is_fixed = l.look(doc, entry.0).position == V_FIXED
         if is_fixed { l.has_fixed = true }
         if is_fixed || !is_holder { l.escaped = true }
         l.absolute(doc, entry.0, entry.1, entry.2, if is_fixed { WINDOW } else { held.node })
     }
+    l.base = lines.0
+    l.first = lines.1
     let base = l.base - l.placed[e].rect.y
     let first = l.first - l.placed[e].rect.y
     if !is_known(l.base) { l.base = old_base }
@@ -406,7 +415,7 @@ fn Layout.move_by(mut l: Layout, doc: cyclops.dom.Document, node: u64, dx: f64, 
             l.spots[i][j].y += dy
         }
     }
-    if doc.nodes[node].first == NIL && doc.shadow_of(node) == NIL { return }
+    if doc.nodes[node].first == NIL && doc.shadow_of(node) == NIL && !doc.has_ghosts() { return }
     for child in doc.shown(node) { l.move_by(doc, child, dx, dy, depth + 1) }
 }
 
@@ -924,7 +933,10 @@ pub fn Layout.hit(mut l: Layout, doc: cyclops.dom.Document, x: f64, y: f64) -> V
         while at > 0 && sorted[at - 1].0 == entry.0 { at -= 1 }
         try { sorted.insert(at, entry)? } catch { std.NotFound { .. } => {} }
     }
-    [entry.1 for entry in sorted]
+    // `::before` counts as its element, which may be here too.
+    let out: Vec<u64> = []
+    for entry in sorted { if !out.contains(entry.1) { out.push(entry.1) } }
+    out
 }
 
 fn Layout.hit_in(mut l: Layout, doc: cyclops.dom.Document, node: u64, x: f64, y: f64, level: f64, mut found: Vec<(f64, u64)>, depth: u64) {
@@ -939,7 +951,7 @@ fn Layout.hit_in(mut l: Layout, doc: cyclops.dom.Document, node: u64, x: f64, y:
             own = std.f64.max(own, std.f64.max(l.styles.number(z), 0.5))
         }
         if l.box_of(child) is .Some((r, _)) && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
-            if l.styles.specified(doc, child, P_VISIBILITY) == V_VISIBLE && l.styles.specified(doc, child, P_POINTER_EVENTS) != V_NONE { found.push((own, child)) }
+            if l.styles.specified(doc, child, P_VISIBILITY) == V_VISIBLE && l.styles.specified(doc, child, P_POINTER_EVENTS) != V_NONE { found.push((own, if doc.is_ghost(child) { node } else { child })) }
         }
         l.hit_in(doc, child, x, y, own, mut found, depth + 1)
     }

@@ -53,6 +53,9 @@ pub struct Document {
     /// Shadow trees: from the element to the root of its tree and back.
     shadows: Map<u64, u64>
     hosts: Map<u64, u64>
+    /// What `::before` and `::after` add to an element. These nodes know their element, but it does
+    /// not list them as children, so scripts never meet them.
+    ghosts: Map<u64, (u64, u64)>
     /// Where an id was seen last. Only a hint: `by_id` checks it.
     ids: Map<str, u64>
     /// Where the last lookups by position ended, see `child_at`.
@@ -65,7 +68,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ids: Map.new(), places: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), ids: Map.new(), places: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -244,9 +247,61 @@ pub fn Document.above(doc: Document, id: u64) -> u64 {
     if doc.hosts.len() == 0 { NIL } else { doc.hosts.lookup(parent) ?? NIL }
 }
 
+/// Gives `::before` or `::after` of `id` its text, or takes it away.
+pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Option<str>) {
+    let both = doc.ghosts.lookup(id) ?? (NIL, NIL)
+    let node = if is_after { both.1 } else { both.0 }
+    let .Some(shown) = text else {
+        if node == NIL { return }
+        // The node stays with its element, in case the text comes back.
+        doc.nodes[node].kind = .Comment
+        return
+    }
+    if node == NIL {
+        node = doc.add(.Element, if is_after { "::after" } else { "::before" }, "")
+        doc.nodes[node].parent = id
+        if is_after { both.1 = node } else { both.0 = node }
+        doc.ghosts.insert(id, both)
+    }
+    doc.nodes[node].kind = .Element
+    let inside = doc.nodes[node].first
+    if shown.is_empty() {
+        doc.nodes[node].first = NIL
+        doc.nodes[node].last = NIL
+        return
+    }
+    if inside == NIL {
+        inside = doc.add(.Text, "", "")
+        doc.nodes[inside].parent = node
+        doc.nodes[node].first = inside
+        doc.nodes[node].last = inside
+    }
+    if doc.nodes[inside].text != shown { doc.nodes[inside].text = shown.clone() }
+}
+
+/// The nodes of `::before` and `::after`, or `NIL`.
+pub fn Document.ghosts_of(doc: Document, id: u64) -> (u64, u64) {
+    if doc.ghosts.len() == 0 { return (NIL, NIL) }
+    let both = doc.ghosts.lookup(id) ?? return (NIL, NIL)
+    (if doc.is_element(both.0) { both.0 } else { NIL }, if doc.is_element(both.1) { both.1 } else { NIL })
+}
+
+pub fn Document.has_ghosts(doc: Document) -> bool { doc.ghosts.len() > 0 }
+pub fn Document.is_ghost(doc: Document, id: u64) -> bool { doc.ghosts.len() > 0 && doc.nodes[id].name.starts_with("::") }
+
+/// What a page shows inside an element, with what `::before` and `::after` add.
+pub fn Document.shown(doc: Document, id: u64) -> Vec<u64> {
+    let ghosts = doc.ghosts_of(id)
+    if ghosts.0 == NIL && ghosts.1 == NIL { return doc.shown_children(id) }
+    let all: Vec<u64> = if ghosts.0 == NIL { [] } else { [ghosts.0] }
+    all.append_move(doc.shown_children(id))
+    if ghosts.1 != NIL { all.push(ghosts.1) }
+    all
+}
+
 /// The children as they are shown: a shadow tree in place of an element's own, and in a slot what
 /// was put there.
-pub fn Document.shown(doc: Document, id: u64) -> Vec<u64> {
+fn Document.shown_children(doc: Document, id: u64) -> Vec<u64> {
     if doc.shadows.len() == 0 || doc.nodes[id].kind != Kind.Element { return doc.children(id) }
     if doc.shadows.lookup(id) is .Some(root) { return doc.children(root) }
     if doc.nodes[id].name == "slot" && doc.hosts.lookup(doc.root_of(id)) is .Some(holder) {
