@@ -76,11 +76,13 @@ const sameKind = (a, ...args) => {
 const item = (a, v) => infoOf(a)[4].startsWith("Big") ? BigInt.asIntN(64, v) : +v;
 const fresh = (a, n) => new KINDS[infoOf(a)[4]](n);
 const order = (f) => f === undefined ? (a, b) => a < b ? -1 : a > b ? 1 : a !== a ? (b !== b ? 0 : 1) : b !== b ? -1 : a === 0 && b === 0 ? (Object.is(a, -0) ? (Object.is(b, -0) ? 0 : -1) : Object.is(b, -0) ? 1 : 0) : 0 : (a, b) => { const r = +f(a, b); return r !== r ? 0 : r; };
+// The interpreter knows this getter and does not call it.
+defineProperty(host.typedLength, "name", { value: "get length", configurable: true });
+defineProperty(typedProto, "length", { get: host.typedLength, configurable: true });
 def(typedProto, {
   get buffer() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[0]; },
   get byteOffset() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[1]; },
   get byteLength() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[2] * i[3]; },
-  get length() { return len(this); },
   get [Symbol.toStringTag]() { return infoOf(this)?.[4]; },
   at(i) { const n = len(this); i = toInteger(i); return this[i < 0 ? n + i : i]; },
   set(source) { len(this); const at = toInteger(arguments[1]); if (at < 0) throw new RangeError("offset is out of bounds"); host.typedSet(this, source, at); },

@@ -161,8 +161,8 @@ pub fn Vm.class_name(vm: Vm, id: u32) -> str {
 /// Bit operators work on 32-bit integers that wrap around.
 @inline
 pub fn to_int32(n: f64) -> i32 {
-    let i = n.to_i32()
-    if i.to_f64() == n { return i }
+    // Sums of 32-bit numbers go past 32 bits all the time, never past 64.
+    if n > -9e18 && n < 9e18 { return n.to_i64().to_i32() }
     wrap_int32(n)
 }
 

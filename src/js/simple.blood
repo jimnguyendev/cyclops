@@ -518,6 +518,12 @@ fn calculate(kind: BinaryOp, x: f64, y: f64) -> Value {
         .Mul => .Number(x * y),
         .Less => .Bool(x < y),
         .StrictEq => .Bool(x == y),
+        // Hashes and ciphers are made of these.
+        .BitAnd => .Number((to_int32(x) & to_int32(y)).to_f64()),
+        .BitOr => .Number((to_int32(x) | to_int32(y)).to_f64()),
+        .BitXor => .Number((to_int32(x) ^ to_int32(y)).to_f64()),
+        .ShiftLeft => .Number((to_int32(x).to_u32().to_u64() << shift_by(y)).to_u32().to_i32().to_f64()),
+        .ShiftRightZero => .Number((to_int32(x).to_u32().to_u64() >> shift_by(y)).to_f64()),
         _ => calculate_other(kind, x, y),
     }
 }
@@ -546,13 +552,25 @@ fn calculate_other(kind: BinaryOp, x: f64, y: f64) -> Value {
     }
 }
 
+/// Whether `length` of this typed array is the getter that all of them come with, as far as is known.
+fn Vm.has_usual_length(vm: Vm, o: u64) -> bool {
+    let shape = vm.objects[o].shape
+    let seen = vm.seen[seen_at(shape, A_LENGTH)]
+    if seen.shape != shape || seen.key != A_LENGTH || seen.proto != vm.objects[o].proto || seen.epoch != vm.epoch { return false }
+    if seen.place.flags & ACCESSOR == 0 || seen.place.holder >= HERE { return false }
+    let .Object(pair) = vm.objects[seen.place.holder.to_u64()].slots[seen.place.slot.to_u64()] else { return false }
+    let .Object(getter) = vm.objects[pair.to_u64()].items[0] else { return false }
+    vm.objects[getter.to_u64()].class is .Native(.Data(.TypedLength))
+}
+
 /// A property that can be read without running anything, or `Unset`.
 @inline
 fn Vm.known_field(vm: Vm, value: Value, key: u32) -> Value {
     if key == A_LENGTH {
         if value is .String(s) { return .Number(vm.strings[s.to_u64()].len.to_f64()) }
-        if value is .Object(id) && vm.objects[id.to_u64()].class is .Array { return .Number(vm.objects[id.to_u64()].items.len().to_f64()) }
-        return .Unset
+        let .Object(id) = value else { return .Unset }
+        if vm.objects[id.to_u64()].class is .Array { return .Number(vm.objects[id.to_u64()].items.len().to_f64()) }
+        return if vm.objects[id.to_u64()].class is .Typed { len, .. } && vm.has_usual_length(id.to_u64()) { .Number(len.to_f64()) } else { .Unset }
     }
     if value is .String(_) { return vm.quick_get(.Object(vm.protos[PROTO_STRING]), key) }
     vm.quick_get(value, key)
