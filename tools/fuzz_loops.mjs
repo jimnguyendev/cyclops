@@ -5,8 +5,9 @@
 // What runs often becomes machine code, with a version for each kind of value it has met. So the
 // programs do what upsets that: numbers that outgrow 32 bits, -0 and NaN in the middle of whole
 // numbers, a variable that is a string from the hundredth turn on, objects of another shape, arrays
-// with a hole, functions that call each other, functions that are made anew, many variables at once. They run with `--eager`,
-// which makes machine code from the start. A program that differs is cut down to its smallest form.
+// with a hole, functions that call each other, functions that are made anew, objects in the making,
+// many variables at once. They run with `--eager`, which makes machine code from the start. A
+// program that differs is cut down to its smallest form.
 import { execFile } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,12 +52,16 @@ function program(seed) {
       () => `(typeof ${local()} === ${pick('"number"', '"string"')} ? ${expr(d - 1)} : ${expr(d - 1)})`,
       () => pick("g0", "g1", "c0", "A.length", "U8.length", "'abc'.length"),
       () => `H[${n(4)}].${pick("up", "in", "deep", "add")}(${expr(d - 1)})`, () => `H[${local()} & 3].${pick("get()", "up(1)", "in(2)", "deep(3)", "now", "far")}`, () => `J[${index()} % 3 | 0]?.(${expr(d - 1)})`,
+      () => `sum({ a: ${expr(d - 1)}, b: ${expr(d - 1)}, c: { d: ${expr(d - 1)}, e: ${expr(d - 1)} }, name: ${local()} })`, () => `[${expr(d - 1)}, ${expr(d - 1)}, ${local()}][${n(4)}]`,
+      () => `new V(${expr(d - 1)}, ${expr(d - 1)})${pick(".x", ".turn().y", ".list[1]", ".length")}`, () => `(${pick("P", "new V(1, 2)", local())} instanceof ${pick("K", "V", "Object")} ? ${expr(d - 1)} : 1)`,
       () => (takes ? `((q) => q + ${local()})(${expr(d - 1)})` : `make(${expr(d - 1)}).get()`),
     )();
   }
   function statement(d) {
     return pick(
       () => `${pick(...locals)} = ${expr(2)};`, () => `${pick(...locals)} = ${expr(2)};`, () => `${pick(...locals)} = ${expr(3)};`,
+      // Everything at once is in the making here, which is more than there are registers.
+      () => { const whole = () => `(${local()} ${pick("|", "^", "&")} ${local()})`, nest = (k) => k ? `(${whole()} + ${nest(k - 1)})` : expr(1); return `${pick(...locals)} = sum({ a: ${nest(n(10))}, b: ${nest(n(4))}, c: { d: ${nest(4 + n(9))}, e: [${whole()}, ${whole()}, ${nest(n(9))}][${n(3)}] }, name: ${expr(1)} });`; },
       () => `${pick(...locals)} ${pick("+=", "-=", "^=", "|=", "*=", ">>>=")} ${expr(1)};`,
       () => `${pick(...locals)}${pick("++", "--")};`,
       () => `${pick(...locals)} = (${pick(...locals)} + ${expr(1)}) | 0;`,
@@ -83,13 +88,14 @@ class K { constructor(a) { this.a = a; this.b = 2; this.c = 0.5; } m(x) { return
 /** Many functions with the same code, that differ in what they took along. */
 const make = (k) => { let n = k, s = 0; return { up: (x) => { n = (n + x) | 0; return n; }, get: () => n, get now() { return n + s; }, get far() { return this.now * 2; }, in(x) { s += x; return super.valueOf === Object.prototype.valueOf ? s : 0; }, deep: (x) => ((y) => y + n + s)(x), add(x) { return this.get() + x; } }; };
 const H = [make(1), make(2), make(0.5), make(-3)], J = [1, 2, 3].map((k) => function self(x) { return x > 5 && x < 50 ? self(x - 5) + k : k; });
+function V(x, y) { this.x = x; this.y = y; this.length = 2; this.list = new Array(2); this.list[1] = x; } V.prototype.turn = function () { return new V(this.y, this.x); }; const sum = (o) => o.a + o.b + o.c.d + o.c.e + o.name;
 let P = new K(1), Q = new K(7), R = { a: 1, b: 2, c: 3 };
 function f0(a, b) { return a + b; } function f1(a, b) { if (a > b) return a; return b | 0; } let f2 = function (a, b) { let s = a; for (let i = 0; i < 3; i++) s = (s + b) | 0; return s; }; const f3 = (a, b) => f0(a, 1) - f1(b, a);
 const show = (v) => Object.is(v, -0) ? "-0" : typeof v === "string" ? JSON.stringify(v.length > 50 ? v.slice(0, 50) + v.length : v) : typeof v === "object" && v ? "O" : typeof v === "function" ? "F" : String(v);`;
 const text = (programs) => `globalThis.out = [];\n${programs.map((p) => `{ const run = new Function(${JSON.stringify(`${HEAD}\nfunction work() {\n${p.locals.join(" ")}\n${p.body.map(write).join("\n")}\nreturn [${p.names.join()}].map(show).join();\n}\nconst log = []; for (let k = 0; k < 6; k++) { try { log.push(work()); } catch (e) { log.push(e.name); } }\nreturn log.concat([g0, g1, c0, P.a, P.b, P.c, Q.a, Q.b, R.a, R.b, R.c].map(show), [A, B, U8, I8, I32, U32, F64, F32, U16, C8].map((l) => Array.from(l, show).join())).join("\\n");`)}); try { out.push(run()); } catch (e) { out.push("!! " + e.name); } }`).join("\n")}\nout.join("\\n=====\\n")`;
 
 let files = 0;
-const run = (command, args, timeout) => new Promise((done) => execFile(command, args, { timeout, maxBuffer: 1 << 27 }, (error, out) => done(error && !out ? `crash: ${error.signal ?? error.code}` : out.trimEnd())));
+const run = (command, args, timeout) => new Promise((done) => execFile(command, args, { timeout, maxBuffer: 1 << 27 }, (error, out) => done(error && (!out || error.signal === "SIGSEGV" || error.signal === "SIGTRAP") ? `crash: ${error.signal ?? error.code}` : out.trimEnd())));
 async function both(programs) {
   const file = join(folder, `p${files++}.js`), source = text(programs), limit = programs.length > 1 ? 10_000 : 1500;
   writeFileSync(file, source); writeFileSync(file + ".node.js", `console.log((0, eval)(${JSON.stringify(source)}))`);
@@ -154,7 +160,7 @@ for (const seed of wrong.slice(0, Number(process.env.SHOW ?? 3))) {
 // Programs for what no chance would put together.
 for (const name of readdirSync(new URL("loops/", import.meta.url))) {
   const file = new URL(`loops/${name}`, import.meta.url).pathname;
-  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : out.split("\n")[0])));
+  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : error?.signal ? `crash: ${error.signal}` : out.split("\n")[0])));
   const [node, ...here] = await Promise.all([run(process.execPath, [file]), ...["--eager", "--interpret"].map((how) => run(engine, ["js", how, "--console", file]))]);
   for (const out of here) if (out !== node) { wrong.push(name); console.log(`${name}: here ${out.slice(0, 200)}, node ${node.slice(0, 200)}`); }
 }

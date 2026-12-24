@@ -4,9 +4,21 @@
 /// compares the shape once, and then reads slot number so and so.
 namespace cyclops.js
 
-/// Puts the address of an object into T1. Uses T0. Often it is still there from the last check.
+/// Stops the program. For what cannot happen: going on would write to a place that nobody knows.
+priv const BREAK: u32 = 0xd4200000
+
+/// Puts the address of the object in item `i` into T1. Uses T0. If there were not enough registers
+/// its number is only on the stack, and is brought back.
+fn Grow.address(mut g: Grow, i: u64) {
+    g.load(i)
+    g.address_of(g.x.items[i])
+}
+
+/// The same for an object that is no item, or is in a register for sure. Often the address is still
+/// there from the last check.
 fn Grow.address_of(mut g: Grow, item: Item) {
-    if item.home is .Slot || (is_same_home(item.home, g.addressed.0) && !g.is_written(g.addressed.1, item.home)) { return }
+    if item.home is .Slot { g.c.words.push(BREAK) }
+    if (is_same_home(item.home, g.addressed.0) && !g.is_written(g.addressed.1, item.home)) { return }
     g.write_address(item)
     g.addressed = (item.home, g.c.here())
 }
@@ -106,7 +118,7 @@ fn Vm.up_cell(vm: Vm, mut g: Grow, i: u64, at: u32) -> Option<Item> {
     let .Object(id) = g.x.items[i].hint else { return .None }
     let .Cell(cell) = vm.objects[id.to_u64()].items[at.to_u64()] else { return .None }
     if vm.know_function(mut g, i, id) { return .Some(item_of(.Cell, .Whole(cell.to_i64()), .Cell(cell))) }
-    g.address_of(g.x.items[i])
+    g.address(i)
     g.c.ldr_x(T1, T1, g.m.map.items)
     let place = g.reach(at)
     let r = g.int()
@@ -344,7 +356,7 @@ priv fn Vm.grow_put_new(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     let top = g.height() - 1
     if vm.spot_in(shape, key) is .Some(place) {
         if place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
-        g.address_of(g.x.items[i])
+        g.address(i)
         g.c.ldr_x(T1, T1, g.m.map.slots)
         let at = g.reach(place.slot)
         g.put_value(T1, at, g.x.items[top], top)
@@ -383,7 +395,7 @@ fn Vm.grow_append(mut vm: Vm, mut g: Grow, i: u64, key: u32, shape: u32) -> bool
     let count = vm.shapes[shape.to_u64()].count
     if g.x.items[i].proto != NONE { g.want_room(g.x.items[i].proto, count + 1, g.x.items[i].proto == vm.protos[PROTO_OBJECT]) }
     // If there is room, and it is nobody's prototype, that is three numbers and the value.
-    g.address_of(g.x.items[i])
+    g.address(i)
     g.expect_byte(g.m.map.is_extensible, 1)
     g.c.ldrb(T0, T1, g.m.map.is_parent)
     g.c.cmp_wi(T0, 0)
@@ -426,28 +438,28 @@ fn Grow.expect_class(mut g: Grow, i: u64) -> bool needs { Cpu } {
     let .Object(id) = g.x.items[i].hint else { return false }
     let at = g.m.state[S_OBJECTS] + id.to_u64() * g.m.map.stride.to_u64() + g.m.map.class.to_u64()
     let class = read_word(at) & 0xff
-    g.address_of(g.x.items[i])
+    g.address(i)
     g.expect_byte(g.m.map.class, class.to_u32())
     true
 }
 
 fn Grow.expect_shape(mut g: Grow, i: u64, shape: u32) {
     if g.x.items[i].shape == shape { return }
-    g.address_of(g.x.items[i])
+    g.address(i)
     g.expect_word(g.m.map.shape, shape)
     g.learn(i, .Shape(shape))
 }
 
 fn Grow.expect_proto(mut g: Grow, i: u64, proto: u32) {
     if g.x.items[i].proto == proto { return }
-    g.address_of(g.x.items[i])
+    g.address(i)
     g.expect_word(g.m.map.proto, proto)
     g.learn(i, .Proto(proto))
 }
 
 fn Grow.expect_sort(mut g: Grow, i: u64, sort: Sort) {
     if g.x.items[i].sort == sort { return }
-    g.address_of(g.x.items[i])
+    g.address(i)
     match sort {
         .List => g.expect_byte(g.m.map.class, g.m.map.array),
         .Typed(kind) => {
@@ -509,7 +521,7 @@ fn Vm.grow_element(mut vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<Item>
         if hint is .Unset { return .None }
         g.expect_sort(list, .List)
         let index = g.index_of(key)
-        g.address_of(g.x.items[list])
+        g.address(list)
         g.c.ldr_x(T0, T1, g.m.map.items + 8)
         g.expect_below(index)
         g.c.ldr_x(T1, T1, g.m.map.items)
@@ -536,7 +548,7 @@ fn Vm.grow_element(mut vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<Item>
 fn Grow.typed_address(mut g: Grow, list: u64, key: u64, kind: TypedKind) {
     g.expect_sort(list, .Typed(kind))
     let index = g.index_of(key)
-    g.address_of(g.x.items[list])
+    g.address(list)
     g.c.ldr_w(T0, T1, g.m.map.len)
     g.expect_below(index)
     let shift: u32 = match kind.size() { 1 => 0, 2 => 1, 4 => 2, _ => 3 }
@@ -563,7 +575,7 @@ fn Vm.grow_put_element(mut vm: Vm, mut g: Grow, list: u64, key: u64, value: u64)
         if is_hole && (!vm.objects[o].is_extensible || vm.objects[o].names.shape != SHAPE_EMPTY) { return false }
         g.expect_sort(list, .List)
         let index = g.index_of(key)
-        g.address_of(g.x.items[list])
+        g.address(list)
         g.expect_byte(g.m.map.item_flags, OPEN.to_u32())
         g.c.ldr_x(T0, T1, g.m.map.items + 8)
         g.expect_below(index)
@@ -574,7 +586,7 @@ fn Vm.grow_put_element(mut vm: Vm, mut g: Grow, list: u64, key: u64, value: u64)
         if !is_hole { g.check(cyclops.machine.EQ) } else {
             // `new Array(9)` is all holes. To fill one is to add a property, which not every array allows.
             let is_there = g.c.b_when(cyclops.machine.NE)
-            g.address_of(g.x.items[list])
+            g.address(list)
             g.expect_byte(g.m.map.is_extensible, 1)
             g.expect_word(g.m.map.shape, SHAPE_EMPTY)
             g.c.ldr_x(T1, T1, g.m.map.items)
@@ -734,7 +746,7 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
                 g.x.items[at]
             },
             A_HOME => if home == NONE { missing_item() } else if is_known { known_object(home) } else {
-                g.address_of(g.x.items[at + 1])
+                g.address(at + 1)
                 let r = g.int()
                 g.c.ldr_w(r, T1, g.m.map.home)
                 item_of(.Thing, .Int(r), .Object(home))
@@ -784,7 +796,7 @@ fn Vm.grow_new(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool needs { Cpu 
     g.know(at, id)
     // The property can be given another value, so look.
     g.expect_shape(at + 1, vm.objects[id.to_u64()].names.shape)
-    g.address_of(g.x.items[at + 1])
+    g.address(at + 1)
     g.c.ldr_x(T1, T1, g.m.map.slots)
     let slot = g.reach(place.slot)
     g.c.ldr_x(T2, T1, slot + 8)

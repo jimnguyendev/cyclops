@@ -25,12 +25,13 @@ const inChrome = async (url) => {
 };
 const here = (url) => new Promise((done) => { const from = Date.now(); execFile(process.env.CYCLOPS ?? "./cyclops", ["fetch", url, "--text", "--timeout", "20000"], { encoding: "utf8", timeout: 30_000, maxBuffer: 1 << 26 }, (_, out, err) => done([out, ((Date.now() - from) / 1000).toFixed(1), err])); });
 
-let next = 0, good = 0;
+let next = 0, good = 0, crashed = 0;
 await Promise.all(Array.from({ length: 3 }, async () => {
   while (next < SITES.length) {
     const url = SITES[next++];
     try {
       const [text, [out, seconds, err]] = await Promise.all([inChrome(url), here(url)]), want = words(text), got = words(out), lost = [...want].filter((w) => !got.has(w));
+      if (err.includes("blood crash")) crashed++;
       const share = want.size ? Math.round(100 * (1 - lost.length / want.size)) : 0; if (share >= 97) good++;
       console.log(`${String(share).padStart(4)}%  ${String(want.size).padStart(5)} words  ${seconds.padStart(5)} s  ${url}${out.trim() ? "" : `  ${err.trim().split("\n")[0]}`}`);
       if (missing) console.log(`       ${lost.slice(0, 60).join(" ")}`);
@@ -38,4 +39,5 @@ await Promise.all(Array.from({ length: 3 }, async () => {
   }
 }));
 await chrome.close(); rmSync(profile, { recursive: true, force: true });
-console.log(`${good} of ${SITES.length} sites have at least 97%`);
+console.log(`${good} of ${SITES.length} sites have at least 97%${crashed ? `, and ${crashed} CRASHED it` : ""}`);
+if (crashed) process.exit(1);

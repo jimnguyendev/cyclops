@@ -43,7 +43,7 @@ const run = ([name, [tool, ...rest], , mark]) => new Promise((done) => {
   const from = Date.now(), env = { ...process.env, CYCLOPS: copy, JOBS: "3" };
   execFile("nice", ["node", join(tools, tool), ...rest], { env, maxBuffer: 1 << 28, timeout: 900_000 }, (error, out, err) => {
     const lines = (out + err).trim().split("\n"), line = lines.at(-1) ?? "", count = counted(lines.slice(-5).join("\n")), seconds = ((Date.now() - from) / 1000).toFixed(0);
-    const ok = mark === undefined ? !error : count >= mark;
+    const ok = mark === undefined ? !error : count >= mark && !/CRASHED/.test(line);
     const more = mark !== undefined && count > mark ? `  (${count - mark} more than the mark: raise it)` : "";
     done({ name, state: ok ? "ok" : "BAD", line: line.slice(0, 120) + more, seconds, lines: ok ? [] : lines.filter((l) => /BAD|FAIL|wanted|got|rror/.test(l)).slice(-12) });
   });
