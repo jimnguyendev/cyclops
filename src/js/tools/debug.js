@@ -220,6 +220,12 @@ const dom = {
   "DOM.discardSearchResults"(p) { searchResults.delete(p.searchId); return {}; },
   "CSS.getComputedStyleForNode"(p) { const s = window.getComputedStyle(nodeOf(p)); return { computedStyle: Array.from(s, (name) => ({ name, value: s.getPropertyValue(name) })) }; },
   "CSS.getInlineStylesForNode"(p) { const s = nodeOf(p).style; return { inlineStyle: { cssProperties: Array.from(s, (name) => ({ name, value: s.getPropertyValue(name) })), shorthandEntries: [], cssText: s.cssText } }; },
+  "Page.captureScreenshot"(p, ticket) {
+    if (p.format !== undefined && !/^(png|jpeg)$/.test(p.format)) refuse("Cyclops writes png and jpeg.");
+    if (p.clip && !(p.clip.width > 0 && p.clip.height > 0)) refuse("Unable to capture screenshot");
+    host.takePicture(p, ticket);
+  },
+  "Emulation.setDefaultBackgroundColorOverride"({ color: c }) { host.ground = c === undefined ? undefined : `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})`; return {}; },
   "Page.getLayoutMetrics"() {
     const view = host.view, s = host.pageSize(), box = { x: 0, y: 0, width: s.width, height: s.height }, layout = { pageX: host.scroll.x, pageY: host.scroll.y, clientWidth: view.width, clientHeight: view.height }, visual = { offsetX: 0, offsetY: 0, ...layout, scale: 1, zoom: 1 };
     return { layoutViewport: layout, visualViewport: visual, contentSize: box, cssLayoutViewport: layout, cssVisualViewport: visual, cssContentSize: box };

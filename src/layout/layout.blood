@@ -73,6 +73,14 @@ struct Piece { what: Move, up: f64, hangs: Hang }
 @derive(Copy, Eq)
 enum Hang { Line, Top, Bottom }
 
+/// A place where a line may be broken: how many pieces and how much room come before it. If the
+/// word behind it went on in a spot that was there already, that is how long the spot was, and
+/// where. `gap` is the space that the word begins with.
+@derive(Copy)
+struct Seam { is_there: bool, moves: u64, used: f64, spot: Option<(u64, u64)>, width: f64, len: u64, gap: f64 }
+
+const NO_SEAM: Seam = Seam { is_there: false, moves: 0, used: 0.0, spot: .None, width: 0.0, len: 0, gap: 0.0 }
+
 /// A float, which lines beside it have to spare. It counts for all blocks up to the next one that
 /// keeps its floats to itself.
 @derive(Copy)
@@ -114,6 +122,8 @@ struct Flow {
     never_wraps: bool
     /// The longest line so far.
     widest: f64
+    /// The last place where the line may be broken.
+    seam: Seam
     /// Inline elements get their box when all is in place.
     spans: Vec<(u64, f64, f64, f64)>
 }
@@ -140,6 +150,10 @@ pub struct Layout {
     scroll: (f64, f64)
     /// Elements that a script scrolled.
     scrolled: Map<u64, (f64, f64)>
+    /// Pictures by their address, and which one an `img` shows. Only there once somebody wants to
+    /// see the page.
+    photos: Map<str, Photo>
+    shown_photos: Map<u64, str>
     /// The state of things at the last run.
     stamp: (u64, u64, u64)
 }
@@ -147,7 +161,7 @@ pub struct Layout {
 pub fn Layout.new() -> Layout {
     Layout {
         styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, scroll: (0.0, 0.0)
-        scrolled: Map.new(), stamp: (NIL, 0, 0)
+        scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), stamp: (NIL, 0, 0)
     }
 }
 
@@ -458,7 +472,7 @@ fn Flow.new(look: Look, x: f64, y: f64, room: f64, holder: Holder) -> Flow {
     Flow {
         x, room, top: y, last: 0.0, eats: false, skips: NIL, has_line: false, used: 0.0, up: 0.0, down: 0.0, strut: rise(look), raise: 0.0, moves: [], left: 0.0, right: 0.0, holder
         indent: 0.0, tail: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN
-        align: look.text_align, never_wraps: look.never_wraps, spans: [], widest: 0.0
+        align: look.text_align, never_wraps: look.never_wraps, spans: [], seam: NO_SEAM, widest: 0.0
     }
 }
 
@@ -478,6 +492,7 @@ fn Flow.open(mut f: Flow, up: f64, down: f64) {
         f.is_spaced = false
         f.up = f.strut.0
         f.down = f.strut.1
+        f.seam = NO_SEAM
     }
     f.up = std.f64.max(f.up, up)
     f.down = std.f64.max(f.down, down)
@@ -832,6 +847,7 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
             if begins && !hides { width = std.f64.max(0.0, width - space) }
             hides = begins
         }
+        if !can_break && !hides && f.has_line && f.seam.is_there && f.used + width > f.room - f.right + 0.02 { l.carry(doc, mut f, up, down) }
         if look.breaks == Breaks.Long && !is_loose && i > from + 1 && !f.never_wraps && width > f.room - f.left - f.right + 0.02 {
             // Too long for any line: once more, letter by letter.
             is_loose = true
@@ -846,9 +862,15 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
         f.is_spaced = is_only_space
         f.tail = if is_only_space && !hides { space } else { 0.0 }
         let count = l.spots[mine].len()
+        if can_break && !is_only_space { f.seam = Seam { is_there: true, moves: f.moves.len(), used: f.used - width, spot: .None, width: 0.0, len: 0, gap: if begins && !hides { space } else { 0.0 } } }
         if count > 0 {
             let before = l.spots[mine][count - 1]
             if before.y == spot.y && std.f64.abs(before.x + before.width - spot.x) < 0.5 {
+                if can_break && !is_only_space {
+                    f.seam.spot = .Some((mine, count - 1))
+                    f.seam.width = before.width
+                    f.seam.len = before.len
+                }
                 l.spots[mine][count - 1].width += width
                 l.spots[mine][count - 1].len += units
                 continue
@@ -858,6 +880,47 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
         f.moves.push(Piece { what: .Spot(mine, count), up: above + f.raise, hangs: .Line })
     }
     if !l.spots[mine].is_empty() { l.texts[node] = (l.runs, mine) }
+}
+
+/// Breaks the line at its last seam, because what came behind it is one long word made of several
+/// elements, and does not fit.
+fn Layout.carry(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, up: f64, down: f64) {
+    let seam = f.seam
+    if seam.moves > f.moves.len() || seam.used <= f.left { return }
+    let last: Vec<Piece> = []
+    let (top, from, end) = (f.top, f.x + seam.used + seam.gap, f.x + f.used)
+    if seam.spot is .Some((i, j)) {
+        // The spot is cut in two.
+        let whole = l.spots[i][j]
+        let rest = Spot { x: from, y: whole.y, width: whole.width - seam.width - seam.gap, height: whole.height, at: whole.at + seam.len, len: whole.len - seam.len }
+        l.spots[i][j].width = seam.width
+        l.spots[i][j].len = seam.len
+        l.spots[i].push(rest)
+        let height = if seam.moves > 0 { f.moves[seam.moves - 1].up } else { up }
+        last.push(Piece { what: .Spot(i, l.spots[i].len() - 1), up: height, hangs: .Line })
+    } else if seam.gap > 0.0 && seam.moves < f.moves.len() && f.moves[seam.moves].what is .Spot(i, j) {
+        l.spots[i][j].x += seam.gap
+        l.spots[i][j].width -= seam.gap
+    }
+    for k in seam.moves..f.moves.len() { last.push(f.moves[k]) }
+    f.moves.truncate(seam.moves)
+    f.used = seam.used
+    f.tail = 0.0
+    l.close(doc, mut f)
+    f.open(up, down)
+    let (dx, dy) = (f.x + f.used - from, f.top - top)
+    for p in last {
+        match p.what {
+            .Spot(i, j) => {
+                l.spots[i][j].x += dx
+                l.spots[i][j].y += dy
+            },
+            .Node(node) => l.move_by(doc, node, dx, dy, 0),
+        }
+        f.moves.push(p)
+        f.up = std.f64.max(f.up, p.up)
+    }
+    f.used += end - from
 }
 
 /// The box of an inline element: as wide as what it holds, as high as its letters.

@@ -90,3 +90,17 @@ priv fn pass(mut b: cyclops.cdp.Browser, ms: f64)
         b.targets[i].tab.run_timers(mut b.shared)
     }
 }
+
+/// The picture that the page was asked for, once its images are there.
+fn picture_of(mut b: cyclops.cdp.Browser) -> Option<Vec<u8>>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    let others: Vec<u64> = []
+    while std.sys.Clock.now() < until {
+        pass(mut b, 20.0)
+        b.collect()
+        for event in move b.shared.net.poll(if b.targets[0].tab.picture.is_some() { 0 } else { 20_000_000 }, mut others) { if b.target(event.owner) is .Some(i) { b.targets[i].tab.take(mut b.shared, move event) } }
+        if std.mem.take(mut b.targets[0].tab.picture) is .Some(file) { return .Some(file) }
+    }
+    .None
+}

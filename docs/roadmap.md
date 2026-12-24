@@ -6,9 +6,11 @@ The browser is built like an operating system: first what isolates and schedules
 
 ## Next
 
-1. **Painting.** Cyclops knows where boxes are and never draws them, so there are no screenshots and no PDF. This needs a TrueType reader, a rasterizer, and image decoders. Real fonts will also make the boxes themselves exact.
-2. **Less work per page.** The prelude runs again for every page, and every page keeps its own copy of the bytecode. Sharing the bytecode and starting from a finished heap would save most of the 10 ms and 8 MB a page costs now. Threads have made this worse by about 1.5 MB a tab.
-3. **Layout of what changed.** Every change lays the whole page out again.
+1. **The rest of painting.** Screenshots work. Missing are pixels of a `canvas` (`drawImage`, `getImageData`, `toBlob`), WebP, fonts that a page brings along, kerning, filters, iframes in the picture, and PDF.
+2. **A profile on disk.** Cookies, `localStorage` and IndexedDB are gone when the browser ends. A folder should keep them.
+3. **A wall around the private network.** A page can reach 127.0.0.1 and the machines next to this one. An option should forbid that.
+4. **Less work per page.** The prelude runs again for every page, and every page keeps its own copy of the bytecode. Sharing the bytecode and starting from a finished heap would save most of the 10 ms and 8 MB a page costs now. Threads have made this worse by about 1.5 MB a tab.
+5. **Layout of what changed.** Every change lays the whole page out again.
 
 ## Later
 

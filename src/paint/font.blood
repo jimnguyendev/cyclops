@@ -1,0 +1,239 @@
+/// TrueType fonts: which shape a character has, and the shape itself.
+///
+/// A font file is a list of tables. `cmap` leads from characters to shapes, `loca` says where in
+/// `glyf` a shape begins, `hmtx` how far the next letter stands. A shape is made of points, some of
+/// them on the outline and some of them handles of curves between.
+namespace cyclops.paint
+
+pub struct Font {
+    data: Vec<u8>
+    units: f64
+    glyf: u64
+    loca: u64
+    is_long: bool
+    hmtx: u64
+    /// How many shapes have a width of their own.
+    widths: u64
+    count: u64
+    cmap: u64
+    /// 4 for the table of the first 65,536 characters, 12 for the one of all.
+    format: u32
+}
+
+fn half(d: Vec<u8>, at: u64) -> u64 { if at + 1 < d.len() { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { 0 } }
+fn full(d: Vec<u8>, at: u64) -> u64 { half(d, at) * 65536 + half(d, at + 2) }
+fn signed(n: u64) -> i64 { if n >= 32768 { n.to_i64() - 65536 } else { n.to_i64() } }
+
+/// Reads a font. `None` for kinds that are not known here, such as those with outlines in `CFF`.
+pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
+    // A collection has several fonts.
+    let start = if full(data, 0) == 0x74746366 { full(data, 12 + index * 4) } else { 0 }
+    let f = Font { data: [], units: 1000.0, glyf: 0, loca: 0, is_long: false, hmtx: 0, widths: 0, count: 0, cmap: 0, format: 0 }
+    let cmap: u64 = 0
+    for i in 0..half(data, start + 4) {
+        let entry = start + 12 + i * 16
+        let at = full(data, entry + 8)
+        match full(data, entry) {
+            0x68656164 => {
+                f.units = std.num.max(half(data, at + 18), 1).to_f64()
+                f.is_long = half(data, at + 50) == 1
+            },
+            0x676c7966 => f.glyf = at,
+            0x6c6f6361 => f.loca = at,
+            0x686d7478 => f.hmtx = at,
+            0x68686561 => f.widths = half(data, at + 34),
+            0x6d617870 => f.count = half(data, at + 4),
+            0x636d6170 => cmap = at,
+            _ => {},
+        }
+    }
+    if f.glyf == 0 || f.loca == 0 || cmap == 0 || f.widths == 0 { return .None }
+    for i in 0..half(data, cmap + 2) {
+        let entry = cmap + 4 + i * 8
+        let at = cmap + full(data, entry + 4)
+        let format = half(data, at)
+        let is_wide = format == 12
+        if is_wide || (format == 4 && f.format != 12 && (half(data, entry) == 0 || half(data, entry + 2) == 1)) {
+            f.format = format.to_u32()
+            f.cmap = at
+        }
+    }
+    if f.format == 0 { return .None }
+    f.data = data
+    .Some(f)
+}
+
+/// The shape of a character, 0 if the font has none.
+pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    let code = c.to_u64()
+    let d = f.data
+    if f.format == 12 {
+        let (low, high): (u64, u64) = (0, full(d, f.cmap + 12))
+        while low < high {
+            let mid = (low + high) / 2
+            let at = f.cmap + 16 + mid * 12
+            if code < full(d, at) { high = mid } else if code > full(d, at + 4) { low = mid + 1 } else { return full(d, at + 8) + code - full(d, at) }
+        }
+        return 0
+    }
+    if code > 0xffff { return 0 }
+    let n = half(d, f.cmap + 6) / 2
+    let (low, high): (u64, u64) = (0, n)
+    while low < high {
+        let mid = (low + high) / 2
+        if half(d, f.cmap + 14 + mid * 2) < code { low = mid + 1 } else { high = mid }
+    }
+    if low >= n { return 0 }
+    let from = half(d, f.cmap + 16 + n * 2 + low * 2)
+    if from > code { return 0 }
+    let delta = half(d, f.cmap + 16 + n * 4 + low * 2)
+    let at = f.cmap + 16 + n * 6 + low * 2
+    let offset = half(d, at)
+    if offset == 0 { return (code + delta) % 65536 }
+    let g = half(d, at + offset + (code - from) * 2)
+    if g == 0 { 0 } else { (g + delta) % 65536 }
+}
+
+/// How far the next letter stands, as a part of the size.
+pub fn Font.advance(f: Font, glyph: u64) -> f64 { half(f.data, f.hmtx + std.num.min(glyph, f.widths - 1) * 4).to_f64() / f.units }
+
+/// Adds a shape to `p`. `m` leads from the units of the font, with y upwards, to where it goes.
+pub fn Font.outline(f: Font, glyph: u64, m: Matrix, mut p: Path) {
+    let k = 1.0 / f.units
+    f.add(glyph, m.after(scaled(k, 0.0 - k)), mut p, 0)
+}
+
+fn Font.add(f: Font, glyph: u64, m: Matrix, mut p: Path, depth: u64) {
+    if glyph >= f.count || depth > 6 { return }
+    let d = f.data
+    let (from, to) = if f.is_long { (full(d, f.loca + glyph * 4), full(d, f.loca + glyph * 4 + 4)) } else { (half(d, f.loca + glyph * 2) * 2, half(d, f.loca + glyph * 2 + 2) * 2) }
+    if to <= from { return }
+    let at = f.glyf + from
+    let outlines = signed(half(d, at))
+    if outlines < 0 { return f.add_parts(at + 10, m, mut p, depth) }
+    let ends: Vec<u64> = [half(d, at + 10 + i * 2) for i in 0..outlines.to_u64()]
+    if ends.is_empty() { return }
+    let count = ends[ends.len() - 1] + 1
+    let i = at + 10 + outlines.to_u64() * 2
+    i += 2 + half(d, i)
+    let flags: Vec<u8> = []
+    while flags.len() < count && i < d.len() {
+        let flag = d[i]
+        i += 1
+        flags.push(flag)
+        if flag & 8 != 0 && i < d.len() {
+            for _ in 0..d[i] { flags.push(flag) }
+            i += 1
+        }
+    }
+    if flags.len() < count { return }
+    // All x first, then all y, each as the step from the point before.
+    let points: Vec<(f64, f64)> = []
+    let x: i64 = 0
+    for k in 0..count {
+        x += f.step(mut i, flags[k], 2, 16)
+        points.push((x.to_f64(), 0.0))
+    }
+    let y: i64 = 0
+    for k in 0..count {
+        y += f.step(mut i, flags[k], 4, 32)
+        points[k].1 = y.to_f64()
+    }
+    let first: u64 = 0
+    for end in ends {
+        if end >= count || end < first { return }
+        trace(points, flags, first, end, m, mut p)
+        first = end + 1
+    }
+}
+
+fn Font.step(f: Font, mut i: u64, flag: u8, short: u8, same: u8) -> i64 {
+    if flag & short != 0 {
+        if i >= f.data.len() { return 0 }
+        let n = f.data[i].to_i64()
+        i += 1
+        return if flag & same != 0 { n } else { 0 - n }
+    }
+    if flag & same != 0 { return 0 }
+    i += 2
+    signed(half(f.data, i - 2))
+}
+
+/// One outline. Between two handles without a point there is one halfway.
+fn trace(points: Vec<(f64, f64)>, flags: Vec<u8>, first: u64, end: u64, m: Matrix, mut p: Path) {
+    let n = end - first + 1
+    if n < 2 { return }
+    let on: Vec<bool> = [flags[i] & 1 != 0 for i in first..end + 1]
+    let at: Vec<(f64, f64)> = [m.at(points[i].0, points[i].1) for i in first..end + 1]
+    let begin: u64 = 0
+    while begin < n && !on[(begin) % n] { begin += 1 }
+    let start = if begin < n { at[(begin) % n] } else {
+        begin = 0
+        middle(at[(0) % n], at[(n - 1) % n])
+    }
+    let all_handles = !on[(begin) % n]
+    p.start(start.0, start.1)
+    let i: u64 = if all_handles { 0 } else { 1 }
+    let to = if all_handles { n } else { n + 1 }
+    while i < to {
+        let here = at[(begin + i) % n]
+        if on[(begin + i) % n] {
+            p.line(here.0, here.1)
+            i += 1
+            continue
+        }
+        let next = if i + 1 >= to { start } else if on[(begin + i + 1) % n] { at[(begin + i + 1) % n] } else { middle(here, at[(begin + i + 1) % n]) }
+        p.curve(here.0, here.1, next.0, next.1, 0.25)
+        i += if i + 1 < to && on[(begin + i + 1) % n] { 2 } else { 1 }
+    }
+}
+
+fn middle(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) }
+
+/// A shape made of others: a letter and its accent.
+fn Font.add_parts(f: Font, from: u64, m: Matrix, mut p: Path, depth: u64) {
+    let d = f.data
+    let i = from
+    for _ in 0..32 {
+        let flags = half(d, i)
+        let glyph = half(d, i + 2)
+        i += 4
+        let t = STILL
+        if flags & 1 != 0 {
+            t.e = signed(half(d, i)).to_f64()
+            t.f = signed(half(d, i + 2)).to_f64()
+            i += 4
+        } else {
+            t.e = signed_byte(half(d, i) / 256)
+            t.f = signed_byte(half(d, i) % 256)
+            i += 2
+        }
+        // The offset means places of the font only with this flag.
+        if flags & 2 == 0 {
+            t.e = 0.0
+            t.f = 0.0
+        }
+        if flags & 8 != 0 {
+            t.a = part(d, i)
+            t.d = t.a
+            i += 2
+        } else if flags & 0x40 != 0 {
+            t.a = part(d, i)
+            t.d = part(d, i + 2)
+            i += 4
+        } else if flags & 0x80 != 0 {
+            t.a = part(d, i)
+            t.b = part(d, i + 2)
+            t.c = part(d, i + 4)
+            t.d = part(d, i + 6)
+            i += 8
+        }
+        f.add(glyph, m.after(t), mut p, depth + 1)
+        if flags & 0x20 == 0 { return }
+    }
+}
+
+fn signed_byte(n: u64) -> f64 { if n >= 128 { n.to_f64() - 256.0 } else { n.to_f64() } }
+
+/// A number between -2 and 2.
+fn part(d: Vec<u8>, at: u64) -> f64 { signed(half(d, at)).to_f64() / 16384.0 }

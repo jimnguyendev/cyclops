@@ -1,0 +1,340 @@
+/// Pictures and gradients as backgrounds, and the pictures of the page.
+namespace cyclops.layout
+
+/// A picture that was loaded, and the size it is meant to have.
+struct Photo { picture: cyclops.paint.Picture, size: (f64, f64) }
+
+/// How many pixels are kept for the next time.
+const KEPT_PIXELS: u64 = 8_000_000
+
+/// The addresses of all pictures that style sheets put on the page.
+pub fn Layout.wanted_images(mut l: Layout, doc: cyclops.dom.Document) -> Vec<str> {
+    let out: Vec<str> = []
+    for node in 0..std.num.min(l.placed.len(), doc.nodes.len()) {
+        if l.placed[node].run != l.runs || !doc.is_element(node) { continue }
+        let value = l.styles.specified(doc, node, P_BACKGROUND_IMAGE)
+        if value != V_NONE { for one in layers(l.styles.words.text(value)) { if url_of(one) is .Some(url) { out.push(url) } } }
+        if doc.is_ghost(node) {
+            for one in cyclops.css.split(l.styles.words.text(l.styles.specified(doc, node, P_CONTENT)), ' ') { if url_of(one) is .Some(url) { out.push(url) } }
+        }
+        if l.masks(doc, node) is .Some(masks) { for one in masks.all { if url_of(one) is .Some(url) { out.push(url) } } }
+        let list = l.word(doc, node, "list-style-image")
+        if url_of(list) is .Some(url) { out.push(url) }
+        // Nothing in a drawing has a box, so nobody has asked for its style yet.
+        if doc.nodes[node].name == "svg" { for at in doc.descendants(node) { if doc.is_element(at) { let _ = l.styles.declared(doc, at, P_COLOR) } } }
+    }
+    out
+}
+
+/// Takes the bytes of a picture. Answers its size, or nothing if it cannot be read.
+pub fn Layout.add_photo(mut l: Layout, url: str, data: Vec<u8>) -> Option<(f64, f64)> {
+    let photo = read_photo(data)?
+    let size = photo.size
+    l.photos.insert(url.clone(), photo)
+    .Some(size)
+}
+
+pub fn Layout.photo_size(l: Layout, url: str) -> Option<(f64, f64)> { if l.photos.get_view(url) is .Some(p) { .Some(p.size) } else { .None } }
+
+/// Which picture an `img` shows.
+pub fn Layout.show_photo(mut l: Layout, node: u64, url: str) { l.shown_photos.insert(node, url.clone()) }
+
+/// Forgets the pictures if they take much memory.
+pub fn Layout.tidy_photos(mut l: Layout) {
+    let sum: u64 = 0
+    l.photos.for_each({ _, p => sum += p.picture.pixels.len() })
+    if sum > KEPT_PIXELS { l.photos = Map.new() }
+}
+
+fn read_photo(d: Vec<u8>) -> Option<Photo> {
+    if d.len() < 8 { return .None }
+    let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else { return read_drawing(d) }
+    let size = (picture.width.to_f64(), picture.height.to_f64())
+    .Some(Photo { picture, size })
+}
+
+/// An SVG file, painted finely enough to be shown at twice its size.
+fn read_drawing(d: Vec<u8>) -> Option<Photo> {
+    let text = std.text.from_utf8_lossy(d)
+    if !text.contains("<svg") { return .None }
+    let start = text.find("<svg") ?? return .None
+    let doc = cyclops.html.parse("<!doctype html><body style=\"margin:0\">${text[start..text.len()]}")
+    let root = doc.first_by_tag("svg")?
+    let l = Layout.new()
+    let (width, height) = l.styles.svg_size(doc, root)
+    if width <= 0.0 || height <= 0.0 { return .None }
+    l.styles.view = (width, height)
+    let k = std.f64.min(std.f64.max(2.0, 256.0 / std.f64.max(width, height)), 2048.0 / std.f64.max(width, height))
+    let s = Scene {
+        canvas: cyclops.paint.Canvas.new(std.f64.max(1.0, std.f64.ceil(width * k)).to_u64(), std.f64.max(1.0, std.f64.ceil(height * k)).to_u64(), cyclops.css.CLEAR)
+        fonts: cyclops.paint.Fonts.new(), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0
+    }
+    l.paint_drawing(doc, mut s, root, Rect { x: 0.0, y: 0.0, width, height })
+    .Some(Photo { picture: cyclops.paint.Picture { width: s.canvas.width, height: s.canvas.height, pixels: s.canvas.pixels.clone() }, size: (width, height) })
+}
+
+/// The layers of `background-image`. The shorthand leaves only spaces between them.
+fn layers(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in cyclops.css.split(text, ',') { for one in cyclops.css.split(part, ' ') { out.push(one.clone()) } }
+    out
+}
+
+fn url_of(text: str) -> Option<str> {
+    if !text.starts_with("url(") || !text.ends_with(")") { return .None }
+    let inner = text[4..text.len() - 1].trim().clone()
+    if inner.len() > 1 && (inner.starts_with("\"") || inner.starts_with("'")) { inner = unquoted(inner) }
+    if inner.is_empty() { .None } else { .Some(inner) }
+}
+
+/// Entry `i` of a list with commas, starting over at its end.
+fn pick(text: str, i: u64) -> str {
+    let all = cyclops.css.split(text, ',')
+    if all.is_empty() { "" } else { all[i % all.len()].clone() }
+}
+
+/// `left 10px top`, `center`, `50% 20px`: from the left and from above. Percentages are of the
+/// space that is left over.
+fn Layout.position(mut l: Layout, doc: cyclops.dom.Document, text: str, width: f64, height: f64, size: f64) -> (f64, f64) {
+    let (x, y) = (UNKNOWN, UNKNOWN)
+    let parts = cyclops.css.split(text, ' ')
+    let i: u64 = 0
+    while i < parts.len() {
+        let word = parts[i]
+        i += 1
+        // A length after a side counts from there, if there are more than two parts.
+        let more = if parts.len() > 2 && i < parts.len() && !(parts[i] is "left" | "right" | "top" | "bottom" | "center") { i += 1; parts[i - 1].clone() } else { "" }
+        match word {
+            "left" => x = if more.is_empty() { 0.0 } else { either(l.styles.length_of(doc, more, width, size), 0.0) },
+            "right" => x = width - (if more.is_empty() { 0.0 } else { either(l.styles.length_of(doc, more, width, size), 0.0) }),
+            "top" => y = if more.is_empty() { 0.0 } else { either(l.styles.length_of(doc, more, height, size), 0.0) },
+            "bottom" => y = height - (if more.is_empty() { 0.0 } else { either(l.styles.length_of(doc, more, height, size), 0.0) }),
+            "center" => if is_known(x) || (i == 1 && parts.len() > 1 && parts[1] is "left" | "right") { y = height / 2.0 } else { x = width / 2.0 },
+            _ => if is_known(x) { y = l.styles.length_of(doc, word, height, size) } else { x = l.styles.length_of(doc, word, width, size) },
+        }
+    }
+    (either(x, width / 2.0), either(y, height / 2.0))
+}
+
+/// Pictures behind a box, or the ones that say which parts of it show: a list of pictures, what
+/// the shorthand says besides, and sizes, places and repetitions.
+struct Pictures { all: Vec<str>, rest: str, sizes: str, places: str, repeats: str }
+
+fn Layout.masks(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<Pictures> {
+    let one = l.styles.specified(doc, node, V_MASK_IMAGE)
+    let text = l.styles.words.text(if one == V_NONE || one == V_INITIAL { l.styles.specified(doc, node, V_MASK) } else { one })
+    if text is "" | "none" | "initial" || !text.contains("(") { return .None }
+    let all: Vec<str> = []
+    let rest: Vec<str> = []
+    for layer in cyclops.css.split(text, ',') {
+        let words: Vec<str> = []
+        for word in cyclops.css.split(layer, ' ') { if is_picture(word) { all.push(word.clone()) } else { words.push(word.clone()) } }
+        rest.push(std.text.join(words, " "))
+    }
+    .Some(Pictures { all, rest: std.text.join(rest, ","), sizes: l.word(doc, node, "mask-size"), places: l.word(doc, node, "mask-position"), repeats: l.word(doc, node, "mask-repeat") })
+}
+
+/// Paints the background pictures of `node` into `r`, the last one first.
+fn Layout.paint_images(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, r: Rect, corners: cyclops.paint.Corners) {
+    let value = l.styles.specified(doc, node, P_BACKGROUND_IMAGE)
+    if value == V_NONE || r.width <= 0.0 || r.height <= 0.0 { return }
+    let pictures = Pictures {
+        all: layers(l.styles.words.text(value)), rest: l.styles.words.text(l.styles.specified(doc, node, P_BACKGROUND_REST))
+        sizes: l.word(doc, node, "background-size"), places: l.word(doc, node, "background-position"), repeats: l.word(doc, node, "background-repeat")
+    }
+    l.paint_pictures(doc, mut s, node, pictures, r, corners)
+}
+
+fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, given_: Pictures, r: Rect, corners: cyclops.paint.Corners) {
+    let Pictures { all, rest, sizes, places, repeats } = given_
+    let look = l.look(doc, node)
+    let inner = Rect { x: r.x + look.border.left, y: r.y + look.border.top, width: r.width - look.border.left - look.border.right, height: r.height - look.border.top - look.border.bottom }
+    let is_round = !corners.is_sharp() || !s.m.is_upright()
+    if is_round { s.canvas.clip(given(r), corners, s.m) }
+    for back in 0..all.len() {
+        let i = all.len() - 1 - back
+        let own = pick(rest, i)
+        let slash = own.find("/") ?? own.len()
+        let size = if !(sizes is "" | "initial") { pick(sizes, i) } else if slash < own.len() { plain_words(own[slash + 1..own.len()].clone(), true) } else { "auto" }
+        let place = if !(places is "" | "initial") { pick(places, i) } else { plain_words(own[0..slash].clone(), false) }
+        if place.is_empty() { place = "0% 0%" }
+        let repeat = if !(repeats is "" | "initial") { pick(repeats, i) } else if own.contains("no-repeat") { "no-repeat" } else if own.contains("repeat-x") { "repeat-x" } else if own.contains("repeat-y") { "repeat-y" } else { "repeat" }
+        let natural: Option<(f64, f64)> = if url_of(all[i]) is .Some(url) { .Some(l.photo_size(url) ?? continue) } else { .None }
+        let (width, height) = l.tile(doc, size, natural, inner, look.size)
+        if width < 0.5 || height < 0.5 { continue }
+        let (x, y) = l.position(doc, place, inner.width - width, inner.height - height, look.size)
+        // `center` is worked out from what is left over, so it is right as it is.
+        let first = Rect { x: inner.x + x, y: inner.y + y, width, height }
+        let (across, down) = (repeat != "no-repeat" && repeat != "repeat-y" && !repeat.starts_with("no-repeat "), repeat != "no-repeat" && repeat != "repeat-x" && !repeat.ends_with(" no-repeat"))
+        let area = Rect { x: if across { r.x } else { first.x }, y: if down { r.y } else { first.y }, width: if across { r.width } else { width }, height: if down { r.height } else { height } }
+        s.canvas.clip(given(r), SHARP, s.m)
+        if url_of(all[i]) is .Some(url) {
+            if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, area, across, down) }
+        } else { l.paint_gradient(doc, mut s, node, all[i], first, area, across, down) }
+        s.canvas.unclip()
+    }
+    if is_round { s.canvas.unclip() }
+}
+
+/// Of the shorthand only what is about place or size.
+fn plain_words(text: str, is_size: bool) -> str {
+    let out: Vec<str> = []
+    for p in cyclops.css.split(text, ' ') {
+        if p is "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "round" | "space" | "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text" | "none" { continue }
+        if out.len() < (if is_size { 2 } else { 4 }) { out.push(p.clone()) }
+    }
+    std.text.join(out, " ")
+}
+
+/// How large one copy of a background is.
+fn Layout.tile(mut l: Layout, doc: cyclops.dom.Document, size: str, natural: Option<(f64, f64)>, room: Rect, em: f64) -> (f64, f64) {
+    let own = natural ?? (room.width, room.height)
+    if own.0 <= 0.0 || own.1 <= 0.0 { return (0.0, 0.0) }
+    if size == "cover" || size == "contain" {
+        if natural is .None { return own }
+        let (a, b) = (room.width / own.0, room.height / own.1)
+        let k = if size == "cover" { std.f64.max(a, b) } else { std.f64.min(a, b) }
+        return (own.0 * k, own.1 * k)
+    }
+    let parts = cyclops.css.split(size, ' ')
+    let width = if parts.is_empty() || parts[0] == "auto" { UNKNOWN } else { l.styles.length_of(doc, parts[0], room.width, em) }
+    let height = if parts.len() < 2 || parts[1] == "auto" { UNKNOWN } else { l.styles.length_of(doc, parts[1], room.height, em) }
+    if is_known(width) && is_known(height) { return (width, height) }
+    if natural is .None { return (either(width, own.0), either(height, own.1)) }
+    if is_known(width) { return (width, width * own.1 / own.0) }
+    if is_known(height) { return (height * own.0 / own.1, height) }
+    own
+}
+
+/// Paints a picture so that one copy lies at `first`.
+fn Scene.lay(mut s: Scene, p: cyclops.paint.Picture, first: Rect, area: Rect, across: bool, down: bool) {
+    let m = s.m.after(cyclops.paint.moved(first.x, first.y)).after(cyclops.paint.scaled(first.width / p.width.to_f64(), first.height / p.height.to_f64()))
+    if p.pattern(m, across, down) is .Some(pattern) { s.fill_with(area, SHARP, .Picture(pattern)) }
+}
+
+// Gradients
+
+fn Layout.paint_gradient(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, text: str, first: Rect, area: Rect, across: bool, down: bool) {
+    let size = l.look(doc, node).size
+    let gradient = l.read_gradient(doc, text, first.width, first.height, size) ?? return
+    let shows = s.canvas.area()
+    let (columns, rows) = (if across { std.f64.ceil((area.x + area.width - first.x) / first.width) } else { 1.0 }, if down { std.f64.ceil((area.y + area.height - first.y) / first.height) } else { 1.0 })
+    if columns * rows > 20000.0 || shows.width <= 0.0 { return }
+    let y = first.y
+    while down && y > area.y { y -= first.height }
+    while y < area.y + area.height {
+        let x = first.x
+        while across && x > area.x { x -= first.width }
+        while x < area.x + area.width {
+            let one = Rect { x, y, width: first.width, height: first.height }
+            if s.m.after(cyclops.paint.moved(x, y)).inverse() is .Some(back) {
+                gradient.back = back
+                s.fill_with(one, SHARP, .Shade(cyclops.paint.Gradient { way: gradient.way, stops: gradient.stops.clone(), repeats: gradient.repeats, back }))
+            }
+            x += first.width
+            if !across { break }
+        }
+        y += first.height
+        if !down { break }
+    }
+}
+
+fn Layout.read_gradient(mut l: Layout, doc: cyclops.dom.Document, text: str, width: f64, height: f64, em: f64) -> Option<cyclops.paint.Gradient> {
+    let open = text.find("(") ?? return .None
+    if !text.ends_with(")") { return .None }
+    let name = text[0..open].clone()
+    let parts = cyclops.css.split(text[open + 1..text.len() - 1].clone(), ',')
+    if parts.is_empty() { return .None }
+    let from: u64 = 1
+    let long: f64 = 1.0
+    let head = parts[0].clone()
+    let way: cyclops.paint.Way = if name.ends_with("linear-gradient") {
+        let degrees: f64 = 180.0
+        if head.starts_with("to ") {
+            let dx: f64 = if head.contains("right") { 1.0 } else if head.contains("left") { -1.0 } else { 0.0 }
+            let dy: f64 = if head.contains("bottom") { 1.0 } else if head.contains("top") { -1.0 } else { 0.0 }
+            degrees = (if dx != 0.0 && dy != 0.0 { std.f64.atan2(dx * height, 0.0 - dy * width) } else { std.f64.atan2(dx, 0.0 - dy) }) * 57.29577951308232
+        } else if cyclops.css.angle(cyclops.css.split(head, ' ')[0]) is .Some(own) && !cyclops.css.is_color(head) { degrees = own } else { from = 0 }
+        let a = degrees * 0.017453292519943295
+        let (sin, cos) = (std.f64.sin(a), std.f64.cos(a))
+        long = std.f64.abs(width * sin) + std.f64.abs(height * cos)
+        .Line(width / 2.0 - sin * long / 2.0, height / 2.0 + cos * long / 2.0, width / 2.0 + sin * long / 2.0, height / 2.0 - cos * long / 2.0)
+    } else {
+        let is_about = head.contains("circle") || head.contains("ellipse") || head.contains("side") || head.contains("corner") || head.starts_with("at ") || head.contains(" at ") || head.starts_with("from ")
+        let is_size = !is_about && is_known(l.styles.length_of(doc, cyclops.css.split(head, ' ')[0], width, em))
+        if !is_about && !is_size { from = 0 }
+        let shape = if from == 0 { "" } else { head }
+        let place = "50% 50%"
+        if shape.starts_with("at ") {
+            place = shape[3..shape.len()].clone()
+            shape = ""
+        } else if shape.contains(" at ") {
+            let at = shape.find(" at ") ?? 0
+            place = shape[at + 4..shape.len()].clone()
+            shape = shape[0..at].clone()
+        }
+        let (cx, cy) = l.position(doc, place, width, height, em)
+        if name.ends_with("conic-gradient") {
+            let turn = if shape.starts_with("from ") { cyclops.css.angle(shape[5..shape.len()].trim().clone()) ?? 0.0 } else { 0.0 }
+            .Turn(cx, cy, turn / 360.0)
+        } else {
+            let (far_x, far_y) = (std.f64.max(cx, width - cx), std.f64.max(cy, height - cy))
+            let (near_x, near_y) = (std.f64.min(cx, width - cx), std.f64.min(cy, height - cy))
+            let sizes: Vec<f64> = []
+            for p in cyclops.css.split(shape, ' ') {
+                let n = l.styles.length_of(doc, p, if sizes.is_empty() { width } else { height }, em)
+                if is_known(n) { sizes.push(n) }
+            }
+            let is_circle = shape.contains("circle") || sizes.len() == 1
+            let is_near = shape.contains("closest")
+            let (rx, ry) = if sizes.len() > 1 { (sizes[0], sizes[1]) } else if sizes.len() == 1 { (sizes[0], sizes[0]) } else if is_circle {
+                let one = if shape.contains("side") { if is_near { std.f64.min(near_x, near_y) } else { std.f64.max(far_x, far_y) } } else if is_near { std.f64.sqrt(near_x * near_x + near_y * near_y) } else { std.f64.sqrt(far_x * far_x + far_y * far_y) }
+                (one, one)
+            } else {
+                let k = if shape.contains("side") { 1.0 } else { 1.4142135623730951 }
+                if is_near { (near_x * k, near_y * k) } else { (far_x * k, far_y * k) }
+            }
+            long = rx
+            .Round(cx, cy, rx, ry)
+        }
+    }
+    let stops = l.read_stops(doc, parts[from..parts.len()].to_vec(), long, em, name.contains("conic"))
+    if stops.is_empty() { return .None }
+    .Some(cyclops.paint.Gradient { way, stops, repeats: name.contains("repeating"), back: cyclops.paint.moved(0.0, 0.0) })
+}
+
+/// Colours with their places. Those without one stand evenly between their neighbours.
+fn Layout.read_stops(mut l: Layout, doc: cyclops.dom.Document, parts: Vec<str>, long: f64, em: f64, is_turn: bool) -> Vec<(f64, cyclops.css.Color)> {
+    let found: Vec<(f64, cyclops.css.Color)> = []
+    for part in parts {
+        let words = cyclops.css.split(part, ' ')
+        let color: Option<cyclops.css.Color> = .None
+        let places: Vec<f64> = []
+        for w in words {
+            if cyclops.css.color(w) is .Some(c) { color = .Some(c) } else if is_turn && !w.ends_with("%") { places.push((cyclops.css.angle(w) ?? 0.0) / 360.0) } else {
+                let n = l.styles.length_of(doc, w, long, em)
+                if is_known(n) && long > 0.0 { places.push(n / long) }
+            }
+        }
+        let own = color ?? continue
+        if places.is_empty() { found.push((UNKNOWN, own)) }
+        for p in places { found.push((p, own)) }
+    }
+    let n = found.len()
+    if n == 0 { return found }
+    if !is_known(found[0].0) { found[0].0 = 0.0 }
+    if !is_known(found[n - 1].0) { found[n - 1].0 = std.f64.max(1.0, found[0].0) }
+    let last: f64 = found[0].0
+    for i in 0..n {
+        if is_known(found[i].0) {
+            found[i].0 = std.f64.max(found[i].0, last)
+            last = found[i].0
+            continue
+        }
+        let next = i
+        while !is_known(found[next].0) { next += 1 }
+        found[i].0 = last + (std.f64.max(found[next].0, last) - last) / (next - i + 1).to_f64()
+        last = found[i].0
+    }
+    found
+}

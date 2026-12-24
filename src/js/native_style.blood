@@ -5,12 +5,13 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, Inherits, Initial, TextWidth }
+enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, TextWidth }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
+        ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("textWidth", .TextWidth)
     ]
 }
@@ -80,6 +81,35 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
             let found = vm.layout.hit(vm.document, at.0, at.1)
             return vm.node_list(found)
         },
+        // Objects or nothing, so that nobody takes them for needs.
+        .WantedImages => {
+            let wanted = vm.layout.wanted_images(vm.document)
+            if vm.needs() is .Some(needs) { return needs }
+            if wanted.is_empty() { return .Undefined }
+            let out: Vec<Value> = []
+            for url in wanted {
+                let object = vm.plain()
+                let text = vm.str_(url)
+                vm.put(object, "url", text)
+                out.push(.Object(object))
+            }
+            return vm.array(move out)
+        },
+        // address, bytes
+        .AddPhoto => {
+            let url = vm.to_utf8(a)?
+            let data = std.mem.take(mut vm.buffers[vm.this_buffer(b)?])
+            return .Bool(vm.layout.add_photo(url, data).is_some())
+        },
+        .PhotoSize => {
+            let url = vm.to_utf8(a)?
+            let .Some(size) = vm.layout.photo_size(url) else { return .Undefined }
+            return vm.array([.Number(size.0), .Number(size.1)])
+        },
+        .PageExtent => {
+            let size = vm.layout.extent(vm.document)
+            return vm.array([.Number(size.0), .Number(size.1)])
+        },
         .Inherits => {
             let name = vm.to_utf8(a)?
             return .Bool(cyclops.layout.inherits(name))
@@ -129,6 +159,11 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
         .SetScrolled => {
             let by = (vm.to_number(b)?, vm.to_number(c)?)
             vm.layout.set_scrolled(node, by.0, by.1)
+            .Undefined
+        },
+        .ShowPhoto => {
+            let url = vm.to_utf8(b)?
+            vm.layout.show_photo(node, url)
             .Undefined
         },
         .SetImage => {

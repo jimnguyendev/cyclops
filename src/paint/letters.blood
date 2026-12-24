@@ -1,0 +1,180 @@
+/// Writing text on a canvas with the fonts of this machine.
+///
+/// Fonts are read from disk when the first picture needs them. The shape of a letter is worked out
+/// once for each size, and for four places between two pixels, so that letters stand evenly.
+namespace cyclops.paint
+
+/// Ten faces, each upright and slanted: twice the face, and one more if slanted.
+const LAST_RESORT: u64 = 40
+
+pub struct Fonts {
+    faces: Map<u64, Font>
+    asked: std.Set<u64>
+    shapes: Map<u64, u64>
+    covers: Vec<Cover>
+}
+
+pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), shapes: Map.new(), covers: [] } }
+
+/// Where a face may be: on a Mac, then in the folders of Linux distributions.
+fn files_of(face: u64) -> Vec<str> {
+    if face == LAST_RESORT {
+        return [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf", "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"
+        ]
+    }
+    let family = face / 4
+    let how = face % 4
+    let (mac, free) = match family {
+        0 => ("Arial", "LiberationSans"),
+        1 => ("Times New Roman", "LiberationSerif"),
+        2 => ("Menlo", "DejaVuSansMono"),
+        3 => ("Verdana", "DejaVuSans"),
+        _ => ("Georgia", "LiberationSerif"),
+    }
+    let mac_way = match how { 0 => "", 1 => " Italic", 2 => " Bold", _ => " Bold Italic" }
+    let free_way = if family is 2 | 3 { match how { 0 => "", 1 => "-Oblique", 2 => "-Bold", _ => "-BoldOblique" } } else { match how { 0 => "-Regular", 1 => "-Italic", 2 => "-Bold", _ => "-BoldItalic" } }
+    // Menlo keeps its four faces in one file.
+    let out: Vec<str> = if family == 2 { ["/System/Library/Fonts/Menlo.ttc"] } else { ["/System/Library/Fonts/Supplemental/${mac}${mac_way}.ttf", "/Library/Fonts/${mac}${mac_way}.ttf"] }
+    for folder in ["truetype/liberation", "truetype/liberation2", "liberation", "liberation-fonts", "liberation-sans", "liberation-serif", "liberation-mono", "truetype/dejavu", "dejavu", "dejavu-sans-fonts", "TTF"] {
+        out.push("/usr/share/fonts/${folder}/${free}${free_way}.ttf")
+    }
+    if family == 2 { for folder in ["truetype/liberation", "truetype/liberation2", "liberation", "liberation-fonts", "liberation-mono", "TTF"] { out.push("/usr/share/fonts/${folder}/LiberationMono${match how { 0 => "-Regular", 1 => "-Italic", 2 => "-Bold", _ => "-BoldItalic" }}.ttf") } }
+    out
+}
+
+/// Which face of a collection: plain, bold, italic, both.
+fn place_of(face: u64) -> u64 { if face / 4 != 2 { 0 } else { match face % 4 { 0 => 0, 1 => 2, 2 => 1, _ => 3 } } }
+
+/// Reads a face, unless that was tried before.
+pub fn Fonts.load(mut f: Fonts, face: u64) needs { std.sys.Fs } {
+    if f.asked.contains(face) { return }
+    f.asked.insert(face)
+    for path in files_of(face) {
+        let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+        let .Ok(data) = move read else { continue }
+        if Font.read(move data, place_of(face)) is .Some(font) {
+            f.faces.insert(face, font)
+            return
+        }
+    }
+}
+
+pub fn Fonts.load_last_resort(mut f: Fonts) needs { std.sys.Fs } { f.load(LAST_RESORT) }
+
+/// Gives back what is large and seldom needed.
+pub fn Fonts.tidy(mut f: Fonts) {
+    let _ = f.faces.remove(LAST_RESORT)
+    let _ = f.asked.remove(LAST_RESORT)
+    f.shapes = Map.new()
+    f.covers = []
+}
+
+pub fn Fonts.has(f: Fonts, face: u64, c: u32) -> bool { if f.faces.get_view(face) is .Some(font) { font.glyph(c) != 0 } else { false } }
+
+/// The face that has a character, its shape there, and how far the next one stands.
+fn Fonts.find(f: Fonts, face: u64, c: u32) -> Option<(u64, u64, f64)> {
+    for at in [face, face / 2 * 2, LAST_RESORT] {
+        let .Some(font) = f.faces.get_view(at) else { continue }
+        let glyph = font.glyph(c)
+        if glyph != 0 { return .Some((at, glyph, font.advance(glyph))) }
+    }
+    .None
+}
+
+/// How a piece of text is to be written.
+pub struct Line {
+    pub letters: Vec<u32>
+    pub face: u64
+    pub size: f64
+    /// Where it begins, the line that letters stand on, and how wide it is to be.
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub color: cyclops.css.Color
+}
+
+/// Writes a line. The space between letters gives or takes until it is as wide as asked.
+pub fn Canvas.write(mut c: Canvas, mut f: Fonts, line: Line, m: Matrix) {
+    let found: Vec<(u64, u64, f64)> = []
+    let natural: f64 = 0.0
+    for letter in line.letters {
+        let one = if letter < 32 || is_silent(letter) { (0u64, 0u64, 0.0f64) } else { f.find(line.face, letter) ?? (0u64, 0u64, 0.55f64) }
+        natural += one.2 * line.size
+        found.push(one)
+    }
+    if found.is_empty() { return }
+    let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
+    let ink = packed(line.color)
+    let area = c.area()
+    let is_upright = m.is_upright() && std.f64.abs(m.a - m.d) < 0.0001
+    let size = line.size * m.d
+    if f.faces.len() == 0 {
+        // No fonts on this machine: a bar shows where the text is.
+        let bar = Rect { x: line.x, y: line.y - line.size * 0.5, width: line.width, height: line.size * 0.5 }
+        let faint = line.color
+        faint.a *= 0.35
+        let p = Path.new()
+        p.rect(bar, Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, false, 0.3)
+        c.fill(p.mapped(m), .Plain(faint), false)
+        return
+    }
+    let x = line.x
+    for i in 0..found.len() {
+        let (face, glyph, advance) = found[i]
+        let here = x
+        x += advance * line.size + spread
+        if glyph == 0 { continue }
+        if !is_upright || size > 160.0 {
+            let p = Path.new()
+            if f.faces.get_view(face) is .Some(font) { font.outline(glyph, m.after(moved(here, line.y)).after(scaled(line.size, line.size)), mut p) }
+            c.fill(p, .Plain(line.color), false)
+            continue
+        }
+        let (px, py) = m.at(here, line.y)
+        if px > area.x + area.width || px + size * 2.0 < area.x { continue }
+        let quarter = std.f64.floor(px * 4.0 + 0.5)
+        let whole_x = std.f64.floor(quarter / 4.0)
+        let shape = f.shape(face, glyph, size, (quarter - whole_x * 4.0).to_u64())
+        c.stamp(f.covers[shape], whole_x.to_i64(), std.f64.floor(py + 0.5).to_i64(), ink)
+    }
+}
+
+/// Characters without a shape or a width.
+fn is_silent(c: u32) -> bool { (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xad || c == 0xfeff }
+
+/// The cover of a letter around the point it stands on, `quarter` fourths of a pixel to the right.
+fn Fonts.shape(mut f: Fonts, face: u64, glyph: u64, size: f64, quarter: u64) -> u64 {
+    let key = glyph + (face << 16) + (quarter << 22) + ((size * 16.0).to_u64() << 24)
+    if f.shapes.lookup(key) is .Some(at) { return at }
+    let p = Path.new()
+    let m = moved(quarter.to_f64() / 4.0, 0.0).after(scaled(size, size))
+    if f.faces.get_view(face) is .Some(font) { font.outline(glyph, m, mut p) }
+    let cover = cover_of(p, Rect { x: -1000.0, y: -1000.0, width: 2000.0, height: 2000.0 }, false) ?? Cover { left: 0, top: 0, width: 0, height: 0, cells: [] }
+    f.covers.push(cover)
+    f.shapes.insert(key, f.covers.len() - 1)
+    f.covers.len() - 1
+}
+
+/// Paints a cover moved by whole pixels, in one colour.
+fn Canvas.stamp(mut c: Canvas, cover: Cover, dx: i64, dy: i64, ink: u32) {
+    let last = c.clips.len() - 1
+    let area = c.clips[last].area
+    let is_shaped = c.clips[last].shape.is_some()
+    let (x0, y0) = (std.num.max(area.x.to_i64(), cover.left + dx), std.num.max(area.y.to_i64(), cover.top + dy))
+    let (x1, y1) = (std.num.min((area.x + area.width).to_i64(), cover.left + dx + cover.width.to_i64()), std.num.min((area.y + area.height).to_i64(), cover.top + dy + cover.height.to_i64()))
+    if x1 <= x0 || y1 <= y0 { return }
+    let skip = (x0 - cover.left - dx).to_u64()
+    let count = (x1 - x0).to_u64()
+    for y in y0..y1 {
+        let from = (y - cover.top - dy).to_u64() * (cover.width + 2) + skip
+        let to = y.to_u64() * c.width + x0.to_u64()
+        for i in 0..count {
+            let k = cover.cells[from + i]
+            if k <= 0.004 { continue }
+            if is_shaped && c.clips[last].shape is .Some(shape) { k *= shape.on(x0 + i.to_i64(), y) }
+            c.pixels[to + i] = laid(c.pixels[to + i], if k >= 0.998 { ink } else { dimmed(ink, (k * 256.0).to_u32()) })
+        }
+    }
+}

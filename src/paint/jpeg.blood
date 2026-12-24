@@ -1,0 +1,496 @@
+/// Reads JPEG files.
+///
+/// A photo is cut into squares of 8 by 8. Each is kept as a sum of waves, 64 numbers from the
+/// slowest wave to the fastest, and most of the fast ones are 0. A progressive file sends these
+/// numbers in several scans: first the slow waves, roughly, then the rest and the finer bits. So
+/// all numbers are collected first, and turned into pixels once the file ends.
+namespace cyclops.paint
+
+/// The way through a square, from slow waves to fast ones.
+const ZIGZAG: [u64; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+/// Codes of up to 16 bits. Short ones are looked up at once by the next `QUICK` bits.
+struct Codes {
+    /// Length times 256 and the symbol, or 0.
+    quick: Vec<u32>
+    /// For each length the first code that is too large, moved to 16 bits, and where its symbols begin.
+    ends: Vec<u64>
+    shifts: Vec<i64>
+    symbols: Vec<u8>
+}
+
+const QUICK: u64 = 9
+
+fn Codes.none() -> Codes { Codes { quick: [], ends: [], shifts: [], symbols: [] } }
+
+/// From the number of codes of each length, and what they stand for.
+fn Codes.read(counts: Vec<u64>, symbols: Vec<u8>) -> Codes {
+    let c = Codes { quick: std.Vec.filled(512, 0), ends: [0], shifts: [0], symbols: symbols.clone() }
+    let code: u64 = 0
+    let next: u64 = 0
+    for length in 1..17u64 {
+        c.shifts.push(next.to_i64() - code.to_i64())
+        for _ in 0..counts[length - 1] {
+            if length <= QUICK && next < symbols.len() {
+                let from = code << (QUICK - length)
+                for i in from..std.num.min(from + (1u64 << (QUICK - length)), 512) { c.quick[i] = length.to_u32() * 256 + symbols[next].to_u32() }
+            }
+            code += 1
+            next += 1
+        }
+        c.ends.push(code << (16 - length))
+        code = code * 2
+    }
+    c
+}
+
+/// The bits of a scan. Behind its end come zeros.
+struct Bits { at: u64, hold: u64, count: u64 }
+
+@overflow(wrap)
+fn Bits.fill(mut b: Bits, d: Vec<u8>) {
+    while b.count <= 48 {
+        let byte: u64 = 0
+        if b.at < d.len() {
+            byte = d[b.at].to_u64()
+            if byte == 255 {
+                // 255 itself is written with a 0 behind it. Anything else is a marker.
+                if b.at + 1 < d.len() && d[b.at + 1] == 0 { b.at += 2 } else { byte = 0 }
+            } else { b.at += 1 }
+        }
+        b.hold = (b.hold << 8) | byte
+        b.count += 8
+    }
+}
+
+@inline
+fn Bits.take(mut b: Bits, d: Vec<u8>, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if b.count < n { b.fill(d) }
+    b.count -= n
+    (b.hold >> b.count) & ((1u64 << n) - 1)
+}
+
+/// A number of `n` bits. Those that begin with 0 are below zero.
+@inline
+fn Bits.number(mut b: Bits, d: Vec<u8>, n: u64) -> i64 {
+    if n == 0 { return 0 }
+    let v = b.take(d, n).to_i64()
+    if v < (1u64 << (n - 1)).to_i64() { v - (1u64 << n).to_i64() + 1 } else { v }
+}
+
+@inline
+fn Bits.symbol(mut b: Bits, d: Vec<u8>, c: Codes) -> u64 {
+    if b.count < 16 { b.fill(d) }
+    let next = (b.hold >> (b.count - 16)) & 0xffff
+    if c.quick.is_empty() { return 0 }
+    let found = c.quick[next >> (16 - QUICK)]
+    if found != 0 {
+        b.count -= (found >> 8).to_u64()
+        return (found & 255).to_u64()
+    }
+    for length in QUICK + 1..17 {
+        if next < c.ends[length] {
+            b.count -= length
+            let at = (next >> (16 - length)).to_i64() + c.shifts[length]
+            return if at >= 0 && at.to_u64() < c.symbols.len() { c.symbols[at.to_u64()].to_u64() } else { 0 }
+        }
+    }
+    b.count -= 16
+    0
+}
+
+/// One of the colours, with all its squares.
+struct Plane { id: u8, across: u64, down: u64, table: u64, wide: u64, high: u64, waves: Vec<i32>, last: i64, dc: u64, ac: u64 }
+
+struct Jpeg { width: u64, height: u64, planes: Vec<Plane>, tables: Vec<Vec<i32>>, dc: Vec<Codes>, ac: Vec<Codes>, restarts: u64, rest: u64, is_late: bool, adobe: Option<u8> }
+
+/// What a scan brings: which waves, and which bits of them.
+@derive(Copy)
+struct Scan { from: u64, to: u64, high: u64, low: u64 }
+
+pub fn read_jpeg(d: Vec<u8>) -> Option<Picture> {
+    let j = Jpeg { width: 0, height: 0, planes: [], tables: [[], [], [], []], dc: [], ac: [], restarts: 0, rest: 0, is_late: false, adobe: .None }
+    for _ in 0..4 {
+        j.dc.push(Codes.none())
+        j.ac.push(Codes.none())
+    }
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        if d[at] != 0xff {
+            at += 1
+            continue
+        }
+        let mark = d[at + 1]
+        if mark == 0xff || mark == 0 || (mark >= 0xd0 && mark <= 0xd8) {
+            at += if mark == 0xff { 1 } else { 2 }
+            continue
+        }
+        if mark == 0xd9 { break }
+        let size = half(d, at + 2)
+        let body = at + 4
+        let end = at + 2 + size
+        if size < 2 || end > d.len() { break }
+        at = end
+        match mark {
+            0xdb => j.read_tables(d, body, end),
+            0xc4 => j.read_codes(d, body, end),
+            0xdd => j.restarts = half(d, body),
+            0xee => if end - body >= 12 && d[body] == 'A' { j.adobe = .Some(d[body + 11]) },
+            0xc0 | 0xc1 | 0xc2 => {
+                j.is_late = mark == 0xc2
+                if !j.read_frame(d, body, end) { return .None }
+            },
+            // Kinds that nobody uses on pages.
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => return .None,
+            0xda => {
+                if j.planes.is_empty() { return .None }
+                at = j.read_scan(d, body, end)
+            },
+            _ => {},
+        }
+    }
+    if j.planes.is_empty() { return .None }
+    .Some(j.picture())
+}
+
+fn Jpeg.read_tables(mut j: Jpeg, d: Vec<u8>, body: u64, end: u64) {
+    let at = body
+    while at < end {
+        let (wide, place) = (d[at] >> 4 != 0, (d[at] & 3).to_u64())
+        at += 1
+        if at + (if wide { 128 } else { 64 }) > end { return }
+        let table: Vec<i32> = std.Vec.filled(64, 1)
+        for i in 0..64u64 { table[ZIGZAG[i]] = (if wide { half(d, at + i * 2) } else { d[at + i].to_u64() }).to_i32() }
+        j.tables[place] = table
+        at += if wide { 128 } else { 64 }
+    }
+}
+
+fn Jpeg.read_codes(mut j: Jpeg, d: Vec<u8>, body: u64, end: u64) {
+    let at = body
+    while at + 17 <= end {
+        let (is_ac, place) = (d[at] >> 4 != 0, (d[at] & 3).to_u64())
+        let counts: Vec<u64> = [d[at + 1 + i].to_u64() for i in 0..16u64]
+        let total: u64 = 0
+        for n in counts { total += n }
+        at += 17
+        if at + total > end { return }
+        let codes = Codes.read(counts, d.view_of()[at..at + total].to_vec())
+        if is_ac { j.ac[place] = codes } else { j.dc[place] = codes }
+        at += total
+    }
+}
+
+fn Jpeg.read_frame(mut j: Jpeg, d: Vec<u8>, body: u64, end: u64) -> bool {
+    if end - body < 6 || d[body] != 8 || !j.planes.is_empty() { return false }
+    j.height = half(d, body + 1)
+    j.width = half(d, body + 3)
+    let count = d[body + 5].to_u64()
+    if j.width == 0 || j.height == 0 || j.width * j.height > MOST_PIXELS || !(count is 1 | 3 | 4) || body + 6 + count * 3 > end { return false }
+    let (most_x, most_y): (u64, u64) = (1, 1)
+    for i in 0..count {
+        let sizes = d[body + 7 + i * 3].to_u64()
+        // One colour alone has nothing to be finer than.
+        let (across, down): (u64, u64) = if count == 1 { (1, 1) } else { (sizes >> 4, sizes & 15) }
+        if across == 0 || down == 0 || across > 4 || down > 4 { return false }
+        most_x = std.num.max(most_x, across)
+        most_y = std.num.max(most_y, down)
+        j.planes.push(Plane { id: d[body + 6 + i * 3], across, down, table: (d[body + 8 + i * 3] & 3).to_u64(), wide: 0, high: 0, waves: [], last: 0, dc: 0, ac: 0 })
+    }
+    let (columns, rows) = ((j.width + most_x * 8 - 1) / (most_x * 8), (j.height + most_y * 8 - 1) / (most_y * 8))
+    for i in 0..count {
+        j.planes[i].wide = columns * j.planes[i].across
+        j.planes[i].high = rows * j.planes[i].down
+        j.planes[i].waves = std.Vec.filled(j.planes[i].wide * j.planes[i].high * 64, 0)
+    }
+    true
+}
+
+/// Reads one scan and answers where it ends.
+fn Jpeg.read_scan(mut j: Jpeg, d: Vec<u8>, body: u64, end: u64) -> u64 {
+    let count = d[body].to_u64()
+    if count == 0 || body + 4 + count * 2 > end { return end }
+    let which: Vec<u64> = []
+    for i in 0..count {
+        for p in 0..j.planes.len() {
+            if j.planes[p].id != d[body + 1 + i * 2] { continue }
+            which.push(p)
+            j.planes[p].dc = (d[body + 2 + i * 2] >> 4 & 3).to_u64()
+            j.planes[p].ac = (d[body + 2 + i * 2] & 3).to_u64()
+        }
+    }
+    let about = body + 1 + count * 2
+    let s = if j.is_late { Scan { from: d[about].to_u64(), to: std.num.min(d[about + 1].to_u64(), 63), high: (d[about + 2] >> 4).to_u64(), low: (d[about + 2] & 15).to_u64() } } else { Scan { from: 0, to: 63, high: 0, low: 0 } }
+    if which.is_empty() || s.low > 13 { return end }
+    let (most_x, most_y): (u64, u64) = (1, 1)
+    for p in j.planes {
+        most_x = std.num.max(most_x, p.across)
+        most_y = std.num.max(most_y, p.down)
+    }
+    // A colour alone comes square by square; several take turns, some with more than one square.
+    let is_alone = which.len() == 1
+    let first = which[0]
+    let columns = if is_alone { ((j.width * j.planes[first].across + most_x - 1) / most_x + 7) / 8 } else { (j.width + most_x * 8 - 1) / (most_x * 8) }
+    let rows = if is_alone { ((j.height * j.planes[first].down + most_y - 1) / most_y + 7) / 8 } else { (j.height + most_y * 8 - 1) / (most_y * 8) }
+    let bits = Bits { at: end, hold: 0, count: 0 }
+    j.start_over()
+    let left = j.restarts
+    for y in 0..rows {
+        for x in 0..columns {
+            if j.restarts > 0 {
+                if left == 0 {
+                    bits = Bits { at: after_restart(d, bits.at), hold: 0, count: 0 }
+                    j.start_over()
+                    left = j.restarts
+                }
+                left -= 1
+            }
+            if is_alone {
+                j.read_square(d, mut bits, first, x, y, s)
+                continue
+            }
+            for p in which {
+                let (across, down) = (j.planes[p].across, j.planes[p].down)
+                for v in 0..down { for h in 0..across { j.read_square(d, mut bits, p, x * across + h, y * down + v, s) } }
+            }
+        }
+        if bits.at >= d.len() && bits.count == 0 { break }
+    }
+    // On to the next marker.
+    let at = bits.at
+    while at + 1 < d.len() && !(d[at] == 0xff && d[at + 1] != 0 && !(d[at + 1] >= 0xd0 && d[at + 1] <= 0xd7)) { at += 1 }
+    at
+}
+
+fn Jpeg.start_over(mut j: Jpeg) {
+    j.rest = 0
+    for i in 0..j.planes.len() { j.planes[i].last = 0 }
+}
+
+fn after_restart(d: Vec<u8>, from: u64) -> u64 {
+    let at = from
+    while at + 1 < d.len() {
+        if d[at] == 0xff && d[at + 1] >= 0xd0 && d[at + 1] <= 0xd7 { return at + 2 }
+        if d[at] == 0xff && d[at + 1] != 0 && d[at + 1] != 0xff { return at }
+        at += 1
+    }
+    d.len()
+}
+
+fn Jpeg.read_square(mut j: Jpeg, d: Vec<u8>, mut b: Bits, p: u64, x: u64, y: u64, s: Scan) {
+    if x >= j.planes[p].wide || y >= j.planes[p].high { return }
+    let at = (y * j.planes[p].wide + x) * 64
+    let (dc, ac) = (j.planes[p].dc, j.planes[p].ac)
+    let k = s.from
+    if k == 0 {
+        if s.high == 0 {
+            let size = std.num.min(b.symbol(d, j.dc[dc]), 15)
+            j.planes[p].last = std.num.max(-32768i64, std.num.min(32767i64, j.planes[p].last + b.number(d, size)))
+            j.planes[p].waves[at] = (j.planes[p].last * (1u64 << s.low).to_i64()).to_i32()
+        } else if b.take(d, 1) == 1 { j.planes[p].waves[at] |= (1u64 << s.low).to_i32() }
+        k = 1
+        // Late files send the slowest wave on its own.
+        if j.is_late { return }
+    }
+    if s.high > 0 { return j.refine(d, mut b, p, at, s) }
+    if j.rest > 0 {
+        j.rest -= 1
+        return
+    }
+    while k <= s.to {
+        let next = b.symbol(d, j.ac[ac])
+        let (skips, size) = (next >> 4, next & 15)
+        if size == 0 {
+            if skips == 15 {
+                k += 16
+                continue
+            }
+            // Nothing more here, and in late files nothing in the next squares either.
+            if j.is_late && skips > 0 { j.rest = (1u64 << skips) - 1 + b.take(d, skips) }
+            return
+        }
+        k += skips
+        if k > 63 { return }
+        j.planes[p].waves[at + ZIGZAG[k]] = (b.number(d, size) * (1u64 << s.low).to_i64()).to_i32()
+        k += 1
+    }
+}
+
+/// One more bit for the waves that are there already, and new waves in between.
+fn Jpeg.refine(mut j: Jpeg, d: Vec<u8>, mut b: Bits, p: u64, at: u64, s: Scan) {
+    let one = (1u64 << s.low).to_i32()
+    let k = s.from
+    let ac = j.planes[p].ac
+    if j.rest == 0 {
+        while k <= s.to {
+            let next = b.symbol(d, j.ac[ac])
+            let (skips, size) = (next >> 4, next & 15)
+            let fresh: i32 = 0
+            if size == 0 {
+                if skips < 15 {
+                    j.rest = (1u64 << skips) + b.take(d, skips)
+                    break
+                }
+            } else { fresh = if b.take(d, 1) == 1 { one } else { 0 - one } }
+            while k <= s.to {
+                let place = at + ZIGZAG[k]
+                if j.planes[p].waves[place] != 0 { j.sharpen(d, mut b, p, place, one) } else {
+                    if skips == 0 {
+                        if fresh != 0 { j.planes[p].waves[place] = fresh }
+                        k += 1
+                        break
+                    }
+                    skips -= 1
+                }
+                k += 1
+            }
+        }
+    }
+    if j.rest > 0 {
+        while k <= s.to {
+            let place = at + ZIGZAG[k]
+            if j.planes[p].waves[place] != 0 { j.sharpen(d, mut b, p, place, one) }
+            k += 1
+        }
+        j.rest -= 1
+    }
+}
+
+fn Jpeg.sharpen(mut j: Jpeg, d: Vec<u8>, mut b: Bits, p: u64, place: u64, one: i32) {
+    if b.take(d, 1) == 0 { return }
+    let now = j.planes[p].waves[place]
+    if now & one == 0 { j.planes[p].waves[place] = if now > 0 { now + one } else { now - one } }
+}
+
+/// Eight numbers of waves, `step` apart, to eight places.
+@inline
+fn unwave(mut v: Vec<f32>, at: u64, step: u64) {
+    let (a, b) = (v[at] * 0.35355339, v[at + step * 4] * 0.35355339)
+    let (x2, x6) = (v[at + step * 2], v[at + step * 6])
+    let (c, e) = (x2 * 0.46193977 + x6 * 0.19134172, x2 * 0.19134172 - x6 * 0.46193977)
+    let (e0, e1, e2, e3) = (a + b + c, a - b + e, a - b - e, a + b - c)
+    let (x1, x3, x5, x7) = (v[at + step], v[at + step * 3], v[at + step * 5], v[at + step * 7])
+    let o0 = x1 * 0.49039264 + x3 * 0.41573481 + x5 * 0.27778512 + x7 * 0.09754516
+    let o1 = x1 * 0.41573481 - x3 * 0.09754516 - x5 * 0.49039264 - x7 * 0.27778512
+    let o2 = x1 * 0.27778512 - x3 * 0.49039264 + x5 * 0.09754516 + x7 * 0.41573481
+    let o3 = x1 * 0.09754516 - x3 * 0.27778512 + x5 * 0.41573481 - x7 * 0.49039264
+    v[at] = e0 + o0
+    v[at + step] = e1 + o1
+    v[at + step * 2] = e2 + o2
+    v[at + step * 3] = e3 + o3
+    v[at + step * 4] = e3 - o3
+    v[at + step * 5] = e2 - o2
+    v[at + step * 6] = e1 - o1
+    v[at + step * 7] = e0 - o0
+}
+
+/// The plane as bytes, `wide * 8` in a row.
+fn Jpeg.levels(j: Jpeg, p: u64) -> Vec<u8> {
+    let (wide, high) = (j.planes[p].wide, j.planes[p].high)
+    let out: Vec<u8> = std.Vec.filled(wide * high * 64, 0)
+    let table = if j.tables[j.planes[p].table].is_empty() { std.Vec.filled(64, 1i32) } else { j.tables[j.planes[p].table].clone() }
+    let v: Vec<f32> = std.Vec.filled(64, 0.0)
+    for y in 0..high {
+        for x in 0..wide {
+            let from = (y * wide + x) * 64
+            let is_flat = true
+            for i in 0..64u64 {
+                let n = j.planes[p].waves[from + i]
+                if n != 0 && i > 0 { is_flat = false }
+                v[i] = (n * table[i]).to_f32()
+            }
+            let to = y * 8 * wide * 8 + x * 8
+            if is_flat {
+                let level = level_of(v[0] * 0.125)
+                for r in 0..8u64 { for c in 0..8u64 { out[to + r * wide * 8 + c] = level } }
+                continue
+            }
+            for c in 0..8u64 { unwave(mut v, c, 8) }
+            for r in 0..8u64 { unwave(mut v, r * 8, 1) }
+            for r in 0..8u64 { for c in 0..8u64 { out[to + r * wide * 8 + c] = level_of(v[r * 8 + c]) } }
+        }
+    }
+    out
+}
+
+@inline
+fn level_of(n: f32) -> u8 {
+    let v = n + 128.5
+    if v <= 0.0 { 0 } else if v >= 255.0 { 255 } else { v.to_u8() }
+}
+
+fn Jpeg.picture(j: Jpeg) -> Picture {
+    let count = j.planes.len()
+    let levels: Vec<Vec<u8>> = [j.levels(p) for p in 0..count]
+    let (most_x, most_y): (u64, u64) = (1, 1)
+    for p in j.planes {
+        most_x = std.num.max(most_x, p.across)
+        most_y = std.num.max(most_y, p.down)
+    }
+    let pixels: Vec<u32> = Vec.with_capacity(j.width * j.height)
+    // Without a word from Adobe three colours are brightness, blue and red.
+    let is_plain = match j.adobe { .Some(kind) => kind == 0, .None => count == 4 }
+    let now: Vec<Vec<u32>> = [std.Vec.filled(j.width, 0u32) for _ in 0..count]
+    for y in 0..j.height {
+        for p in 0..count { stretch(levels[p], j.planes[p], most_x, most_y, y, mut now[p]) }
+        for x in 0..j.width {
+            let a = now[0][x]
+            if count == 1 {
+                pixels.push(0xff000000 + a * 0x10101)
+                continue
+            }
+            let (r, g, b) = if is_plain { (a, now[1][x], now[2][x]) } else { mixed(a, now[1][x], now[2][x]) }
+            if count == 4 {
+                // Ink on paper, turned around as Adobe writes it.
+                let k = now[3][x]
+                if j.adobe is .None {
+                    r = 255 - r
+                    g = 255 - g
+                    b = 255 - b
+                    k = 255 - k
+                }
+                r = r * k / 255
+                g = g * k / 255
+                b = b * k / 255
+            }
+            pixels.push(0xff000000 + r * 0x10000 + g * 0x100 + b)
+        }
+    }
+    Picture { width: j.width, height: j.height, pixels }
+}
+
+/// Row `y` of the picture from a plane that may be coarser, smoothly.
+fn stretch(levels: Vec<u8>, p: Plane, most_x: u64, most_y: u64, y: u64, mut out: Vec<u32>) {
+    let line = p.wide * 8
+    if p.across == most_x && p.down == most_y {
+        for x in 0..out.len() { out[x] = levels[y * line + x].to_u32() }
+        return
+    }
+    let (last_x, last_y) = ((out.len() * p.across + most_x - 1) / most_x - 1, p.high * 8 - 1)
+    // In 256ths of the coarse plane, from the middle of each pixel.
+    let v = std.num.max((y * 2 + 1) * p.down * 128 / most_y, 128) - 128
+    let (y0, ky) = (std.num.min(v / 256, last_y), v % 256)
+    let y1 = std.num.min(y0 + 1, last_y)
+    for x in 0..out.len() {
+        let u = std.num.max((x * 2 + 1) * p.across * 128 / most_x, 128) - 128
+        let (x0, kx) = (std.num.min(u / 256, last_x), u % 256)
+        let x1 = std.num.min(x0 + 1, last_x)
+        let above = levels[y0 * line + x0].to_u64() * (256 - kx) + levels[y0 * line + x1].to_u64() * kx
+        let below = levels[y1 * line + x0].to_u64() * (256 - kx) + levels[y1 * line + x1].to_u64() * kx
+        out[x] = ((above * (256 - ky) + below * ky + 32768) / 65536).to_u32()
+    }
+}
+
+/// Brightness, blue and red to red, green and blue.
+@inline
+fn mixed(y: u32, cb: u32, cr: u32) -> (u32, u32, u32) {
+    let (l, b, r) = (y.to_i32() * 65536 + 32768, cb.to_i32() - 128, cr.to_i32() - 128)
+    (level(l + r * 91881), level(l - b * 22554 - r * 46802), level(l + b * 116130))
+}
+
+@inline
+fn level(n: i32) -> u32 { if n <= 0 { 0 } else if n >= 16711680 { 255 } else { (n / 65536).to_u32() } }

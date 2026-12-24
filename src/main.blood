@@ -7,7 +7,8 @@ pub const CHROME_VERSION: str = "140.0.0.0"
 pub const USER_AGENT: str = "Mozilla/5.0 (compatible; Cyclops/0.2)"
 
 priv const USAGE: str = """
-cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT] [--console]
+cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
+               | --screenshot FILE [--full]] [--console]
               [--wait MS] [--timeout MS]
     load a page, run its scripts, print it
 cyclops serve [--port N] [URL]
@@ -66,6 +67,14 @@ priv fn fetch(args: Vec<str>) -> u8
     if !trouble.is_empty() {
         std.sys.Stdio.eprintln("cyclops: ${args[1]}: ${trouble}")
         code = 1
+    } else if option(args, "--screenshot") is .Some(path) {
+        let is_jpeg = path.ends_with(".jpg") || path.ends_with(".jpeg")
+        browser.targets[0].tab.want_picture("{\"format\":\"${if is_jpeg { "jpeg" } else { "png" }}\",\"captureBeyondViewport\":${args.contains("--full")}}")
+        let picture = picture_of(mut browser)
+        if picture is .Some(file) && (try std.sys.Fs.write(path, file)).is_ok() {} else {
+            std.sys.Stdio.eprintln("cyclops: cannot write ${path}")
+            code = 1
+        }
     } else if option(args, "--eval") is .Some(script) {
         let result: Result<cyclops.js.Value, cyclops.js.Throw> = try browser.targets[0].tab.vm.run(script, "eval")
         match result {

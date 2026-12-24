@@ -308,7 +308,7 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Page.setDocumentContent" => b.targets[i].tab.run("document.open(); document.write(${q(cyclops.page.text(params, "html"))}); document.close()", ""),
         // Nothing of this exists here, so there is nothing to change.
         "Page.bringToFront" | "Page.setBypassCSP" | "Page.setInterceptFileChooserDialog" | "Page.setWebLifecycleState" | "Page.setAdBlockingEnabled" | "Page.setFontFamilies" => {},
-        "Page.captureScreenshot" | "Page.printToPDF" | "Page.startScreencast" | "Page.captureSnapshot" => fail Refused { code: SERVER, message: "Cyclops does not paint pages, so there is no picture of them. Use the DOM, or `cyclops fetch --markdown`." },
+        "Page.printToPDF" | "Page.startScreencast" | "Page.captureSnapshot" => fail Refused { code: SERVER, message: "Cyclops does not have this yet. `Page.captureScreenshot` works." },
         _ => return .Unknown,
     }
     .Yes(DONE)
@@ -688,8 +688,9 @@ priv fn Browser.run_emulation(mut b: Browser, i: u64, method: str, params: std.j
             b.set_view(i, parts)
         },
         "Emulation.setUserAgentOverride" => b.set_agent(i, params),
+        "Emulation.setDefaultBackgroundColorOverride" => return .Unknown,
         // The page always has the focus, never sleeps and is never slowed down.
-        "Emulation.setFocusEmulationEnabled" | "Emulation.setIdleOverride" | "Emulation.clearIdleOverride" | "Emulation.setDefaultBackgroundColorOverride" | "Emulation.setCPUThrottlingRate"
+        "Emulation.setFocusEmulationEnabled" | "Emulation.setIdleOverride" | "Emulation.clearIdleOverride" | "Emulation.setCPUThrottlingRate"
         | "Emulation.setEmitTouchEventsForMouse" | "Emulation.setScrollbarsHidden" | "Emulation.setAutoDarkModeOverride" | "Emulation.setEmulatedVisionDeficiency" | "Emulation.resetPageScaleFactor" => {},
         _ => fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" },
     }

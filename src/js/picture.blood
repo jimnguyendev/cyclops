@@ -1,0 +1,11 @@
+/// The way from a page to its picture.
+namespace cyclops.js
+
+/// Paints a part of the page as the last layout has it.
+pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout.Rect, scale: f64, ground: cyclops.css.Color) -> cyclops.paint.Canvas needs { std.sys.Fs } {
+    vm.layout.load_fonts(vm.document, mut fonts)
+    let canvas = vm.layout.paint(vm.document, mut fonts, area, scale, ground)
+    vm.layout.tidy_photos()
+    fonts.tidy()
+    canvas
+}

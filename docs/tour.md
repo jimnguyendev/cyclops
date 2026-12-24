@@ -63,7 +63,9 @@ Two ideas make it fast enough:
 - Each node remembers when something last changed that could give it other rules. After a change, only the elements near it are matched again.
 - A flex container lays out its items once to measure them and again to place them. Nested ten deep, that is a thousand times. Each box therefore remembers the space it was given and what came of it.
 
-There are no fonts. The width of a word is a guess from its letters, so boxes are some pixels off, which is close enough to click on them.
+The widths of letters are tables taken from the usual fonts, so words are as wide as in Chrome even on a machine without fonts.
+
+Painting comes last, and only if somebody wants a picture. `scene.blood` walks the boxes in the order of Appendix E of CSS 2.1: backgrounds, then floats, then text, and everything with a `z-index` in its turn. `src/paint` knows nothing of pages. It turns every shape, a letter as well as a rounded corner, into lines, works out how much of each pixel they cover, and lays colour over the canvas by that much. `path.blood` is the place to begin.
 
 This part was JavaScript at first, in the prelude. It took 80 to 90 % of the time on large pages. The old version was kept until both agreed on every box of 300 random pages.
 

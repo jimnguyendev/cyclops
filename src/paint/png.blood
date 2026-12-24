@@ -1,0 +1,213 @@
+/// PNG files: written for screenshots, read for the pictures of a page.
+namespace cyclops.paint
+
+/// How many pixels a picture may have. More is a mistake or an attack.
+pub const MOST_PIXELS: u64 = 100_000_000
+
+fn crc_table() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n in 0u32..256u32 {
+        let c = n
+        for _ in 0..8 { c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 } }
+        out.push(c)
+    }
+    out
+}
+
+fn crc(table: Vec<u32>, data: Vec<u8>, from: u64) -> u32 {
+    let c: u32 = 0xffffffff
+    for i in from..data.len() { c = table[((c ^ data[i].to_u32()) & 0xff).to_u64()] ^ (c >> 8) }
+    c ^ 0xffffffff
+}
+
+fn put_full(mut out: Vec<u8>, n: u32) { for shift in [24u32, 16u32, 8u32, 0u32] { out.push((n >> shift & 0xff).to_u8()) } }
+
+fn put_chunk(mut out: Vec<u8>, table: Vec<u32>, name: str, body: Vec<u8>) {
+    put_full(mut out, body.len().to_u32())
+    let from = out.len()
+    let letters: [u8] = name
+    for i in 0..letters.len { out.push(letters[i]) }
+    out.append_copy(body)
+    let sum = crc(table, out, from)
+    put_full(mut out, sum)
+}
+
+/// A canvas as a PNG file. Three bytes for a pixel, or four if some of it is clear.
+pub fn write_png(c: Canvas) -> Vec<u8> {
+    let is_clear = false
+    for p in c.pixels { if p < 0xff000000 { is_clear = true } }
+    let depth: u64 = if is_clear { 4 } else { 3 }
+    let raw: Vec<u8> = Vec.with_capacity((c.width * depth + 1) * c.height)
+    let now: Vec<u8> = std.Vec.filled(c.width * depth, 0)
+    let above: Vec<u8> = std.Vec.filled(c.width * depth, 0)
+    for y in 0..c.height {
+        let at: u64 = 0
+        for x in y * c.width..(y + 1) * c.width {
+            let (r, g, b, a) = plain(c.pixels[x])
+            now[at] = r
+            now[at + 1] = g
+            now[at + 2] = b
+            if is_clear { now[at + 3] = a }
+            at += depth
+        }
+        // Lines like the one above become zeros, others are written as steps from pixel to pixel.
+        let (up, side): (u64, u64) = (0, 0)
+        for i in 0..now.len() {
+            up += if now[i] == above[i] { 0 } else { 1 }
+            side += if now[i] == (if i >= depth { now[i - depth] } else { 0 }) { 0 } else { 1 }
+        }
+        let is_up = up <= side
+        raw.push(if is_up { 2 } else { 1 })
+        for i in 0..now.len() { raw.push(minus(now[i], if is_up { above[i] } else if i >= depth { now[i - depth] } else { 0 })) }
+        let old = std.mem.replace(mut above, now.clone())
+        now = move old
+    }
+    let table = crc_table()
+    let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    let head: Vec<u8> = []
+    put_full(mut head, c.width.to_u32())
+    put_full(mut head, c.height.to_u32())
+    for n in [8u8, if is_clear { 6u8 } else { 2u8 }, 0u8, 0u8, 0u8] { head.push(n) }
+    put_chunk(mut out, table, "IHDR", head)
+    put_chunk(mut out, table, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 4))
+    put_chunk(mut out, table, "IEND", [])
+    out
+}
+
+/// Red, green, blue and alpha as files have them, not multiplied.
+fn plain(p: u32) -> (u8, u8, u8, u8) {
+    let a = p >> 24
+    let (r, g, b) = (p >> 16 & 255, p >> 8 & 255, p & 255)
+    if a == 255 { return (r.to_u8(), g.to_u8(), b.to_u8(), 255) }
+    if a == 0 { return (0, 0, 0, 0) }
+    (std.num.min(r * 255 / a, 255).to_u8(), std.num.min(g * 255 / a, 255).to_u8(), std.num.min(b * 255 / a, 255).to_u8(), a.to_u8())
+}
+
+fn multiplied(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    if a >= 255 { return 0xff000000 + r * 0x10000 + g * 0x100 + b }
+    a * 0x1000000 + (r * a + 127) / 255 * 0x10000 + (g * a + 127) / 255 * 0x100 + (b * a + 127) / 255
+}
+
+@overflow(wrap)
+fn minus(a: u8, b: u8) -> u8 { a - b }
+@overflow(wrap)
+fn plus(a: u8, b: u8) -> u8 { a + b }
+
+// Reading
+
+struct Png { width: u64, height: u64, bits: u64, kind: u8, colors: Vec<u32>, clear: Vec<u64> }
+
+pub fn read_png(d: Vec<u8>) -> Option<Picture> {
+    if d.len() < 33 { return .None }
+    let head = Png { width: full(d, 16), height: full(d, 20), bits: d[24].to_u64(), kind: d[25], colors: [], clear: [] }
+    let is_woven = d[28] == 1
+    if head.width == 0 || head.height == 0 || head.width * head.height > MOST_PIXELS || !(head.bits is 1 | 2 | 4 | 8 | 16) { return .None }
+    let packed_: Vec<u8> = []
+    let at: u64 = 8
+    while at + 8 <= d.len() {
+        let size = full(d, at)
+        let name = full(d, at + 4)
+        let body = at + 8
+        if body + size > d.len() { size = d.len() - body }
+        match name {
+            0x504c5445 => for i in 0..size / 3 { head.colors.push(multiplied(d[body + i * 3].to_u32(), d[body + i * 3 + 1].to_u32(), d[body + i * 3 + 2].to_u32(), 255)) },
+            0x74524e53 => {
+                if head.kind == 3 {
+                    for i in 0..std.num.min(size, head.colors.len()) {
+                        let c = head.colors[i]
+                        head.colors[i] = multiplied(c >> 16 & 255, c >> 8 & 255, c & 255, d[body + i].to_u32())
+                    }
+                } else { for i in 0..size / 2 { head.clear.push(half(d, body + i * 2)) } }
+            },
+            0x49444154 => packed_.append_copy(d.view_of()[body..body + size].to_vec()),
+            0x49454e44 => break,
+            _ => {},
+        }
+        at = body + size + 4
+    }
+    if packed_.len() < 6 { return .None }
+    let channels: u64 = match head.kind { 0 => 1, 2 => 3, 3 => 1, 4 => 2, 6 => 4, _ => return .None }
+    let bits = channels * head.bits
+    let need = (head.width * bits / 8 + 2) * head.height * 2 + 1024
+    let options = std.compress.deflate.Options.default()
+    options.max_out = need
+    let raw = match (try std.compress.deflate.inflate(packed_.view_of()[2..packed_.len()], options)) { .Ok(good) => good, .Err(_) => return .None }
+    let out: Vec<u32> = std.Vec.filled(head.width * head.height, 0)
+    let from: u64 = 0
+    // Woven pictures come in seven passes, each with more of the pixels between.
+    let passes: Vec<(u64, u64, u64, u64)> = if is_woven { [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] } else { [(0, 0, 1, 1)] }
+    for (x0, y0, dx, dy) in passes {
+        if x0 >= head.width || y0 >= head.height { continue }
+        let (w, h) = ((head.width - x0 + dx - 1) / dx, (head.height - y0 + dy - 1) / dy)
+        let line = (w * bits + 7) / 8
+        let step = std.num.max(bits / 8, 1)
+        let above: Vec<u8> = std.Vec.filled(line, 0)
+        for y in 0..h {
+            if from + 1 + line > raw.len() { return .Some(Picture { width: head.width, height: head.height, pixels: out }) }
+            let now = raw.view_of()[from + 1..from + 1 + line].to_vec()
+            unfilter(raw[from], mut now, above, step)
+            from += 1 + line
+            for x in 0..w { out[(y0 + y * dy) * head.width + x0 + x * dx] = head.pixel(now, x, channels) }
+            above = move now
+        }
+    }
+    .Some(Picture { width: head.width, height: head.height, pixels: out })
+}
+
+fn unfilter(kind: u8, mut now: Vec<u8>, above: Vec<u8>, step: u64) {
+    for i in 0..now.len() {
+        let a = if i >= step { now[i - step] } else { 0 }
+        let b = above[i]
+        let by = match kind {
+            1 => a,
+            2 => b,
+            3 => ((a.to_u32() + b.to_u32()) / 2).to_u8(),
+            4 => {
+                let c = if i >= step { above[i - step] } else { 0 }
+                let p = a.to_i64() + b.to_i64() - c.to_i64()
+                let (pa, pb, pc) = (distance(p - a.to_i64()), distance(p - b.to_i64()), distance(p - c.to_i64()))
+                if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+            },
+            _ => 0,
+        }
+        now[i] = plus(now[i], by)
+    }
+}
+
+fn distance(n: i64) -> i64 { if n < 0 { 0 - n } else { n } }
+
+fn Png.sample(h: Png, line: Vec<u8>, i: u64) -> u64 {
+    if h.bits == 8 { return line[i].to_u64() }
+    if h.bits == 16 { return half(line, i * 2) }
+    let bit = i * h.bits
+    line[bit / 8].to_u64() >> (8 - h.bits - bit % 8) & ((1u64 << h.bits) - 1)
+}
+
+/// A sample with 8 bits.
+fn Png.byte(h: Png, line: Vec<u8>, i: u64) -> u32 {
+    let n = h.sample(line, i)
+    (if h.bits == 8 { n } else if h.bits == 16 { n / 256 } else { n * 255 / ((1u64 << h.bits) - 1) }).to_u32()
+}
+
+fn Png.pixel(h: Png, line: Vec<u8>, x: u64, channels: u64) -> u32 {
+    let i = x * channels
+    match h.kind {
+        3 => {
+            let place = h.sample(line, i)
+            if place < h.colors.len() { h.colors[place] } else { 0xff000000 }
+        },
+        0 => {
+            let v = h.byte(line, i)
+            if h.clear.len() > 0 && h.clear[0] == h.sample(line, i) { 0 } else { multiplied(v, v, v, 255) }
+        },
+        4 => {
+            let v = h.byte(line, i)
+            multiplied(v, v, v, h.byte(line, i + 1))
+        },
+        2 => {
+            if h.clear.len() > 2 && h.clear[0] == h.sample(line, i) && h.clear[1] == h.sample(line, i + 1) && h.clear[2] == h.sample(line, i + 2) { return 0 }
+            multiplied(h.byte(line, i), h.byte(line, i + 1), h.byte(line, i + 2), 255)
+        },
+        _ => multiplied(h.byte(line, i), h.byte(line, i + 1), h.byte(line, i + 2), h.byte(line, i + 3)),
+    }
+}

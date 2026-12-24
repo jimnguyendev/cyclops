@@ -1,0 +1,437 @@
+/// Drawings in `svg`: shapes, groups and copies of them.
+///
+/// Style sheets reach into drawings, and what they say goes before the attributes.
+namespace cyclops.layout
+
+/// How a shape is painted, as it comes down from the groups around it.
+struct Pen { fill: str, stroke: str, width: f64, fill_strength: f64, stroke_strength: f64, tip: cyclops.paint.Tip, joint: cyclops.paint.Joint, dashes: Vec<f64>, offset: f64, even_odd: bool, color: cyclops.css.Color, em: f64 }
+
+fn Layout.paint_svg(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) {
+    if l.placed[node].run != l.runs || !l.is_seen(doc, node) { return }
+    let look = l.look(doc, node)
+    let r = l.placed[node].rect
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    let room = Rect { x: r.x + look.border.left + p.left, y: r.y + look.border.top + p.top, width: r.width - look.border.left - look.border.right - p.left - p.right, height: r.height - look.border.top - look.border.bottom - p.top - p.bottom }
+    if s.shows(room) { l.paint_drawing(doc, mut s, node, room) }
+}
+
+fn Layout.paint_drawing(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, room: Rect) {
+    if room.width <= 0.0 || room.height <= 0.0 { return }
+    let pen = Pen { fill: "black", stroke: "none", width: 1.0, fill_strength: 1.0, stroke_strength: 1.0, tip: .Cut, joint: .Sharp, dashes: [], offset: 0.0, even_odd: false, color: l.color_of(doc, mut s, node, P_COLOR), em: l.styles.font_size(doc, node) }
+    // What groups around the drawing say about paint counts in it too.
+    let outer = doc.above(node)
+    if outer != NIL { for name in ["fill", "stroke"] {
+        let id = l.styles.words.id(name)
+        let v = l.styles.specified(doc, outer, id)
+        let text = l.styles.words.text(v)
+        if !text.is_empty() { if name == "fill" { pen.fill = text } else { pen.stroke = text } }
+    } }
+    s.canvas.clip(given(room), SHARP, s.m)
+    let before = s.m
+    s.m = s.m.after(view_box(doc, node, room))
+    l.paint_group(doc, mut s, node, l.pen_of(doc, mut s, node, pen), 0)
+    s.m = before
+    s.canvas.unclip()
+}
+
+/// From the numbers in a drawing to where it is on the page.
+fn view_box(doc: cyclops.dom.Document, node: u64, room: Rect) -> cyclops.paint.Matrix {
+    let box = numbers_in(doc.attr(node, "viewBox") ?? "")
+    if box.len() < 4 || box[2] <= 0.0 || box[3] <= 0.0 { return cyclops.paint.moved(room.x, room.y) }
+    let (kx, ky) = (room.width / box[2], room.height / box[3])
+    let how = doc.attr(node, "preserveAspectRatio") ?? ""
+    if how.contains("none") { return cyclops.paint.moved(room.x, room.y).after(cyclops.paint.scaled(kx, ky)).after(cyclops.paint.moved(0.0 - box[0], 0.0 - box[1])) }
+    let k = if how.contains("slice") { std.f64.max(kx, ky) } else { std.f64.min(kx, ky) }
+    let (free_x, free_y) = (room.width - box[2] * k, room.height - box[3] * k)
+    let x = if how.contains("xMin") { 0.0 } else if how.contains("xMax") { free_x } else { free_x / 2.0 }
+    let y = if how.contains("YMin") { 0.0 } else if how.contains("YMax") { free_y } else { free_y / 2.0 }
+    cyclops.paint.moved(room.x + x, room.y + y).after(cyclops.paint.scaled(k, k)).after(cyclops.paint.moved(0.0 - box[0], 0.0 - box[1]))
+}
+
+/// What a style sheet or an attribute of this very element says, or `""`.
+fn Layout.trait_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -> str {
+    let id = l.styles.words.id(name)
+    let v = l.styles.declared(doc, node, id)
+    if v != NONE && l.styles.words.has_var[v.to_u64()] { v = l.styles.without_vars(doc, node, id, v) }
+    let text = if v == NONE { doc.attr(node, name) ?? "" } else { l.styles.words.text(v) }
+    if text is "inherit" | "unset" { "" } else { text }
+}
+
+fn Layout.pen_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, around: Pen) -> Pen {
+    let pen = Pen { fill: around.fill.clone(), stroke: around.stroke.clone(), width: around.width, fill_strength: around.fill_strength, stroke_strength: around.stroke_strength, tip: around.tip, joint: around.joint, dashes: around.dashes.clone(), offset: around.offset, even_odd: around.even_odd, color: around.color, em: around.em }
+    let color = l.trait_of(doc, node, "color")
+    if !color.is_empty() { pen.color = cyclops.css.color(color) ?? pen.color }
+    let fill = l.trait_of(doc, node, "fill")
+    if !fill.is_empty() { pen.fill = fill }
+    let stroke = l.trait_of(doc, node, "stroke")
+    if !stroke.is_empty() { pen.stroke = stroke }
+    let width = l.trait_of(doc, node, "stroke-width")
+    if !width.is_empty() { pen.width = either(l.styles.length_of(doc, width, 100.0, pen.em), pen.width) }
+    let strength = l.trait_of(doc, node, "fill-opacity")
+    if !strength.is_empty() { pen.fill_strength = share_of(strength) }
+    let line = l.trait_of(doc, node, "stroke-opacity")
+    if !line.is_empty() { pen.stroke_strength = share_of(line) }
+    let rule = l.trait_of(doc, node, "fill-rule")
+    if !rule.is_empty() { pen.even_odd = rule == "evenodd" }
+    let cap = l.trait_of(doc, node, "stroke-linecap")
+    if !cap.is_empty() { pen.tip = match cap { "round" => .Round, "square" => .Square, _ => .Cut } }
+    let join = l.trait_of(doc, node, "stroke-linejoin")
+    if !join.is_empty() { pen.joint = match join { "round" => .Round, "bevel" => .Flat, _ => .Sharp } }
+    let dashes = l.trait_of(doc, node, "stroke-dasharray")
+    if !dashes.is_empty() { pen.dashes = if dashes == "none" { [] } else { numbers_in(dashes) } }
+    let offset = l.trait_of(doc, node, "stroke-dashoffset")
+    if !offset.is_empty() { pen.offset = either(l.styles.length_of(doc, offset, 100.0, pen.em), 0.0) }
+    pen
+}
+
+fn Layout.paint_group(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen, depth: u64) {
+    if depth > 40 { return }
+    for child in doc.children(node) { if doc.is_element(child) { l.paint_shape(doc, mut s, child, pen, depth) } }
+}
+
+fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, around: Pen, depth: u64) {
+    let name = doc.nodes[node].name
+    if name is "defs" | "symbol" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "title" | "desc" | "style" | "script" | "metadata" | "pattern" | "filter" | "marker" { return }
+    if l.trait_of(doc, node, "display") == "none" || l.trait_of(doc, node, "visibility") == "hidden" { return }
+    let strength = l.trait_of(doc, node, "opacity")
+    let opacity = if strength.is_empty() { 1.0 } else { share_of(strength) }
+    if opacity <= 0.0 { return }
+    let pen = l.pen_of(doc, mut s, node, around)
+    let before = s.m
+    let turn = l.trait_of(doc, node, "transform")
+    if !turn.is_empty() && turn != "none" { s.m = s.m.after(l.read_transform(doc, turn, 0.0, 0.0, pen.em)) }
+    if opacity < 1.0 { s.canvas.open_layer(opacity) }
+    match name {
+        "g" | "a" | "switch" => l.paint_group(doc, mut s, node, pen, depth + 1),
+        "svg" => {
+            let room = Rect { x: l.number_of(doc, node, "x", pen.em), y: l.number_of(doc, node, "y", pen.em), width: l.number_of(doc, node, "width", pen.em), height: l.number_of(doc, node, "height", pen.em) }
+            if room.width > 0.0 && room.height > 0.0 { s.m = s.m.after(view_box(doc, node, room)) }
+            l.paint_group(doc, mut s, node, pen, depth + 1)
+        },
+        "use" => {
+            let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
+            let found = if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
+            if found != NIL && depth < 20 {
+                s.m = s.m.after(cyclops.paint.moved(l.number_of(doc, node, "x", pen.em), l.number_of(doc, node, "y", pen.em)))
+                if doc.nodes[found].name is "symbol" | "svg" {
+                    let box = numbers_in(doc.attr(found, "viewBox") ?? "")
+                    let own = if box.len() == 4 { (box[2], box[3]) } else { (100.0f64, 100.0f64) }
+                    let (width, height) = (l.number_of(doc, node, "width", pen.em), l.number_of(doc, node, "height", pen.em))
+                    // Without a size of its own a symbol is as large as the drawing around.
+                    let outer = numbers_in(l.outer_box(doc, node))
+                    if width <= 0.0 { width = if outer.len() == 4 { outer[2] } else { own.0 } }
+                    if height <= 0.0 { height = if outer.len() == 4 { outer[3] } else { own.1 } }
+                    if outer.len() != 4 && box.len() == 4 && !doc.has_attr(node, "width") {
+                        let size = l.drawing_size(doc, node)
+                        width = size.0
+                        height = size.1
+                    }
+                    s.m = s.m.after(view_box(doc, found, Rect { x: 0.0, y: 0.0, width, height }))
+                    l.paint_group(doc, mut s, found, l.pen_of(doc, mut s, found, pen), depth + 1)
+                } else { l.paint_shape(doc, mut s, found, pen, depth + 1) }
+            }
+        },
+        _ => l.paint_outline(doc, mut s, node, name, pen),
+    }
+    if opacity < 1.0 { s.canvas.close_layer() }
+    s.m = before
+}
+
+fn Layout.outer_box(l: Layout, doc: cyclops.dom.Document, node: u64) -> str {
+    let at = doc.above(node)
+    while at != NIL {
+        if doc.nodes[at].name == "svg" { return doc.attr(at, "viewBox") ?? "" }
+        at = doc.above(at)
+    }
+    ""
+}
+
+/// The size on the page of the drawing that `node` is in.
+fn Layout.drawing_size(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> (f64, f64) {
+    let at = doc.above(node)
+    while at != NIL && doc.nodes[at].name != "svg" { at = doc.above(at) }
+    if at == NIL || at >= l.placed.len() || l.placed[at].run != l.runs { return (100.0, 100.0) }
+    l.content_size(doc, at)
+}
+
+fn find_id(doc: cyclops.dom.Document, id: str) -> u64 {
+    for at in doc.descendants(cyclops.dom.ROOT) { if doc.is_element(at) && doc.attr(at, "id") is .Some(own) && own == id { return at } }
+    NIL
+}
+
+fn Layout.number_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str, em: f64) -> f64 {
+    let text = l.trait_of(doc, node, name)
+    if text.is_empty() { return 0.0 }
+    let whole = if text.ends_with("%") {
+        let box = numbers_in(l.outer_box(doc, node))
+        if box.len() == 4 { if name is "y" | "cy" | "height" | "ry" | "y1" | "y2" { box[3] } else { box[2] } } else { 100.0 }
+    } else { 100.0 }
+    either(l.styles.length_of(doc, text, whole, em), 0.0)
+}
+
+fn Layout.paint_outline(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: str, pen: Pen) {
+    let p = cyclops.paint.Path.new()
+    let closes: Vec<bool> = []
+    let near = 0.2 / std.f64.max(s.m.size(), 0.0001)
+    let em = pen.em
+    match name {
+        "path" => {
+            let d = l.trait_of(doc, node, "d")
+            if d.starts_with("path(") { d = unquoted(d[5..d.len() - 1].trim().clone()) }
+            closes = read_path(d, mut p, near)
+        },
+        "rect" => {
+            let r = cyclops.paint.Rect { x: l.number_of(doc, node, "x", em), y: l.number_of(doc, node, "y", em), width: l.number_of(doc, node, "width", em), height: l.number_of(doc, node, "height", em) }
+            let round = std.f64.max(l.number_of(doc, node, "rx", em), l.number_of(doc, node, "ry", em))
+            p.rect(r, cyclops.paint.Corners { a: round, b: round, c: round, d: round }, false, near)
+            closes.push(true)
+        },
+        "circle" | "ellipse" => {
+            let r = l.number_of(doc, node, "r", em)
+            let (rx, ry) = if name == "circle" { (r, r) } else { (l.number_of(doc, node, "rx", em), l.number_of(doc, node, "ry", em)) }
+            if rx > 0.0 && ry > 0.0 { p.ellipse(l.number_of(doc, node, "cx", em), l.number_of(doc, node, "cy", em), rx, ry, near) }
+            closes.push(true)
+        },
+        "line" => {
+            p.start(l.number_of(doc, node, "x1", em), l.number_of(doc, node, "y1", em))
+            p.line(l.number_of(doc, node, "x2", em), l.number_of(doc, node, "y2", em))
+            closes.push(false)
+        },
+        "polyline" | "polygon" => {
+            let n = numbers_in(doc.attr(node, "points") ?? "")
+            for i in 0..n.len() / 2 { if i == 0 { p.start(n[0], n[1]) } else { p.line(n[i * 2], n[i * 2 + 1]) } }
+            closes.push(name == "polygon")
+        },
+        _ => return,
+    }
+    if p.outlines.is_empty() { return }
+    if name != "line" { if l.ink_of(doc, mut s, pen.fill, pen, pen.fill_strength, p) is .Some(ink) { s.canvas.fill(p.mapped(s.m), ink, pen.even_odd) } }
+    if pen.width > 0.0 { if l.ink_of(doc, mut s, pen.stroke, pen, pen.stroke_strength, p) is .Some(ink) {
+        let pencil = cyclops.paint.Pencil { width: pen.width, joint: pen.joint, tip: pen.tip }
+        let line = if pen.dashes.is_empty() { p.stroked(pencil, closes, near) } else { p.dashed(pen.dashes, pen.offset, closes).stroked(pencil, [], near) }
+        s.canvas.fill(line.mapped(s.m), ink, false)
+    } }
+}
+
+/// What `fill` or `stroke` stands for. `None` paints nothing.
+fn Layout.ink_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, text: str, pen: Pen, strength: f64, p: cyclops.paint.Path) -> Option<cyclops.paint.Ink> {
+    if text is "none" | "transparent" { return .None }
+    if url_of(cyclops.css.split(text, ' ')[0]) is .Some(url) {
+        let hash = url.find("#") ?? return .None
+        let node = find_id(doc, url[hash + 1..url.len()].clone())
+        if node == NIL { return .None }
+        return l.shade_of(doc, mut s, node, p, strength, pen)
+    }
+    let color = if cyclops.html.lower(text) == "currentcolor" { pen.color } else { cyclops.css.color(text) ?? cyclops.css.BLACK }
+    color.a *= strength
+    if color.a <= 0.0 { .None } else { .Some(.Plain(color)) }
+}
+
+fn Layout.shade_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, p: cyclops.paint.Path, strength: f64, pen: Pen) -> Option<cyclops.paint.Ink> {
+    let n = doc.nodes[node].name
+    if !(n is "linearGradient" | "radialGradient") { return .None }
+    // Colours may be those of another gradient.
+    let holder = node
+    for _ in 0..5 {
+        let has_stops = false
+        for c in doc.children(holder) { if doc.nodes[c].name == "stop" { has_stops = true } }
+        if has_stops { break }
+        let next = doc.attr(holder, "href") ?? doc.attr(holder, "xlink:href") ?? break
+        if !next.starts_with("#") { break }
+        let found = find_id(doc, next[1..next.len()].clone())
+        if found == NIL { break }
+        holder = found
+    }
+    let stops: Vec<(f64, cyclops.css.Color)> = []
+    for c in doc.children(holder) {
+        if doc.nodes[c].name != "stop" { continue }
+        let text = l.trait_of(doc, c, "stop-color")
+        let color = if text.is_empty() { cyclops.css.BLACK } else if cyclops.html.lower(text) == "currentcolor" { pen.color } else { cyclops.css.color(text) ?? cyclops.css.BLACK }
+        let own = l.trait_of(doc, c, "stop-opacity")
+        color.a *= strength * (if own.is_empty() { 1.0 } else { share_of(own) })
+        let at = doc.attr(c, "offset") ?? "0"
+        stops.push((share_of(if at.is_empty() { "0" } else { at }), color))
+    }
+    if stops.is_empty() { return .None }
+    let is_page = (doc.attr(node, "gradientUnits") ?? "") == "userSpaceOnUse"
+    let b = p.bounds()?
+    let way: cyclops.paint.Way = if n == "linearGradient" { .Line(share_or(doc, node, "x1", 0.0), share_or(doc, node, "y1", 0.0), share_or(doc, node, "x2", if is_page { b.x + b.width } else { 1.0 }), share_or(doc, node, "y2", 0.0)) } else {
+        let r = share_or(doc, node, "r", 0.5)
+        .Round(share_or(doc, node, "cx", 0.5), share_or(doc, node, "cy", 0.5), r, r)
+    }
+    let m = s.m
+    if !is_page { m = m.after(cyclops.paint.moved(b.x, b.y)).after(cyclops.paint.scaled(std.f64.max(b.width, 0.0001), std.f64.max(b.height, 0.0001))) }
+    let turn = doc.attr(node, "gradientTransform") ?? ""
+    if !turn.is_empty() { m = m.after(l.read_transform(doc, turn, 0.0, 0.0, 16.0)) }
+    .Some(.Shade(cyclops.paint.Gradient { way, stops, repeats: (doc.attr(node, "spreadMethod") ?? "") == "repeat", back: m.inverse()? }))
+}
+
+fn share_or(doc: cyclops.dom.Document, node: u64, name: str, otherwise: f64) -> f64 {
+    let text = doc.attr(node, name) ?? ""
+    if text.is_empty() { otherwise } else { share_of(text) }
+}
+
+/// The numbers in a text, whatever stands between them.
+fn numbers_in(text: str) -> Vec<f64> {
+    let src: [u8] = text
+    let out: Vec<f64> = []
+    let at: u64 = 0
+    while at < src.len { if next_number(text, src, mut at) is .Some(n) { out.push(n) } else { at += 1 } }
+    out
+}
+
+/// The number that comes next, after white space and a comma: `-1.5e3`, and `.5.5` is two.
+fn next_number(text: str, src: [u8], mut at: u64) -> Option<f64> {
+    let from = at
+    while from < src.len && (src[from] is ' ' | '\t' | '\n' | '\r' | ',') { from += 1 }
+    let end = number_end(src, from)
+    if end == from { return .None }
+    if end + 1 < src.len && (src[end] is 'e' | 'E') {
+        let more = number_end(src, end + 1)
+        if more > end + 1 { end = more }
+    }
+    at = end
+    let digits = text[from..end].clone()
+    .Some(std.num.parse_f64(if digits.starts_with("+") { digits[1..digits.len()].clone() } else { digits }) ?? return .None)
+}
+
+/// Reads the `d` of a path. Answers which of its lines are closed.
+fn read_path(text: str, mut p: cyclops.paint.Path, near: f64) -> Vec<bool> {
+    let src: [u8] = text
+    let closes: Vec<bool> = []
+    let at: u64 = 0
+    let command: u8 = 0
+    let (x, y, start_x, start_y): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    // The handle that `S` and `T` mirror.
+    let (hx, hy, before): (f64, f64, u8) = (0.0, 0.0, 0)
+    let is_open = false
+    while true {
+        while at < src.len && (src[at] is ' ' | '\t' | '\n' | '\r' | ',') { at += 1 }
+        if at >= src.len { break }
+        let c = src[at]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+            command = c
+            at += 1
+        } else if command == 0 || (command is 'z' | 'Z') { break }
+        let is_near = command >= 'a'
+        let kind = if is_near { command - 32 } else { command }
+        if kind == 'Z' {
+            if closes.len() > 0 { closes[closes.len() - 1] = true }
+            x = start_x
+            y = start_y
+            is_open = false
+            before = kind
+            continue
+        }
+        let need: u64 = match kind { 'M' | 'L' | 'T' => 2, 'H' | 'V' => 1, 'C' => 6, 'S' | 'Q' => 4, 'A' => 7, _ => break }
+        let n: Vec<f64> = []
+        for i in 0..need {
+            if kind == 'A' && (i == 3 || i == 4) {
+                // Two flags may stand together without a space.
+                while at < src.len && (src[at] is ' ' | '\t' | '\n' | '\r' | ',') { at += 1 }
+                if at < src.len && (src[at] is '0' | '1') {
+                    n.push(if src[at] == '1' { 1.0 } else { 0.0 })
+                    at += 1
+                }
+                continue
+            }
+            if next_number(text, src, mut at) is .Some(v) { n.push(v) } else { break }
+        }
+        if n.len() < need { break }
+        let (ox, oy) = if is_near { (x, y) } else { (0.0f64, 0.0f64) }
+        if kind == 'M' {
+            x = n[0] + ox
+            y = n[1] + oy
+            start_x = x
+            start_y = y
+            p.start(x, y)
+            closes.push(false)
+            is_open = true
+            command = if is_near { 'l' } else { 'L' }
+            before = kind
+            continue
+        }
+        if !is_open {
+            p.start(x, y)
+            closes.push(false)
+            is_open = true
+        }
+        match kind {
+            'L' => {
+                x = n[0] + ox
+                y = n[1] + oy
+                p.line(x, y)
+            },
+            'H' => {
+                x = n[0] + ox
+                p.line(x, y)
+            },
+            'V' => {
+                y = n[0] + oy
+                p.line(x, y)
+            },
+            'C' | 'S' => {
+                let (ax, ay) = if kind == 'C' { (n[0] + ox, n[1] + oy) } else if before is 'C' | 'S' { (2.0 * x - hx, 2.0 * y - hy) } else { (x, y) }
+                let k: u64 = if kind == 'C' { 2 } else { 0 }
+                hx = n[k] + ox
+                hy = n[k + 1] + oy
+                x = n[k + 2] + ox
+                y = n[k + 3] + oy
+                p.cubic(ax, ay, hx, hy, x, y, near)
+            },
+            'Q' | 'T' => {
+                let (ax, ay) = if kind == 'Q' { (n[0] + ox, n[1] + oy) } else if before is 'Q' | 'T' { (2.0 * x - hx, 2.0 * y - hy) } else { (x, y) }
+                let k: u64 = if kind == 'Q' { 2 } else { 0 }
+                hx = ax
+                hy = ay
+                x = n[k] + ox
+                y = n[k + 1] + oy
+                p.curve(ax, ay, x, y, near)
+            },
+            _ => {
+                let (to_x, to_y) = (n[5] + ox, n[6] + oy)
+                arc(mut p, x, y, n[0], n[1], n[2], n[3] != 0.0, n[4] != 0.0, to_x, to_y, near)
+                x = to_x
+                y = to_y
+            },
+        }
+        before = kind
+    }
+    closes
+}
+
+/// A part of an ellipse from one point to another, as curves of at most a quarter turn.
+fn arc(mut p: cyclops.paint.Path, x0: f64, y0: f64, given_rx: f64, given_ry: f64, turn: f64, is_long: bool, is_right: bool, x1: f64, y1: f64, near: f64) {
+    let (rx, ry) = (std.f64.abs(given_rx), std.f64.abs(given_ry))
+    if rx == 0.0 || ry == 0.0 || (x0 == x1 && y0 == y1) { return p.line(x1, y1) }
+    let a = turn * 0.017453292519943295
+    let (sin, cos) = (std.f64.sin(a), std.f64.cos(a))
+    let (dx, dy) = ((x0 - x1) / 2.0, (y0 - y1) / 2.0)
+    let (px, py) = (cos * dx + sin * dy, cos * dy - sin * dx)
+    let over = px * px / (rx * rx) + py * py / (ry * ry)
+    if over > 1.0 {
+        rx *= std.f64.sqrt(over)
+        ry *= std.f64.sqrt(over)
+    }
+    let below = rx * rx * py * py + ry * ry * px * px
+    let k = std.f64.sqrt(std.f64.max(0.0, (rx * rx * ry * ry - below) / below)) * (if is_long == is_right { -1.0 } else { 1.0 })
+    let (qx, qy) = (k * rx * py / ry, 0.0 - k * ry * px / rx)
+    let (cx, cy) = (cos * qx - sin * qy + (x0 + x1) / 2.0, sin * qx + cos * qy + (y0 + y1) / 2.0)
+    let from = std.f64.atan2((py - qy) / ry, (px - qx) / rx)
+    let sweep = std.f64.atan2((0.0 - py - qy) / ry, (0.0 - px - qx) / rx) - from
+    if is_right && sweep < 0.0 { sweep += 6.283185307179586 }
+    if !is_right && sweep > 0.0 { sweep -= 6.283185307179586 }
+    let parts = std.f64.max(1.0, std.f64.ceil(std.f64.abs(sweep) / 1.5708))
+    let step = sweep / parts
+    let handle = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    let m = cyclops.paint.Matrix { a: cos * rx, b: sin * rx, c: 0.0 - sin * ry, d: cos * ry, e: cx, f: cy }
+    for i in 0..parts.to_u64() {
+        let t0 = from + step * i.to_f64()
+        let t1 = t0 + step
+        let (c0, s0, c1, s1) = (std.f64.cos(t0), std.f64.sin(t0), std.f64.cos(t1), std.f64.sin(t1))
+        let one = m.at(c0 - handle * s0, s0 + handle * c0)
+        let two = m.at(c1 + handle * s1, s1 - handle * c1)
+        let end = m.at(c1, s1)
+        p.cubic(one.0, one.1, two.0, two.1, end.0, end.1, near)
+    }
+}

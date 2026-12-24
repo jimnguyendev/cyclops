@@ -1,0 +1,371 @@
+/// Shapes, and how much of each pixel they cover.
+///
+/// A shape is a list of closed outlines, cut into straight lines. To fill it, every line writes
+/// into the pixels it crosses how much of them lies to its right, up or down by its direction.
+/// Added up from left to right, these numbers say how much of each pixel is inside. One pass over
+/// the lines and one over the pixels, with smooth edges for free.
+namespace cyclops.paint
+
+@derive(Copy)
+pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+/// Moves, turns and scales: x' = a·x + c·y + e, y' = b·x + d·y + f.
+@derive(Copy)
+pub struct Matrix { pub a: f64, pub b: f64, pub c: f64, pub d: f64, pub e: f64, pub f: f64 }
+
+pub const STILL: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+pub fn moved(x: f64, y: f64) -> Matrix { Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y } }
+pub fn scaled(x: f64, y: f64) -> Matrix { Matrix { a: x, b: 0.0, c: 0.0, d: y, e: 0.0, f: 0.0 } }
+
+pub fn Matrix.at(m: Matrix, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
+
+/// First `inner`, then `m`.
+pub fn Matrix.after(m: Matrix, inner: Matrix) -> Matrix {
+    Matrix {
+        a: m.a * inner.a + m.c * inner.b, b: m.b * inner.a + m.d * inner.b, c: m.a * inner.c + m.c * inner.d, d: m.b * inner.c + m.d * inner.d
+        e: m.a * inner.e + m.c * inner.f + m.e, f: m.b * inner.e + m.d * inner.f + m.f
+    }
+}
+
+pub fn Matrix.inverse(m: Matrix) -> Option<Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    if std.f64.abs(det) < 0.000000001 { return .None }
+    .Some(Matrix { a: m.d / det, b: 0.0 - m.b / det, c: 0.0 - m.c / det, d: m.a / det, e: (m.c * m.f - m.d * m.e) / det, f: (m.b * m.e - m.a * m.f) / det })
+}
+
+/// Whether rectangles stay upright.
+pub fn Matrix.is_upright(m: Matrix) -> bool { m.b == 0.0 && m.c == 0.0 && m.a > 0.0 && m.d > 0.0 }
+
+/// How much larger things get.
+pub fn Matrix.size(m: Matrix) -> f64 { std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c)) }
+
+pub struct Path { pub outlines: Vec<Vec<(f64, f64)>> }
+
+pub fn Path.new() -> Path { Path { outlines: [] } }
+
+pub fn Path.start(mut p: Path, x: f64, y: f64) { p.outlines.push([(x, y)]) }
+
+pub fn Path.line(mut p: Path, x: f64, y: f64) {
+    if p.outlines.is_empty() { return p.start(x, y) }
+    let last = p.outlines.len() - 1
+    p.outlines[last].push((x, y))
+}
+
+/// Where the pen is.
+pub fn Path.pen(p: Path) -> (f64, f64) {
+    if p.outlines.is_empty() { return (0.0, 0.0) }
+    let last = p.outlines[p.outlines.len() - 1]
+    last[last.len() - 1]
+}
+
+/// A curve with one handle. `near` is how large a pixel is in the units of the path.
+pub fn Path.curve(mut p: Path, hx: f64, hy: f64, x: f64, y: f64, near: f64) {
+    let (x0, y0) = p.pen()
+    let bend = std.f64.abs(x0 - 2.0 * hx + x) + std.f64.abs(y0 - 2.0 * hy + y)
+    let n = std.f64.max(1.0, std.f64.min(64.0, std.f64.ceil(std.f64.sqrt(bend / near)))).to_u64()
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        p.line(u * u * x0 + 2.0 * u * t * hx + t * t * x, u * u * y0 + 2.0 * u * t * hy + t * t * y)
+    }
+}
+
+/// A curve with two handles.
+pub fn Path.cubic(mut p: Path, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64, near: f64) {
+    let (x0, y0) = p.pen()
+    let bend = std.f64.abs(x0 - 2.0 * ax + bx) + std.f64.abs(y0 - 2.0 * ay + by) + std.f64.abs(ax - 2.0 * bx + x) + std.f64.abs(ay - 2.0 * by + y)
+    let n = std.f64.max(1.0, std.f64.min(96.0, std.f64.ceil(std.f64.sqrt(1.5 * bend / near)))).to_u64()
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        p.line(k0 * x0 + k1 * ax + k2 * bx + k3 * x, k0 * y0 + k1 * ay + k2 * by + k3 * y)
+    }
+}
+
+/// How far the handles of a curve stand out to make a quarter of a circle.
+const ROUND: f64 = 0.5522847498
+
+pub fn Path.ellipse(mut p: Path, cx: f64, cy: f64, rx: f64, ry: f64, near: f64) {
+    p.start(cx + rx, cy)
+    p.cubic(cx + rx, cy + ry * ROUND, cx + rx * ROUND, cy + ry, cx, cy + ry, near)
+    p.cubic(cx - rx * ROUND, cy + ry, cx - rx, cy + ry * ROUND, cx - rx, cy, near)
+    p.cubic(cx - rx, cy - ry * ROUND, cx - rx * ROUND, cy - ry, cx, cy - ry, near)
+    p.cubic(cx + rx * ROUND, cy - ry, cx + rx, cy - ry * ROUND, cx + rx, cy, near)
+}
+
+/// The radii of the corners, from the upper left one clockwise.
+@derive(Copy)
+pub struct Corners { pub a: f64, pub b: f64, pub c: f64, pub d: f64 }
+
+pub const SHARP: Corners = Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }
+
+pub fn Corners.is_sharp(c: Corners) -> bool { c.a <= 0.0 && c.b <= 0.0 && c.c <= 0.0 && c.d <= 0.0 }
+
+/// Corners that need more than a side has get smaller together.
+pub fn Corners.within(c: Corners, r: Rect) -> Corners {
+    let k: f64 = 1.0
+    for (sum, side) in [(c.a + c.b, r.width), (c.d + c.c, r.width), (c.a + c.d, r.height), (c.b + c.c, r.height)] { if sum > side && sum > 0.0 { k = std.f64.min(k, side / sum) } }
+    Corners { a: c.a * k, b: c.b * k, c: c.c * k, d: c.d * k }
+}
+
+/// The corners of a line that runs `by` inside (or, below zero, outside) of one with these corners.
+pub fn Corners.inside(c: Corners, by: f64) -> Corners {
+    Corners { a: less(c.a, by), b: less(c.b, by), c: less(c.c, by), d: less(c.d, by) }
+}
+
+fn less(radius: f64, by: f64) -> f64 { if radius <= 0.0 { 0.0 } else { std.f64.max(0.0, radius - by) } }
+
+/// A rectangle, clockwise, or the other way round to cut it out of a shape around it.
+pub fn Path.rect(mut p: Path, r: Rect, given: Corners, is_hole: bool, near: f64) {
+    if r.width <= 0.0 || r.height <= 0.0 { return }
+    let c = given.within(r)
+    let (left, top, right, low) = (r.x, r.y, r.x + r.width, r.y + r.height)
+    let k = 1.0 - ROUND
+    p.start(left + c.a, top)
+    p.line(right - c.b, top)
+    if c.b > 0.0 { p.cubic(right - c.b * k, top, right, top + c.b * k, right, top + c.b, near) }
+    p.line(right, low - c.c)
+    if c.c > 0.0 { p.cubic(right, low - c.c * k, right - c.c * k, low, right - c.c, low, near) }
+    p.line(left + c.d, low)
+    if c.d > 0.0 { p.cubic(left + c.d * k, low, left, low - c.d * k, left, low - c.d, near) }
+    p.line(left, top + c.a)
+    if c.a > 0.0 { p.cubic(left, top + c.a * k, left + c.a * k, top, left + c.a, top, near) }
+    if is_hole {
+        let last = p.outlines.len() - 1
+        p.outlines[last].reverse()
+    }
+}
+
+pub fn Path.mapped(p: Path, m: Matrix) -> Path { Path { outlines: [[m.at(at.0, at.1) for at in line] for line in p.outlines] } }
+
+/// The area a shape takes, or nothing if it is empty.
+pub fn Path.bounds(p: Path) -> Option<Rect> {
+    let (left, top, right, low): (f64, f64, f64, f64) = (std.f64.INFINITY, std.f64.INFINITY, 0.0 - std.f64.INFINITY, 0.0 - std.f64.INFINITY)
+    for line in p.outlines {
+        for (x, y) in line {
+            left = std.f64.min(left, x)
+            right = std.f64.max(right, x)
+            top = std.f64.min(top, y)
+            low = std.f64.max(low, y)
+        }
+    }
+    if left <= right && top <= low { .Some(Rect { x: left, y: top, width: right - left, height: low - top }) } else { .None }
+}
+
+/// How two parts of a stroke meet, and how a stroke ends.
+@derive(Copy, Eq)
+pub enum Joint { Sharp, Round, Flat }
+@derive(Copy, Eq)
+pub enum Tip { Cut, Round, Square }
+
+@derive(Copy)
+pub struct Pencil { pub width: f64, pub joint: Joint = .Sharp, pub tip: Tip = .Cut }
+
+/// The outline of a stroke along the lines. `closes` says which of them are closed.
+pub fn Path.stroked(p: Path, pencil: Pencil, closes: Vec<bool>, near: f64) -> Path {
+    let out = Path.new()
+    let r = pencil.width / 2.0
+    for i in 0..p.outlines.len() {
+        let is_closed = i < closes.len() && closes[i]
+        // Without points that say nothing new.
+        let line: Vec<(f64, f64)> = []
+        for at in p.outlines[i] { if line.is_empty() || std.f64.abs(line[line.len() - 1].0 - at.0) + std.f64.abs(line[line.len() - 1].1 - at.1) > 0.000001 { line.push(at) } }
+        if is_closed && line.len() > 1 && std.f64.abs(line[0].0 - line[line.len() - 1].0) + std.f64.abs(line[0].1 - line[line.len() - 1].1) < 0.000001 { let _ = line.try_pop() }
+        let n = line.len()
+        if n == 0 { continue }
+        if n == 1 {
+            // A dot, if the tips stand out.
+            let (x, y) = line[0]
+            if pencil.tip == Tip.Round { out.ellipse(x, y, r, r, near) }
+            if pencil.tip == Tip.Square { out.rect(Rect { x: x - r, y: y - r, width: r * 2.0, height: r * 2.0 }, Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, false, near) }
+            continue
+        }
+        let count = if is_closed { n } else { n - 1 }
+        for k in 0..count {
+            let (a, b) = (line[k], line[(k + 1) % n])
+            let side = beside(a, b, r)
+            if pencil.tip == Tip.Square && !is_closed {
+                if k == 0 { a = (a.0 - side.1, a.1 + side.0) }
+                if k == count - 1 { b = (b.0 + side.1, b.1 - side.0) }
+            }
+            // All pieces run clockwise, so that they add up.
+            out.start(a.0 - side.0, a.1 - side.1)
+            out.line(b.0 - side.0, b.1 - side.1)
+            out.line(b.0 + side.0, b.1 + side.1)
+            out.line(a.0 + side.0, a.1 + side.1)
+            if k > 0 || is_closed { out.join(line[k], beside(line[(k + n - 1) % n], line[k], r), side, r, pencil, near) }
+        }
+        if pencil.tip == Tip.Round && !is_closed {
+            out.ellipse(line[0].0, line[0].1, r, r, near)
+            out.ellipse(line[n - 1].0, line[n - 1].1, r, r, near)
+        }
+    }
+    out
+}
+
+/// From a line to the edge of its stroke, on the right hand of who walks along it.
+fn beside(a: (f64, f64), b: (f64, f64), r: f64) -> (f64, f64) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let length = std.f64.sqrt(dx * dx + dy * dy)
+    (0.0 - dy / length * r, dx / length * r)
+}
+
+/// Fills the gap on the outer side of a bend. `one` and `two` lead to the edges before and after.
+fn Path.join(mut out: Path, at: (f64, f64), one: (f64, f64), two: (f64, f64), r: f64, pencil: Pencil, near: f64) {
+    if pencil.width <= near { return }
+    let bend = one.0 * two.1 - one.1 * two.0
+    let along = (one.0 * two.0 + one.1 * two.1) / (r * r)
+    if along > 0.9999 { return }
+    if pencil.joint == Joint.Round { return out.ellipse(at.0, at.1, r, r, near) }
+    let sign = if bend > 0.0 { -1.0 } else { 1.0 }
+    let (from, to) = if bend > 0.0 { (one, two) } else { (two, one) }
+    out.start(at.0, at.1)
+    out.line(at.0 + from.0 * sign, at.1 + from.1 * sign)
+    // The square of how far the point stands out, in halves of the width. Beyond 4 it is cut off.
+    if pencil.joint == Joint.Sharp && 2.0 / (1.0 + along) <= 16.0 { out.line(at.0 + (one.0 + two.0) / (1.0 + along) * sign, at.1 + (one.1 + two.1) / (1.0 + along) * sign) }
+    out.line(at.0 + to.0 * sign, at.1 + to.1 * sign)
+}
+
+/// The lines cut into dashes: a length that shows, one that does not, and so on.
+pub fn Path.dashed(p: Path, pattern: Vec<f64>, offset: f64, closes: Vec<bool>) -> Path {
+    let whole: f64 = 0.0
+    for n in pattern { whole += std.f64.max(n, 0.0) }
+    let out = Path.new()
+    if whole <= 0.0 { return p.clone() }
+    for i in 0..p.outlines.len() {
+        let line = p.outlines[i].clone()
+        if line.is_empty() { continue }
+        if i < closes.len() && closes[i] { line.push(line[0]) }
+        // Where in the pattern the line begins.
+        let left = offset - std.f64.floor(offset / (whole * 2.0)) * whole * 2.0
+        let k: u64 = 0
+        while left >= pattern[k % pattern.len()] {
+            left -= pattern[k % pattern.len()]
+            k += 1
+        }
+        left = pattern[k % pattern.len()] - left
+        if k % 2 == 0 { out.start(line[0].0, line[0].1) }
+        for j in 1..line.len() {
+            let (a, b) = (line[j - 1], line[j])
+            let length = std.f64.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+            if length / whole > 10_000.0 { return p.clone() }
+            let gone: f64 = 0.0
+            while length - gone > left {
+                gone += left
+                let (x, y) = (a.0 + (b.0 - a.0) * gone / length, a.1 + (b.1 - a.1) * gone / length)
+                if k % 2 == 0 { out.line(x, y) } else { out.start(x, y) }
+                k += 1
+                left = std.f64.max(pattern[k % pattern.len()], 0.000001)
+            }
+            left -= length - gone
+            if k % 2 == 0 { out.line(b.0, b.1) }
+        }
+    }
+    out
+}
+
+// Covering
+
+/// How much of each pixel a shape covers, from 0 to 1, in the rectangle that it takes.
+pub struct Cover { pub left: i64, pub top: i64, pub width: u64, pub height: u64, cells: Vec<f32> }
+
+/// Works out the cover of a shape, of what lies within `clip`.
+pub fn cover_of(p: Path, clip: Rect, even_odd: bool) -> Option<Cover> {
+    let b = p.bounds()?
+    let left = std.f64.max(std.f64.floor(b.x), clip.x)
+    let top = std.f64.max(std.f64.floor(b.y), clip.y)
+    let right = std.f64.min(std.f64.ceil(b.x + b.width), clip.x + clip.width)
+    let low = std.f64.min(std.f64.ceil(b.y + b.height), clip.y + clip.height)
+    if right <= left || low <= top { return .None }
+    let (width, height) = ((right - left).to_u64(), (low - top).to_u64())
+    let c = Cover { left: left.to_i64(), top: top.to_i64(), width, height, cells: std.Vec.filled((width + 2) * height, 0.0) }
+    for line in p.outlines {
+        let n = line.len()
+        for i in 0..n {
+            let (a, b) = (line[i], line[if i + 1 < n { i + 1 } else { 0 }])
+            c.edge(a.0 - left, a.1 - top, b.0 - left, b.1 - top)
+        }
+    }
+    c.add_up(even_odd)
+    .Some(c)
+}
+
+/// One line of an outline. What lies beside the rectangle moves to its edge.
+fn Cover.edge(mut c: Cover, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if y0 == y1 { return }
+    let most = c.width.to_f64()
+    if (x0 >= 0.0 && x1 >= 0.0 && x0 <= most && x1 <= most) || (x0 <= 0.0 && x1 <= 0.0) || (x0 >= most && x1 >= most) {
+        c.slope(std.f64.min(std.f64.max(x0, 0.0), most), y0, std.f64.min(std.f64.max(x1, 0.0), most), y1)
+        return
+    }
+    // Cut where it crosses an edge.
+    let cut = if (x0 < 0.0) != (x1 < 0.0) { 0.0 } else { most }
+    let y = y0 + (y1 - y0) * (cut - x0) / (x1 - x0)
+    c.edge(x0, y0, cut, y)
+    c.edge(cut, y, x1, y1)
+}
+
+fn Cover.slope(mut c: Cover, ax: f64, ay: f64, bx: f64, by: f64) {
+    let is_down = ay < by
+    let (x0, y0, x1, y1) = if is_down { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let sign: f64 = if is_down { 1.0 } else { -1.0 }
+    if y1 <= 0.0 || y0 >= c.height.to_f64() || y0 == y1 { return }
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = if y0 < 0.0 { x0 - y0 * slope } else { x0 }
+    let first = std.f64.max(y0, 0.0).to_u64()
+    let last = std.f64.min(std.f64.ceil(y1), c.height.to_f64()).to_u64()
+    let most = c.width.to_f64()
+    for y in first..last {
+        let row = y * (c.width + 2)
+        let dy = std.f64.min(y.to_f64() + 1.0, y1) - std.f64.max(y.to_f64(), y0)
+        let next = std.f64.min(std.f64.max(x + slope * dy, 0.0), most)
+        let d = dy * sign
+        let (from, to) = if x < next { (x, next) } else { (next, x) }
+        let floor = std.f64.floor(from)
+        let i = floor.to_u64()
+        let ceil = std.f64.ceil(to)
+        let j = ceil.to_u64()
+        if j <= i + 1 {
+            let mid = 0.5 * (x + next) - floor
+            c.cells[row + i] += (d - d * mid).to_f32()
+            c.cells[row + i + 1] += (d * mid).to_f32()
+        } else {
+            let s = 1.0 / (to - from)
+            let part = from - floor
+            let a0 = 0.5 * s * (1.0 - part) * (1.0 - part)
+            let end = to - ceil + 1.0
+            let am = 0.5 * s * end * end
+            c.cells[row + i] += (d * a0).to_f32()
+            if j == i + 2 { c.cells[row + i + 1] += (d * (1.0 - a0 - am)).to_f32() } else {
+                let a1 = s * (1.5 - part)
+                c.cells[row + i + 1] += (d * (a1 - a0)).to_f32()
+                for k in i + 2..j - 1 { c.cells[row + k] += (d * s).to_f32() }
+                let a2 = a1 + (j - i - 3).to_f64() * s
+                c.cells[row + j - 1] += (d * (1.0 - a2 - am)).to_f32()
+            }
+            c.cells[row + j] += (d * am).to_f32()
+        }
+        x = next
+    }
+}
+
+fn Cover.add_up(mut c: Cover, even_odd: bool) {
+    for y in 0..c.height {
+        let row = y * (c.width + 2)
+        let sum: f32 = 0.0
+        for x in 0..c.width {
+            sum += c.cells[row + x]
+            let n = if sum < 0.0 { 0.0 - sum } else { sum }
+            if even_odd {
+                n = n - 2.0 * std.f32.floor(n / 2.0)
+                if n > 1.0 { n = 2.0 - n }
+            } else if n > 1.0 { n = 1.0 }
+            c.cells[row + x] = n
+        }
+    }
+}
+
+@inline
+pub fn Cover.at(c: Cover, x: u64, y: u64) -> f32 { c.cells[y * (c.width + 2) + x] }

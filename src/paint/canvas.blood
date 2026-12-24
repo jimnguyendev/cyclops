@@ -1,0 +1,320 @@
+/// The picture that is painted on.
+///
+/// Every pixel is one number, red, green, blue and how solid it is, a byte each. Colours are kept
+/// multiplied by how solid they are, so that laying one over another is one sum.
+namespace cyclops.paint
+
+pub struct Canvas {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u32>
+    /// Where paint may go: an area, and maybe a shape in it. The last one counts.
+    clips: Vec<Clip>
+    /// Pictures that wait under the one being painted, see `open_layer`.
+    layers: Vec<Layer>
+}
+
+struct Clip { area: Rect, shape: Option<Cover> }
+
+struct Layer { pixels: Vec<u32>, area: Rect, opacity: f64 }
+
+pub fn Canvas.new(width: u64, height: u64, ground: cyclops.css.Color) -> Canvas {
+    Canvas { width, height, pixels: std.Vec.filled(width * height, packed(ground)), clips: [Clip { area: Rect { x: 0.0, y: 0.0, width: width.to_f64(), height: height.to_f64() }, shape: .None }], layers: [] }
+}
+
+fn byte(n: f64) -> u32 { std.f64.min(255.0, std.f64.max(0.0, n * 255.0 + 0.5)).to_u32() }
+
+/// Alpha in the highest byte, then red, green and blue, all multiplied by it.
+pub fn packed(c: cyclops.css.Color) -> u32 { byte(c.a) * 0x1000000 + byte(c.r * c.a) * 0x10000 + byte(c.g * c.a) * 0x100 + byte(c.b * c.a) }
+
+/// `n` times `k` 256ths, for all four bytes at once.
+@inline
+@overflow(wrap)
+fn dimmed(n: u32, k: u32) -> u32 { (((n & 0xff00ff) * k) >> 8 & 0xff00ff) + (((n >> 8 & 0xff00ff) * k) & 0xff00ff00) }
+
+/// `over` on top of `under`.
+@inline
+@overflow(wrap)
+fn laid(under: u32, over: u32) -> u32 {
+    let solid = over >> 24
+    if solid == 255 { return over }
+    if over == 0 { return under }
+    over + dimmed(under, 256 - solid)
+}
+
+/// Where paint may go now.
+pub fn Canvas.area(c: Canvas) -> Rect { c.clips[c.clips.len() - 1].area }
+
+fn meet(a: Rect, b: Rect) -> Rect {
+    let (left, top) = (std.f64.max(a.x, b.x), std.f64.max(a.y, b.y))
+    Rect { x: left, y: top, width: std.f64.max(0.0, std.f64.min(a.x + a.width, b.x + b.width) - left), height: std.f64.max(0.0, std.f64.min(a.y + a.height, b.y + b.height) - top) }
+}
+
+/// Paint stays within this shape until `unclip`.
+pub fn Canvas.clip(mut c: Canvas, r: Rect, corners: Corners, m: Matrix) {
+    let p = Path.new()
+    p.rect(r, corners, false, 0.3 / std.f64.max(m.size(), 0.01))
+    let shape = p.mapped(m)
+    if corners.is_sharp() && m.is_upright() {
+        let now = c.area()
+        let bounds = shape.bounds() ?? Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+        // To whole pixels, as pages expect of boxes that touch.
+        let (left, top) = (whole(bounds.x), whole(bounds.y))
+        let area = meet(now, Rect { x: left, y: top, width: whole(bounds.x + bounds.width) - left, height: whole(bounds.y + bounds.height) - top })
+        let old = c.clips[c.clips.len() - 1].shape.clone()
+        c.clips.push(Clip { area, shape: old })
+        return
+    }
+    c.clip_to(shape, false)
+}
+
+/// Paint stays within any shape until `unclip`.
+pub fn Canvas.clip_to(mut c: Canvas, shape: Path, even_odd: bool) {
+    let now = c.area()
+    let cover = cover_of(shape, now, even_odd)
+    let area = match cover { .Some(k) => Rect { x: k.left.to_f64(), y: k.top.to_f64(), width: k.width.to_f64(), height: k.height.to_f64() }, .None => Rect { x: now.x, y: now.y, width: 0.0, height: 0.0 } }
+    if cover is .Some(k) && c.clips[c.clips.len() - 1].shape is .Some(old) {
+        let both = k.clone()
+        for y in 0..both.height { for x in 0..both.width { both.cells[y * (both.width + 2) + x] *= old.on(both.left + x.to_i64(), both.top + y.to_i64()) } }
+        cover = .Some(both)
+    }
+    c.clips.push(Clip { area, shape: cover })
+}
+
+/// The cover at a place on the canvas, 0 outside of the shape.
+fn Cover.on(c: Cover, x: i64, y: i64) -> f32 {
+    if x < c.left || y < c.top { return 0.0 }
+    let (i, j) = ((x - c.left).to_u64(), (y - c.top).to_u64())
+    if i >= c.width || j >= c.height { 0.0 } else { c.at(i, j) }
+}
+
+pub fn Canvas.unclip(mut c: Canvas) { if c.clips.len() > 1 { let _ = c.clips.try_pop() } }
+
+fn whole(n: f64) -> f64 { std.f64.floor(n + 0.5) }
+
+/// What comes until `close_layer` is painted apart, and laid on the rest as one thing. Only the
+/// area that is open to paint is set aside.
+pub fn Canvas.open_layer(mut c: Canvas, opacity: f64) {
+    let area = c.area()
+    let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
+    let below: Vec<u32> = Vec.with_capacity((area.width * area.height).to_u64())
+    for y in area.y.to_u64()..(area.y + area.height).to_u64() {
+        for x in y * c.width + left..y * c.width + right {
+            below.push(c.pixels[x])
+            c.pixels[x] = 0
+        }
+    }
+    c.layers.push(Layer { pixels: below, area, opacity })
+}
+
+/// Ends a layer that only says how much of the one below it stays: as much as it is solid itself.
+pub fn Canvas.close_mask(mut c: Canvas) {
+    let popped = c.layers.try_pop()
+    let .Some(layer) = move popped else { return }
+    let area = layer.area
+    let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
+    let i: u64 = 0
+    for y in area.y.to_u64()..(area.y + area.height).to_u64() {
+        for x in y * c.width + left..y * c.width + right {
+            let solid = c.pixels[x] >> 24
+            c.pixels[x] = dimmed(layer.pixels[i], solid + (solid >> 7))
+            i += 1
+        }
+    }
+}
+
+pub fn Canvas.close_layer(mut c: Canvas) {
+    let popped = c.layers.try_pop()
+    let .Some(layer) = move popped else { return }
+    let area = layer.area
+    let k = std.f64.min(256.0, std.f64.max(0.0, layer.opacity * 256.0)).to_u32()
+    let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
+    let i: u64 = 0
+    for y in area.y.to_u64()..(area.y + area.height).to_u64() {
+        for x in y * c.width + left..y * c.width + right {
+            c.pixels[x] = laid(layer.pixels[i], dimmed(c.pixels[x], k))
+            i += 1
+        }
+    }
+}
+
+/// What a shape is filled with.
+pub enum Ink { Plain(cyclops.css.Color), Shade(Gradient), Picture(Pattern) }
+
+/// Fills a shape.
+pub fn Canvas.fill(mut c: Canvas, p: Path, ink: Ink, even_odd: bool) {
+    let cover = cover_of(p, c.area(), even_odd) ?? return
+    c.spread(cover, ink)
+}
+
+/// Paints where a cover says.
+pub fn Canvas.spread(mut c: Canvas, cover: Cover, ink: Ink) {
+    let area = c.area()
+    let (left, top) = (std.f64.max(cover.left.to_f64(), area.x), std.f64.max(cover.top.to_f64(), area.y))
+    let (right, low) = (std.f64.min((cover.left + cover.width.to_i64()).to_f64(), area.x + area.width), std.f64.min((cover.top + cover.height.to_i64()).to_f64(), area.y + area.height))
+    if right <= left || low <= top { return }
+    let color = match ink { .Plain(color) => packed(color), _ => 0 }
+    let is_plain = ink is .Plain(_)
+    let last = c.clips.len() - 1
+    let is_shaped = c.clips[last].shape.is_some()
+    let from = (left.to_i64() - cover.left).to_u64()
+    for y in top.to_u64()..low.to_u64() {
+        let line = (y.to_i64() - cover.top).to_u64() * (cover.width + 2)
+        let row = y * c.width
+        for x in left.to_u64()..right.to_u64() {
+            let k = cover.cells[line + from + x - left.to_u64()]
+            if k <= 0.002 { continue }
+            if is_shaped && c.clips[last].shape is .Some(shape) { k *= shape.on(x.to_i64(), y.to_i64()) }
+            let one = if is_plain { color } else { ink.at(x.to_f64() + 0.5, y.to_f64() + 0.5) }
+            c.pixels[row + x] = laid(c.pixels[row + x], if k >= 0.998 { one } else { dimmed(one, (k * 256.0).to_u32()) })
+        }
+    }
+}
+
+/// Fills an upright rectangle. Its edges move to whole pixels.
+pub fn Canvas.fill_rect(mut c: Canvas, r: Rect, ink: Ink) {
+    let (x0, y0) = (whole(r.x), whole(r.y))
+    let area = meet(c.area(), Rect { x: x0, y: y0, width: whole(r.x + r.width) - x0, height: whole(r.y + r.height) - y0 })
+    if area.width <= 0.0 || area.height <= 0.0 { return }
+    let last = c.clips.len() - 1
+    let is_shaped = c.clips[last].shape.is_some()
+    let color = match ink { .Plain(color) => packed(color), _ => 0 }
+    let is_plain = ink is .Plain(_)
+    if is_plain && color == 0 { return }
+    let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
+    for y in area.y.to_u64()..(area.y + area.height).to_u64() {
+        let row = y * c.width
+        if is_plain && !is_shaped {
+            if color >= 0xff000000 { for x in row + left..row + right { c.pixels[x] = color } } else { for x in row + left..row + right { c.pixels[x] = laid(c.pixels[x], color) } }
+            continue
+        }
+        for x in left..right {
+            let one = if is_plain { color } else { ink.at(x.to_f64() + 0.5, y.to_f64() + 0.5) }
+            if is_shaped && c.clips[last].shape is .Some(shape) { one = dimmed(one, (shape.on(x.to_i64(), y.to_i64()) * 256.0).to_u32()) }
+            c.pixels[row + x] = laid(c.pixels[row + x], one)
+        }
+    }
+}
+
+fn Ink.at(ink: Ink, x: f64, y: f64) -> u32 {
+    match ink {
+        .Plain(color) => packed(color),
+        .Shade(g) => packed(g.at(x, y)),
+        .Picture(p) => p.at(x, y),
+    }
+}
+
+// Gradients
+
+@derive(Copy)
+pub enum Way {
+    /// From one point to another.
+    Line(f64, f64, f64, f64),
+    /// Around a point, with radii across and down.
+    Round(f64, f64, f64, f64),
+    /// Around a point like a hand of a clock, from an angle.
+    Turn(f64, f64, f64),
+}
+
+/// Colours at places from 0 to 1 along the way. `back` leads from the canvas to where the way is.
+pub struct Gradient { pub way: Way, pub stops: Vec<(f64, cyclops.css.Color)>, pub repeats: bool, pub back: Matrix }
+
+fn Gradient.at(g: Gradient, px: f64, py: f64) -> cyclops.css.Color {
+    let (x, y) = g.back.at(px, py)
+    let t = match g.way {
+        .Line(x0, y0, x1, y1) => {
+            let (dx, dy) = (x1 - x0, y1 - y0)
+            let length = dx * dx + dy * dy
+            if length == 0.0 { 1.0 } else { ((x - x0) * dx + (y - y0) * dy) / length }
+        },
+        .Round(cx, cy, rx, ry) => {
+            let (dx, dy) = ((x - cx) / std.f64.max(rx, 0.0001), (y - cy) / std.f64.max(ry, 0.0001))
+            std.f64.sqrt(dx * dx + dy * dy)
+        },
+        .Turn(cx, cy, from) => {
+            let turn = std.f64.atan2(x - cx, cy - y) / 6.283185307179586 - from
+            turn - std.f64.floor(turn)
+        },
+    }
+    let n = g.stops.len()
+    if n == 0 { return cyclops.css.CLEAR }
+    if g.repeats {
+        let (first, last) = (g.stops[0].0, g.stops[n - 1].0)
+        if last > first { t = first + (t - first) - (last - first) * std.f64.floor((t - first) / (last - first)) }
+    }
+    if t <= g.stops[0].0 { return g.stops[0].1 }
+    for i in 1..n {
+        let (to, b) = g.stops[i]
+        if t > to { continue }
+        let (from, a) = g.stops[i - 1]
+        if to <= from { return b }
+        let k = (t - from) / (to - from)
+        // Mixed with their strength, so that a clear end has no grey in it.
+        let alpha = a.a + (b.a - a.a) * k
+        if alpha <= 0.0 { return cyclops.css.CLEAR }
+        return cyclops.css.Color { r: (a.r * a.a * (1.0 - k) + b.r * b.a * k) / alpha, g: (a.g * a.a * (1.0 - k) + b.g * b.a * k) / alpha, b: (a.b * a.a * (1.0 - k) + b.b * b.a * k) / alpha, a: alpha }
+    }
+    g.stops[n - 1].1
+}
+
+// Pictures
+
+/// A picture from a file, its pixels like those of a canvas.
+pub struct Picture { pub width: u64, pub height: u64, pub pixels: Vec<u32> }
+
+/// A picture to fill with. `back` leads from the canvas to its pixels. Smaller copies of it, each
+/// half as large as the one before, keep it smooth when it is painted small.
+pub struct Pattern { pub picture: Picture, pub back: Matrix, pub repeats_x: bool, pub repeats_y: bool }
+
+pub fn Picture.halved(p: Picture) -> Picture {
+    let (width, height) = (std.num.max(p.width / 2, 1), std.num.max(p.height / 2, 1))
+    let out: Vec<u32> = Vec.with_capacity(width * height)
+    for y in 0..height {
+        let (y0, y1) = (std.num.min(y * 2, p.height - 1) * p.width, std.num.min(y * 2 + 1, p.height - 1) * p.width)
+        for x in 0..width {
+            let (x0, x1) = (std.num.min(x * 2, p.width - 1), std.num.min(x * 2 + 1, p.width - 1))
+            out.push(mean(p.pixels[y0 + x0], p.pixels[y0 + x1], p.pixels[y1 + x0], p.pixels[y1 + x1]))
+        }
+    }
+    Picture { width, height, pixels: out }
+}
+
+fn mean(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let odd = (a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x20002
+    let even = (a >> 8 & 0xff00ff) + (b >> 8 & 0xff00ff) + (c >> 8 & 0xff00ff) + (d >> 8 & 0xff00ff) + 0x20002
+    (odd >> 2 & 0xff00ff) + ((even >> 2 & 0xff00ff) << 8)
+}
+
+/// The picture halved until it is not much larger than it will be painted, and the way back to it.
+pub fn Picture.pattern(p: Picture, m: Matrix, repeats_x: bool, repeats_y: bool) -> Option<Pattern> {
+    let small = Picture { width: p.width, height: p.height, pixels: p.pixels.clone() }
+    let to = m
+    while to.size() < 0.55 && small.width > 1 && small.height > 1 {
+        let next = small.halved()
+        to = to.after(scaled(small.width.to_f64() / next.width.to_f64(), small.height.to_f64() / next.height.to_f64()))
+        small = next
+    }
+    .Some(Pattern { picture: small, back: to.inverse()?, repeats_x, repeats_y })
+}
+
+fn Pattern.at(p: Pattern, px: f64, py: f64) -> u32 {
+    let (x, y) = p.back.at(px, py)
+    let (w, h) = (p.picture.width.to_i64(), p.picture.height.to_i64())
+    if !p.repeats_x && (x < -0.01 || x > w.to_f64() + 0.01) || (!p.repeats_y && (y < -0.01 || y > h.to_f64() + 0.01)) { return 0 }
+    let (fx, fy) = (x - 0.5, y - 0.5)
+    let (i, j) = (std.f64.floor(fx), std.f64.floor(fy))
+    let (kx, ky) = (((fx - i) * 256.0).to_u32(), ((fy - j) * 256.0).to_u32())
+    let (x0, x1) = (fold(i.to_i64(), w, p.repeats_x), fold(i.to_i64() + 1, w, p.repeats_x))
+    let (y0, y1) = (fold(j.to_i64(), h, p.repeats_y) * p.picture.width, fold(j.to_i64() + 1, h, p.repeats_y) * p.picture.width)
+    if kx == 0 && ky == 0 { return p.picture.pixels[y0 + x0] }
+    let above = blend(p.picture.pixels[y0 + x0], p.picture.pixels[y0 + x1], kx)
+    let below = blend(p.picture.pixels[y1 + x0], p.picture.pixels[y1 + x1], kx)
+    blend(above, below, ky)
+}
+
+@overflow(wrap)
+fn blend(a: u32, b: u32, k: u32) -> u32 { if a == b { a } else { dimmed(a, 256 - k) + dimmed(b, k) } }
+
+fn fold(i: i64, n: i64, repeats: bool) -> u64 {
+    if repeats { (((i % n) + n) % n).to_u64() } else { std.num.max(0i64, std.num.min(i, n - 1)).to_u64() }
+}

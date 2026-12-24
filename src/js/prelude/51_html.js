@@ -204,7 +204,9 @@ kind(HTMLTableElement, "table", { text: "align border frame rules summary width 
 
 // Form controls
 
-const VALUE = field(), CHECKED = field(), SELECTED = field(), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = field();
+/** A field that style sheets and pictures of the page want to know as well. */
+const told = (name) => { const f = field(); return { ...f, set: (e, v) => { host.setState(e, name, String(v)); return f.set(e, v); }, drop: (e) => { if (f.has(e)) host.setState(e, name); f.drop(e); } }; };
+const VALUE = told("value"), CHECKED = told("checked"), SELECTED = told("selected"), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = field();
 const isDisabled = host.isDisabled = (e) => isHtml(e, "input", "select", "textarea", "button", "option", "optgroup", "fieldset") && (has(e, "disabled") || above(e, (p) => isHtml(p, "fieldset") && has(p, "disabled") && !holdsLegend(p, e)) !== null);
 const holdsLegend = (set, e) => { const l = elementsIn(set).find((c) => isHtml(c, "legend")); return l !== undefined && host.holds(l, e); };
 const formOf = host.formOf = (e) => { const id = attr(e, "form"); if (id !== null && host.isConnected(e)) { const f = host.byId(host.rootOf(e), id); return isHtml(f, "form") ? f : null; } return above(e, (p) => isHtml(p, "form")); };

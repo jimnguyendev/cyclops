@@ -1389,7 +1389,7 @@ const roundHalf = (n, places) => {
 };
 class Collator { #o; constructor(locale, options) { this.#o = { ...options }; } get compare() { const o = this.#o; return (a, b) => { a = String(a); b = String(b); if (o.sensitivity === "base" || o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); } if (o.numeric) { const x = a.split(/(\d+)/), y = b.split(/(\d+)/); for (let i = 0; i < min(x.length, y.length); i++) { const r = i % 2 ? Math.sign(x[i] - y[i]) : x[i].localeCompare(y[i]); if (r) return r; } return Math.sign(x.length - y.length); } return a.localeCompare(b); }; } resolvedOptions() { return { locale: "en-US", usage: "sort", sensitivity: "variant", numeric: false, ...this.#o }; } }
 class PluralRules { #o; constructor(locale, options) { this.#o = { type: "cardinal", ...options }; } select(n) { if (this.#o.type === "ordinal") { const t = n % 100; return t > 10 && t < 14 ? "other" : ["other", "one", "two", "few"][n % 10] ?? "other"; } return n === 1 ? "one" : "other"; } resolvedOptions() { return { locale: "en-US", ...this.#o }; } }
-class RelativeTimeFormat { #o; constructor(locale, options) { this.#o = { numeric: "always", ...options }; } format(n, unit) { unit = String(unit).replace(/s$/, ""); if (this.#o.numeric === "auto") { if (n === 0) return unit === "day" ? "today" : `this ${unit}`; if (unit === "day" && Math.abs(n) === 1) return n < 0 ? "yesterday" : "tomorrow"; } const m = Math.abs(n), text = `${new NumberFormat().format(m)} ${unit}${m === 1 ? "" : "s"}`; return n < 0 || Object.is(n, -0) ? `${text} ago` : `in ${text}`; } }
+class RelativeTimeFormat { #o; constructor(locale, options) { this.#o = { numeric: "always", ...options }; } format(n, unit) { unit = String(unit).replace(/s$/, ""); if (this.#o.numeric === "auto") { if (n === 0) return unit === "day" ? "today" : `this ${unit}`; if (unit === "day" && Math.abs(n) === 1) return n < 0 ? "yesterday" : "tomorrow"; if (/^(week|month|quarter|year)$/.test(unit) && Math.abs(n) === 1) return `${n < 0 ? "last" : "next"} ${unit}`; } const m = Math.abs(n), text = `${new NumberFormat().format(m)} ${unit}${m === 1 ? "" : "s"}`; return n < 0 || Object.is(n, -0) ? `${text} ago` : `in ${text}`; } }
 class ListFormat { #o; constructor(locale, options) { this.#o = { type: "conjunction", ...options }; } format(items) { const a = [...items], word = this.#o.type === "disjunction" ? "or" : "and"; return a.length < 2 ? a.join("") : a.length === 2 ? `${a[0]} ${word} ${a[1]}` : `${a.slice(0, -1).join(", ")}, ${word} ${a[a.length - 1]}`; } }
 class Segmenter { #by; constructor(locale, options) { this.#by = options?.granularity ?? "grapheme"; } segment(text) { text = String(text); const parts = text.match(this.#by === "word" ? /[\p{L}\p{N}\p{M}_']+|\s+|[^]/gu : this.#by === "sentence" ? /[^.!?]+[.!?]*\s*/g : /\P{M}(?:\p{M}|\u200d\P{M}|[\ufe00-\ufe0f]|[\u{1f3fb}-\u{1f3ff}])*/gu) ?? []; let index = 0; const list = parts.map((segment) => { const s = { segment, index, input: text }; if (this.#by === "word") s.isWordLike = /[\p{L}\p{N}]/u.test(segment); index += segment.length; return s; }); return { [Symbol.iterator]: () => list[Symbol.iterator](), containing: (i) => list.findLast((s) => s.index <= i) }; } }
 class DisplayNames { constructor() {} of(code) { return code; } }
@@ -2999,7 +2999,9 @@ kind(HTMLTableElement, "table", { text: "align border frame rules summary width 
 
 // Form controls
 
-const VALUE = field(), CHECKED = field(), SELECTED = field(), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = field();
+/** A field that style sheets and pictures of the page want to know as well. */
+const told = (name) => { const f = field(); return { ...f, set: (e, v) => { host.setState(e, name, String(v)); return f.set(e, v); }, drop: (e) => { if (f.has(e)) host.setState(e, name); f.drop(e); } }; };
+const VALUE = told("value"), CHECKED = told("checked"), SELECTED = told("selected"), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = field();
 const isDisabled = host.isDisabled = (e) => isHtml(e, "input", "select", "textarea", "button", "option", "optgroup", "fieldset") && (has(e, "disabled") || above(e, (p) => isHtml(p, "fieldset") && has(p, "disabled") && !holdsLegend(p, e)) !== null);
 const holdsLegend = (set, e) => { const l = elementsIn(set).find((c) => isHtml(c, "legend")); return l !== undefined && host.holds(l, e); };
 const formOf = host.formOf = (e) => { const id = attr(e, "form"); if (id !== null && host.isConnected(e)) { const f = host.byId(host.rootOf(e), id); return isHtml(f, "form") ? f : null; } return above(e, (p) => isHtml(p, "form")); };
@@ -3234,7 +3236,7 @@ host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign) { const 
 Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optionsOf, focusOn, HTMLElement });
 })
 "##),
-    ("52_style.js", r#"// CSS as scripts see it: `element.style`, style sheets, `getComputedStyle` and `matchMedia`.
+    ("52_style.js", r##"// CSS as scripts see it: `element.style`, style sheets, `getComputedStyle` and `matchMedia`.
 (function (host, window) {
 "use strict";
 const { platform, fault, field, changeAttr: setAttr, dropAttr: removeAttr, expose, isObject, call } = host;
@@ -3243,13 +3245,13 @@ const { document, Element } = window;
 const attr = host.attr;
 
 const NAMES = ("accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size block-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-scheme column-count column-fill column-gap column-rule column-span column-width columns contain container container-name container-type content content-visibility counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font font-display font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering inline-size inset inset-block inset-inline isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-image mask-position mask-repeat mask-size max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding padding-block padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position quotes resize right rotate row-gap scale scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-snap-align scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-outside src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode z-index zoom").split(" ");
-const PREFIXED = "animation animation-delay animation-duration animation-name appearance backdrop-filter box-orient box-shadow box-sizing filter flex font-smoothing line-clamp mask mask-image overflow-scrolling perspective tap-highlight-color text-fill-color text-size-adjust text-stroke touch-callout transform transform-origin transition transition-duration transition-property user-drag user-select".split(" ").map((n) => "-webkit-" + n);
+const PREFIXED = "animation animation-delay animation-duration animation-name appearance backdrop-filter box-orient box-shadow box-sizing filter flex font-smoothing line-clamp overflow-scrolling perspective tap-highlight-color text-fill-color text-size-adjust text-stroke touch-callout transform transform-origin transition transition-duration transition-property user-drag user-select".split(" ").map((n) => "-webkit-" + n);
 const KNOWN = new Set([...NAMES, ...PREFIXED]);
 const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
 /** Shorthands that set one value for each side, and the names of those. */
 const BOXES = { margin: SIDES.map((s) => "margin-" + s), padding: SIDES.map((s) => "padding-" + s), inset: SIDES, "border-width": SIDES.map((s) => `border-${s}-width`), "border-style": SIDES.map((s) => `border-${s}-style`), "border-color": SIDES.map((s) => `border-${s}-color`), "border-radius": CORNERS.map((c) => `border-${c}-radius`) };
 const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"] };
-const ALIASES = { "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-animation": "animation", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height" };
+const ALIASES = { "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height" };
 const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|var|env|fit-content|minmax)\(/i;
 /** Splits at spaces (or commas), but not inside brackets or quotes. */
 const split = (text, by = " ") => host.splitCss(text, by);
@@ -3535,7 +3537,9 @@ let indexedAt = -1, indexedKey = -1;
 /** Hands over the rules of every tree if a style sheet or the page changed. */
 const index = (root) => { const now = host.changes(); if (indexedAt !== now || indexedKey !== sheetChanges) { ruleIndex(document); for (const s of host.shadows) ruleIndex(s); indexedAt = host.changes(); indexedKey = sheetChanges; } if (root !== undefined && root !== document && !host.HOST.has(root)) ruleIndex(root); };
 /** Asks the layout something. It answers with a list if it needs declarations first. */
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, flat(typeof n === "number" ? mapOf(NUMBERED[n]) : readBlock(n))); } };
+/** Addresses count from the style sheet they stand in. */
+const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? placed(flat(mapOf(NUMBERED[n])), SHEET.get(NUMBERED[n].parentStyleSheet)?.href) : placed(flat(readBlock(n)))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return ask(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return ask(host.fontSizeAt, e); };
@@ -3568,11 +3572,11 @@ host.def(window, { getComputedStyle(e, pseudo = null) { if (!host.isNode(e) || h
 host.indexStyles = index;
 Object.assign(host, { split });
 })
-"#),
+"##),
     ("55_layout.js", r#"// A rough layout: where things would be, near enough to click on them.
 //
 // Blocks stack, text wraps by an estimate of its width, rows of flex and tables share the space.
-// There are no fonts and nothing is painted, so sizes differ from a real browser by some pixels.
+// Letters have the widths of the usual fonts, so sizes are near those of a real browser.
 // Everything is worked out at once when a script first asks, and kept until something changes.
 (function (host, window) {
 "use strict";
@@ -3607,7 +3611,7 @@ host.offsetOf = (e) => { const b = boxOf(e); if (b === undefined) return { x: 0,
 host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") === "visible";
 /** The elements at a point of the window, the topmost first. */
 host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
-host.pageSize = () => { const b = document.documentElement && boxOf(document.documentElement); return { width: Math.max(view.width, b?.width ?? 0), height: Math.max(view.height, Math.ceil(b?.height ?? 0)) }; };
+host.pageSize = () => { if (document.documentElement === null || boxOf(document.documentElement) === undefined) return { width: view.width, height: view.height }; const [width, height] = host.pageExtent(); return { width: Math.max(view.width, Math.round(width)), height: Math.max(view.height, Math.round(height)) }; };
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
 host.scrollPage = (x, y) => { const s = host.pageSize(), nx = limit(x ?? host.scroll.x, s.width - view.width), ny = limit(y ?? host.scroll.y, s.height - view.height); if (nx === host.scroll.x && ny === host.scroll.y) return; host.scroll.x = nx; host.scroll.y = ny; host.setTimer(() => { host.fire(document, "scroll", { bubbles: true }); checkWatchers(); }, 0, false); };
 host.scrollElement = (e, x, y) => { if (e === document.documentElement || e === document.body) { host.scrollPage(x, y); return; } const b = boxOf(e), old = host.scrolled.get(e) ?? [0, 0], nx = Math.max(0, x ?? old[0]), ny = b?.scroll === undefined ? 0 : limit(y ?? old[1], b.scroll - b.height); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); host.setTimer(() => { host.fire(e, "scroll", {}); checkWatchers(); }, 0, false); };
@@ -6181,8 +6185,78 @@ host.setHook("extract", (what) => {
 "##),
 ]
 
+/// Pictures of the page.
+pub const PICTURE_TOOLS: [(str, str); 1] = [
+    ("picture.js", r##"// A picture of the page. The page brings its images here and says what is wanted; `src/layout`
+// paints it, once a request of the kind "paint" is acted on. Loaded when somebody asks.
+(function (host, window) {
+"use strict";
+const { ask, attr, isHtml } = host;
+const { document } = window;
+/** How long images may take, all together. */
+const PATIENCE = 5000;
+/** No side of a picture is longer than this. */
+const LONGEST = 16384;
+const ACCEPT = "image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
+
+const failed = new Set();
+const load = (url, then) => {
+  const known = host.localAnswer(url);
+  if (known !== null) { then(known.bytes); return; }
+  if (!/^(https?|file):/.test(url)) { then(); return; }
+  return ask("fetch", { url: url.split("#")[0], method: "GET", headers: [["Accept", ACCEPT]], type: "Image", redirect: "follow" }, undefined, (what, about, bytes) => { if (what === "end") then(bytes); else if (what === "fail") then(); });
+};
+
+/** What an `img` shows: its address, or the first one it offers. */
+const sourceOf = (e) => {
+  const src = attr(e, isHtml(e, "video") ? "poster" : "src"); if (src) return host.resolve(src, e);
+  const first = (attr(e, "srcset") ?? attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
+};
+
+/** Brings every image that is in or near `area`, then goes on. */
+const gather = (area, then) => {
+  const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
+  for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
+  for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
+    const b = host.boxAt(e); if (b === undefined) continue;
+    if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
+    want(sourceOf(e), e);
+  }
+  let left = wanted.size + 1, isOver = false; const running = new Set();
+  const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
+  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
+  const timer = host.setTimer(finish, PATIENCE, false);
+  for (const [url, elements] of wanted) {
+    if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    if (id !== undefined) running.add(id);
+  }
+  if (--left === 0) finish();
+};
+
+/** `want` is what `Page.captureScreenshot` takes. The answer goes to `ticket`, 0 is the command line. */
+host.takePicture = (want, ticket) => {
+  const scroll = host.scroll, view = host.view;
+  const areaOf = () => {
+    if (want.clip) return { x: want.clip.x, y: want.clip.y, width: want.clip.width, height: want.clip.height };
+    if (want.captureBeyondViewport) { const s = host.pageSize(); return { x: 0, y: 0, width: s.width, height: s.height }; }
+    return { x: scroll.x, y: scroll.y, width: view.width, height: view.height };
+  };
+  host.pageSize(); // Works out the layout.
+  gather(areaOf(), () => {
+    host.pageSize(); host.askStyle(host.wantedImages);
+    const a = areaOf(), scale = (want.clip?.scale || 1) * (view.scale || 1);
+    a.width = Math.min(a.width, LONGEST / scale); a.height = Math.min(a.height, LONGEST / scale);
+    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? "white", ticket });
+  });
+};
+host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
+})
+"##),
+]
+
 /// For a page with a debugger.
-pub const DEBUG_TOOLS: [(str, str); 2] = [
+pub const DEBUG_TOOLS: [(str, str); 3] = [
     ("extract.js", r##"// What a reader wants from a page: its text, its links, and Markdown. Also the roles and names of
 // elements, which the debugger shares. Loaded when somebody asks.
 (function (host, window) {
@@ -6260,6 +6334,72 @@ host.setHook("extract", (what) => {
   if (what === "links") return host.query(document, "a[href], area[href]", true).map((a) => `${a.href}\t${squash(a.textContent || attr(a, "aria-label") || "")}`).filter((x, i, all) => all.indexOf(x) === i).join("\n");
   return host.outer(document);
 });
+})
+"##),
+    ("picture.js", r##"// A picture of the page. The page brings its images here and says what is wanted; `src/layout`
+// paints it, once a request of the kind "paint" is acted on. Loaded when somebody asks.
+(function (host, window) {
+"use strict";
+const { ask, attr, isHtml } = host;
+const { document } = window;
+/** How long images may take, all together. */
+const PATIENCE = 5000;
+/** No side of a picture is longer than this. */
+const LONGEST = 16384;
+const ACCEPT = "image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
+
+const failed = new Set();
+const load = (url, then) => {
+  const known = host.localAnswer(url);
+  if (known !== null) { then(known.bytes); return; }
+  if (!/^(https?|file):/.test(url)) { then(); return; }
+  return ask("fetch", { url: url.split("#")[0], method: "GET", headers: [["Accept", ACCEPT]], type: "Image", redirect: "follow" }, undefined, (what, about, bytes) => { if (what === "end") then(bytes); else if (what === "fail") then(); });
+};
+
+/** What an `img` shows: its address, or the first one it offers. */
+const sourceOf = (e) => {
+  const src = attr(e, isHtml(e, "video") ? "poster" : "src"); if (src) return host.resolve(src, e);
+  const first = (attr(e, "srcset") ?? attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
+};
+
+/** Brings every image that is in or near `area`, then goes on. */
+const gather = (area, then) => {
+  const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
+  for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
+  for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
+    const b = host.boxAt(e); if (b === undefined) continue;
+    if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
+    want(sourceOf(e), e);
+  }
+  let left = wanted.size + 1, isOver = false; const running = new Set();
+  const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
+  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
+  const timer = host.setTimer(finish, PATIENCE, false);
+  for (const [url, elements] of wanted) {
+    if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    if (id !== undefined) running.add(id);
+  }
+  if (--left === 0) finish();
+};
+
+/** `want` is what `Page.captureScreenshot` takes. The answer goes to `ticket`, 0 is the command line. */
+host.takePicture = (want, ticket) => {
+  const scroll = host.scroll, view = host.view;
+  const areaOf = () => {
+    if (want.clip) return { x: want.clip.x, y: want.clip.y, width: want.clip.width, height: want.clip.height };
+    if (want.captureBeyondViewport) { const s = host.pageSize(); return { x: 0, y: 0, width: s.width, height: s.height }; }
+    return { x: scroll.x, y: scroll.y, width: view.width, height: view.height };
+  };
+  host.pageSize(); // Works out the layout.
+  gather(areaOf(), () => {
+    host.pageSize(); host.askStyle(host.wantedImages);
+    const a = areaOf(), scale = (want.clip?.scale || 1) * (view.scale || 1);
+    a.width = Math.min(a.width, LONGEST / scale); a.height = Math.min(a.height, LONGEST / scale);
+    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? "white", ticket });
+  });
+};
+host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
 })
 "##),
     ("debug.js", r##"// The debugger's half that lives in the page: Runtime, DOM, Input, Accessibility.
@@ -6484,6 +6624,12 @@ const dom = {
   "DOM.discardSearchResults"(p) { searchResults.delete(p.searchId); return {}; },
   "CSS.getComputedStyleForNode"(p) { const s = window.getComputedStyle(nodeOf(p)); return { computedStyle: Array.from(s, (name) => ({ name, value: s.getPropertyValue(name) })) }; },
   "CSS.getInlineStylesForNode"(p) { const s = nodeOf(p).style; return { inlineStyle: { cssProperties: Array.from(s, (name) => ({ name, value: s.getPropertyValue(name) })), shorthandEntries: [], cssText: s.cssText } }; },
+  "Page.captureScreenshot"(p, ticket) {
+    if (p.format !== undefined && !/^(png|jpeg)$/.test(p.format)) refuse("Cyclops writes png and jpeg.");
+    if (p.clip && !(p.clip.width > 0 && p.clip.height > 0)) refuse("Unable to capture screenshot");
+    host.takePicture(p, ticket);
+  },
+  "Emulation.setDefaultBackgroundColorOverride"({ color: c }) { host.ground = c === undefined ? undefined : `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})`; return {}; },
   "Page.getLayoutMetrics"() {
     const view = host.view, s = host.pageSize(), box = { x: 0, y: 0, width: s.width, height: s.height }, layout = { pageX: host.scroll.x, pageY: host.scroll.y, clientWidth: view.width, clientHeight: view.height }, visual = { offsetX: 0, offsetY: 0, ...layout, scale: 1, zoom: 1 };
     return { layoutViewport: layout, visualViewport: visual, contentSize: box, cssLayoutViewport: layout, cssVisualViewport: visual, cssContentSize: box };
@@ -6661,4 +6807,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "4cf58e5f09bc2913"
+const STAMP: str = "f280a226f9c0f7f5"

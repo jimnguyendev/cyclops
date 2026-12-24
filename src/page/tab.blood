@@ -6,7 +6,7 @@
 namespace cyclops.page
 
 /// What all tabs use together.
-pub struct Shared { pub net: cyclops.net.Network }
+pub struct Shared { pub net: cyclops.net.Network, pub fonts: cyclops.paint.Fonts }
 
 pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll } {
     let Shared { net, .. } = move s
@@ -112,6 +112,8 @@ pub struct Tab {
     /// How often scripts went to another page since a moment, to stop a page that reloads forever.
     priv own_visits: u64 = 0
     priv own_visits_since: u64 = 0
+    /// The picture that the command line has asked for.
+    pub picture: Option<Vec<u8>> = .None
 }
 
 pub enum Notice {
@@ -413,6 +415,23 @@ pub fn Tab.extract(mut tab: Tab, what: str) -> str {
     tab.vm.ask("extract", [wanted]) ?? ""
 }
 
+/// Asks the page to have its picture taken. It comes to `picture` once the images are there.
+pub fn Tab.want_picture(mut tab: Tab, how: str) {
+    tab.vm.load_tools(cyclops.js.PICTURE_TOOLS)
+    tab.hook("picture", [how.clone()])
+}
+
+/// Paints a part of the page and hands the file to whoever wanted it.
+priv fn Tab.paint(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.Cursor) needs { std.sys.Fs } {
+    let area = cyclops.layout.Rect { x: real(about, "x"), y: real(about, "y"), width: real(about, "width"), height: real(about, "height") }
+    let canvas = tab.vm.paint(mut fonts, area, real(about, "scale"), cyclops.css.color(text(about, "ground")) ?? cyclops.css.WHITE)
+    let file = if text(about, "format") == "jpeg" { cyclops.paint.write_jpeg(canvas, number(about, "quality")) } else { cyclops.paint.write_png(canvas) }
+    let ticket = number(about, "ticket")
+    if ticket == 0 { tab.picture = .Some(file) } else { tab.tell(.Reply { ticket, text: "{\"result\":{\"data\":\"${std.enc.base64_str(file, .Standard)}\"}}" }) }
+}
+
+priv fn real(about: std.json.Cursor, name: str) -> f64 { try { about.f64_or(name, 0.0)? } catch { std.json.Bad { .. } => 0.0 } }
+
 priv fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Option<Vec<u8>>) {
     // Whoever asked may be gone already.
     if key / 1_000_000 != tab.number { return }
@@ -547,6 +566,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
         "exception" => tab.tell(.Exception(r.text.clone())),
         "event" => tab.tell(.Event(r.text.clone())),
         "reply" => tab.tell(.Reply { ticket: number(about, "ticket"), text: text(about, "text") }),
+        "paint" => tab.paint(mut shared.fonts, about),
         "ready" => {
             tab.is_ready = true
             tab.tell(.Ready)
@@ -609,7 +629,7 @@ priv fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key:
     let .Ok(address) = parsed else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_INVALID_URL\"}", .None) }
     let headers = pairs(about, "headers")
     let referrer = text(about, "referrer")
-    if !referrer.is_empty() { headers.push(("Referer", referrer)) } else if tab.url.starts_with("http") && kind is "Script" | "Stylesheet" { headers.push(("Referer", tab.url[0..tab.url.find("#") ?? tab.url.len()].clone())) }
+    if !referrer.is_empty() { headers.push(("Referer", referrer)) } else if tab.url.starts_with("http") && kind is "Script" | "Stylesheet" | "Image" { headers.push(("Referer", tab.url[0..tab.url.find("#") ?? tab.url.len()].clone())) }
     let how = text(about, "redirect")
     let request = cyclops.net.Request {
         owner: if kind == "Ping" { 0 } else { tab.id }, id: key, method: text(about, "method"), url: address, headers, body: body.clone()

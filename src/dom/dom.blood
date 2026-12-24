@@ -56,6 +56,8 @@ pub struct Document {
     /// What `::before` and `::after` add to an element. These nodes know their element, but it does
     /// not list them as children, so scripts never meet them.
     ghosts: Map<u64, (u64, u64)>
+    /// What the reader or a script has put into a control: see `set_state`.
+    states: Map<u64, str>
     /// Where an id was seen last. Only a hint: `by_id` checks it.
     ids: Map<str, u64>
     /// Where the last lookups by position ended, see `child_at`.
@@ -68,7 +70,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), ids: Map.new(), places: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), ids: Map.new(), places: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -338,6 +340,20 @@ pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view
     }
     doc.nodes[id].attrs.push(Attr { name: name.to_owned(), value: value.to_owned() })
 }
+
+/// The value of a control, or whether it is checked or selected, once that is no longer what its
+/// attributes say.
+pub fn Document.set_state(mut doc: Document, id: u64, what: State, move value: Option<str>) {
+    doc.touch(id, "")
+    if move value is .Some(text) { doc.states.insert(id * 4 + what.number(), text) } else { let _ = doc.states.remove(id * 4 + what.number()) }
+}
+
+pub fn Document.state(doc: Document, id: u64, what: State) -> Option<str> { if doc.states.len() == 0 { .None } else { doc.states.lookup(id * 4 + what.number()) } }
+
+@derive(Copy, Eq)
+pub enum State { Value, Checked, Selected }
+
+fn State.number(s: State) -> u64 { match s { .Value => 0, .Checked => 1, .Selected => 2 } }
 
 /// All attributes of an element that is not in the tree yet. The names are known to differ.
 pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {

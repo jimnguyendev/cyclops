@@ -437,9 +437,8 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
             true
         },
         .Checked => match doc.nodes[id].name {
-            // Scripts keep the current state in an attribute no page can write.
-            "input" => if doc.attr(id, " checked") is .Some(now) { now == "true" } else { doc.has_attr(id, "checked") },
-            "option" => if doc.attr(id, " selected") is .Some(now) { now == "true" } else { doc.has_attr(id, "selected") },
+            "input" => if doc.state(id, .Checked) is .Some(now) { now == "true" } else { doc.has_attr(id, "checked") },
+            "option" => if doc.state(id, .Selected) is .Some(now) { now == "true" } else { doc.has_attr(id, "selected") },
             _ => false,
         },
         .Disabled => is_disabled(doc, id),
@@ -449,7 +448,7 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
         .Required => (doc.nodes[id].name is "input" | "select" | "textarea") && doc.has_attr(id, "required"),
         .Optional => (doc.nodes[id].name is "input" | "select" | "textarea") && !doc.has_attr(id, "required"),
         .Link => (doc.nodes[id].name is "a" | "area") && doc.has_attr(id, "href"),
-        .PlaceholderShown => doc.has_attr(id, "placeholder") && (doc.attr(id, " value") ?? doc.attr(id, "value") ?? "").is_empty(),
+        .PlaceholderShown => doc.has_attr(id, "placeholder") && (doc.state(id, .Value) ?? doc.attr(id, "value") ?? "").is_empty(),
         .Defined => true,
         .Never => false,
     }

@@ -35,6 +35,7 @@ fn initial(name: str) -> str {
         "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
         "transition-property" => "all",
         "text-overflow" => "clip",
+        "mask" | "mask-image" => "none",
         "vertical-align" => "baseline",
         "object-fit" => "fill",
         "border-collapse" => "separate",
@@ -92,12 +93,21 @@ fn Styles.without_vars(mut s: Styles, doc: cyclops.dom.Document, node: u64, name
     if side_of(property) is .Some(side) {
         let whole = if property.ends_with("-radius") { cyclops.css.split(plain, '/')[0].clone() } else { plain.clone() }
         let parts = cyclops.css.split(whole, ' ')
-        if parts.len() > 1 {
+        // `border: 1px solid red` has parts of different kinds, `border-width: 1px 2px` one for each side.
+        if parts.len() > 1 && !is_mixed(parts) {
             let i = if side < parts.len() { side } else if side == 3 { 1 } else { 0 }
             return s.words.id(parts[i])
         }
     }
     s.words.id(piece(property, plain))
+}
+
+fn is_line_style(p: str) -> bool { p is "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset" }
+
+fn is_mixed(parts: Vec<str>) -> bool {
+    let styles: u64 = 0
+    for p in parts { if is_line_style(p) { styles += 1 } }
+    styles != 0 && styles != parts.len()
 }
 
 /// The part of a shorthand such as `border: 1px solid red` that is about this property.
@@ -107,7 +117,7 @@ fn piece(name: str, plain: str) -> str {
     if parts.len() < 2 && !(name is "font-size" | "line-height") { return plain.clone() }
     if name.starts_with("border-") || name.starts_with("outline-") {
         for p in parts {
-            let is_style = p is "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset"
+            let is_style = is_line_style(p)
             let is_width = p is "thin" | "medium" | "thick" || (read_length(p) is .Of(_, _)) || p.starts_with("calc(") || p.starts_with("max(") || p.starts_with("min(")
             if if name.ends_with("-style") { is_style } else if name.ends_with("-width") { is_width } else { name.ends_with("-color") && !is_style && !is_width } { return p.clone() }
         }

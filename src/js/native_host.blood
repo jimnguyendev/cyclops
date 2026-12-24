@@ -236,7 +236,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 
 @derive(Copy, Eq)
 pub enum DomFn {
-    Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames
+    Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
     Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Special
 }
 
@@ -244,7 +244,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
     [
         ("document", .Document), ("kind", .Kind), ("name", .Name), ("space", .Space), ("parent", .Parent), ("rootOf", .Root), ("first", .First), ("last", .Last), ("next", .Next)
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
-        ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
+        ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
         ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById)
         ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("special", .Special),
     ]
@@ -350,6 +350,13 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value fails { Throw } {
         .RemoveAttr => {
             let name = vm.to_utf8(b)?
             vm.document.remove_attr(node, name)
+            .Undefined
+        },
+        // name of the state, value
+        .SetState => {
+            let what: cyclops.dom.State = match vm.to_utf8(b)? { "value" => .Value, "checked" => .Checked, _ => .Selected }
+            let value: Option<str> = if vm.arg(args, 2) is .Undefined { .None } else { .Some(vm.to_utf8(vm.arg(args, 2))?) }
+            vm.document.set_state(node, what, value)
             .Undefined
         },
         .AttrNames => {

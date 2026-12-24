@@ -1,0 +1,230 @@
+/// What some elements show by themselves: pictures, fields, ticks, and the marks of lists.
+namespace cyclops.layout
+
+fn grey(n: f64) -> cyclops.css.Color { cyclops.css.Color { r: n / 255.0, g: n / 255.0, b: n / 255.0, a: 1.0 } }
+
+/// Paints the frame of a field or a button that the page left as the browser has it.
+fn Layout.paint_native(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, r: Rect) -> bool {
+    let n = doc.nodes[node].name
+    let field = field_kind(doc, node, n)
+    let round = cyclops.paint.Corners { a: 3.0, b: 3.0, c: 3.0, d: 3.0 }
+    match field {
+        .Tick => {
+            if l.word(doc, node, "appearance") == "none" || l.word(doc, node, "-webkit-appearance") == "none" { return false }
+            let is_on = if doc.state(node, .Checked) is .Some(now) { now == "true" } else { doc.has_attr(node, "checked") }
+            let side = std.f64.min(r.width, r.height)
+            let is_round = is_radio(doc, node)
+            let half_ = side / 2.0
+            let corners = if is_round { cyclops.paint.Corners { a: half_, b: half_, c: half_, d: half_ } } else { cyclops.paint.Corners { a: 2.0, b: 2.0, c: 2.0, d: 2.0 } }
+            let blue = cyclops.css.Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 }
+            s.fill_with(r, corners, .Plain(if is_on { blue } else { grey(118.0) }))
+            if !is_on || is_round { s.fill_with(Rect { x: r.x + 1.0, y: r.y + 1.0, width: r.width - 2.0, height: r.height - 2.0 }, corners.inside(1.0), .Plain(grey(255.0))) }
+            if is_on && is_round {
+                let k = side * 0.23
+                s.fill_with(Rect { x: r.x + k, y: r.y + k, width: r.width - k * 2.0, height: r.height - k * 2.0 }, corners.inside(k), .Plain(blue))
+            } else if is_on {
+                let p = cyclops.paint.Path.new()
+                p.start(r.x + side * 0.22, r.y + side * 0.52)
+                p.line(r.x + side * 0.42, r.y + side * 0.72)
+                p.line(r.x + side * 0.78, r.y + side * 0.28)
+                s.canvas.fill(p.stroked(cyclops.paint.Pencil { width: side * 0.13 }, [false], 0.2).mapped(s.m), .Plain(grey(255.0)), false)
+            }
+            true
+        },
+        .Button | .Text => {
+            // As long as the page does not set the border, the whole frame is the browser's.
+            let style = l.styles.words.text(l.styles.specified(doc, node, P_BORDER_TOP_STYLE))
+            if !(style is "inset" | "outset") { return false }
+            s.fill_with(r, round, .Plain(grey(118.0)))
+            s.fill_with(Rect { x: r.x + 1.0, y: r.y + 1.0, width: r.width - 2.0, height: r.height - 2.0 }, round.inside(1.0), .Plain(l.color_of(doc, mut s, node, P_BACKGROUND_COLOR)))
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Paints what stands in an element with a size of its own. `false` if it has none.
+fn Layout.paint_replaced(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) -> bool {
+    let look = l.look(doc, node)
+    if look.natural.is_none() { return false }
+    if l.placed[node].run != l.runs || !l.is_seen(doc, node) { return true }
+    let r = s.snapped(l.placed[node].rect)
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    let inner = Rect {
+        x: r.x + look.border.left + p.left, y: r.y + look.border.top + p.top
+        width: std.f64.max(0.0, r.width - look.border.left - look.border.right - p.left - p.right), height: std.f64.max(0.0, r.height - look.border.top - look.border.bottom - p.top - p.bottom)
+    }
+    match doc.nodes[node].name {
+        "img" => if l.shown_photos.lookup(node) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) },
+        "::before" | "::after" => {
+            for one in cyclops.css.split(l.styles.words.text(l.styles.specified(doc, node, P_CONTENT)), ' ') { if url_of(one) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) } }
+        },
+        "input" => {
+            let kind = cyclops.html.lower(doc.attr(node, "type") ?? "text")
+            let value = doc.state(node, .Value) ?? doc.attr(node, "value") ?? ""
+            match kind {
+                "checkbox" | "radio" | "range" | "color" | "image" => {
+                    if kind == "range" {
+                        let k = 2.0
+                        s.fill_with(Rect { x: r.x, y: r.y + r.height / 2.0 - k, width: r.width, height: k * 2.0 }, cyclops.paint.Corners { a: k, b: k, c: k, d: k }, .Plain(grey(200.0)))
+                        s.fill_with(Rect { x: r.x + r.width / 2.0 - 8.0, y: r.y + r.height / 2.0 - 8.0, width: 16.0, height: 16.0 }, cyclops.paint.Corners { a: 8.0, b: 8.0, c: 8.0, d: 8.0 }, .Plain(cyclops.css.Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 }))
+                    }
+                },
+                "submit" | "reset" | "button" => l.paint_label(doc, mut s, node, if value.is_empty() { if kind == "submit" { "Submit" } else if kind == "reset" { "Reset" } else { "" } } else { value }, inner, true, false),
+                "file" => l.paint_label(doc, mut s, node, "Choose File  No file chosen", inner, false, false),
+                _ => {
+                    let is_hint = value.is_empty()
+                    let text = if is_hint { doc.attr(node, "placeholder") ?? "" } else if kind == "password" { std.text.join(["•" for _ in value.chars()], "") } else { value }
+                    l.paint_label(doc, mut s, node, text, inner, false, is_hint)
+                },
+            }
+        },
+        "textarea" => {
+            let own = doc.state(node, .Value) ?? doc.text_content(node)
+            let is_hint = own.is_empty()
+            let text = if is_hint { doc.attr(node, "placeholder") ?? "" } else { own }
+            let y = inner.y
+            for line in text.split("\n") {
+                l.paint_label(doc, mut s, node, line.clone(), Rect { x: inner.x, y, width: inner.width, height: look.line_height }, false, is_hint)
+                y += look.line_height
+                if y > inner.y + inner.height { break }
+            }
+        },
+        "select" => {
+            let chosen: Option<str> = .None
+            for at in doc.descendants(node) {
+                if doc.nodes[at].name != "option" || !doc.is_element(at) { continue }
+                let is_chosen = if doc.state(at, .Selected) is .Some(now) { now == "true" } else { doc.has_attr(at, "selected") }
+                if chosen is .None || is_chosen { chosen = .Some(doc.attr(at, "label") ?? collapsed(doc.text_content(at)).trim().clone()) }
+            }
+            l.paint_label(doc, mut s, node, chosen ?? "", Rect { x: inner.x + 4.0, y: inner.y, width: std.f64.max(0.0, inner.width - 20.0), height: inner.height }, false, false)
+            let (x, y) = (r.x + r.width - 14.0, r.y + r.height / 2.0 - 2.0)
+            let p = cyclops.paint.Path.new()
+            p.start(x, y)
+            p.line(x + 4.0, y + 4.0)
+            p.line(x + 8.0, y)
+            s.canvas.fill(p.stroked(cyclops.paint.Pencil { width: 1.6 }, [false], 0.2).mapped(s.m), .Plain(l.color_of(doc, mut s, node, P_COLOR)), false)
+        },
+        "progress" | "meter" => {
+            // The bar is 8 high, in the middle, with a thin line around.
+            let k: f64 = 4.0
+            inner = Rect { x: inner.x, y: s.snapped(Rect { x: inner.x, y: inner.y + inner.height / 2.0 - k, width: 1.0, height: 1.0 }).y, width: inner.width, height: k * 2.0 }
+            let corners = cyclops.paint.Corners { a: k, b: k, c: k, d: k }
+            s.fill_with(inner, corners, .Plain(grey(178.0)))
+            s.fill_with(Rect { x: inner.x + 0.5, y: inner.y + 0.5, width: inner.width - 1.0, height: inner.height - 1.0 }, corners, .Plain(grey(239.0)))
+            let (value, most) = (l.styles.attr_number(doc, node, "value", 0.0), l.styles.attr_number(doc, node, "max", 1.0))
+            let part = std.f64.min(1.0, std.f64.max(0.0, value / most))
+            s.fill_with(Rect { x: inner.x, y: inner.y, width: inner.width * part, height: inner.height }, if part >= 1.0 { corners } else { cyclops.paint.Corners { a: k, b: 0.0, c: 0.0, d: k } }, .Plain(if doc.nodes[node].name == "meter" { cyclops.css.Color { r: 0.06, g: 0.49, b: 0.06, a: 1.0 } } else { cyclops.css.Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 } }))
+        },
+        _ => {},
+    }
+    true
+}
+
+/// One line of text in the middle of a field's height.
+fn Layout.paint_label(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, text: str, room: Rect, is_centered: bool, is_hint: bool) {
+    if text.is_empty() { return }
+    let look = l.look(doc, node)
+    let color = if is_hint { grey(117.0) } else { l.color_of(doc, mut s, node, P_COLOR) }
+    let letters: Vec<u32> = [if look.type.is_upper { capital(c) } else { c } for c: u32 in text.chars()]
+    let width = l.widths_of(letters, look.type)
+    let line = normal_line(look.type)
+    let x = if is_centered || look.text_align == Align.Center { room.x + std.f64.max(0.0, (room.width - width) / 2.0) } else { room.x }
+    let y = room.y + (room.height - line) / 2.0 + baseline(look.type, line)
+    let face = l.face_of(doc, node)
+    s.canvas.write(mut s.fonts, cyclops.paint.Line { letters, face, size: look.size, x, y, width, color }, s.m)
+}
+
+/// A picture as `object-fit` puts it into its box.
+fn Layout.paint_photo(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, url: str, room: Rect) {
+    let own = l.photo_size(url) ?? return
+    if own.0 <= 0.0 || own.1 <= 0.0 || room.width <= 0.0 || room.height <= 0.0 || !s.shows(room) { return }
+    let fit = l.styles.words.text(l.styles.specified(doc, node, l.styles.words.id("object-fit")))
+    let (a, b) = (room.width / own.0, room.height / own.1)
+    let k = match fit { "contain" => std.f64.min(a, b), "cover" => std.f64.max(a, b), "none" => 1.0, "scale-down" => std.f64.min(1.0, std.f64.min(a, b)), _ => 0.0 }
+    let (width, height) = if k == 0.0 { (room.width, room.height) } else { (own.0 * k, own.1 * k) }
+    let place = l.word(doc, node, "object-position")
+    let (x, y) = l.position(doc, if place is "" | "initial" { "50% 50%" } else { place }, room.width - width, room.height - height, l.look(doc, node).size)
+    let first = Rect { x: room.x + x, y: room.y + y, width, height }
+    let corners = l.corners_of(doc, node, l.placed[node].rect)
+    s.canvas.clip(given(room), corners, s.m)
+    if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, first, false, false) }
+    s.canvas.unclip()
+}
+
+// Lists
+
+/// The dot or the number of a list entry.
+fn Layout.paint_marker(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) {
+    let look = l.look(doc, node)
+    let kind = l.styles.words.text(l.styles.specified(doc, node, P_LIST_STYLE_TYPE))
+    if kind == "none" || kind == "\"\"" { return }
+    let r = l.placed[node].rect
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    let x = r.x + look.border.left + p.left
+    let (up, _, _) = reach(look.type.face)
+    let first = l.placed[node].first
+    let base = if is_known(first) { r.y + first } else { r.y + look.border.top + p.top + baseline(look.type, look.line_height) }
+    let color = l.color_of(doc, mut s, node, P_COLOR)
+    if kind is "disc" | "circle" | "square" {
+        let ascent = rounded(up * look.size)
+        let part = std.f64.floor(ascent * 2.0 / 3.0)
+        let side = std.f64.floor((part + 1.0) / 2.0)
+        let dot = Rect { x: x - part - 7.0, y: base - ascent + std.f64.floor(3.0 * (ascent - part) / 2.0), width: side, height: side }
+        let half_ = side / 2.0
+        let corners = if kind == "square" { SHARP } else { cyclops.paint.Corners { a: half_, b: half_, c: half_, d: half_ } }
+        if kind != "circle" { return s.fill_with(dot, corners, .Plain(color)) }
+        let ring = cyclops.paint.Path.new()
+        ring.rect(given(dot), corners, false, 0.1)
+        ring.rect(cyclops.paint.Rect { x: dot.x + 1.0, y: dot.y + 1.0, width: side - 2.0, height: side - 2.0 }, corners.inside(1.0), true, 0.1)
+        return s.canvas.fill(ring.mapped(s.m), .Plain(color), false)
+    }
+    let text = if kind.starts_with("\"") || kind.starts_with("'") { unquoted(kind) } else { "${numeral(place_in_list(doc, node), kind)}. " }
+    let letters: Vec<u32> = [c for c: u32 in text.chars()]
+    let width = l.widths_of(letters, look.type)
+    let face = l.face_of(doc, node)
+    s.canvas.write(mut s.fonts, cyclops.paint.Line { letters, face, size: look.size, x: x - width, y: base, width, color }, s.m)
+}
+
+fn whole(doc: cyclops.dom.Document, node: u64, name: str) -> Option<i64> { .Some(std.num.parse_i64((doc.attr(node, name) ?? "").trim().clone()) ?? return .None) }
+
+fn place_in_list(doc: cyclops.dom.Document, node: u64) -> i64 {
+    let list = doc.above(node)
+    if list == NIL { return 1 }
+    let n = (whole(doc, list, "start") ?? 1) - 1
+    for child in doc.children(list) {
+        if doc.nodes[child].name != "li" || !doc.is_element(child) { continue }
+        n = whole(doc, child, "value") ?? n + 1
+        if child == node { return n }
+    }
+    n
+}
+
+/// A number as lists write it: `4`, `d`, `iv`.
+fn numeral(n: i64, kind: str) -> str {
+    match kind {
+        "lower-alpha" | "lower-latin" | "upper-alpha" | "upper-latin" | "a" | "A" if n > 0 => {
+            let out: Vec<u8> = []
+            let left = n.to_u64()
+            while left > 0 {
+                out.push(((left - 1) % 26).to_u8() + (if kind.starts_with("u") || kind == "A" { 'A' } else { 'a' }))
+                left = (left - 1) / 26
+            }
+            out.reverse()
+            std.text.from_utf8_lossy(out)
+        },
+        "lower-roman" | "upper-roman" | "i" | "I" if n > 0 && n < 4000 => {
+            let out = ""
+            let left = n
+            for (value, sign) in [(1000i64, "m"), (900i64, "cm"), (500i64, "d"), (400i64, "cd"), (100i64, "c"), (90i64, "xc"), (50i64, "l"), (40i64, "xl"), (10i64, "x"), (9i64, "ix"), (5i64, "v"), (4i64, "iv"), (1i64, "i")] {
+                while left >= value {
+                    out = "${out}${sign}"
+                    left -= value
+                }
+            }
+            if kind is "upper-roman" | "I" { std.text.upper(out) } else { out }
+        },
+        "decimal-leading-zero" if n >= 0 && n < 10 => "0${n}",
+        _ => "${n}",
+    }
+}

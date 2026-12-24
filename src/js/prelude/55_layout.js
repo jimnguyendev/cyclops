@@ -1,7 +1,7 @@
 // A rough layout: where things would be, near enough to click on them.
 //
 // Blocks stack, text wraps by an estimate of its width, rows of flex and tables share the space.
-// There are no fonts and nothing is painted, so sizes differ from a real browser by some pixels.
+// Letters have the widths of the usual fonts, so sizes are near those of a real browser.
 // Everything is worked out at once when a script first asks, and kept until something changes.
 (function (host, window) {
 "use strict";
@@ -36,7 +36,7 @@ host.offsetOf = (e) => { const b = boxOf(e); if (b === undefined) return { x: 0,
 host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") === "visible";
 /** The elements at a point of the window, the topmost first. */
 host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
-host.pageSize = () => { const b = document.documentElement && boxOf(document.documentElement); return { width: Math.max(view.width, b?.width ?? 0), height: Math.max(view.height, Math.ceil(b?.height ?? 0)) }; };
+host.pageSize = () => { if (document.documentElement === null || boxOf(document.documentElement) === undefined) return { width: view.width, height: view.height }; const [width, height] = host.pageExtent(); return { width: Math.max(view.width, Math.round(width)), height: Math.max(view.height, Math.round(height)) }; };
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
 host.scrollPage = (x, y) => { const s = host.pageSize(), nx = limit(x ?? host.scroll.x, s.width - view.width), ny = limit(y ?? host.scroll.y, s.height - view.height); if (nx === host.scroll.x && ny === host.scroll.y) return; host.scroll.x = nx; host.scroll.y = ny; host.setTimer(() => { host.fire(document, "scroll", { bubbles: true }); checkWatchers(); }, 0, false); };
 host.scrollElement = (e, x, y) => { if (e === document.documentElement || e === document.body) { host.scrollPage(x, y); return; } const b = boxOf(e), old = host.scrolled.get(e) ?? [0, 0], nx = Math.max(0, x ?? old[0]), ny = b?.scroll === undefined ? 0 : limit(y ?? old[1], b.scroll - b.height); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); host.setTimer(() => { host.fire(e, "scroll", {}); checkWatchers(); }, 0, false); };

@@ -1,0 +1,114 @@
+/// Reads the first picture of a GIF file. What moves stands still here.
+namespace cyclops.paint
+
+pub fn read_gif(d: Vec<u8>) -> Option<Picture> {
+    if d.len() < 13 { return .None }
+    let (width, height) = (low_half(d, 6), low_half(d, 8))
+    if width == 0 || height == 0 || width * height > MOST_PIXELS { return .None }
+    let out: Vec<u32> = std.Vec.filled(width * height, 0)
+    let at: u64 = 13
+    let colors: Vec<u32> = []
+    if d[10] & 0x80 != 0 { colors = palette(d, mut at, d[10]) }
+    let clear: u64 = 256
+    while at + 1 < d.len() {
+        match d[at] {
+            0x21 => {
+                if d[at + 1] == 0xf9 && at + 7 < d.len() && d[at + 3] & 1 != 0 { clear = d[at + 6].to_u64() }
+                at += 2
+                while at < d.len() && d[at] != 0 { at += d[at].to_u64() + 1 }
+                at += 1
+            },
+            0x2c => {
+                if at + 10 >= d.len() { return .None }
+                let (left, top, w, h, about) = (low_half(d, at + 1), low_half(d, at + 3), low_half(d, at + 5), low_half(d, at + 7), d[at + 9])
+                at += 10
+                if about & 0x80 != 0 { colors = palette(d, mut at, about) }
+                if at >= d.len() { return .None }
+                let places = unpack(d, at, w * h)
+                for i in 0..places.len() {
+                    let place = places[i].to_u64()
+                    let y = top + (if about & 0x40 != 0 { woven(i / w, h) } else { i / w })
+                    let x = left + i % w
+                    if place != clear && place < colors.len() && x < width && y < height { out[y * width + x] = colors[place] }
+                }
+                break
+            },
+            _ => break,
+        }
+    }
+    .Some(Picture { width, height, pixels: out })
+}
+
+fn low_half(d: Vec<u8>, at: u64) -> u64 { d[at].to_u64() + d[at + 1].to_u64() * 256 }
+
+fn palette(d: Vec<u8>, mut at: u64, about: u8) -> Vec<u32> {
+    let count = 2u64 << (about & 7).to_u64()
+    let out: Vec<u32> = []
+    for i in 0..count {
+        let p = at + i * 3
+        out.push(if p + 2 < d.len() { multiplied(d[p].to_u32(), d[p + 1].to_u32(), d[p + 2].to_u32(), 255) } else { 0xff000000 })
+    }
+    at += count * 3
+    out
+}
+
+/// Rows of a woven picture come in four passes: every eighth, those between, and so on.
+fn woven(row: u64, height: u64) -> u64 {
+    let (a, b, c) = ((height + 7) / 8, (height + 3) / 8, (height + 1) / 4)
+    if row < a { row * 8 } else if row < a + b { (row - a) * 8 + 4 } else if row < a + b + c { (row - a - b) * 4 + 2 } else { (row - a - b - c) * 2 + 1 }
+}
+
+/// Codes stand for runs of colours. Each new code is the run before it and one colour more.
+fn unpack(d: Vec<u8>, from: u64, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if most > MOST_PIXELS { return out }
+    let small = std.num.min(d[from].to_u64(), 11)
+    let (reset, stop) = (1u64 << small, (1u64 << small) + 1)
+    // Where in `out` the run of a code begins, and how long it is.
+    let begins: Vec<u64> = std.Vec.filled(4096, 0)
+    let lengths: Vec<u64> = std.Vec.filled(4096, 1)
+    let (size, next) = (small + 1, stop + 1)
+    let before: Option<(u64, u64)> = .None
+    let (hold, count): (u64, u64) = (0, 0)
+    let at = from + 1
+    let left: u64 = 0
+    while out.len() < most {
+        while count < size {
+            if left == 0 {
+                if at >= d.len() || d[at] == 0 { return out }
+                left = d[at].to_u64()
+                at += 1
+            }
+            if at >= d.len() { return out }
+            hold += d[at].to_u64() << count
+            at += 1
+            left -= 1
+            count += 8
+        }
+        let code = hold & ((1u64 << size) - 1)
+        hold = hold >> size
+        count -= size
+        if code == reset {
+            size = small + 1
+            next = stop + 1
+            before = .None
+            continue
+        }
+        if code == stop || code > next { return out }
+        let start = out.len()
+        if code < reset { out.push(code.to_u8()) } else if code < next { for i in 0..lengths[code] { out.push(out[begins[code] + i]) } } else {
+            // The code that is being made right now.
+            let .Some((begin, length)) = before else { return out }
+            for i in 0..length { out.push(out[begin + i]) }
+            out.push(out[begin])
+        }
+        if before is .Some((begin, length)) && next < 4096 {
+            begins[next] = begin
+            lengths[next] = length + 1
+            next += 1
+            if next == (1u64 << size) && size < 12 { size += 1 }
+        }
+        before = .Some((start, out.len() - start))
+    }
+    out
+}

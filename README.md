@@ -31,6 +31,7 @@ tools/dev.sh build          # prints the path of the binary
 cyclops fetch https://example.com --markdown              # also --text, --links, --html
 cyclops fetch https://example.com --eval 'document.title'
 cyclops fetch https://example.com --text --console        # console and script errors on stderr
+cyclops fetch https://example.com --screenshot page.png   # or .jpg; --full for the whole page
 cyclops serve --port 9222                                 # DevTools protocol on 127.0.0.1
 ```
 
@@ -91,11 +92,14 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, two-dimensional canvas, and iframes with a JavaScript world of their own.
 - **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
+- **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, and PNG, JPEG and GIF images are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia, the BBC and Hacker News.
 
 ## What does not work
 
-- Screenshots and PDF. Cyclops knows where boxes are but never paints them.
+- PDF.
+- In screenshots: WebP and AVIF images, fonts that a page brings along, filters, the content of iframes, and what was drawn on a `canvas`. Reading pixels back from a canvas gives an empty picture.
+- Pictures of text need fonts on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
@@ -116,18 +120,19 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | Module | What it does | Lines |
 | --- | --- | ---: |
 | `src/url` | Addresses | 132 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,411 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,471 |
 | `src/html` | Bytes to a tree | 2,096 |
-| `src/dom` | The tree | 517 |
-| `src/css` | Style sheets and selectors | 724 |
-| `src/layout` | The cascade and the boxes | 2,275 |
-| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 15,255 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 6,516 |
+| `src/dom` | The tree | 590 |
+| `src/css` | Style sheets and selectors | 953 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 6,967 |
+| `src/paint` | Shapes, letters, shadows, and image files | 2,142 |
+| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 15,309 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 6,624 |
 | `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 2,980 |
 | `src/regex` | Regular expressions | 1,066 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,059 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,236 |
+| `src/page` | Loading, history, timers | 1,079 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,237 |
 
 ## Tests
 
@@ -137,6 +142,7 @@ node tools/compare_js.mjs                          # the same scripts in Cyclops
 node tools/fuzz_js.mjs                             # random programs, compared with Node
 node tools/test262.mjs PATH_TO_TEST262             # the official JavaScript suite
 CYCLOPS=./cyclops node tools/boxes.mjs              # where everything is, against the boxes Chrome has
+CYCLOPS=./cyclops node tools/pictures.mjs           # pictures of shapes, against those Chrome takes
 CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known answer
 node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser

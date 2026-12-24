@@ -21,7 +21,8 @@ const embed = (name, folder, files, comment, isPublic) => {
 embed("PRELUDE", new URL("../src/js/prelude/", import.meta.url), null, "Runs in every page before anything else.", false);
 const tools = new URL("../src/js/tools/", import.meta.url);
 embed("EXTRACT_TOOLS", tools, ["extract.js"], "Text, links and Markdown.", true);
-embed("DEBUG_TOOLS", tools, ["extract.js", "debug.js"], "For a page with a debugger.", true);
+embed("PICTURE_TOOLS", tools, ["picture.js"], "Pictures of the page.", true);
+embed("DEBUG_TOOLS", tools, ["extract.js", "picture.js", "debug.js"], "For a page with a debugger.", true);
 // What the compiled prelude depends on, see src/js/image.blood.
 const engine = new URL("../src/js/", import.meta.url), hash = createHash("sha256");
 for (const file of readdirSync(engine).sort()) if (file.endsWith(".blood") && !file.startsWith("prelude")) hash.update(readFileSync(new URL(file, engine)));

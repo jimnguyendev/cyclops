@@ -6,6 +6,7 @@ namespace cyclops.css
 pub struct Color { pub r: f64, pub g: f64, pub b: f64, pub a: f64 }
 
 pub const CLEAR: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
 
 fn from_hex(n: u32) -> Color { Color { r: ((n >> 16) & 255).to_f64() / 255.0, g: ((n >> 8) & 255).to_f64() / 255.0, b: (n & 255).to_f64() / 255.0, a: 1.0 } }
@@ -121,7 +122,7 @@ fn amount(text: str, whole: f64) -> Option<f64> {
     .Some(if is_part { n * whole / 100.0 } else { n })
 }
 
-fn angle(text: str) -> Option<f64> {
+pub fn angle(text: str) -> Option<f64> {
     let n = if text.ends_with("deg") { amount(text[0..text.len() - 3].clone(), 360.0)? } else if text.ends_with("turn") { amount(text[0..text.len() - 4].clone(), 1.0)? * 360.0 } else { amount(text, 360.0)? }
     .Some(n - std.f64.floor(n / 360.0) * 360.0)
 }
