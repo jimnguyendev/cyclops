@@ -48,6 +48,8 @@ pub struct Document {
     pub changes: u64
     /// Whether a style sheet looks at `style` attributes, as in `[style*="none"]`.
     pub style_is_matched: bool
+    /// Written for the browsers of the nineties, which had rules of their own.
+    pub is_quirky: bool
     /// Shadow trees: from the element to the root of its tree and back.
     shadows: Map<u64, u64>
     hosts: Map<u64, u64>
@@ -63,7 +65,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, shadows: Map.new(), hosts: Map.new(), ids: Map.new(), places: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ids: Map.new(), places: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }

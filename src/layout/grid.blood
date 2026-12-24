@@ -1,0 +1,527 @@
+/// Grids: tracks across and down, and items that take one or more of the places between them.
+///
+/// The text of `grid-template-columns` becomes a list of tracks and the names of the lines between
+/// them. Items then find their places, the columns get their widths, the items are laid out as
+/// wide as their columns, and what comes out makes the rows as high as they are.
+namespace cyclops.layout
+
+/// One end of what a track may measure.
+@derive(Copy)
+enum Bound { Px(f64), Least, Most, Auto, Share(f64), Fit(f64) }
+
+@derive(Copy)
+struct Track { low: Bound, high: Bound }
+
+/// The tracks of one direction. A line is known by its place, counted from 0, and maybe by names.
+struct Tracks { list: Vec<Track>, names: Vec<(str, u64)>, fits: bool, fit_from: u64, fit_to: u64 }
+
+/// The part of the grid with a name in `grid-template-areas`.
+struct Area { name: str, top: u64, bottom: u64, left: u64, right: u64 }
+
+@derive(Copy)
+struct GridItem { node: u64, row: u64, col: u64, tall: u64, wide: u64 }
+
+/// What `grid-column-start` and its like say.
+enum Line { Auto, At(u64), Span(u64) }
+
+/// What an item asks of the tracks it stands in.
+@derive(Copy)
+struct Load { from: u64, span: u64, least: f64, most: f64 }
+
+const MOST_TRACKS: u64 = 1000
+
+// Reading
+
+/// The tracks in `given`. `repeat(auto-fill, ...)` makes as many as there is room for.
+fn Layout.tracks(mut l: Layout, doc: cyclops.dom.Document, given: str, room: f64, gap: f64, size: f64) -> Tracks {
+    let t = Tracks { list: [], names: [], fits: false, fit_from: 0, fit_to: 0 }
+    if given.is_empty() || (given is "none" | "auto") && given == "none" { return t }
+    for part in cyclops.css.split(given, ' ') {
+        if part.starts_with("repeat(") {
+            let inside = part[7..closing(part, 6)].clone()
+            let comma = inside.find(",") ?? continue
+            let how = inside[0..comma].trim().clone()
+            let list = cyclops.css.split(inside[comma + 1..inside.len()].trim().clone(), ' ')
+            let times = std.num.parse_u64(how) ?? {
+                let least: f64 = 0.0
+                let count: f64 = 0.0
+                for one in list {
+                    if one.starts_with("[") { continue }
+                    let track = l.read_track(doc, one, room, size)
+                    least += match track.low { .Px(n) => n, _ => match track.high { .Px(n) => n, _ => 0.0 } }
+                    count += 1.0
+                }
+                t.fits = how == "auto-fit"
+                let fits = std.f64.floor((either(room, 0.0) + gap + 0.01) / std.f64.max(1.0, least + gap * count))
+                std.f64.max(1.0, std.f64.min(fits, MOST_TRACKS.to_f64())).to_u64()
+            }
+            if t.fits { t.fit_from = t.list.len() }
+            for _ in 0..std.num.min(times, MOST_TRACKS) { for one in list { l.add_track(doc, one, room, size, mut t) } }
+            if t.fits { t.fit_to = t.list.len() }
+            continue
+        }
+        l.add_track(doc, part, room, size, mut t)
+    }
+    t
+}
+
+fn Layout.add_track(mut l: Layout, doc: cyclops.dom.Document, text: str, room: f64, size: f64, mut t: Tracks) {
+    if text.starts_with("[") {
+        for name in cyclops.css.split(text[1..text.len() - 1].clone(), ' ') { if !name.is_empty() { t.names.push((name.clone(), t.list.len())) } }
+        return
+    }
+    if t.list.len() < MOST_TRACKS { t.list.push(l.read_track(doc, text, room, size)) }
+}
+
+fn Layout.read_track(mut l: Layout, doc: cyclops.dom.Document, text: str, room: f64, size: f64) -> Track {
+    if text.starts_with("minmax(") {
+        let ends = cyclops.css.split(text[7..closing(text, 6)].clone(), ',')
+        if ends.len() == 2 {
+            let low = l.read_bound(doc, ends[0], room, size)
+            return Track { low: if low is .Share(_) { .Auto } else { low }, high: l.read_bound(doc, ends[1], room, size) }
+        }
+    }
+    let one = l.read_bound(doc, text, room, size)
+    Track { low: match one { .Share(_) | .Fit(_) => .Auto, _ => one }, high: one }
+}
+
+fn Layout.read_bound(mut l: Layout, doc: cyclops.dom.Document, text: str, room: f64, size: f64) -> Bound {
+    match text { "auto" => return .Auto, "min-content" => return .Least, "max-content" => return .Most, _ => {} }
+    if text.ends_with("fr") && read_number(text[0..text.len() - 2].clone()) is .Some(n) { return .Share(n) }
+    let inside = if text.starts_with("fit-content(") { text[12..closing(text, 11)].clone() } else { text.clone() }
+    let n = l.styles.length_of(doc, inside, room, size)
+    if !is_known(n) { return .Auto }
+    if text.starts_with("fit-content(") { .Fit(n) } else { .Px(std.f64.max(0.0, n)) }
+}
+
+/// Where the bracket that opens at `from` closes.
+fn closing(text: str, from: u64) -> u64 {
+    let src: [u8] = text
+    let level: i64 = 0
+    for i in from..src.len {
+        if src[i] == '(' { level += 1 }
+        if src[i] == ')' {
+            level -= 1
+            if level == 0 { return i }
+        }
+    }
+    src.len
+}
+
+/// `"head head" "side main"`
+fn read_areas(text: str) -> (Vec<Area>, u64, u64) {
+    let areas: Vec<Area> = []
+    let rows: u64 = 0
+    let columns: u64 = 0
+    let rest = text.replace("'", "\"")
+    let i: u64 = 0
+    for part in rest.split("\"") {
+        i += 1
+        // Every other part stands between quotes.
+        if i % 2 == 1 { continue }
+        let col: u64 = 0
+        for name in collapsed(part.clone()).trim().split(" ") {
+            if name.is_empty() { continue }
+            if !name.starts_with(".") {
+                let known = false
+                for k in 0..areas.len() {
+                    if areas[k].name != name { continue }
+                    known = true
+                    areas[k].bottom = rows + 1
+                    areas[k].right = std.num.max(areas[k].right, col + 1)
+                }
+                if !known { areas.push(Area { name: name.clone(), top: rows, bottom: rows + 1, left: col, right: col + 1 }) }
+            }
+            col += 1
+        }
+        columns = std.num.max(columns, col)
+        rows += 1
+    }
+    (areas, rows, columns)
+}
+
+/// `count` is how many tracks the page itself names.
+fn read_line(text: str, is_end: bool, names: Vec<(str, u64)>, count: u64) -> Line {
+    if text.is_empty() || text == "auto" { return .Auto }
+    let span: Option<u64> = .None
+    let number: Option<i64> = .None
+    let name = ""
+    let is_span = false
+    for part in text.split(" ") {
+        if part.is_empty() { continue }
+        if part == "span" { is_span = true } else if read_number(part.clone()) is .Some(n) { number = .Some(std.f64.max(-1000.0, std.f64.min(1000.0, n)).to_i64()) } else { name = part.clone() }
+    }
+    if is_span { return .Span(std.num.max((number ?? 1), 1).to_u64()) }
+    if !name.is_empty() {
+        let sided = if is_end { "${name}-end" } else { "${name}-start" }
+        let wanted = std.num.max(number ?? 1, 1)
+        for (known, at) in names { if known == sided { return .At(at) } }
+        for (known, at) in names {
+            if known != name { continue }
+            wanted -= 1
+            if wanted == 0 { return .At(at) }
+        }
+        return .Auto
+    }
+    let n = number ?? return .Auto
+    if n == 0 { return .Auto }
+    if n > 0 { return .At((n - 1).to_u64()) }
+    let from_end = count.to_i64() + 1 + n
+    .At(if from_end < 0 { 0 } else { from_end.to_u64() })
+}
+
+/// From where, if that is said, and over how many tracks.
+fn range_of(start: Line, end: Line) -> (Option<u64>, u64) {
+    match start {
+        .At(a) => match end {
+            .At(b) => if b > a { (.Some(a), b - a) } else if b < a { (.Some(b), a - b) } else { (.Some(a), 1) },
+            .Span(n) => (.Some(a), n),
+            .Auto => (.Some(a), 1),
+        },
+        .Span(n) => match end { .At(b) => (.Some(if b > n { b - n } else { 0 }), n), _ => (.None, n) },
+        .Auto => match end { .At(b) => (.Some(if b > 0 { b - 1 } else { 0 }), 1), .Span(n) => (.None, n), .Auto => (.None, 1) },
+    }
+}
+
+// Placing
+
+struct Asked { node: u64, along: Option<u64>, long: u64, across: Option<u64>, deep: u64 }
+
+/// Which places are taken. A row of these runs along the direction in which items follow another.
+struct Taken { rows: Vec<Vec<bool>>, count: u64 }
+
+fn Taken.fits(t: Taken, row: u64, at: u64, deep: u64, long: u64) -> bool {
+    for r in row..std.num.min(row + deep, t.rows.len()) { for c in at..at + long { if t.rows[r][c] { return false } } }
+    true
+}
+
+fn Taken.take(mut t: Taken, row: u64, at: u64, deep: u64, long: u64) {
+    while t.rows.len() < row + deep { t.rows.push(std.Vec.filled(t.count, false)) }
+    for r in row..row + deep { for c in at..at + long { t.rows[r][c] = true } }
+}
+
+/// Finds a place for every item. Answers them with how many tracks there are along and across.
+fn settle(asked: Vec<Asked>, along: u64, is_dense: bool) -> (Vec<(u64, u64, u64, u64, u64)>, u64, u64) {
+    let count = std.num.max(along, 1)
+    for a in asked { count = std.num.max(count, (a.along ?? 0) + a.long) }
+    count = std.num.min(count, MOST_TRACKS)
+    let t = Taken { rows: [], count }
+    let out: Vec<(u64, u64, u64, u64, u64)> = []
+    let places: Vec<Option<(u64, u64)>> = [.None for _ in asked]
+    for i in 0..asked.len() {
+        let a = asked[i]
+        let long = std.num.min(a.long, count)
+        if a.across is .Some(row) && a.along is .Some(at) {
+            let from = std.num.min(at, count - long)
+            t.take(row, from, a.deep, long)
+            places[i] = .Some((row, from))
+        }
+    }
+    for i in 0..asked.len() {
+        let a = asked[i]
+        if places[i].is_some() { continue }
+        if a.across is .Some(row) {
+            let long = std.num.min(a.long, count)
+            let at: u64 = 0
+            while at + long < count && !t.fits(row, at, a.deep, long) { at += 1 }
+            t.take(row, at, a.deep, long)
+            places[i] = .Some((row, at))
+        }
+    }
+    let row: u64 = 0
+    let at: u64 = 0
+    for i in 0..asked.len() {
+        let a = asked[i]
+        if places[i].is_some() { continue }
+        let long = std.num.min(a.long, count)
+        if is_dense {
+            row = 0
+            at = 0
+        }
+        if a.along is .Some(fixed) {
+            let from = std.num.min(fixed, count - long)
+            if from < at { row += 1 }
+            at = from
+            while !t.fits(row, at, a.deep, long) { row += 1 }
+        } else {
+            while at + long > count || !t.fits(row, at, a.deep, long) {
+                at += 1
+                if at + long > count {
+                    at = 0
+                    row += 1
+                }
+            }
+        }
+        t.take(row, at, a.deep, long)
+        places[i] = .Some((row, at))
+        at += long
+    }
+    for i in 0..asked.len() { if places[i] is .Some(p) { out.push((asked[i].node, p.0, p.1, asked[i].deep, std.num.min(asked[i].long, count))) } }
+    (out, count, t.rows.len())
+}
+
+/// The grid of an element: its items in their places, and all its tracks.
+struct Grid { items: Vec<GridItem>, columns: Vec<Track>, rows: Vec<Track>, gap_x: f64, gap_y: f64 }
+
+fn Layout.read_grid(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, nodes: Vec<u64>, room: f64, height: f64) -> Grid {
+    let gap_x = either(l.len(doc, look.column_gap, either(room, 0.0), look.size), 0.0)
+    let gap_y = either(l.len(doc, look.row_gap, either(height, 0.0), look.size), 0.0)
+    let columns = l.tracks(doc, l.styles.words.text(look.columns), room, gap_x, look.size)
+    let row_text = l.styles.words.text(l.styles.specified(doc, e, P_GRID_TEMPLATE_ROWS))
+    let rows = l.tracks(doc, row_text, height, gap_y, look.size)
+    let (areas, area_rows, area_columns) = read_areas(l.styles.words.text(l.styles.specified(doc, e, P_GRID_TEMPLATE_AREAS)))
+    for a in areas {
+        columns.names.push(("${a.name}-start", a.left))
+        columns.names.push(("${a.name}-end", a.right))
+        rows.names.push(("${a.name}-start", a.top))
+        rows.names.push(("${a.name}-end", a.bottom))
+    }
+    let flow = l.styles.specified(doc, e, P_GRID_AUTO_FLOW)
+    let is_column = l.styles.is_word(flow, "column")
+    let (wide, high) = (std.num.max(columns.list.len(), area_columns), std.num.max(rows.list.len(), area_rows))
+    let asked: Vec<Asked> = []
+    for node in nodes {
+        let (col, row): ((Option<u64>, u64), (Option<u64>, u64)) = ((.None, 1), (.None, 1))
+        if doc.is_element(node) {
+            col = range_of(l.line(doc, node, P_GRID_COLUMN_START, false, columns.names, wide), l.line(doc, node, P_GRID_COLUMN_END, true, columns.names, wide))
+            row = range_of(l.line(doc, node, P_GRID_ROW_START, false, rows.names, high), l.line(doc, node, P_GRID_ROW_END, true, rows.names, high))
+        }
+        asked.push(if is_column { Asked { node, along: row.0, long: row.1, across: col.0, deep: col.1 } } else { Asked { node, along: col.0, long: col.1, across: row.0, deep: row.1 } })
+    }
+    let (places, along, across) = settle(asked, if is_column { high } else { wide }, l.styles.is_word(flow, "dense"))
+    let items: Vec<GridItem> = []
+    for p in places {
+        items.push(if is_column { GridItem { node: p.0, col: p.1, row: p.2, wide: p.3, tall: p.4 } } else { GridItem { node: p.0, row: p.1, col: p.2, tall: p.3, wide: p.4 } })
+    }
+    // `auto-fit` closes the tracks that stayed empty.
+    if columns.fits {
+        let last: u64 = 0
+        for item in items { last = std.num.max(last, item.col + item.wide) }
+        while columns.list.len() > std.num.max(last, 1) && columns.list.len() == columns.fit_to {
+            let _ = columns.list.try_pop()
+            columns.fit_to -= 1
+        }
+    }
+    let (n_columns, n_rows) = if is_column { (across, along) } else { (if columns.fits { columns.list.len() } else { along }, across) }
+    let auto_columns = l.tracks(doc, l.styles.words.text(l.styles.specified(doc, e, P_GRID_AUTO_COLUMNS)), room, gap_x, look.size).list
+    let auto_rows = l.tracks(doc, l.styles.words.text(l.styles.specified(doc, e, P_GRID_AUTO_ROWS)), height, gap_y, look.size).list
+    Grid { items, columns: filled_up(columns.list, auto_columns, n_columns), rows: filled_up(rows.list, auto_rows, std.num.max(n_rows, area_rows)), gap_x, gap_y }
+}
+
+fn Layout.line(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: u32, is_end: bool, names: Vec<(str, u64)>, count: u64) -> Line {
+    let v = l.styles.specified(doc, node, name)
+    if v == V_AUTO { .Auto } else { read_line(l.styles.words.text(v), is_end, names, count) }
+}
+
+/// Tracks that the page did not name take the size that `grid-auto-rows` says, in turn.
+fn filled_up(tracks: Vec<Track>, extra: Vec<Track>, count: u64) -> Vec<Track> {
+    let out = tracks.clone()
+    let i: u64 = 0
+    while out.len() < count {
+        out.push(if extra.is_empty() { Track { low: .Auto, high: .Auto } } else { extra[i % extra.len()] })
+        i += 1
+    }
+    out
+}
+
+// Sizes
+
+/// How large the tracks become when `loads` stand in them. Without a `room` each takes what it needs.
+fn sized(tracks: Vec<Track>, loads: Vec<Load>, room: f64, gap: f64, stretches: bool) -> Vec<f64> {
+    let n = tracks.len()
+    let base: Vec<f64> = []
+    let limit: Vec<f64> = []
+    let share: Vec<f64> = []
+    for t in tracks {
+        base.push(match t.low { .Px(n) => n, _ => 0.0 })
+        limit.push(match t.high { .Px(n) => n, _ => 0.0 })
+        share.push(match t.high { .Share(n) => n, _ => 0.0 })
+    }
+    for w in loads {
+        if w.span != 1 { continue }
+        let t = tracks[w.from]
+        base[w.from] = std.f64.max(base[w.from], match t.low { .Least | .Auto => w.least, .Most => w.most, _ => 0.0 })
+        limit[w.from] = std.f64.max(limit[w.from], match t.high { .Least => w.least, .Most | .Auto => w.most, .Fit(most) => std.f64.min(w.most, most), _ => 0.0 })
+    }
+    for i in 0..n { limit[i] = std.f64.max(limit[i], base[i]) }
+    for w in loads {
+        if w.span < 2 { continue }
+        let to = std.num.min(w.from + w.span, n)
+        let flexible = false
+        let (low, high): (f64, f64) = (gap * (to - w.from - 1).to_f64(), gap * (to - w.from - 1).to_f64())
+        let open: Vec<u64> = []
+        for i in w.from..to {
+            low += base[i]
+            high += limit[i]
+            if share[i] > 0.0 { flexible = true }
+            if !(tracks[i].low is .Px(_)) { open.push(i) }
+        }
+        if flexible {
+            open = [i for i in open if share[i] > 0.0]
+            high = w.most
+        }
+        if open.is_empty() { continue }
+        let count = open.len().to_f64()
+        for i in open {
+            if w.least > low { base[i] += (w.least - low) / count }
+            if w.most > high && !(tracks[i].high is .Px(_)) { limit[i] += (w.most - high) / count }
+            limit[i] = std.f64.max(limit[i], base[i])
+        }
+    }
+    let gaps = if n == 0 { 0.0 } else { gap * (n - 1).to_f64() }
+    if !is_known(room) {
+        let unit: f64 = 0.0
+        for i in 0..n { if share[i] > 0.0 { unit = std.f64.max(unit, base[i] / std.f64.max(1.0, share[i])) } }
+        for w in loads { if w.span == 1 && share[w.from] > 0.0 { unit = std.f64.max(unit, w.most / std.f64.max(1.0, share[w.from])) } }
+        return [if share[i] > 0.0 { std.f64.max(base[i], unit * share[i]) } else { limit[i] } for i in 0..n]
+    }
+    // What is left goes to the tracks that are below their limit, the same to each.
+    let free = room - gaps - total_of(base)
+    for _ in 0..n {
+        let open: f64 = 0.0
+        for i in 0..n { if share[i] == 0.0 && limit[i] > base[i] + 0.001 { open += 1.0 } }
+        if open == 0.0 || free <= 0.001 { break }
+        let each = free / open
+        for i in 0..n {
+            if share[i] > 0.0 || limit[i] <= base[i] + 0.001 { continue }
+            let more = std.f64.min(each, limit[i] - base[i])
+            base[i] += more
+            free -= more
+        }
+    }
+    let shares = total_of(share)
+    if shares > 0.0 {
+        // A flexible track is never smaller than what it holds; then the others share without it.
+        let stays: Vec<bool> = [s == 0.0 for s in share]
+        for _ in 0..n + 1 {
+            let left = room - gaps
+            let parts: f64 = 0.0
+            for i in 0..n { if stays[i] { left -= base[i] } else { parts += share[i] } }
+            if parts == 0.0 { break }
+            let unit = std.f64.max(0.0, left) / std.f64.max(1.0, parts)
+            let is_done = true
+            for i in 0..n {
+                if !stays[i] && base[i] > unit * share[i] + 0.001 {
+                    stays[i] = true
+                    is_done = false
+                }
+            }
+            if !is_done { continue }
+            for i in 0..n { if !stays[i] { base[i] = unit * share[i] } }
+            break
+        }
+        return base
+    }
+    if stretches && free > 0.0 {
+        let open: f64 = 0.0
+        for t in tracks { if t.high is .Auto { open += 1.0 } }
+        for i in 0..n { if tracks[i].high is .Auto { base[i] += free / open } }
+    }
+    base
+}
+
+fn Layout.column_loads(mut l: Layout, doc: cyclops.dom.Document, g: Grid, depth: u64) -> Vec<Load> {
+    let out: Vec<Load> = []
+    for item in g.items {
+        // Nobody needs to know about items among tracks of fixed size.
+        let is_open = false
+        for i in item.col..std.num.min(item.col + item.wide, g.columns.len()) { if !(g.columns[i].low is .Px(_)) || !(g.columns[i].high is .Px(_) | .Share(_)) { is_open = true } }
+        if !is_open { continue }
+        let w = l.item_wants(doc, item.node, depth + 1)
+        // What scrolls or clips can be as narrow as its track.
+        if doc.is_element(item.node) && l.look(doc, item.node).clips { w.least = 0.0 }
+        out.push(Load { from: item.col, span: item.wide, least: w.least, most: w.most })
+    }
+    out
+}
+
+fn Layout.grid_wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, depth: u64) -> Wants {
+    let nodes: Vec<u64> = []
+    let later: Vec<(u64, f64, f64)> = []
+    l.items_of(doc, e, 0.0, 0.0, mut later, mut nodes, 0)
+    let g = l.read_grid(doc, e, look, nodes, UNKNOWN, UNKNOWN)
+    let loads = l.column_loads(doc, g, depth)
+    let gaps = if g.columns.is_empty() { 0.0 } else { g.gap_x * (g.columns.len() - 1).to_f64() }
+    let most = total_of(sized(g.columns, loads, UNKNOWN, g.gap_x, false)) + gaps
+    let least = total_of(sized(g.columns, loads, 0.0, g.gap_x, false)) + gaps
+    Wants { least, most: std.f64.max(least, most) }
+}
+
+fn starts(sizes: Vec<f64>, from: f64, gap: f64, how: Spread, room: f64) -> Vec<f64> {
+    let spare = if is_known(room) { room - total_of(sizes) - (if sizes.is_empty() { 0.0 } else { gap * (sizes.len() - 1).to_f64() }) } else { 0.0 }
+    let (first, between): (f64, f64) = if sizes.is_empty() { (0.0, 0.0) } else { shares(how, spare, sizes.len()) }
+    let out: Vec<f64> = [from + first]
+    for i in 0..sizes.len() { out.push(out[i] + sizes[i] + gap + between) }
+    out
+}
+
+fn Layout.grid(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
+    let nodes: Vec<u64> = []
+    l.items_of(doc, e, x, y, mut later, mut nodes, 0)
+    // `order` works here too.
+    let sorted: Vec<(f64, u64)> = []
+    for node in nodes {
+        let order = if doc.is_element(node) { l.look(doc, node).order } else { 0.0 }
+        let at = sorted.len()
+        while at > 0 && sorted[at - 1].0 > order { at -= 1 }
+        try { sorted.insert(at, (order, node))? } catch { std.NotFound { .. } => {} }
+    }
+    let g = l.read_grid(doc, e, look, [s.1 for s in sorted], room, height)
+    if g.columns.is_empty() { return 0.0 }
+    let loads = l.column_loads(doc, g, 0)
+    let widths = sized(g.columns, loads, room, g.gap_x, look.justify == Spread.Fill)
+    let lefts = starts(widths, x, g.gap_x, look.justify, room)
+    // The items as high as they like make the rows.
+    let sizes: Vec<Gauge> = []
+    let tall: Vec<Load> = []
+    for item in g.items {
+        let to = std.num.min(item.col + item.wide, widths.len())
+        let width = lefts[to - 1] + widths[to - 1] - lefts[item.col]
+        let own = l.gauge(doc, item.node, lefts[item.col], y, width, holder, !l.fills(doc, item.node, look), (UNKNOWN, UNKNOWN))
+        sizes.push(own)
+        tall.push(Load { from: item.row, span: item.tall, least: own.size.height, most: own.size.height })
+    }
+    let floor = if is_known(height) { height } else { UNKNOWN }
+    let heights = sized(g.rows, tall, floor, g.gap_y, look.align_content == Spread.Fill)
+    if !is_known(floor) && is_known(look.floor) && total_of(heights) < look.floor { heights = sized(g.rows, tall, look.floor, g.gap_y, look.align_content == Spread.Fill) }
+    let tops = starts(heights, y, g.gap_y, look.align_content, if is_known(height) { height } else { look.floor })
+    let ups: Vec<f64> = std.Vec.filled(heights.len(), 0.0)
+    for i in 0..g.items.len() { if l.stands(doc, g.items[i].node, look) == Align.Baseline { ups[g.items[i].row] = std.f64.max(ups[g.items[i].row], either(sizes[i].first, sizes[i].size.height)) } }
+    for i in 0..g.items.len() {
+        let item = g.items[i]
+        let (right, low) = (std.num.min(item.col + item.wide, widths.len()) - 1, std.num.min(item.row + item.tall, heights.len()) - 1)
+        let width = lefts[right] + widths[right] - lefts[item.col]
+        let high = tops[low] + heights[low] - tops[item.row]
+        let r = sizes[i].size
+        let fills = l.fills(doc, item.node, look)
+        let left = width - r.width
+        let (dx, dy, given): (f64, f64, f64) = (0.0, 0.0, UNKNOWN)
+        let flex = l.flex_items(doc, look, [item.node])
+        if flex[0].auto_left || flex[0].auto_right { dx = if !flex[0].auto_left { 0.0 } else if flex[0].auto_right { left / 2.0 } else { left } } else if !fills {
+            dx = match l.leans(doc, item.node, look) { .Center => left / 2.0, .End => left, _ => 0.0 }
+        }
+        let across = l.across(doc, flex[0], r, high, ups[item.row], sizes[i].first)
+        dy = across.0
+        given = across.1
+        let _ = l.place(doc, item.node, lefts[item.col] + dx, tops[item.row] + dy, width, holder, !fills, (UNKNOWN, given))
+    }
+    if heights.is_empty() { 0.0 } else { tops[heights.len() - 1] + heights[heights.len() - 1] - y }
+}
+
+/// How an item stands in its column.
+fn Layout.leans(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: Look) -> Align {
+    if !doc.is_element(node) { return around.justify_items }
+    let v = l.styles.specified(doc, node, P_JUSTIFY_SELF)
+    if v == V_AUTO { around.justify_items } else { l.styles.align(v) }
+}
+
+fn Layout.stands(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: Look) -> Align {
+    if doc.is_element(node) { l.look(doc, node).align_self ?? around.align_items } else { around.align_items }
+}
+
+/// Whether an item is as wide as its column.
+fn Layout.fills(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: Look) -> bool {
+    if !doc.is_element(node) { return l.leans(doc, node, around) == Align.Stretch }
+    let its = l.look(doc, node)
+    its.width == V_AUTO && its.natural.is_none() && its.margin.1 != V_AUTO && its.margin.3 != V_AUTO && its.inner != Inner.Table && l.leans(doc, node, around) == Align.Stretch
+}

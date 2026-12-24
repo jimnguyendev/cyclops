@@ -69,10 +69,11 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
             if vm.layout.run(vm.document, view, scroll) { return .Undefined }
             return vm.needs() ?? .Undefined
         },
-        // text, size of the text
+        // text, size of the text, names of fonts, whether it is bold
         .TextWidth => {
             let text = vm.to_utf8(a)?
-            return .Number(cyclops.layout.text_width(text, vm.to_number(b)?))
+            let family = if c is .Undefined { "" } else { vm.to_utf8(c)? }
+            return .Number(cyclops.layout.text_width(text, cyclops.layout.plain_type(family, vm.truthy(d), vm.to_number(b)?)))
         },
         .HitAt => {
             let at = (vm.to_number(a)?, vm.to_number(b)?)

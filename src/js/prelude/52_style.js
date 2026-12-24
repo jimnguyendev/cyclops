@@ -54,15 +54,35 @@ const accept = (name, value) => {
   if (LENGTHS.has(name)) { if (FUNCTION.test(value)) return value; if (/^[a-z-]+$/i.test(value)) return value.toLowerCase(); const m = IS_LENGTH.exec(value); if (m === null || (m[2] === undefined && +m[1] !== 0)) return null; if (/^-/.test(value) && !/^(margin|top|right|bottom|left)/.test(name)) return null; const n = String(+value.slice(0, value.length - (m[2] ?? "").length)); return n + (m[2] === undefined ? "px" : m[2].toLowerCase()); }
   return value;
 };
+/** What a shorthand with parts of different kinds sets. */
+const LONG = { background: ["background-color", "background-image", "background-rest"], flex: ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow": ["flex-direction", "flex-wrap"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"], "grid-template": ["grid-template-rows", "grid-template-columns", "grid-template-areas"], grid: ["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"], "list-style": ["list-style-type", "list-style-position", "list-style-image"], "text-decoration": ["text-decoration-line", "text-decoration-style", "text-decoration-color"], outline: ["outline-width", "outline-style", "outline-color"], border: SIDES.flatMap((s) => [`border-${s}-width`, `border-${s}-style`, `border-${s}-color`]) };
+for (const s of SIDES) LONG["border-" + s] = ["width", "style", "color"].map((k) => `border-${s}-${k}`);
+const FONT = /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d\d|(?:ultra-|extra-|semi-)?(?:condensed|expanded))\s+)*)((?:x{1,3}-)?(?:small|large)|medium|smaller|larger|[+]?[\d.]+(?:[a-z]+|%)|0|(?:calc|min|max|clamp)\((?:[^()]|\([^()]*\))*\))(?:\s*\/\s*([^\s,]+))?\s+(\S[^]*)$/i;
 const parts = (name, value) => {
   const v = split(value);
+  if (name === "font") { if (/^(caption|icon|menu|message-box|small-caption|status-bar)$/i.test(value)) return [["font-style", "normal"], ["font-weight", "400"], ["font-size", "13px"], ["line-height", "normal"], ["font-family", "system-ui"]]; const m = FONT.exec(value); if (m === null) return null; const w = /\b(bold|bolder|lighter|[1-9]\d\d)\b/i.exec(m[1]); return [["font-style", /\b(italic|oblique)\b/i.exec(m[1])?.[1] ?? "normal"], ["font-weight", w?.[1] ?? "400"], ["font-size", m[2]], ["line-height", m[3] ?? "normal"], ["font-family", m[4]]]; }
+  if (name === "list-style") { const place = v.find((x) => /^(inside|outside)$/i.test(x)), image = v.find((x) => /^(url|.*gradient)\(/i.test(x)), type = v.find((x) => x !== place && x !== image); return [["list-style-type", type ?? "disc"], ["list-style-position", place ?? "outside"], ["list-style-image", image ?? "none"]]; }
+  if (name === "text-decoration") { const lines = v.filter((x) => /^(none|underline|overline|line-through|blink)$/i.test(x)), style = v.find((x) => /^(solid|double|dotted|dashed|wavy)$/i.test(x)), color = v.find((x) => /^currentcolor$/i.test(x) || colorOf(x) !== null); return [["text-decoration-line", lines.join(" ") || "none"], ["text-decoration-style", style ?? "solid"], ["text-decoration-color", color ?? "currentcolor"]]; }
   if (BOXES[name]) { if (name === "border-radius") { const r = split(value, "/")[0]; return parts4(BOXES[name], split(r)); } return v.length > 4 || v.length === 0 ? null : parts4(BOXES[name], v); }
   if (PAIRS[name]) return v.length > 2 || v.length === 0 ? null : [[PAIRS[name][0], v[0]], [PAIRS[name][1], v[1] ?? v[0]]];
   if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
   if (name === "background") { const color = v.find((x) => colorOf(x) !== null), image = v.filter((x) => /^(url|.*gradient|image-set)\(/.test(x)).join(" "); return [["background-color", color === undefined ? "initial" : accept("color", color)], ["background-image", image || "initial"], ["background-rest", v.filter((x) => x !== color && !/^(url|.*gradient|image-set)\(/.test(x) && x !== "none").join(" ")]]; }
   if (name === "flex") { if (/^none$/i.test(value)) return [["flex-grow", "0"], ["flex-shrink", "0"], ["flex-basis", "auto"]]; if (/^auto$/i.test(value)) return [["flex-grow", "1"], ["flex-shrink", "1"], ["flex-basis", "auto"]]; const n = v.filter((x) => /^[\d.]+$/.test(x)), b = v.find((x) => !/^[\d.]+$/.test(x)); return [["flex-grow", n[0] ?? "1"], ["flex-shrink", n[1] ?? "1"], ["flex-basis", b ?? "0%"]]; }
+  if (/^grid-(area|row|column)$/.test(name)) { const p = split(value, "/").map((x) => x.trim()), same = (x) => /^(?!auto$|span\b)[a-z_-][\w-]*$/i.test(x) ? x : "auto", n = LONG[name].length; if (p.length > n || p.length === 0) return null; if (n === 2) return [[LONG[name][0], p[0]], [LONG[name][1], p[1] ?? same(p[0])]]; const c = p[1] ?? same(p[0]); return [[LONG[name][0], p[0]], [LONG[name][1], c], [LONG[name][2], p[2] ?? same(p[0])], [LONG[name][3], p[3] ?? same(c)]]; }
+  if (name === "grid-template" || name === "grid") return gridOf(name, value);
   if (name === "flex-flow") return [["flex-direction", v.find((x) => /row|column/.test(x)) ?? "row"], ["flex-wrap", v.find((x) => /wrap/.test(x)) ?? "nowrap"]];
   return undefined;
+};
+/** `grid-template` and `grid`: rows, `/`, columns, with the names of areas among the rows. */
+const gridOf = (name, value) => {
+  const sides = split(value, "/").map((x) => x.trim()), rows = sides[0] === "none" ? "none" : sides[0], columns = sides[1] ?? "none", rest = name === "grid" ? (flow, r = "auto", c = "auto") => [["grid-auto-flow", flow], ["grid-auto-rows", r], ["grid-auto-columns", c]] : () => [];
+  if (sides.length > 2 || rows === undefined) return null;
+  if (name === "grid") for (const [i, way] of [[0, "row"], [1, "column"]]) if (/\bauto-flow\b/.test(sides[i] ?? "")) { const size = sides[i].replace(/\b(auto-flow|dense)\b/g, "").trim() || "auto", dense = /\bdense\b/.test(sides[i]) ? " dense" : ""; return [["grid-template-rows", i === 0 ? "none" : rows], ["grid-template-columns", i === 0 ? columns : "none"], ["grid-template-areas", "none"], ...rest(way + dense, i === 0 ? size : "auto", i === 1 ? size : "auto")]; }
+  if (!/["']/.test(rows)) return [["grid-template-rows", rows], ["grid-template-columns", columns], ["grid-template-areas", "none"], ...rest("row")];
+  const areas = [], sizes = []; let open = false;
+  for (const x of split(rows)) if (/^["']/.test(x)) { if (open) sizes.push("auto"); areas.push('"' + x.slice(1, -1).trim() + '"'); open = true; } else { sizes.push(x); if (!x.startsWith("[")) open = false; }
+  if (open) sizes.push("auto");
+  return [["grid-template-rows", sizes.join(" ")], ["grid-template-columns", columns], ["grid-template-areas", areas.join(" ")], ...rest("row")];
 };
 const parts4 = (names, v) => [[names[0], v[0]], [names[1], v[1] ?? v[0]], [names[2], v[2] ?? v[0]], [names[3], v[3] ?? v[1] ?? v[0]]];
 /** Reads declarations into a map: name -> { value, important }. */
@@ -71,23 +91,32 @@ const put = (map, name, value, important) => {
   if (!name.startsWith("--")) { name = name.toLowerCase(); name = ALIASES[name] ?? name; if (!KNOWN.has(name)) return false; }
   else { map.delete(name); map.set(name, { value, important }); return true; }
   if (value === "") return false;
-  const wide = WIDE.test(value) || /\bvar\(/i.test(value), list = wide ? (BOXES[name] ?? PAIRS[name])?.map((n) => [n, value]) : parts(name, value);
+  const wide = WIDE.test(value) || /\bvar\(/i.test(value), list = wide ? (BOXES[name] ?? PAIRS[name] ?? LONG[name])?.map((n) => [n, value]) : parts(name, value);
   if (list === null) return false;
   if (list === undefined) { const v = accept(name, value); if (v === null) return false; if (map.has(name)) { const old = map.get(name); if (old.value === v && old.important === important) return false; } map.set(name, { value: v, important }); return true; }
-  const checked = list.map(([n, v]) => [n, v === "initial" ? v : accept(n, v)]);
+  // With a variable in it, a shorthand is cut into its parts when it is used, see `piece` in values.blood.
+  const checked = list.map(([n, v]) => [n, wide || v === "initial" ? v : accept(n, v)]);
   if (checked.some((x) => x[1] === null)) return false;
   for (const [n, v] of checked) if (v !== "") map.set(n, { value: v, important });
   return true;
 };
 const shortBox = (v) => v[3] !== v[1] ? v.join(" ") : v[2] !== v[0] ? v.slice(0, 3).join(" ") : v[1] !== v[0] ? v.slice(0, 2).join(" ") : v[0];
+/** A shorthand that was set in one piece, because it has a variable in it or is a word like `inherit`. */
+const wholeOf = (map, name) => { const names = LONG[name], v = map.get(names?.[0])?.value; return v !== undefined && (WIDE.test(v) || /\bvar\(/i.test(v)) && names.every((n) => map.get(n)?.value === v) ? v : undefined; };
 const read = (map, name) => {
   const own = map.get(name);
   if (own !== undefined) return own.value;
+  const whole = wholeOf(map, name); if (whole !== undefined) return whole;
   const names = BOXES[name] ?? PAIRS[name];
   if (names !== undefined) { const v = names.map((n) => map.get(n)?.value); return v.includes(undefined) ? "" : v.length === 4 ? shortBox(v) : v[0] === v[1] ? v[0] : v.join(" "); }
   if (name === "border") { const s = SIDES.map((x) => read(map, "border-" + x)); return s.every((x) => x === s[0]) ? s[0] : ""; }
   if (/^border-(top|right|bottom|left)$|^outline$/.test(name)) { const w = map.get(name + "-width")?.value, s = map.get(name + "-style")?.value, c = map.get(name + "-color")?.value; if (w === undefined || s === undefined || c === undefined) return ""; return [w === "medium" ? "" : w, s === "none" ? "" : s, c === "currentcolor" ? "" : c].filter(Boolean).join(" ") || "none"; }
   if (name === "background") { const c = map.get("background-color")?.value, i = map.get("background-image")?.value, r = map.get("background-rest")?.value; return [i === "initial" ? "" : i, r, c === "initial" ? "" : c].filter(Boolean).join(" "); }
+  if (name === "font") { const [style, weight, size, line, family] = LONG.font.map((n) => map.get(n)?.value); return size === undefined || family === undefined ? "" : [style === "normal" ? "" : style, weight === "400" ? "" : weight, line === "normal" || line === undefined ? size : `${size} / ${line}`, family].filter(Boolean).join(" "); }
+  if (name === "text-decoration") { const [line, style, color] = LONG[name].map((n) => map.get(n)?.value); return line === undefined ? "" : [line, style === "solid" ? "" : style, color === "currentcolor" ? "" : color].filter(Boolean).join(" "); }
+  if (name === "list-style") { const [type, place, image] = LONG[name].map((n) => map.get(n)?.value); return type === undefined ? "" : [place === "outside" ? "" : place, image === "none" ? "" : image, type].filter(Boolean).join(" "); }
+  if (/^grid-(area|row|column)$/.test(name)) { const v = LONG[name].map((n) => map.get(n)?.value); if (v.includes(undefined)) return ""; while (v.length > 1 && (v.at(-1) === "auto" || v.at(-1) === v[v.length > 2 ? v.length - 3 : 0]) && !/^(\d|span)/.test(v.at(-1))) v.pop(); return v.join(" / "); }
+  if (name === "grid-template") { const [r, c, a] = LONG[name].map((n) => map.get(n)?.value); if (r === undefined || c === undefined) return ""; if (a === undefined || a === "none") return `${r} / ${c}`; const sizes = split(r); return split(a).map((x, i) => sizes[i] === undefined || sizes[i] === "auto" ? x : `${x} ${sizes[i]}`).join(" ") + (c === "none" ? "" : ` / ${c}`); }
   if (name === "flex") { const g = map.get("flex-grow")?.value; return g === undefined || !map.has("flex-basis") ? "" : `${g} ${map.get("flex-shrink")?.value ?? 1} ${map.get("flex-basis").value}`; }
   return "";
 };
@@ -97,7 +126,11 @@ const writeBlock = (map) => {
   for (const [name, { value, important }] of map) {
     if (done.has(name)) continue;
     const mark = important ? " !important" : "";
-    let short;
+    let short = Object.keys(LONG).find((s) => LONG[s].includes(name) && wholeOf(map, s) !== undefined);
+    if (short !== undefined) for (const n of LONG[short]) done.add(n);
+    else if (/^(font|list-style|text-decoration)-|^line-height$/.test(name)) for (const s of ["font", "list-style", "text-decoration"]) if (LONG[s].includes(name) && LONG[s].every((n) => map.has(n) && map.get(n).important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
+    if (short !== undefined);
+    else
     if (name.startsWith("border-") && read(map, "border") !== "" && !name.endsWith("radius")) { short = "border"; for (const s of SIDES) for (const k of ["width", "style", "color"]) done.add(`border-${s}-${k}`); }
     else for (const [s, names] of [...Object.entries(BOXES), ...Object.entries(PAIRS)]) if (names.includes(name) && names.every((n) => map.has(n) && map.get(n).important === important) && !/^(margin|padding)-(inline|block)$/.test(s)) { short = s; for (const n of names) done.add(n); break; }
     if (short === undefined && name.startsWith("background-") && map.has("background-rest") !== undefined && map.has("background-color") && map.has("background-image")) { short = "background"; for (const n of ["color", "image", "rest"]) done.add("background-" + n); }

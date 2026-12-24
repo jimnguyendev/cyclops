@@ -136,6 +136,7 @@ tools/dev.sh test                                  # unit tests
 node tools/compare_js.mjs                          # the same scripts in Cyclops and in Node
 node tools/fuzz_js.mjs                             # random programs, compared with Node
 node tools/test262.mjs PATH_TO_TEST262             # the official JavaScript suite
+CYCLOPS=./cyclops node tools/boxes.mjs              # where everything is, against the boxes Chrome has
 CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known answer
 node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser

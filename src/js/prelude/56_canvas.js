@@ -303,7 +303,7 @@ const Context = {
   measureText(t) {
     need(1, arguments.length, "measureText");
     const { font } = CONTEXT.get(this).state.values, m = /([\d.]+)(px|pt|em|rem)/i.exec(font), size = m === null ? 10 : +m[1] * (/^pt$/i.test(m[2]) ? 4 / 3 : /em$/i.test(m[2]) ? 16 : 1);
-    const width = host.textWidth(String(t), size) * (/monospace|courier/i.test(font) ? 1.2 : 1), out = host.create(TextMetrics.prototype);
+    const width = host.textWidth(String(t), size, font, /\b(bold|bolder|[6-9]00)\b/i.test(font)), out = host.create(TextMetrics.prototype);
     const values = { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.75, actualBoundingBoxDescent: size * 0.25, fontBoundingBoxAscent: size * 0.9, fontBoundingBoxDescent: size * 0.25, emHeightAscent: size * 0.8, emHeightDescent: size * 0.2, hangingBaseline: size * 0.72, alphabeticBaseline: 0, ideographicBaseline: -size * 0.2 };
     for (const k in values) defineProperty(out, k, { value: values[k], enumerable: true });
     return out;

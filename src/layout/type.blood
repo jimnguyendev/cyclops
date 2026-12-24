@@ -1,0 +1,116 @@
+/// How text is set: in which of the common fonts, how large and how far apart.
+///
+/// The layout reads no font files. It knows how wide the characters of the fonts are that pages
+/// end up with nearly everywhere, see `widths.blood`. So lines break where they do in other
+/// browsers, on any machine, and a page that never needs a picture never opens a font.
+namespace cyclops.layout
+
+@derive(Copy, Eq)
+pub enum Face { Sans, SansBold, Serif, SerifBold, Mono, MonoBold, Wide, WideBold, Book, BookBold }
+
+/// The type of a piece of text.
+@derive(Copy)
+pub struct Type { pub face: Face, pub size: f64, pub spacing: f64, pub is_upper: bool }
+
+/// The first of a list of fonts that is known here. Fonts of the page itself are not loaded, and
+/// most of those look like Arial.
+fn read_family(list: str) -> Face {
+    for part in cyclops.html.lower(list).split(",") {
+        let name = part.trim()
+        if name.contains("mono") || name.contains("courier") || name.contains("consolas") || name.contains("menlo") || name.contains("monaco") { return .Mono }
+        if name.contains("verdana") || name.contains("geneva") { return .Wide }
+        if name.contains("georgia") { return .Book }
+        if name.contains("sans") || name.contains("arial") || name.contains("helvetica") || name.contains("system") || name.contains("segoe") || name.contains("roboto") { return .Sans }
+        if name.contains("serif") || name.contains("times") || name.contains("garamond") || name.contains("palatino") { return .Serif }
+    }
+    .Sans
+}
+
+fn made_bold(face: Face) -> Face { match face { .Sans => .SansBold, .Serif => .SerifBold, .Mono => .MonoBold, .Wide => .WideBold, .Book => .BookBold, _ => face } }
+
+pub fn is_bold(face: Face) -> bool { face is .SansBold | .SerifBold | .MonoBold | .WideBold | .BookBold }
+
+pub fn is_bold_weight(weight: str) -> bool { weight is "bold" | "bolder" || (std.num.parse_u64(weight) ?? 400) >= 600 }
+
+/// From the font's name in a `font` shorthand, for the canvas.
+pub fn plain_type(family: str, bold: bool, size: f64) -> Type {
+    let face = read_family(family)
+    Type { face: if bold { made_bold(face) } else { face }, size, spacing: 0.0, is_upper: false }
+}
+
+/// Where the letters stand: how far they reach above the line they stand on, how far below, and
+/// what the font leaves between lines. As parts of the size.
+pub fn reach(face: Face) -> (f64, f64, f64) {
+    match face { .Sans | .SansBold => (0.905, 0.212, 0.033), .Serif | .SerifBold => (0.891, 0.216, 0.042), .Mono | .MonoBold => (0.833, 0.3, 0.0), .Wide | .WideBold => (1.005, 0.21, 0.0), .Book | .BookBold => (0.917, 0.219, 0.0) }
+}
+
+fn rounded(n: f64) -> f64 { std.f64.floor(n + 0.5) }
+
+/// The height of a line if the page does not say.
+fn normal_line(t: Type) -> f64 {
+    let (up, down, gap) = reach(t.face)
+    rounded(up * t.size) + rounded(down * t.size) + rounded(gap * t.size)
+}
+
+/// How far below the top of a line of this height the letters stand.
+pub fn baseline(t: Type, height: f64) -> f64 {
+    let (up, down, _) = reach(t.face)
+    let (above, below) = (rounded(up * t.size), rounded(down * t.size))
+    (height - above - below) / 2.0 + above
+}
+
+/// How wide a character is, as a part of the size of the text.
+@inline
+pub fn char_width(c: u32, face: Face) -> f64 {
+    if c < 127 && c >= 32 && face == Face.Sans { return SANS[(c - 32).to_u64()].to_f64() / 2048.0 }
+    if is_mark(c) { return 0.0 }
+    if c > 0xffff { return 1.25 }
+    if c > 0x2e7f { return 1.0 }
+    if face is .Mono | .MonoBold { return 0.6 }
+    if width_place(c) is .Some(at) {
+        let w = match face { .SansBold => SANS_BOLD[at], .Serif => SERIF[at], .SerifBold => SERIF_BOLD[at], .Wide => WIDE[at], .WideBold => WIDE_BOLD[at], .Book => BOOK[at], .BookBold => BOOK_BOLD[at], _ => SANS[at] }
+        return w.to_f64() / 2048.0
+    }
+    0.55
+}
+
+/// Characters that sit on the one before, or that nobody sees.
+fn is_mark(c: u32) -> bool { c < 32 || (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xad || c == 0xfeff }
+
+/// Width of a text, and its length in UTF-16 units.
+fn measure(text: view str, t: Type) -> (f64, u64) {
+    let n: f64 = 0.0
+    let units: u64 = 0
+    let letters: u64 = 0
+    for c in text.chars() {
+        n += char_width(if t.is_upper { capital(c) } else { c }, t.face)
+        letters += 1
+        units += if c > 0xffff { 2 } else { 1 }
+    }
+    (n * t.size + letters.to_f64() * t.spacing, units)
+}
+
+/// The capital of a letter, for the alphabets that `text-transform` meets most.
+pub fn capital(c: u32) -> u32 {
+    if (c >= 97 && c <= 122) || (c >= 0xe0 && c <= 0xfe && c != 0xf7) { return c - 32 }
+    if (c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177) || (c >= 0x1ea0 && c <= 0x1ef9) || (c >= 0x1a0 && c <= 0x1a5) { return c / 2 * 2 }
+    if c == 0x1b0 { return 0x1af }
+    if c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2 || (c >= 0x430 && c <= 0x44f) { return c - 32 }
+    c
+}
+
+pub fn text_width(text: str, t: Type) -> f64 { measure(text, t).0 }
+
+/// The type of what stands in an element.
+pub fn Styles.type_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, size: f64) -> Type {
+    let family = s.specified(doc, node, P_FONT_FAMILY)
+    let face = match s.families.lookup(family) { .Some(known) => known, .None => {
+        let read = read_family(s.words.texts[family.to_u64()])
+        s.families.insert(family, read)
+        read
+    } }
+    let weight = s.specified(doc, node, P_FONT_WEIGHT)
+    if weight == V_700 || (weight != V_400 && is_bold_weight(s.words.texts[weight.to_u64()])) { face = made_bold(face) }
+    let spacing = s.specified(doc, node, P_LETTER_SPACING)
+    Type { face, size, spacing: if spacing == V_NORMAL { 0.0 } else { either(s.pixels(doc, spacing, size, size), 0.0) }, is_upper: s.is_word(s.specified(doc, node, P_TEXT_TRANSFORM), "uppercase") }
+}

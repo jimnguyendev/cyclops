@@ -21,7 +21,8 @@ fn initial(name: str) -> str {
         "text-align" => "start",
         "visibility" | "overflow-x" | "overflow-y" | "content-visibility" => "visible",
         "cursor" | "z-index" | "flex-basis" | "align-self" | "pointer-events" | "min-width" | "min-height" | "width" | "height" | "top" | "right" | "bottom" | "left" => "auto",
-        "user-select" | "will-change" | "clip" | "table-layout" | "touch-action" | "scroll-behavior" | "appearance" | "isolation" => "auto",
+        "user-select" | "will-change" | "clip" | "table-layout" | "touch-action" | "scroll-behavior" | "appearance" | "isolation" | "justify-self" | "aspect-ratio" => "auto",
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" | "grid-auto-rows" | "grid-auto-columns" => "auto",
         "direction" => "ltr",
         "list-style-type" => "disc",
         "background-color" => "rgba(0, 0, 0, 0)",
@@ -37,10 +38,15 @@ fn initial(name: str) -> str {
         "vertical-align" => "baseline",
         "object-fit" => "fill",
         "border-collapse" => "separate",
+        "border-spacing" => "0px",
+        "caption-side" => "top",
+        "grid-auto-flow" => "row",
+        "justify-items" => "legacy",
+        "list-style-position" => "outside",
         "font-style" | "line-height" | "white-space" | "letter-spacing" | "align-items" | "justify-content" | "align-content" | "content" | "row-gap" | "column-gap" => "normal",
         "word-break" | "overflow-wrap" | "mix-blend-mode" => "normal",
         "background-image" | "float" | "clear" | "transform" | "animation-name" | "text-decoration-line" | "text-transform" | "box-shadow" | "filter" | "max-width" | "max-height" => "none",
-        "contain" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "resize" | "outline-style" | "perspective" => "none",
+        "contain" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" => "none",
         _ => {
             if name.starts_with("margin-") || name.starts_with("padding-") || (name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))) { return "0px" }
             if name.starts_with("border-") && name.ends_with("-style") { return "none" }
@@ -50,105 +56,22 @@ fn initial(name: str) -> str {
     }
 }
 
-fn is_block_name(name: str) -> bool {
-    match name {
-        "address" | "article" | "aside" | "blockquote" | "body" | "center" | "dd" | "details" | "dialog" | "dir" | "div" | "dl" | "dt" | "fieldset" | "figcaption" | "figure" => true,
-        "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "html" | "legend" | "listing" | "main" | "menu" | "nav" | "ol" | "optgroup" => true,
-        "option" | "p" | "plaintext" | "pre" | "search" | "section" | "summary" | "ul" | "xmp" => true,
-        _ => false,
-    }
-}
-
-fn is_hidden_name(name: str) -> bool {
-    match name {
-        "area" | "base" | "basefont" | "datalist" | "head" | "link" | "meta" | "noembed" | "noframes" | "noscript" | "param" | "rp" | "script" | "style" | "template" | "title" => true,
-        _ => false,
-    }
-}
-
-fn built_in_display(doc: cyclops.dom.Document, node: u64, n: str) -> u32 {
-    if doc.has_attr(node, "hidden") { return V_NONE }
-    if is_block_name(n) { return if n == "dialog" && !doc.has_attr(node, "open") { V_NONE } else { V_BLOCK } }
-    if is_hidden_name(n) || (n == "input" && doc.attr(node, "type") is .Some(kind) && kind == "hidden") { return V_NONE }
-    match n {
-        "table" => V_TABLE,
-        "tr" => V_TABLE_ROW,
-        "td" | "th" => V_TABLE_CELL,
-        "tbody" => V_TABLE_ROW_GROUP,
-        "thead" => V_TABLE_HEADER_GROUP,
-        "tfoot" => V_TABLE_FOOTER_GROUP,
-        "caption" => V_TABLE_CAPTION,
-        "col" => V_TABLE_COLUMN,
-        "colgroup" => V_TABLE_COLUMN_GROUP,
-        "li" => V_LIST_ITEM,
-        "input" | "button" | "select" | "textarea" | "meter" | "progress" => V_INLINE_BLOCK,
-        _ => V_INLINE,
-    }
-}
-
-/// What the browser's own style sheet says, or `NONE`.
-fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
-    if doc.nodes[node].space != cyclops.dom.Space.Html { return if name == P_DISPLAY { V_INLINE } else { NONE } }
-    let n = doc.nodes[node].name
-    let is_field = n is "input" | "button" | "select" | "textarea"
-    let is_code = n is "pre" | "code" | "kbd" | "samp" | "tt"
-    let is_link = n == "a" && doc.has_attr(node, "href")
-    let is_cell = n is "td" | "th"
-    let is_list = n is "ul" | "ol" | "menu" | "dir"
-    match name {
-        P_DISPLAY => built_in_display(doc, node, n),
-        P_FONT_WEIGHT => if n is "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" { V_700 } else { NONE },
-        P_FONT_STYLE => if n is "i" | "em" | "cite" | "var" | "dfn" | "address" { V_ITALIC } else { NONE },
-        P_FONT_SIZE => match n {
-            "h1" => V_2EM,
-            "h2" => V_1_5EM,
-            "h3" => V_1_17EM,
-            "h4" => V_1EM,
-            "h5" => V_0_83EM,
-            "h6" => V_0_67EM,
-            "small" | "sub" | "sup" => V_0_833333EM,
-            "big" => V_1_2EM,
-            _ => if is_field { V_13_3333PX } else if is_code { V_13PX } else { NONE },
-        },
-        P_MARGIN_TOP | P_MARGIN_BOTTOM => match n {
-            "p" | "dl" | "ul" | "ol" | "menu" | "dir" | "pre" | "blockquote" | "figure" | "h3" => V_1EM,
-            "h1" => V_0_67EM,
-            "h2" => V_0_83EM,
-            "h4" => V_1_33EM,
-            "h5" => V_1_67EM,
-            "h6" => V_2_33EM,
-            "body" => V_8PX,
-            "hr" => V_0_5EM,
-            _ => NONE,
-        },
-        P_MARGIN_LEFT | P_MARGIN_RIGHT => match n { "body" => V_8PX, "blockquote" | "figure" => V_40PX, _ => NONE },
-        P_PADDING_LEFT => if is_list { V_40PX } else if is_cell { V_1PX } else if n == "button" { V_6PX } else if n == "input" { V_2PX } else { NONE },
-        P_PADDING_RIGHT => if is_cell { V_1PX } else if n == "button" { V_6PX } else if n == "input" { V_2PX } else { NONE },
-        P_PADDING_TOP | P_PADDING_BOTTOM => if is_cell || (n is "button" | "input") { V_1PX } else { NONE },
-        P_COLOR => if is_link { V_RGB0_0_238 } else { NONE },
-        P_CURSOR => if is_link { V_POINTER } else { NONE },
-        P_TEXT_DECORATION_LINE => if is_link || (n is "u" | "ins") { V_UNDERLINE } else { NONE },
-        P_TEXT_DECORATION => if is_link { V_UNDERLINE } else { NONE },
-        P_TEXT_ALIGN => if n == "th" { V_CENTER } else { NONE },
-        P_WHITE_SPACE => if n == "textarea" { V_PRE_WRAP } else if n is "pre" | "listing" | "xmp" { V_PRE } else { NONE },
-        P_FONT_FAMILY => if is_code { V_MONOSPACE } else { NONE },
-        P_LIST_STYLE_TYPE => if n == "ol" { V_DECIMAL } else { NONE },
-        P_OVERFLOW_X | P_OVERFLOW_Y => if n == "textarea" { V_AUTO } else { NONE },
-        P_BOX_SIZING => if n is "button" | "select" { V_BORDER_BOX } else { NONE },
-        _ => NONE,
-    }
-}
-
 /// The value that applies, before lengths are worked out.
 fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     let at = node
+    let from_table = false
     while true {
         let v = s.declared(doc, at, name)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
+        if v == NONE { v = s.hint(doc, at, name) }
         if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, name) }
         if v == NONE || v == V_UNSET { v = if is_inherited(s.words.texts[name.to_u64()]) { V_INHERIT } else { V_INITIAL } }
         if v == V_INITIAL { break }
-        if v != V_INHERIT { return v }
+        if v != V_INHERIT {
+            // `<center>` moves a table, but not the text in it.
+            return if from_table && (v == V_WEBKIT_CENTER || v == V_WEBKIT_RIGHT || v == V_WEBKIT_LEFT) { V_START } else { v }
+        }
+        if name == P_TEXT_ALIGN && doc.nodes[at].name == "table" { from_table = true }
         let above = doc.above(at)
         if above == cyclops.dom.NIL { break }
         if name == P_FONT_SIZE {
@@ -174,7 +97,99 @@ fn Styles.without_vars(mut s: Styles, doc: cyclops.dom.Document, node: u64, name
             return s.words.id(parts[i])
         }
     }
-    s.words.id(plain)
+    s.words.id(piece(property, plain))
+}
+
+/// The part of a shorthand such as `border: 1px solid red` that is about this property.
+fn piece(name: str, plain: str) -> str {
+    if name.starts_with("grid-") { return grid_piece(name, plain) }
+    let parts = cyclops.css.split(plain, ' ')
+    if parts.len() < 2 && !(name is "font-size" | "line-height") { return plain.clone() }
+    if name.starts_with("border-") || name.starts_with("outline-") {
+        for p in parts {
+            let is_style = p is "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset"
+            let is_width = p is "thin" | "medium" | "thick" || (read_length(p) is .Of(_, _)) || p.starts_with("calc(") || p.starts_with("max(") || p.starts_with("min(")
+            if if name.ends_with("-style") { is_style } else if name.ends_with("-width") { is_width } else { name.ends_with("-color") && !is_style && !is_width } { return p.clone() }
+        }
+        return if name.ends_with("-style") { "none" } else if name.ends_with("-width") { "medium" } else if name.ends_with("-color") { "currentcolor" } else { plain.clone() }
+    }
+    match name {
+        "background-image" => std.text.join([p.clone() for p in parts if is_picture(p)], " "),
+        "background-color" => {
+            for p in parts { if !is_picture(p) && cyclops.css.is_color(p) { return p.clone() } }
+            "rgba(0, 0, 0, 0)"
+        },
+        "background-rest" => std.text.join([p.clone() for p in parts if !is_picture(p) && !cyclops.css.is_color(p)], " "),
+        "flex-grow" | "flex-shrink" | "flex-basis" => {
+            let numbers: Vec<str> = [p.clone() for p in parts if read_number(p).is_some()]
+            if name == "flex-basis" {
+                for p in parts { if read_number(p) is .None { return p.clone() } }
+                return "0%"
+            }
+            let i: u64 = if name == "flex-grow" { 0 } else { 1 }
+            if i < numbers.len() { numbers[i].clone() } else { "1" }
+        },
+        "flex-direction" => find_word(parts, "row", "column", "row"),
+        "flex-wrap" => find_word(parts, "wrap", "wrap", "nowrap"),
+        "font-style" => find_word(parts, "italic", "oblique", "normal"),
+        "font-weight" | "font-size" | "line-height" | "font-family" => font_piece(name, plain, parts),
+        "list-style-type" => {
+            for p in parts { if !(p is "inside" | "outside") && !is_picture(p) { return p.clone() } }
+            "disc"
+        },
+        "text-decoration-line" => {
+            for p in parts { if p is "none" | "underline" | "overline" | "line-through" { return p.clone() } }
+            "none"
+        },
+        _ => plain.clone(),
+    }
+}
+
+/// `grid-area: a / b / c / d`, `grid-column: a / b` and `grid-template: rows / columns`.
+fn grid_piece(name: str, plain: str) -> str {
+    let sides = [side.trim().clone() for side in cyclops.css.split(plain, '/')]
+    if sides.is_empty() { return "auto" }
+    match name {
+        "grid-template-columns" => return if sides.len() > 1 { sides[1].clone() } else { plain.clone() },
+        "grid-template-rows" => return if plain.contains("\"") { std.text.join([p.clone() for p in cyclops.css.split(sides[0], ' ') if !p.starts_with("\"")], " ") } else { sides[0].clone() },
+        "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {},
+        _ => return plain.clone(),
+    }
+    if sides.len() < 2 { return if name.ends_with("-start") || read_line(sides[0], true, [], 0) is .Auto { sides[0].clone() } else { "auto" } }
+    let at: u64 = if sides.len() == 2 { if name.ends_with("-end") { 1 } else { 0 } } else {
+        match name { "grid-row-start" => 0, "grid-column-start" => 1, "grid-row-end" => 2, _ => 3 }
+    }
+    if at < sides.len() { sides[at].clone() } else { "auto" }
+}
+
+fn is_picture(part: str) -> bool { part.starts_with("url(") || part.contains("gradient(") || part.starts_with("image-set(") }
+
+fn find_word(parts: Vec<str>, one: str, other: str, otherwise: str) -> str {
+    for p in parts { if p.contains(one) || p.contains(other) { return p.clone() } }
+    otherwise.clone()
+}
+
+/// `font: italic bold 12px/1.5 Arial, sans-serif`. The size is the first length.
+fn font_piece(name: str, plain: str, parts: Vec<str>) -> str {
+    for i in 0..parts.len() {
+        let cut = parts[i].find("/") ?? parts[i].len()
+        let first = parts[i][0..cut].clone()
+        let is_size = ((read_length(first) is .Of(_, _)) && (read_number(first) is .None)) || (first is "small" | "medium" | "large" | "x-small" | "x-large" | "xx-small" | "xx-large" | "smaller" | "larger") || first.starts_with("calc(") || first.starts_with("clamp(")
+        if !is_size { continue }
+        match name {
+            "font-size" => return first,
+            "line-height" => return if cut < parts[i].len() { parts[i][cut + 1..parts[i].len()].clone() } else { "normal" },
+            "font-weight" => {
+                for p in parts[0..i] { if p is "bold" | "bolder" | "lighter" || read_number(p).is_some() { return p.clone() } }
+                return "400"
+            },
+            _ => {
+                let rest: Vec<str> = [p.clone() for p in parts[i + 1..parts.len()]]
+                return std.text.join(rest, " ")
+            },
+        }
+    }
+    if name == "line-height" && plain.contains("/") { "normal" } else { plain.clone() }
 }
 
 /// Which part of a shorthand like `margin: 1px 2px` or `gap: 1px 2px` a property takes.
@@ -250,6 +265,7 @@ fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 
     while at != cyclops.dom.NIL {
         let v = s.declared(doc, at, P_FONT_SIZE)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, P_FONT_SIZE, v) }
+        if v == NONE { v = s.hint(doc, at, P_FONT_SIZE) }
         if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, P_FONT_SIZE) }
         if v == V_INITIAL { break }
         if v != NONE && v != V_INHERIT && v != V_UNSET {

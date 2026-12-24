@@ -1,0 +1,482 @@
+/// Tables: columns that are as wide as what stands in them needs, and rows as high.
+///
+/// First the cells are put into a grid, then every column says how narrow and how wide it could
+/// be, then the room is shared out, and last the rows are laid out one below the other.
+namespace cyclops.layout
+
+struct Cell { node: u64, row: u64, col: u64, wide: u64, tall: u64 }
+
+/// `node` is the `tr`, or `NIL` for cells without one. `group` is the `tbody` around it.
+@derive(Copy)
+struct Row { node: u64, group: u64 }
+
+struct Parts { rows: Vec<Row>, cells: Vec<Cell>, columns: Vec<u64>, count: u64, captions: Vec<u64>, out: Vec<u64> }
+
+/// What the columns ask for. `asked` is a width in pixels and `part` a share in percent.
+struct Columns { least: Vec<f64>, most: Vec<f64>, asked: Vec<f64>, part: Vec<f64> }
+
+const MOST_COLUMNS: u64 = 1000
+
+// Which cell stands where
+
+/// The children that count, also from inside `display: contents`.
+fn Layout.children_of(mut l: Layout, doc: cyclops.dom.Document, e: u64, mut out: Vec<u64>, depth: u64) {
+    if depth > DEEPEST { return }
+    for c in doc.shown(e) {
+        if !doc.is_element(c) { continue }
+        match l.look(doc, c).outer {
+            .None => {},
+            .Contents => l.children_of(doc, c, mut out, depth + 1),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn Layout.table_parts(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> Parts {
+    let p = Parts { rows: [], cells: [], columns: [], count: 0, captions: [], out: [] }
+    let heads: Vec<Row> = []
+    let bodies: Vec<Row> = []
+    let feet: Vec<Row> = []
+    let loose: Vec<u64> = []
+    let children: Vec<u64> = []
+    if l.look(doc, e).inner == Inner.Row { bodies.push(Row { node: e, group: NIL }) } else { l.children_of(doc, e, mut children, 0) }
+    for c in children {
+        let its = l.look(doc, c)
+        if its.is_out {
+            p.out.push(c)
+            continue
+        }
+        match its.display {
+            V_TABLE_CAPTION => p.captions.push(c),
+            V_TABLE_COLUMN => l.add_columns(doc, c, mut p.columns),
+            V_TABLE_COLUMN_GROUP => {
+                let before = p.columns.len()
+                for inside in doc.children(c) { if doc.is_element(inside) && doc.nodes[inside].name == "col" { l.add_columns(doc, inside, mut p.columns) } }
+                if p.columns.len() == before { l.add_columns(doc, c, mut p.columns) }
+            },
+            V_TABLE_ROW => bodies.push(Row { node: c, group: NIL }),
+            V_TABLE_ROW_GROUP | V_TABLE_HEADER_GROUP | V_TABLE_FOOTER_GROUP => {
+                let rows: Vec<u64> = []
+                l.children_of(doc, c, mut rows, 0)
+                for row in rows {
+                    if l.look(doc, row).is_out {
+                        p.out.push(row)
+                        continue
+                    }
+                    let one = Row { node: row, group: c }
+                    if its.display == V_TABLE_HEADER_GROUP { heads.push(one) } else if its.display == V_TABLE_FOOTER_GROUP { feet.push(one) } else { bodies.push(one) }
+                }
+            },
+            _ => {
+                if loose.is_empty() { bodies.push(Row { node: NIL, group: NIL }) }
+                loose.push(c)
+            },
+        }
+    }
+    p.rows = heads
+    for r in bodies { p.rows.push(r) }
+    for r in feet { p.rows.push(r) }
+    // How many more rows each column is taken by a cell from above.
+    let busy: Vec<u64> = []
+    for r in 0..p.rows.len() {
+        let row = p.rows[r]
+        if r > 0 && row.group != p.rows[r - 1].group { busy = [] }
+        let cells: Vec<u64> = []
+        if row.node == NIL { cells = loose.clone() } else { l.children_of(doc, row.node, mut cells, 0) }
+        let last = r
+        while last + 1 < p.rows.len() && p.rows[last + 1].group == row.group { last += 1 }
+        let col: u64 = 0
+        for c in cells {
+            if l.look(doc, c).is_out {
+                p.out.push(c)
+                continue
+            }
+            while col < busy.len() && busy[col] > 0 { col += 1 }
+            if col >= MOST_COLUMNS { break }
+            let wide = std.num.min(std.num.max(span_of(doc, c, "colspan"), 1), MOST_COLUMNS - col)
+            let asked = span_of(doc, c, "rowspan")
+            let tall = if asked == 0 { last - r + 1 } else { std.num.min(asked, last - r + 1) }
+            while busy.len() < col + wide { busy.push(0) }
+            for i in col..col + wide { busy[i] = tall }
+            p.cells.push(Cell { node: c, row: r, col, wide, tall })
+            col += wide
+            p.count = std.num.max(p.count, col)
+        }
+        for i in 0..busy.len() { if busy[i] > 0 { busy[i] -= 1 } }
+    }
+    p.count = std.num.max(p.count, std.num.min(p.columns.len(), MOST_COLUMNS))
+    p
+}
+
+fn Layout.add_columns(l: Layout, doc: cyclops.dom.Document, node: u64, mut out: Vec<u64>) {
+    for _ in 0..std.num.min(std.num.max(span_of(doc, node, "span"), 1), MOST_COLUMNS) { out.push(node) }
+}
+
+fn span_of(doc: cyclops.dom.Document, cell: u64, name: str) -> u64 {
+    if !(doc.nodes[cell].name is "td" | "th" | "col" | "colgroup") { return 1 }
+    std.num.parse_u64((doc.attr(cell, name) ?? return 1).trim().clone()) ?? 1
+}
+
+// Borders that neighbours share
+
+/// With `border-collapse` two cells have one border between them, the wider of both. Each cell
+/// keeps half of it, and so does the table at the outside.
+fn Layout.collapse(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
+    let at = l.styles.look(doc, e)
+    l.styles.looks[at].is_halved = true
+    let p = l.table_parts(doc, e)
+    let own = l.styles.looks[at].full_border
+    let half = Sides { top: own.top / 2.0, right: own.right / 2.0, bottom: own.bottom / 2.0, left: own.left / 2.0 }
+    let size = p.rows.len() * p.count
+    if size > 0 && size < 2_000_000 {
+        // For each place the cell there, counted from 1.
+        let places: Vec<u32> = std.Vec.filled(size, 0)
+        for i in 0..p.cells.len() {
+            let c = p.cells[i]
+            for r in c.row..c.row + c.tall { for k in c.col..c.col + c.wide { places[r * p.count + k] = i.to_u32() + 1 } }
+        }
+        let borders: Vec<Sides> = []
+        for c in p.cells {
+            let its = l.look(doc, c.node).full_border
+            // A row may have borders too.
+            let row = p.rows[c.row].node
+            if row != NIL {
+                let around = l.look(doc, row).full_border
+                its.top = std.f64.max(its.top, around.top)
+                its.bottom = std.f64.max(its.bottom, around.bottom)
+            }
+            borders.push(its)
+        }
+        for i in 0..p.cells.len() {
+            let c = p.cells[i]
+            let b = borders[i]
+            let (right, below) = (c.col + c.wide, c.row + c.tall)
+            if c.col == 0 { b.left = std.f64.max(b.left, own.left) } else { b.left = std.f64.max(b.left, neighbour(borders, places[c.row * p.count + c.col - 1]).right) }
+            if right >= p.count { b.right = std.f64.max(b.right, own.right) } else { b.right = std.f64.max(b.right, neighbour(borders, places[c.row * p.count + right]).left) }
+            if c.row == 0 { b.top = std.f64.max(b.top, own.top) } else { b.top = std.f64.max(b.top, neighbour(borders, places[(c.row - 1) * p.count + c.col]).bottom) }
+            if below >= p.rows.len() { b.bottom = std.f64.max(b.bottom, own.bottom) } else { b.bottom = std.f64.max(b.bottom, neighbour(borders, places[below * p.count + c.col]).top) }
+            let look = l.styles.look(doc, c.node)
+            l.styles.looks[look].border = Sides { top: b.top / 2.0, right: b.right / 2.0, bottom: b.bottom / 2.0, left: b.left / 2.0 }
+            l.styles.looks[look].is_halved = true
+            if c.col == 0 { half.left = std.f64.max(half.left, b.left / 2.0) }
+            if right >= p.count { half.right = std.f64.max(half.right, b.right / 2.0) }
+            if c.row == 0 { half.top = std.f64.max(half.top, b.top / 2.0) }
+            if below >= p.rows.len() { half.bottom = std.f64.max(half.bottom, b.bottom / 2.0) }
+        }
+    }
+    l.styles.looks[at].border = half
+    l.styles.looks[at].padding = (V_0PX, V_0PX, V_0PX, V_0PX)
+}
+
+fn neighbour(borders: Vec<Sides>, place: u32) -> Sides { if place == 0 { NO_SIDES } else { borders[place.to_u64() - 1] } }
+
+/// `border-spacing`: between columns, and between rows.
+fn Layout.spacing(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look) -> (f64, f64) {
+    if look.collapses || look.inner == Inner.Row { return (0.0, 0.0) }
+    let given = l.styles.specified(doc, e, P_BORDER_SPACING)
+    let parts = cyclops.css.split(l.styles.words.text(given), ' ')
+    if parts.is_empty() { return (0.0, 0.0) }
+    let x = either(l.styles.length_of(doc, parts[0], 0.0, look.size), 0.0)
+    (x, if parts.len() > 1 { either(l.styles.length_of(doc, parts[1], 0.0, look.size), 0.0) } else { x })
+}
+
+// How wide the columns are
+
+fn Layout.columns(mut l: Layout, doc: cyclops.dom.Document, p: Parts, gap: f64, depth: u64) -> Columns {
+    let n = p.count
+    let c = Columns { least: std.Vec.filled(n, 0.0), most: std.Vec.filled(n, 0.0), asked: std.Vec.filled(n, UNKNOWN), part: std.Vec.filled(n, UNKNOWN) }
+    for i in 0..std.num.min(n, p.columns.len()) { l.ask(doc, p.columns[i], 0.0, i, mut c) }
+    let wide: Vec<u64> = []
+    for i in 0..p.cells.len() {
+        let cell = p.cells[i]
+        if cell.wide > 1 {
+            wide.push(i)
+            continue
+        }
+        let w = l.item_wants(doc, cell.node, depth + 1)
+        c.least[cell.col] = std.f64.max(c.least[cell.col], w.least)
+        c.most[cell.col] = std.f64.max(c.most[cell.col], w.most)
+        l.ask(doc, cell.node, w.least, cell.col, mut c)
+    }
+    for i in 0..n { if is_known(c.asked[i]) { c.most[i] = std.f64.max(c.asked[i], c.least[i]) } }
+    // Cells over several columns widen those that are not wide enough, the narrower spans first.
+    wide.sort_by(|a, b| if p.cells[a].wide < p.cells[b].wide { std.Ordering.Less } else if p.cells[a].wide > p.cells[b].wide { std.Ordering.Greater } else { std.Ordering.Equal })
+    for i in wide {
+        let cell = p.cells[i]
+        let w = l.item_wants(doc, cell.node, depth + 1)
+        let (from, to) = (cell.col, cell.col + cell.wide)
+        let between = gap * (cell.wide - 1).to_f64()
+        let its = l.look(doc, cell.node)
+        if l.is_part(its.width) {
+            let share = l.len(doc, its.width, 100.0, its.size)
+            let free: f64 = 0.0
+            for k in from..to { if is_known(c.part[k]) { share -= c.part[k] } else { free += 1.0 } }
+            if free > 0.0 && share > 0.0 { for k in from..to { if !is_known(c.part[k]) { c.part[k] = share / free } } }
+        }
+        widen(mut c.least, c.most, c.asked, from, to, w.least - between)
+        for k in from..to { c.most[k] = std.f64.max(c.most[k], c.least[k]) }
+        let all = c.most.clone()
+        widen(mut c.most, all, c.asked, from, to, w.most - between)
+    }
+    c
+}
+
+/// Notes the width that a cell or `col` says itself.
+fn Layout.ask(mut l: Layout, doc: cyclops.dom.Document, node: u64, least: f64, col: u64, mut c: Columns) {
+    if !doc.is_element(node) { return }
+    let its = l.look(doc, node)
+    if its.width == V_AUTO { return }
+    if l.is_part(its.width) {
+        let share = l.len(doc, its.width, 100.0, its.size)
+        if is_known(share) && share > 0.0 { c.part[col] = std.f64.max(either(c.part[col], 0.0), share) }
+        return
+    }
+    let padding = l.edges(doc, its.padding, 0.0, its.size)
+    let width = l.outer(doc, its, its.width, UNKNOWN, padding.left + padding.right + its.border.left + its.border.right)
+    if is_known(width) { c.asked[col] = std.f64.max(either(c.asked[col], 0.0), std.f64.max(width, least)) }
+}
+
+/// Makes some columns `total` wide together, those without a width of their own first, each by
+/// how much it holds.
+fn widen(mut widths: Vec<f64>, weights: Vec<f64>, asked: Vec<f64>, from: u64, to: u64, total: f64) {
+    let now: f64 = 0.0
+    let weight: f64 = 0.0
+    let open: u64 = 0
+    for k in from..to {
+        now += widths[k]
+        if !is_known(asked[k]) {
+            open += 1
+            weight += weights[k]
+        }
+    }
+    let more = total - now
+    if more <= 0.0 { return }
+    if open == 0 { for k in from..to { weight += weights[k] } }
+    for k in from..to {
+        if open > 0 && is_known(asked[k]) { continue }
+        let count = if open > 0 { open } else { to - from }
+        widths[k] += if weight > 0.0 { more * weights[k] / weight } else { more / count.to_f64() }
+    }
+}
+
+fn total_of(list: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for n in list { sum += n }
+    sum
+}
+
+fn Layout.table_wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, depth: u64) -> Wants {
+    let p = l.table_parts(doc, e)
+    let gap = l.spacing(doc, e, look).0
+    let c = l.columns(doc, p, gap, depth)
+    let between = if p.count == 0 { 0.0 } else { gap * (p.count + 1).to_f64() }
+    let most = total_of(c.most)
+    // A column with a share of the whole asks for a table that large.
+    let shares: f64 = 0.0
+    let others: f64 = 0.0
+    for i in 0..p.count {
+        if is_known(c.part[i]) {
+            shares += c.part[i]
+            if c.part[i] > 0.0 { most = std.f64.max(most, c.most[i] * 100.0 / c.part[i]) }
+        } else { others += c.most[i] }
+    }
+    if shares > 0.0 && others > 0.0 { most = std.f64.max(most, if shares < 100.0 { others * 100.0 / (100.0 - shares) } else { 100_000.0 }) }
+    let least = total_of(c.least) + between
+    for caption in p.captions { least = std.f64.max(least, l.item_wants(doc, caption, depth + 1).least) }
+    Wants { least, most: std.f64.max(least, most + between) }
+}
+
+/// Shares `room` out among the columns.
+///
+/// Between the narrowest a table can be and the widest it would like to be there are steps: first
+/// the columns with a share of the whole grow, then those with a width in pixels, then the rest.
+fn share_out(c: Columns, room: f64) -> Vec<f64> {
+    let n = c.least.len()
+    if n == 0 { return [] }
+    let steps: Vec<Vec<f64>> = [c.least.clone(), c.least.clone(), c.least.clone(), c.least.clone()]
+    for i in 0..n {
+        if is_known(c.part[i]) {
+            let width = std.f64.max(c.least[i], room * c.part[i] / 100.0)
+            for s in 1..4 { steps[s][i] = width }
+        } else if is_known(c.asked[i]) {
+            steps[2][i] = c.most[i]
+            steps[3][i] = c.most[i]
+        } else { steps[3][i] = c.most[i] }
+    }
+    for s in 1..4 {
+        let (low, high) = (total_of(steps[s - 1]), total_of(steps[s]))
+        if high < room { continue }
+        if high <= low { return steps[s].clone() }
+        let part = std.f64.max(0.0, std.f64.min(1.0, (room - low) / (high - low)))
+        return [steps[s - 1][i] + (steps[s][i] - steps[s - 1][i]) * part for i in 0..n]
+    }
+    let widths = steps[3].clone()
+    // More room than anybody asked for goes to the columns that said nothing, if there are any.
+    let rest = room - total_of(widths)
+    let open = [!is_known(c.part[i]) && !is_known(c.asked[i]) for i in 0..n]
+    if !open.contains(true) { open = [!is_known(c.part[i]) for i in 0..n] }
+    if !open.contains(true) { open = [true for _ in 0..n] }
+    let weight: f64 = 0.0
+    let count: f64 = 0.0
+    for i in 0..n {
+        if !open[i] { continue }
+        weight += widths[i]
+        count += 1.0
+    }
+    for i in 0..n { if open[i] { widths[i] += if weight > 0.0 { rest * widths[i] / weight } else { rest / count } } }
+    widths
+}
+
+/// `table-layout: fixed`: the first row decides.
+fn Layout.fixed_columns(mut l: Layout, doc: cyclops.dom.Document, p: Parts, room: f64, gap: f64) -> Vec<f64> {
+    let widths: Vec<f64> = std.Vec.filled(p.count, UNKNOWN)
+    let c = Columns { least: [], most: [], asked: std.Vec.filled(p.count, UNKNOWN), part: std.Vec.filled(p.count, UNKNOWN) }
+    for i in 0..std.num.min(p.count, p.columns.len()) { l.ask(doc, p.columns[i], 0.0, i, mut c) }
+    for cell in p.cells {
+        if cell.row > 0 { break }
+        if is_known(c.asked[cell.col]) || is_known(c.part[cell.col]) { continue }
+        l.ask(doc, cell.node, 0.0, cell.col, mut c)
+        for k in cell.col + 1..cell.col + cell.wide {
+            c.asked[k] = (c.asked[cell.col] - gap * (cell.wide - 1).to_f64()) / cell.wide.to_f64()
+            c.part[k] = c.part[cell.col] / cell.wide.to_f64()
+        }
+        if cell.wide > 1 {
+            c.asked[cell.col] = (c.asked[cell.col] - gap * (cell.wide - 1).to_f64()) / cell.wide.to_f64()
+            c.part[cell.col] = c.part[cell.col] / cell.wide.to_f64()
+        }
+    }
+    let taken: f64 = 0.0
+    let open: f64 = 0.0
+    for i in 0..p.count {
+        widths[i] = if is_known(c.part[i]) { room * c.part[i] / 100.0 } else { c.asked[i] }
+        if is_known(widths[i]) { taken += widths[i] } else { open += 1.0 }
+    }
+    let rest = std.f64.max(0.0, room - taken)
+    for i in 0..p.count {
+        if !is_known(widths[i]) { widths[i] = rest / open } else if open == 0.0 && taken > 0.0 { widths[i] += rest * widths[i] / taken }
+    }
+    widths
+}
+
+/// How wide a table becomes with its padding and border.
+fn Layout.table_width(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, asked: f64, free: f64, extra: f64) -> f64 {
+    if look.is_fixed && is_known(asked) { return asked }
+    let w = l.wants(doc, e, 0)
+    if is_known(asked) { std.f64.max(asked, w.least + extra) } else { std.f64.max(w.least + extra, std.f64.min(free, w.most + extra)) }
+}
+
+// Rows
+
+fn Layout.table(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
+    let p = l.table_parts(doc, e)
+    for node in p.out { later.push((node, x, y)) }
+    let (gap_x, gap_y) = l.spacing(doc, e, look)
+    let top = y
+    let below: Vec<u64> = []
+    for caption in p.captions {
+        if l.styles.is_word(l.styles.specified(doc, caption, P_CAPTION_SIDE), "bottom") {
+            below.push(caption)
+            continue
+        }
+        top += l.block(doc, caption, x, top, room, holder, false, (UNKNOWN, UNKNOWN)).height
+    }
+    let start = top
+    if p.count > 0 {
+        let inside = std.f64.max(0.0, room - gap_x * (p.count + 1).to_f64())
+        let widths = if look.is_fixed && look.width != V_AUTO { l.fixed_columns(doc, p, inside, gap_x) } else { share_out(l.columns(doc, p, gap_x, 0), inside) }
+        let lefts: Vec<f64> = [x + gap_x]
+        for i in 0..p.count { lefts.push(lefts[i] + widths[i] + gap_x) }
+        top += l.rows(doc, p, lefts, gap_x, gap_y, top, height - (top - y), holder)
+        for i in 0..std.num.min(p.count, p.columns.len()) {
+            let node = p.columns[i]
+            l.placed[node] = fresh(l.runs, Rect { x: lefts[i], y: start + gap_y, width: widths[i], height: std.f64.max(0.0, top - start - 2.0 * gap_y) })
+        }
+    }
+    for caption in below { top += l.block(doc, caption, x, top, room, holder, false, (UNKNOWN, UNKNOWN)).height }
+    top - y
+}
+
+/// Lays the rows out at `top`. `lefts` says where each column begins, and one more.
+fn Layout.rows(mut l: Layout, doc: cyclops.dom.Document, p: Parts, lefts: Vec<f64>, gap_x: f64, gap_y: f64, top: f64, height: f64, holder: Holder) -> f64 {
+    let count = p.rows.len()
+    let heights: Vec<f64> = []
+    for r in p.rows {
+        let asked: f64 = 0.0
+        if r.node != NIL {
+            let its = l.look(doc, r.node)
+            asked = either(l.len(doc, its.height, UNKNOWN, its.size), 0.0)
+        }
+        heights.push(asked)
+    }
+    // How far the letters of a row stand below its top, and what hangs below them.
+    let ups: Vec<f64> = std.Vec.filled(count, 0.0)
+    let downs: Vec<f64> = std.Vec.filled(count, 0.0)
+    let sizes: Vec<(f64, f64)> = []
+    for c in p.cells {
+        let width = lefts[c.col + c.wide] - lefts[c.col] - gap_x
+        let r = l.block(doc, c.node, lefts[c.col], top, width, Holder { node: holder.node, known: UNKNOWN }, false, (width, UNKNOWN))
+        let base = l.placed[c.node].first
+        if !is_known(base) || base > r.height { base = r.height }
+        sizes.push((r.height, base))
+        if l.sinks(doc, c.node) == Sinks.Line {
+            ups[c.row] = std.f64.max(ups[c.row], base)
+            if c.tall == 1 { downs[c.row] = std.f64.max(downs[c.row], r.height - base) }
+        }
+        if c.tall == 1 { heights[c.row] = std.f64.max(heights[c.row], r.height) }
+    }
+    for r in 0..count { heights[r] = std.f64.max(heights[r], ups[r] + downs[r]) }
+    for i in 0..p.cells.len() {
+        let c = p.cells[i]
+        if c.tall == 1 { continue }
+        let now = gap_y * (c.tall - 1).to_f64()
+        for r in c.row..c.row + c.tall { now += heights[r] }
+        if sizes[i].0 > now { heights[c.row + c.tall - 1] += sizes[i].0 - now }
+    }
+    let gaps = if count == 0 { 0.0 } else { gap_y * (count + 1).to_f64() }
+    let all = total_of(heights)
+    // A table that is higher than its rows makes them all higher.
+    if is_known(height) && height - gaps > all {
+        let more = height - gaps - all
+        for r in 0..count { heights[r] += if all > 0.0 { more * heights[r] / all } else { more / count.to_f64() } }
+    }
+    let tops: Vec<f64> = [top + gap_y]
+    for r in 0..count { tops.push(tops[r] + heights[r] + gap_y) }
+    for i in 0..p.cells.len() {
+        let c = p.cells[i]
+        let tall = tops[c.row + c.tall] - tops[c.row] - gap_y
+        l.move_by(doc, c.node, 0.0, tops[c.row] - top, 0)
+        let spare = tall - sizes[i].0
+        l.sink(doc, c.node, match l.sinks(doc, c.node) {
+            .Top => 0.0,
+            .Middle => spare / 2.0,
+            .Bottom => spare,
+            .Line => std.f64.min(std.f64.max(spare, 0.0), ups[c.row] - sizes[i].1),
+        })
+        l.placed[c.node].rect.height = tall
+    }
+    let (left, right) = (lefts[0], lefts[p.count] - gap_x)
+    for r in 0..count {
+        let row = p.rows[r]
+        let rect = Rect { x: left, y: tops[r], width: right - left, height: heights[r] }
+        if row.node != NIL { l.placed[row.node] = fresh(l.runs, rect) }
+        if row.group == NIL { continue }
+        if r > 0 && p.rows[r - 1].group == row.group { l.placed[row.group].rect.height = tops[r] + heights[r] - l.placed[row.group].rect.y } else { l.placed[row.group] = fresh(l.runs, rect) }
+    }
+    if count == 0 { 0.0 } else { tops[count] - top }
+}
+
+/// Where the content of a cell stands if the row is higher.
+@derive(Copy, Eq)
+enum Sinks { Top, Middle, Bottom, Line }
+
+fn Layout.sinks(mut l: Layout, doc: cyclops.dom.Document, cell: u64) -> Sinks {
+    if !doc.is_element(cell) { return .Top }
+    match l.styles.specified(doc, cell, P_VERTICAL_ALIGN) { V_TOP => .Top, V_MIDDLE => .Middle, V_BOTTOM => .Bottom, _ => .Line }
+}
+
+/// Moves what is inside of a box down, and the box stays.
+fn Layout.sink(mut l: Layout, doc: cyclops.dom.Document, e: u64, by: f64) {
+    if by == 0.0 { return }
+    l.placed[e].sunk += by
+    for child in doc.shown(e) { l.move_by(doc, child, 0.0, by, 0) }
+}

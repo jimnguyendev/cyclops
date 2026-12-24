@@ -1,0 +1,121 @@
+/// What attributes of old HTML say about looks: `width`, `align`, `bgcolor` and the rest.
+///
+/// They count as rules that any style sheet can overrule. Pages of today hardly use them, but
+/// tables made of them still hold up many that are read every day.
+namespace cyclops.layout
+
+/// The value an attribute gives to a property, or `NONE`.
+fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    if doc.nodes[node].attrs.is_empty() && !(doc.nodes[node].name is "td" | "th") { return NONE }
+    if doc.nodes[node].space != cyclops.dom.Space.Html { return NONE }
+    let n = doc.nodes[node].name
+    let is_cell = n is "td" | "th"
+    let is_part = is_cell || (n is "table" | "tr" | "tbody" | "thead" | "tfoot")
+    match name {
+        P_WIDTH => if is_cell || (n is "table" | "col" | "colgroup" | "hr" | "img" | "iframe" | "video" | "canvas" | "object" | "embed") { s.size_hint(doc, node, "width") } else { NONE },
+        P_HEIGHT => if is_part || (n is "img" | "iframe" | "video" | "canvas" | "object" | "embed") { s.size_hint(doc, node, "height") } else { NONE },
+        P_BACKGROUND_COLOR => if is_part || n == "body" { s.color_hint(doc, node, "bgcolor") } else { NONE },
+        P_COLOR => if n == "font" { s.color_hint(doc, node, "color") } else if n == "body" { s.color_hint(doc, node, "text") } else { NONE },
+        P_FONT_SIZE => if n == "font" { font_hint(doc.attr(node, "size") ?? "") } else { NONE },
+        P_FONT_FAMILY => if n == "font" && doc.attr(node, "face") is .Some(face) { s.words.id(face) } else { NONE },
+        P_TEXT_ALIGN => {
+            if !(is_part || (n is "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption" | "col")) || n == "table" { return NONE }
+            let align = cyclops.html.lower(doc.attr(node, "align") ?? return NONE)
+            match align { "center" | "middle" => V_WEBKIT_CENTER, "right" => V_WEBKIT_RIGHT, "left" => V_WEBKIT_LEFT, "justify" => s.words.id("justify"), _ => NONE }
+        },
+        P_MARGIN_LEFT | P_MARGIN_RIGHT => match n {
+            "table" => if cyclops.html.lower(doc.attr(node, "align") ?? return NONE) == "center" { V_AUTO } else { NONE },
+            "hr" => match cyclops.html.lower(doc.attr(node, "align") ?? return NONE) { "left" => if name == P_MARGIN_LEFT { V_0PX } else { V_AUTO }, "right" => if name == P_MARGIN_RIGHT { V_0PX } else { V_AUTO }, _ => NONE },
+            "body" => s.pixel_hint(doc, node, if name == P_MARGIN_LEFT { "leftmargin" } else { "rightmargin" }, "marginwidth"),
+            "img" => s.pixel_hint(doc, node, "hspace", ""),
+            _ => NONE,
+        },
+        P_MARGIN_TOP | P_MARGIN_BOTTOM => match n {
+            "body" => s.pixel_hint(doc, node, if name == P_MARGIN_TOP { "topmargin" } else { "bottommargin" }, "marginheight"),
+            "img" => s.pixel_hint(doc, node, "vspace", ""),
+            _ => NONE,
+        },
+        P_FLOAT => if n is "table" | "img" | "iframe" { match cyclops.html.lower(doc.attr(node, "align") ?? return NONE) { "left" => V_LEFT, "right" => V_RIGHT, _ => NONE } } else { NONE },
+        P_CLEAR => if n == "br" { match cyclops.html.lower(doc.attr(node, "clear") ?? return NONE) { "left" => V_LEFT, "right" => V_RIGHT, "all" | "both" => s.words.id("both"), _ => NONE } } else { NONE },
+        P_VERTICAL_ALIGN => {
+            let way = if n is "img" | "input" { "align" } else if is_part { "valign" } else { return NONE }
+            match cyclops.html.lower(doc.attr(node, way) ?? return NONE) { "top" => V_TOP, "bottom" => V_BOTTOM, "middle" | "center" | "absmiddle" => V_MIDDLE, "baseline" => V_BASELINE, _ => NONE }
+        },
+        P_WHITE_SPACE => if is_cell && doc.has_attr(node, "nowrap") { V_NOWRAP } else { NONE },
+        P_BORDER_SPACING => if n == "table" { s.pixel_hint(doc, node, "cellspacing", "") } else { NONE },
+        P_PADDING_TOP | P_PADDING_RIGHT | P_PADDING_BOTTOM | P_PADDING_LEFT => {
+            if !is_cell { return NONE }
+            let table = table_of(doc, node)
+            if table == cyclops.dom.NIL { NONE } else { s.pixel_hint(doc, table, "cellpadding", "") }
+        },
+        P_BORDER_TOP_WIDTH | P_BORDER_RIGHT_WIDTH | P_BORDER_BOTTOM_WIDTH | P_BORDER_LEFT_WIDTH => match n {
+            "table" | "img" => if doc.has_attr(node, "border") { s.words.id("${border_of(doc, node)}px") } else { NONE },
+            "td" | "th" => if is_framed(doc, node) { V_1PX } else { NONE },
+            "iframe" => if (doc.attr(node, "frameborder") ?? "") is "0" | "no" { V_0PX } else { NONE },
+            _ => NONE,
+        },
+        P_BORDER_TOP_STYLE | P_BORDER_RIGHT_STYLE | P_BORDER_BOTTOM_STYLE | P_BORDER_LEFT_STYLE => match n {
+            "table" => if border_of(doc, node) > 0 { V_OUTSET } else { NONE },
+            "img" => if border_of(doc, node) > 0 { V_SOLID } else { NONE },
+            "td" | "th" => if is_framed(doc, node) { V_INSET } else { NONE },
+            _ => NONE,
+        },
+        P_BORDER_TOP_COLOR | P_BORDER_RIGHT_COLOR | P_BORDER_BOTTOM_COLOR | P_BORDER_LEFT_COLOR => if (n == "table" && border_of(doc, node) > 0) || (is_cell && is_framed(doc, node)) { V_GRAY } else { NONE },
+        _ => NONE,
+    }
+}
+
+/// The table a cell belongs to.
+fn table_of(doc: cyclops.dom.Document, cell: u64) -> u64 {
+    let at = doc.above(cell)
+    for _ in 0..4 {
+        if at == cyclops.dom.NIL || doc.nodes[at].name == "table" { break }
+        at = doc.above(at)
+    }
+    if at != cyclops.dom.NIL && doc.nodes[at].name == "table" { at } else { cyclops.dom.NIL }
+}
+
+fn is_framed(doc: cyclops.dom.Document, cell: u64) -> bool {
+    let table = table_of(doc, cell)
+    table != cyclops.dom.NIL && border_of(doc, table) > 0
+}
+
+/// `border`, which is 1 if it has no number.
+fn border_of(doc: cyclops.dom.Document, node: u64) -> u64 {
+    let text = doc.attr(node, "border") ?? return 0
+    std.num.min(std.num.parse_u64(text.trim().clone()) ?? (if text.trim().starts_with("0") { 0 } else { 1 }), 1000)
+}
+
+/// `width="50"` or `width="50%"`.
+fn Styles.size_hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> u32 {
+    let text = (doc.attr(node, name) ?? return NONE).trim().clone()
+    let end = number_end(text, 0)
+    let n = read_number(text[0..end].clone()) ?? return NONE
+    if n < 0.0 || (n == 0.0 && !(doc.nodes[node].name is "img" | "iframe")) { return NONE }
+    s.words.id(if text.ends_with("%") { "${n}%" } else { "${n}px" })
+}
+
+fn Styles.pixel_hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str, other: str) -> u32 {
+    let text = (doc.attr(node, name) ?? doc.attr(node, other) ?? return NONE).trim().clone()
+    let end = number_end(text, 0)
+    let n = read_number(text[0..end].clone()) ?? return NONE
+    s.words.id("${std.f64.max(n, 0.0)}px")
+}
+
+/// Colours may lack their `#` here.
+fn Styles.color_hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> u32 {
+    let text = (doc.attr(node, name) ?? return NONE).trim().clone()
+    if text.is_empty() { return NONE }
+    if cyclops.css.is_color(text) { return s.words.id(text) }
+    let marked = "#${text}"
+    if cyclops.css.is_color(marked) { s.words.id(marked) } else { NONE }
+}
+
+/// `<font size>` counts from 1 to 7, or from the usual 3 up and down.
+fn font_hint(text: str) -> u32 {
+    let plain = text.trim().clone()
+    if plain.is_empty() { return NONE }
+    let n = read_number(plain[0..number_end(plain, 0)].clone()) ?? return NONE
+    let step = if plain.starts_with("+") || plain.starts_with("-") { n + 3.0 } else { n }
+    if step <= 1.0 { V_10PX } else if step < 3.0 { V_13PX } else if step < 4.0 { V_16PX } else if step < 5.0 { V_18PX } else if step < 6.0 { V_24PX } else if step < 7.0 { V_32PX } else { V_48PX }
+}

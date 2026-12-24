@@ -1,7 +1,7 @@
-/// A rough layout: where things would be, near enough to click on them.
+/// Where everything on a page is.
 ///
-/// Blocks stack, text wraps by an estimate of its width, rows of flex and tables share the space.
-/// There are no fonts and nothing is painted, so sizes differ from a real browser by some pixels.
+/// This file has the boxes themselves, blocks below each other and lines of text. How the items of
+/// a box share its room is in `flex.blood`, `grid.blood` and `table.blood`.
 /// Everything is worked out at once when a script first asks, and kept until something changes.
 namespace cyclops.layout
 
@@ -38,7 +38,17 @@ struct Placed {
     holder: Rect
     size: Size
     height: f64
+    /// How far below the top the last line stands, if there is one.
+    base: f64
+    /// The same for the first line.
+    first: f64
+    /// How far a table moved its content down.
+    sunk: f64
 }
+
+/// The size an item took with a certain room, see `Layout.gauge`.
+@derive(Copy)
+struct Gauge { run: u64, room: f64, shrinks: bool, given: (f64, f64), known: f64, size: Size, first: f64 }
 
 /// A piece of text on one line. `at` and `len` count UTF-16 units, as scripts do.
 @derive(Copy)
@@ -55,6 +65,19 @@ struct Holder { node: u64, known: f64 }
 @derive(Copy)
 enum Move { Spot(u64, u64), Node(u64) }
 
+/// Something on a line: how far it reaches above the line that letters stand on.
+@derive(Copy)
+struct Piece { what: Move, up: f64, hangs: Hang }
+
+/// Whether a piece stands on the line, or hangs at the top or the bottom of its box.
+@derive(Copy, Eq)
+enum Hang { Line, Top, Bottom }
+
+/// A float, which lines beside it have to spare. It counts for all blocks up to the next one that
+/// keeps its floats to itself.
+@derive(Copy)
+struct Float { is_left: bool, rect: Rect }
+
 /// Blocks below each other, and lines of text in between.
 struct Flow {
     x: f64
@@ -62,16 +85,35 @@ struct Flow {
     top: f64
     /// The margin below the last block, which the next one shares.
     last: f64
+    /// Nothing came yet that keeps the margin of the first block inside.
+    eats: bool
+    skips: u64
     has_line: bool
     used: f64
-    line_height: f64
-    moves: Vec<Move>
+    /// How far the line reaches above and below the letters' own line, and what every line has at least.
+    up: f64
+    down: f64
+    strut: (f64, f64)
+    /// How far `sup` and the like lift what comes.
+    raise: f64
+    moves: Vec<Piece>
+    /// How far floats reach into the line from both sides.
     left: f64
     right: f64
-    float_end: f64
+    /// The first line begins this far in.
+    indent: f64
+    /// The width of the space that the line ends with.
+    tail: f64
+    is_spaced: bool
+    /// Lines so far, how many may be shown, and where those end.
+    count: u64
+    limit: u64
+    cut: f64
     holder: Holder
     align: Align
     never_wraps: bool
+    /// The longest line so far.
+    widest: f64
     /// Inline elements get their box when all is in place.
     spans: Vec<(u64, f64, f64, f64)>
 }
@@ -83,9 +125,17 @@ pub struct Layout {
     runs: u64
     texts: Vec<(u64, u64)>
     spots: Vec<Vec<Spot>>
-    widths: Vec<(u64, f64)>
+    widths: Vec<(u64, f64, f64)>
+    gauges: Map<u64, Vec<Gauge>>
+    floats: Vec<Float>
     deep: u64
+    /// The margin that the last block of a flow leaves below it.
+    hanging: f64
     escaped: bool
+    /// What the letters of the last line stand on.
+    base: f64
+    /// And of the first line.
+    first: f64
     has_fixed: bool
     scroll: (f64, f64)
     /// Elements that a script scrolled.
@@ -96,7 +146,7 @@ pub struct Layout {
 
 pub fn Layout.new() -> Layout {
     Layout {
-        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], deep: 0, escaped: false, has_fixed: false, scroll: (0.0, 0.0)
+        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, scroll: (0.0, 0.0)
         scrolled: Map.new(), stamp: (NIL, 0, 0)
     }
 }
@@ -110,7 +160,7 @@ const NO_SIDES: Sides = Sides { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }
 const NOWHERE: Rect = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
 const NOTHING: Placed = Placed {
     run: 0, rect: NOWHERE, scroll: UNKNOWN, memo: 0, x: 0.0, y: 0.0, room: 0.0, shrinks: false, given: (UNKNOWN, UNKNOWN), known: UNKNOWN
-    uses_known: false, escapes: false, holder: NOWHERE, size: Size { width: 0.0, height: 0.0, margin: NO_SIDES }, height: 0.0
+    uses_known: false, escapes: false, holder: NOWHERE, size: Size { width: 0.0, height: 0.0, margin: NO_SIDES }, height: 0.0, base: UNKNOWN, first: UNKNOWN, sunk: 0.0
 }
 
 fn fresh(run: u64, rect: Rect) -> Placed {
@@ -137,12 +187,13 @@ pub fn Layout.run(mut l: Layout, doc: cyclops.dom.Document, view: (f64, f64), sc
     l.runs += 1
     l.spots = []
     l.has_fixed = false
+    l.gauges = Map.new()
     if root != NIL {
         l.prepare(doc, root)
         if !l.styles.needs.is_empty() { return false }
         while l.placed.len() < doc.nodes.len() { l.placed.push(NOTHING) }
         while l.texts.len() < doc.nodes.len() { l.texts.push((0, 0)) }
-        while l.widths.len() < doc.nodes.len() { l.widths.push((0, 0.0)) }
+        while l.widths.len() < doc.nodes.len() { l.widths.push((0, 0.0, 0.0)) }
         l.deep = 0
         let _ = l.block(doc, root, 0.0, 0.0, view.0, Holder { node: NIL, known: view.1 }, false, (UNKNOWN, UNKNOWN))
         if l.placed[root].run == l.runs { l.placed[root].rect.width = view.0 }
@@ -165,7 +216,11 @@ fn Layout.prepare(mut l: Layout, doc: cyclops.dom.Document, root: u64) {
     }
 }
 
-fn Layout.look(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Look { l.styles.looks[l.styles.look(doc, node)] }
+fn Layout.look(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Look {
+    let at = l.styles.look(doc, node)
+    if l.styles.looks[at].collapses && !l.styles.looks[at].is_halved { l.collapse(doc, node) }
+    l.styles.looks[at]
+}
 
 fn Layout.len(mut l: Layout, doc: cyclops.dom.Document, value: u32, whole: f64, size: f64) -> f64 { l.styles.pixels(doc, value, whole, size) }
 
@@ -196,32 +251,51 @@ fn is_same_rect(a: Rect, b: Rect) -> bool { a.x == b.x && a.y == b.y && a.width 
 fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, room: f64, holder: Holder, shrinks: bool, given: (f64, f64)) -> Size {
     let around = l.held(holder.node)
     let old = l.placed[e]
-    if old.memo == l.runs && old.room == room && old.shrinks == shrinks && is_same(old.given.0, given.0) && is_same(old.given.1, given.1) && (!old.uses_known || is_same(old.known, holder.known)) {
+    if old.memo == l.runs && (l.floats.is_empty() || l.keeps_floats(doc, e, shrinks)) && old.room == room && old.shrinks == shrinks && is_same(old.given.0, given.0) && is_same(old.given.1, given.1) && (!old.uses_known || is_same(old.known, holder.known)) {
         let is_still = old.x == x && old.y == y
         if !old.escapes || (is_still && is_same_rect(old.holder, around)) {
             l.placed[e].rect.height = old.height
+            if old.sunk != 0.0 {
+                l.sink(doc, e, 0.0 - old.sunk)
+                l.placed[e].sunk = 0.0
+            }
             if !is_still { l.move_by(doc, e, x - old.x, y - old.y, 0) }
             if old.escapes { l.escaped = true }
+            let lower = y + old.rect.y - old.y
+            if is_known(old.base) { l.base = lower + old.base }
+            if is_known(old.first) && !is_known(l.first) { l.first = lower + old.first }
             return old.size
         }
     }
     let look = l.look(doc, e)
     let size = look.size
-    let m = l.edges(doc, look.margin, room, size)
+    let is_cell = look.display == V_TABLE_CELL
+    let is_own = l.keeps_floats(doc, e, shrinks)
+    let m = if is_cell { NO_SIDES } else { l.edges(doc, look.margin, room, size) }
+    if !is_own { m.top = l.margin_above(doc, e, look, room, 0) }
     let p = l.edges(doc, look.padding, room, size)
     p = Sides { top: p.top + look.border.top, right: p.right + look.border.right, bottom: p.bottom + look.border.bottom, left: p.left + look.border.left }
+    // The name of a fieldset stands on its border.
+    let legend = if doc.nodes[e].name == "fieldset" { l.legend_of(doc, e) } else { NIL }
+    if legend != NIL { p.top += std.f64.max(0.0, l.block(doc, legend, 0.0, 0.0, room, holder, true, (UNKNOWN, UNKNOWN)).height - look.border.top) }
     let extra_x = p.left + p.right
     let extra_y = p.top + p.bottom
     let free = std.f64.max(0.0, room - m.left - m.right)
     let width = if is_known(given.0) { given.0 } else { l.outer(doc, look, look.width, room, extra_x) }
-    if !is_known(width) {
-        width = if look.natural is .Some(own) { own.0 + extra_x } else if shrinks { std.f64.min(free, std.f64.ceil(l.widest(doc, e, 0)) + extra_x) } else { free }
+    let whole = if is_known(given.1) { given.1 } else if is_cell { UNKNOWN } else { l.outer(doc, look, look.height, holder.known, extra_y) }
+    if look.inner == Inner.Table && !is_known(given.0) { width = l.table_width(doc, e, look, width, free, extra_x) } else if !is_known(width) {
+        width = if !(look.natural is .None) {
+            l.natural_size(doc, look, UNKNOWN, if is_known(whole) { std.f64.max(0.0, whole - extra_y) } else { UNKNOWN }).0 + extra_x
+        } else if is_known(look.ratio) && is_known(whole) { whole * look.ratio } else if shrinks || look.width == V_MAX_CONTENT || look.width == V_MIN_CONTENT || look.width == V_FIT_CONTENT {
+            let w = l.wants(doc, e, 0)
+            (if look.width == V_MAX_CONTENT { w.most } else if look.width == V_MIN_CONTENT { w.least } else { std.f64.max(w.least, std.f64.min(free - extra_x, w.most)) }) + extra_x
+        } else { free }
     }
     let most = l.outer(doc, look, look.max_width, room, extra_x)
     let least = l.outer(doc, look, look.min_width, room, extra_x)
     if is_known(most) { width = std.f64.min(width, most) }
     if is_known(least) { width = std.f64.max(width, least) }
-    if !shrinks && width < room && !is_known(given.0) && look.margin.3 == V_AUTO {
+    if !shrinks && width < room && !is_known(given.0) && look.margin.3 == V_AUTO && !is_cell {
         m.left = if look.margin.1 == V_AUTO { std.f64.max(0.0, (room - width) / 2.0) } else { std.f64.max(0.0, room - width - m.right) }
     }
     let at = Rect { x: x + m.left, y: y + m.top, width, height: 0.0 }
@@ -234,7 +308,13 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
         at.x += if is_known(left) { left } else { 0.0 - either(right, 0.0) }
         at.y += if is_known(top) { top } else { 0.0 - either(bottom, 0.0) }
     }
-    let whole = if is_known(given.1) { given.1 } else { l.outer(doc, look, look.height, holder.known, extra_y) }
+    let highest = l.outer(doc, look, look.max_height, holder.known, extra_y)
+    let lowest = if is_cell { l.outer(doc, look, look.height, UNKNOWN, extra_y) } else { l.outer(doc, look, look.min_height, holder.known, extra_y) }
+    if !is_known(whole) && is_known(look.ratio) && look.natural.is_none() { lowest = std.f64.max(either(lowest, 0.0), width / look.ratio) }
+    if is_known(whole) {
+        if is_known(highest) { whole = std.f64.min(whole, highest) }
+        if is_known(lowest) { whole = std.f64.max(whole, lowest) }
+    } else if is_known(lowest) { look.floor = std.f64.max(0.0, lowest - extra_y) }
     let known = UNKNOWN
     if is_known(whole) {
         at.height = whole
@@ -246,23 +326,44 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     let is_holder = is_positioned || look.is_moved
     let held = Holder { node: if is_holder { e } else { holder.node }, known }
     let later: Vec<(u64, f64, f64)> = []
+    let outside: Vec<Float> = if is_own { std.mem.take(mut l.floats) } else { [] }
+    let is_beside = !l.floats.is_empty()
     let had_escaped = std.mem.replace(mut l.escaped, false)
+    let old_base = std.mem.replace(mut l.base, UNKNOWN)
+    let old_first = std.mem.replace(mut l.first, UNKNOWN)
     l.deep += 1
-    let content = if l.deep > DEEPEST { 0.0 } else if look.natural is .Some(own) { own.1 } else {
+    l.hanging = 0.0
+    if legend != NIL { let _ = l.block(doc, legend, cx, at.y, inside, held, true, (UNKNOWN, UNKNOWN)) }
+    let content = if l.deep > DEEPEST { 0.0 } else if look.natural.is_some() { l.natural_size(doc, look, inside, known).1 } else {
         match look.inner {
             .Flex | .Box => l.flex(doc, e, look, cx, cy, inside, known, held, mut later),
-            .Grid => l.grid(doc, e, look, cx, cy, inside, held, mut later),
-            .Row => l.row(doc, e, cx, cy, inside, held, mut later),
-            .Flow => l.flow(doc, e, look, cx, cy, inside, held, mut later),
+            .Grid => l.grid(doc, e, look, cx, cy, inside, known, held, mut later),
+            .Table | .Row => l.table(doc, e, look, cx, cy, inside, known, held, mut later),
+            .Flow => l.flow(doc, e, look, cx, cy, inside, held, legend, !is_own && p.top == 0.0, mut later),
         }
     }
     l.deep -= 1
-    let height = either(whole, content + extra_y)
-    let highest = l.outer(doc, look, look.max_height, holder.known, extra_y)
-    let lowest = l.outer(doc, look, look.min_height, holder.known, extra_y)
+    if look.inner is .Flex | .Box | .Grid { l.stand_on_first(doc, e) }
+    // The margin of the last block hangs out of a box without a lower edge.
+    let hanging = std.mem.replace(mut l.hanging, 0.0)
+    if !is_own && p.bottom == 0.0 && !is_known(whole) && hanging > 0.0 && look.inner == Inner.Flow {
+        content -= hanging
+        m.bottom = joined(m.bottom, hanging)
+    }
+    if look.natural.is_some() && is_field(doc.nodes[e].name) && doc.nodes[e].name != "textarea" {
+        // Text in a field stands on the line; a tick stands on it itself.
+        l.base = if field_kind(doc, e, doc.nodes[e].name) is .Tick { at.y + either(whole, content + extra_y) } else { cy + baseline(look.type, content) }
+        l.first = l.base
+    }
+    for f in l.floats { if is_own { content = std.f64.max(content, f.rect.y + f.rect.height - cy) } }
+    let is_kept = is_own || (!is_beside && l.floats.is_empty())
+    if is_own { l.floats = move outside }
+    // A table is never lower than its rows.
+    let height = if look.inner == Inner.Table { std.f64.max(either(whole, 0.0), content + extra_y) } else { either(whole, content + extra_y) }
     if is_known(highest) { height = std.f64.min(height, highest) }
     if is_known(lowest) { height = std.f64.max(height, lowest) }
     l.placed[e].rect.height = height
+    if doc.nodes[e].name == "button" && height > content + extra_y { for child in doc.shown(e) { l.move_by(doc, child, 0.0, (height - content - extra_y) / 2.0, 0) } }
     if look.clips { l.placed[e].scroll = content + extra_y }
     if l.scrolled.len() > 0 && l.scrolled.lookup(e) is .Some(by) { for child in doc.shown(e) { l.move_by(doc, child, 0.0 - by.0, 0.0 - by.1, 0) } }
     if is_holder { l.escaped = false }
@@ -272,12 +373,16 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
         if is_fixed || !is_holder { l.escaped = true }
         l.absolute(doc, entry.0, entry.1, entry.2, if is_fixed { WINDOW } else { held.node })
     }
+    let base = l.base - l.placed[e].rect.y
+    let first = l.first - l.placed[e].rect.y
+    if !is_known(l.base) { l.base = old_base }
+    if is_known(old_first) { l.first = old_first }
     let done = Size { width: width + m.left + m.right, height: height + m.top + m.bottom, margin: m }
     let uses_known = l.is_part(look.height) || l.is_part(look.max_height) || l.is_part(look.min_height)
     let now = l.placed[e]
     l.placed[e] = Placed {
-        run: now.run, rect: now.rect, scroll: now.scroll, memo: l.runs, x, y, room, shrinks, given, known: holder.known, uses_known
-        escapes: l.escaped, holder: around, size: done, height
+        run: now.run, rect: now.rect, scroll: now.scroll, memo: if is_kept { l.runs } else { 0 }, x, y, room, shrinks, given, known: holder.known, uses_known
+        escapes: l.escaped, holder: around, size: done, height, base, first, sunk: 0.0
     }
     if had_escaped { l.escaped = true }
     done
@@ -323,88 +428,155 @@ fn Layout.absolute(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: 
     l.move_by(doc, e, dx, dy, 0)
 }
 
-/// How wide the content would like to be if it had all the room.
-fn Layout.widest(mut l: Layout, doc: cyclops.dom.Document, e: u64, depth: u64) -> f64 {
-    if depth > DEEPEST { return 0.0 }
-    if l.widths[e].0 == l.runs { return l.widths[e].1 }
-    let look = l.look(doc, e)
-    let size = look.size
-    let is_row = (look.inner == Inner.Flex && !l.styles.is_word(look.direction, "column")) || look.inner == Inner.Row
-    let gap = if is_row { either(l.len(doc, look.column_gap, 0.0, size), 0.0) } else { 0.0 }
-    let most: f64 = 0.0
-    let line: f64 = 0.0
-    for c in doc.shown(e) {
-        if doc.nodes[c].kind == cyclops.dom.Kind.Text {
-            let text = collapsed(doc.nodes[c].text)
-            if text != " " || line > 0.0 { line += text_width(text, size) }
-            continue
-        }
-        if doc.nodes[c].kind != cyclops.dom.Kind.Element { continue }
-        let its = l.look(doc, c)
-        if its.outer == Outer.None || its.is_out { continue }
-        if doc.nodes[c].name == "br" {
-            most = std.f64.max(most, line)
-            line = 0.0
-            continue
-        }
-        let (margin, padding) = (l.edges(doc, its.margin, 0.0, its.size), l.edges(doc, its.padding, 0.0, its.size))
-        let extra = padding.left + padding.right + margin.left + margin.right + its.border.left + its.border.right
-        let own = if its.outer == Outer.Inline { UNKNOWN } else { l.len(doc, its.width, UNKNOWN, its.size) }
-        let width = extra + (if is_known(own) { own } else if its.natural is .Some(n) { n.0 } else { l.widest(doc, c, depth + 1) })
-        if is_row { line += width + (if line > 0.0 { gap } else { 0.0 }) } else if its.outer != Outer.Block { line += width } else {
-            most = std.f64.max(most, std.f64.max(line, width))
-            line = 0.0
-        }
-    }
-    let width = std.f64.max(most, line)
-    l.widths[e] = (l.runs, width)
-    width
-}
-
 // Blocks and lines
 
-fn Layout.flow(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
-    let f = Flow {
-        x, room, top: y, last: 0.0, has_line: false, used: 0.0, line_height: 0.0, moves: [], left: 0.0, right: 0.0, float_end: y, holder
-        align: look.text_align, never_wraps: look.never_wraps, spans: []
-    }
+fn Layout.flow(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, holder: Holder, legend: u64, eats: bool, mut later: Vec<(u64, f64, f64)>) -> f64 {
+    let f = Flow.new(look, x, y, room, holder)
+    f.skips = legend
+    // Old pages have lines only as high as what stands on them.
+    if doc.is_quirky { f.strut = (0.0, 0.0) }
+    f.eats = eats
+    l.fit(mut f)
+    if look.indent != V_0PX { f.indent = either(l.len(doc, look.indent, room, look.size), 0.0) }
     l.inline(doc, e, look, mut f, mut later)
     l.close(doc, mut f)
     for span in f.spans { l.span_box(doc, span.0, span.1, span.2, span.3) }
-    std.f64.max(f.top, f.float_end) - y
+    l.hanging = if f.eats { 0.0 } else { f.last }
+    if is_known(f.cut) { f.cut - y } else { f.top - y }
 }
 
-fn Flow.open(mut f: Flow, height: f64) {
+fn Flow.new(look: Look, x: f64, y: f64, room: f64, holder: Holder) -> Flow {
+    Flow {
+        x, room, top: y, last: 0.0, eats: false, skips: NIL, has_line: false, used: 0.0, up: 0.0, down: 0.0, strut: rise(look), raise: 0.0, moves: [], left: 0.0, right: 0.0, holder
+        indent: 0.0, tail: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN
+        align: look.text_align, never_wraps: look.never_wraps, spans: [], widest: 0.0
+    }
+}
+
+/// How far a line of this type reaches above and below what its letters stand on.
+fn rise(look: Look) -> (f64, f64) {
+    let up = baseline(look.type, look.line_height)
+    (up, look.line_height - up)
+}
+
+fn Flow.open(mut f: Flow, up: f64, down: f64) {
     if !f.has_line {
         f.has_line = true
-        f.used = f.left
-        f.line_height = 0.0
+        f.eats = false
+        f.used = f.left + f.indent
+        f.indent = 0.0
+        f.tail = 0.0
+        f.is_spaced = false
+        f.up = f.strut.0
+        f.down = f.strut.1
     }
-    f.line_height = std.f64.max(f.line_height, height)
+    f.up = std.f64.max(f.up, up)
+    f.down = std.f64.max(f.down, down)
 }
 
 /// Where the next word goes.
 fn Flow.pen(f: Flow) -> f64 { f.x + (if f.has_line { f.used } else { f.left }) }
 
-fn Flow.pass_floats(mut f: Flow) {
-    if f.top < f.float_end { return }
-    f.left = 0.0
-    f.right = 0.0
+/// Notes how far the floats reach in at the place where the next line begins.
+fn Layout.fit(l: Layout, mut f: Flow) {
+    let (left, right) = l.reach_in(f.x, f.room, f.top)
+    f.left = left
+    f.right = right
 }
 
-/// Ends a line and moves what is on it to where `text-align` wants it.
+fn Layout.reach_in(l: Layout, x: f64, room: f64, top: f64) -> (f64, f64) {
+    let (left, right): (f64, f64) = (0.0, 0.0)
+    for f in l.floats {
+        if f.rect.y > top + 0.01 || f.rect.y + f.rect.height <= top + 0.01 { continue }
+        if f.is_left { left = std.f64.max(left, f.rect.x + f.rect.width - x) } else { right = std.f64.max(right, x + room - f.rect.x) }
+    }
+    (left, right)
+}
+
+/// Whether the floats in a box are its own matter: it is as high as they are, and stands beside
+/// those of others instead of letting its lines flow around them.
+fn Layout.keeps_floats(mut l: Layout, doc: cyclops.dom.Document, e: u64, shrinks: bool) -> bool {
+    let look = l.look(doc, e)
+    shrinks || look.clips || look.inner != Inner.Flow || look.natural.is_some() || look.lines > 0 || look.outer == Outer.InlineBlock || look.display == V_TABLE_CELL || l.styles.is_word(look.display, "flow-root") || doc.above(e) == NIL || l.look(doc, doc.above(e)).inner != Inner.Flow
+}
+
+/// Ends a line. Now that its height is known, everything on it goes to its place, and to where
+/// `text-align` wants it.
 fn Layout.close(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow) {
     if !f.has_line { return }
-    let spare = f.room - f.used
+    // The space at the end of a line hangs over.
+    let spare = f.room - f.used + f.tail - f.right
+    f.widest = std.f64.max(f.widest, f.used - f.tail)
     let moves = std.mem.take(mut f.moves)
-    if spare > 0.0 && (f.align is .Center | .End) {
-        let by = if f.align is .Center { spare / 2.0 } else { spare }
-        for step in moves { match step { .Spot(i, j) => l.spots[i][j].x += by, .Node(node) => l.move_by(doc, node, by, 0.0, 0) } }
+    let by = if spare <= 0.0 { 0.0 } else if f.align is .Center { spare / 2.0 } else if f.align is .End { spare } else { 0.0 }
+    let height = f.up + f.down
+    for p in moves {
+        let down = match p.hangs {
+            .Line => f.up - p.up,
+            .Top => 0.0,
+            .Bottom => height - p.up,
+        }
+        match p.what {
+            .Spot(i, j) => {
+                l.spots[i][j].x += by
+                l.spots[i][j].y += down
+            },
+            .Node(node) => l.move_by(doc, node, by, down, 0),
+        }
     }
-    f.top += f.line_height
+    l.base = f.top + f.up
+    if !is_known(l.first) { l.first = l.base }
+    f.count += 1
+    f.top += height
+    if f.count == f.limit { f.cut = f.top }
     f.has_line = false
     f.last = 0.0
-    f.pass_floats()
+    l.fit(mut f)
+}
+
+/// How far `vertical-align` lifts an inline element, as text around it of size `size` sees it.
+fn Layout.lift(mut l: Layout, doc: cyclops.dom.Document, c: u64, its: Look, size: f64) -> f64 {
+    let align = l.styles.specified(doc, c, P_VERTICAL_ALIGN)
+    if align == V_BASELINE { return 0.0 }
+    match l.styles.words.texts[align.to_u64()] {
+        "super" => size / 3.0 + 1.0,
+        "sub" => 0.0 - size / 5.0 - 1.0,
+        "top" | "bottom" | "middle" | "text-top" | "text-bottom" => 0.0,
+        _ => either(l.len(doc, align, its.line_height, its.size), 0.0),
+    }
+}
+
+/// Puts a box on the line.
+fn Layout.stand(mut l: Layout, doc: cyclops.dom.Document, c: u64, its: Look, around: Look, box: Size, mut f: Flow) {
+    let at = l.styles.specified(doc, c, P_VERTICAL_ALIGN)
+    let height = std.f64.max(box.height, 0.0)
+    let word = l.styles.words.text(at)
+    let base = l.placed[c].base
+    // A box with text stands on its last line, a picture on its lower edge.
+    let up = if is_known(base) && !its.clips { base + box.margin.top } else { height }
+    let hangs = Hang.Line
+    match word {
+        "baseline" => {},
+        "middle" => up = height / 2.0 + around.size * 0.225,
+        "top" => hangs = .Top,
+        "bottom" => {
+            hangs = .Bottom
+            up = height
+        },
+        "text-top" => up = reach(around.type.face).0 * around.size,
+        "text-bottom" => up = height - reach(around.type.face).1 * around.size,
+        _ => up += l.lift(doc, c, its, around.size),
+    }
+    up += f.raise
+    if hangs == Hang.Line { f.open(up, height - up) } else {
+        f.open(0.0, 0.0)
+        if height > f.up + f.down { if hangs == Hang.Top { f.down = height - f.up } else { f.up = height - f.down } }
+    }
+    l.move_by(doc, c, f.x + f.used, f.top, 0)
+    f.moves.push(Piece { what: .Node(c), up, hangs })
+    f.used += box.width
+    f.tail = 0.0
+    f.is_spaced = false
 }
 
 fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Look, mut f: Flow, mut later: Vec<(u64, f64, f64)>) {
@@ -415,21 +587,40 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
         }
         if doc.nodes[c].kind != cyclops.dom.Kind.Element { continue }
         let its = l.look(doc, c)
-        if its.outer == Outer.None { continue }
+        if its.outer == Outer.None || c == f.skips { continue }
         if its.is_out {
             later.push((c, f.x + (if f.has_line { f.used } else { 0.0 }), f.top))
             continue
         }
-        let float = l.styles.words.texts[its.float.to_u64()]
-        if float is "left" | "right" {
-            let is_left = float == "left"
+        if its.float == V_LEFT || its.float == V_RIGHT {
+            let is_left = its.float == V_LEFT
             let r = l.block(doc, c, 0.0, f.top, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
-            l.move_by(doc, c, if is_left { f.x + f.left } else { f.x + f.room - f.right - r.width }, 0.0, 0)
+            let top = std.f64.max(f.top, l.past(its.clear, f.top))
+            // No float stands higher than one before it.
+            for other in l.floats { top = std.f64.max(top, other.rect.y) }
+            let is_here = top == f.top && (!f.has_line || f.used - f.tail + r.width <= f.room - f.right + 0.02)
+            if f.has_line && !is_here && top == f.top { top += f.up + f.down }
+            let (left, right) = l.reach_in(f.x, f.room, top)
+            // If it does not fit beside those before it, it goes below them.
+            for _ in l.floats.clone() {
+                if left + right == 0.0 || left + right + r.width <= f.room + 0.02 { break }
+                let next = std.f64.INFINITY
+                for other in l.floats { if other.rect.y + other.rect.height > top + 0.01 { next = std.f64.min(next, other.rect.y + other.rect.height) } }
+                if next == std.f64.INFINITY { break }
+                top = next
+                let now = l.reach_in(f.x, f.room, top)
+                left = now.0
+                right = now.1
+            }
+            let at = Rect { x: if is_left { f.x + left } else { f.x + f.room - right - r.width }, y: top, width: r.width, height: r.height }
+            l.move_by(doc, c, at.x, top - f.top, 0)
+            l.floats.push(Float { is_left, rect: at })
+            if top != f.top || r.height <= 0.0 { continue }
+            f.right = if is_left { f.right } else { right + r.width }
             if is_left {
-                f.left += r.width
-                if f.has_line { f.used += r.width }
-            } else { f.right += r.width }
-            f.float_end = std.f64.max(f.float_end, f.top + r.height)
+                f.left = left + r.width
+                if f.has_line { l.shift(doc, mut f, r.width) }
+            }
             continue
         }
         if its.outer == Outer.Contents {
@@ -437,9 +628,14 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
             continue
         }
         if doc.nodes[c].name == "br" {
-            f.open(look.line_height)
-            l.placed[c] = fresh(l.runs, Rect { x: f.x + f.used, y: f.top, width: 0.0, height: f.line_height })
+            let (up, down) = rise(look)
+            f.open(up, down)
+            l.placed[c] = fresh(l.runs, Rect { x: f.x + f.used, y: f.top, width: 0.0, height: f.up + f.down })
             l.close(doc, mut f)
+            if its.clear != V_NONE {
+                f.top = std.f64.max(f.top, l.past(its.clear, f.top))
+                l.fit(mut f)
+            }
             continue
         }
         let has_size = !(its.natural is .None)
@@ -448,36 +644,63 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
             let before = margin.left + padding.left + its.border.left
             let after = margin.right + padding.right + its.border.right
             if before != 0.0 {
-                f.open(0.0)
+                f.open(0.0, 0.0)
                 f.used += before
             }
             let start = (f.pen(), f.top)
+            let lift = l.lift(doc, c, its, look.size)
+            f.raise += lift
             l.nest(doc, c, its, mut f, mut later)
+            f.raise -= lift
             if after != 0.0 {
-                f.open(0.0)
+                f.open(0.0, 0.0)
                 f.used += after
+                f.tail = 0.0
             }
             f.spans.push((c, start.0, start.1, its.size))
         } else if its.outer != Outer.Block || (has_size && its.display != V_BLOCK) {
             let r = l.block(doc, c, 0.0, 0.0, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
             if f.has_line && f.used + r.width > f.room - f.right + 0.5 && f.used > f.left && !f.never_wraps { l.close(doc, mut f) }
-            f.open(std.f64.max(r.height, 0.0))
-            l.move_by(doc, c, f.x + f.used, f.top, 0)
-            f.moves.push(.Node(c))
-            f.used += r.width
+            l.stand(doc, c, its, look, r, mut f)
         } else {
             l.close(doc, mut f)
-            if its.clear != V_NONE {
-                f.top = std.f64.max(f.top, f.float_end)
+            let is_apart = l.keeps_floats(doc, c, false)
+            let above = if its.display == V_TABLE_CELL { 0.0 } else if is_apart { either(l.len(doc, its.margin.0, f.room, its.size), 0.0) } else { l.margin_above(doc, c, its, f.room, 0) }
+            let shared = if f.eats { above } else { f.last + above - joined(f.last, above) }
+            let below = l.past(its.clear, UNKNOWN)
+            if is_known(below) && below > f.top - shared + above {
+                f.top = below - above + shared
+                f.eats = false
+            }
+            l.fit(mut f)
+            // What keeps its floats stands beside those of others. In other blocks the lines do.
+            if !l.floats.is_empty() && !is_apart {
                 f.left = 0.0
                 f.right = 0.0
             }
-            let above = either(l.len(doc, its.margin.0, f.room, its.size), 0.0)
-            let joined = std.f64.min(f.last, std.f64.max(0.0, above))
-            let r = l.block(doc, c, f.x + f.left, f.top - joined, f.room - f.left - f.right, f.holder, false, (UNKNOWN, UNKNOWN))
-            f.top += r.height - joined
-            f.last = std.f64.max(0.0, r.margin.bottom)
-            f.pass_floats()
+            if f.left + f.right > 0.0 {
+                let wants = l.outer_wants(doc, c, its, 0)
+                if wants.least > f.room - f.left - f.right + 0.02 {
+                    f.top = std.f64.max(f.top, l.past(l.styles.words.id("both"), f.top))
+                    l.fit(mut f)
+                }
+            }
+            let room = f.room - f.left - f.right
+            let r = l.block(doc, c, f.x + f.left, f.top - shared, room, f.holder, false, (UNKNOWN, UNKNOWN))
+            if look.centers is .Some(way) && r.width < room && its.margin.1 != V_AUTO && its.margin.3 != V_AUTO { l.move_by(doc, c, if way == Align.Center { (room - r.width) / 2.0 } else { room - r.width }, 0.0, 0) }
+            if !is_apart && r.height - r.margin.top - r.margin.bottom <= 0.0 && r.margin.top + r.margin.bottom >= 0.0 && l.placed[c].rect.height == 0.0 {
+                // The margins of an empty block fall into one.
+                if !f.eats {
+                    let all = joined(f.last, joined(r.margin.top, r.margin.bottom))
+                    f.top += all - f.last
+                    f.last = all
+                }
+            } else {
+                f.eats = false
+                f.top += r.height - shared
+                f.last = r.margin.bottom
+            }
+            l.fit(mut f)
         }
     }
 }
@@ -488,416 +711,196 @@ fn Layout.nest(mut l: Layout, doc: cyclops.dom.Document, c: u64, its: Look, mut 
     l.deep -= 1
 }
 
-/// Width as a part of the size of the text, and length in UTF-16 units.
-fn measure(text: view str) -> (f64, u64) {
-    let n: f64 = 0.0
-    let units: u64 = 0
-    for c in text.chars() {
-        n += char_width(c)
-        units += if c > 0xffff { 2 } else { 1 }
+/// Two margins that meet: the larger one counts, and one below zero takes from it.
+fn joined(a: f64, b: f64) -> f64 { std.f64.max(std.f64.max(a, b), 0.0) + std.f64.min(std.f64.min(a, b), 0.0) }
+
+/// The margin above a block. That of its first child falls together with it if nothing is between.
+fn Layout.margin_above(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, room: f64, depth: u64) -> f64 {
+    let own = either(l.len(doc, look.margin.0, room, look.size), 0.0)
+    if depth > 30 || look.border.top > 0.0 || either(l.len(doc, look.padding.0, room, look.size), 0.0) > 0.0 { return own }
+    if l.first_margin(doc, e, room, depth) is .Some(inner) { joined(own, inner) } else { own }
+}
+
+/// The margin above the first block in `e`, if nothing stands before it.
+fn Layout.first_margin(mut l: Layout, doc: cyclops.dom.Document, e: u64, room: f64, depth: u64) -> Option<f64> {
+    if depth > 30 { return .None }
+    for c in doc.shown(e) {
+        if doc.nodes[c].kind == cyclops.dom.Kind.Text {
+            if doc.nodes[c].text.trim().is_empty() { continue }
+            return .Some(0.0)
+        }
+        if !doc.is_element(c) { continue }
+        let its = l.look(doc, c)
+        if its.outer == Outer.None || its.is_out || its.float != V_NONE { continue }
+        if (its.outer is .Inline | .Contents) && its.natural.is_none() {
+            // A block may stand in an `a`.
+            if l.first_margin(doc, c, room, depth + 1) is .Some(inner) { return .Some(inner) }
+            continue
+        }
+        if its.outer != Outer.Block || its.clear != V_NONE || its.display == V_TABLE_CELL { return .Some(0.0) }
+        return .Some(if l.keeps_floats(doc, c, false) { either(l.len(doc, its.margin.0, room, its.size), 0.0) } else { l.margin_above(doc, c, its, room, depth + 1) })
     }
-    (n, units)
+    .None
+}
+
+fn Layout.legend_of(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> u64 {
+    for c in doc.children(e) { if doc.is_element(c) && doc.nodes[c].name == "legend" && l.look(doc, c).outer != Outer.None { return c } }
+    NIL
+}
+
+/// A flex or grid box stands on the same line as the first item in it.
+fn Layout.stand_on_first(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
+    for c in doc.shown(e) {
+        if doc.nodes[c].kind == cyclops.dom.Kind.Text && !doc.nodes[c].text.trim().is_empty() {
+            l.base = l.first
+            return
+        }
+        if !doc.is_element(c) || l.placed[c].run != l.runs || l.look(doc, c).is_out { continue }
+        let now = l.placed[c]
+        l.first = now.rect.y + (if is_known(now.first) { now.first } else { now.rect.height })
+        l.base = l.first
+        return
+    }
+}
+
+/// Below the floats that `clear` names, if there are any, else `otherwise`.
+fn Layout.past(l: Layout, clear: u32, otherwise: f64) -> f64 {
+    let low = otherwise
+    if clear == V_NONE { return low }
+    for f in l.floats { if clear != (if f.is_left { V_RIGHT } else { V_LEFT }) && f.rect.height > 0.0 { low = std.f64.max(either(low, f.rect.y), f.rect.y + f.rect.height) } }
+    low
+}
+
+/// Moves what is on the line already aside for a float.
+fn Layout.shift(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, by: f64) {
+    f.used += by
+    for p in f.moves {
+        match p.what {
+            .Spot(i, j) => l.spots[i][j].x += by,
+            .Node(node) => l.move_by(doc, node, by, 0.0, 0),
+        }
+    }
 }
 
 /// Puts the words of a text on lines.
 fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, mut f: Flow) {
     let keeps = look.keeps_space
     let text = if keeps { doc.nodes[node].text.clone() } else { collapsed(doc.nodes[node].text) }
-    if text.is_empty() || (!keeps && text == " " && !f.has_line) { return }
-    let height = look.line_height
-    let space = char_width(32) * look.size
+    if text.is_empty() || (!keeps && text == " " && (!f.has_line || f.used == f.left)) { return }
+    let (up, down) = rise(look)
+    up += f.raise
+    down -= f.raise
+    // The box of the text itself is as high as its letters.
+    let (above, below) = (rounded(reach(look.type.face).0 * look.size), rounded(reach(look.type.face).1 * look.size))
+    let height = above + below
+    let space = char_width(32, look.type.face) * look.size + look.type.spacing
     let mine = l.spots.len()
     l.spots.push([])
     let src: [u8] = text
     let at: u64 = 0
     let i: u64 = 0
+    let is_loose = look.breaks == Breaks.All
     while i < src.len {
         let from = i
-        i += 1
-        if keeps {
-            if src[from] == '\n' {
-                f.open(height)
-                l.close(doc, mut f)
-                at += 1
-                continue
-            }
-            while i < src.len && src[i] != '\n' { i += 1 }
-        } else { while i < src.len && src[i] != ' ' { i += 1 } }
-        let (wide, units) = measure(text[from..i])
-        let width = wide * look.size
-        if f.has_line && !f.never_wraps && f.used + width > f.room - f.right + 0.5 && f.used > f.left { l.close(doc, mut f) }
-        f.open(height)
-        // A space at the start of a line is not shown.
-        let shown = if f.used == f.left && src[from] == ' ' && !keeps { std.f64.max(0.0, width - space) } else { width }
-        let spot = Spot { x: f.x + f.used, y: f.top, width: shown, height, at, len: units }
+        if keeps && src[from] == '\n' {
+            f.open(up, down)
+            l.close(doc, mut f)
+            at += 1
+            i += 1
+            continue
+        }
+        if keeps && f.never_wraps { while i < src.len && src[i] != '\n' { i += 1 } } else { i = next_break(src, from, is_loose) }
+        let begins = src[from] == ' ' && !keeps
+        let (width, units) = measure(text[from..i], look.type)
+        // Of two spaces one is shown, and none at the start of a line.
+        let is_first = !f.has_line || f.used == f.left
+        let hides = begins && (is_first || f.is_spaced)
+        if hides { width = std.f64.max(0.0, width - space) }
+        let can_break = !f.never_wraps && f.has_line && f.used > f.left && (begins || from > 0 || f.is_spaced || f.tail > 0.0)
+        let is_only_space = begins && i == from + 1
+        if can_break && !is_only_space && f.used + width > f.room - f.right + 0.02 {
+            l.close(doc, mut f)
+            if begins && !hides { width = std.f64.max(0.0, width - space) }
+            hides = begins
+        }
+        if look.breaks == Breaks.Long && !is_loose && i > from + 1 && !f.never_wraps && width > f.room - f.left - f.right + 0.02 {
+            // Too long for any line: once more, letter by letter.
+            is_loose = true
+            i = from
+            continue
+        }
+        if is_loose && look.breaks == Breaks.Long && i < src.len && src[i] == ' ' { is_loose = false }
+        f.open(up, down)
+        let spot = Spot { x: f.x + f.used, y: f.top, width, height, at, len: units }
         at += units
-        f.used += shown
+        f.used += width
+        f.is_spaced = is_only_space
+        f.tail = if is_only_space && !hides { space } else { 0.0 }
         let count = l.spots[mine].len()
         if count > 0 {
             let before = l.spots[mine][count - 1]
             if before.y == spot.y && std.f64.abs(before.x + before.width - spot.x) < 0.5 {
-                l.spots[mine][count - 1].width += shown
+                l.spots[mine][count - 1].width += width
                 l.spots[mine][count - 1].len += units
                 continue
             }
         }
         l.spots[mine].push(spot)
-        f.moves.push(.Spot(mine, count))
+        f.moves.push(Piece { what: .Spot(mine, count), up: above + f.raise, hangs: .Line })
     }
     if !l.spots[mine].is_empty() { l.texts[node] = (l.runs, mine) }
 }
 
-/// An inline element is as large as what it holds.
+/// The box of an inline element: as wide as what it holds, as high as its letters.
 fn Layout.span_box(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, size: f64) {
     let look = l.look(doc, e)
     let padding = l.edges(doc, look.padding, 0.0, size)
-    let ends = (std.f64.INFINITY, std.f64.INFINITY, 0.0 - std.f64.INFINITY, 0.0 - std.f64.INFINITY)
+    padding = Sides { top: padding.top + look.border.top, right: padding.right + look.border.right, bottom: padding.bottom + look.border.bottom, left: padding.left + look.border.left }
+    let (up, down, _) = reach(look.type.face)
+    let ends = Ends { left: std.f64.INFINITY, top: std.f64.INFINITY, right: 0.0 - std.f64.INFINITY, bottom: 0.0 - std.f64.INFINITY, foot: 0.0 - std.f64.INFINITY }
     l.spread(doc, e, mut ends, 0)
     let wide = padding.left + padding.right
-    let rect = if ends.0 == std.f64.INFINITY { Rect { x, y, width: wide, height: if wide > 0.0 { size * 1.15 } else { 0.0 } } } else {
-        Rect { x: ends.0 - padding.left, y: ends.1 - padding.top, width: ends.2 - ends.0 + wide, height: ends.3 - ends.1 + padding.top + padding.bottom }
+    let rect = if ends.left == std.f64.INFINITY { Rect { x, y, width: wide, height: if wide > 0.0 { rounded(up * size) + rounded(down * size) } else { 0.0 } } } else {
+        if ends.top == std.f64.INFINITY {
+            ends.top = ends.foot - rounded(up * size)
+            ends.bottom = ends.foot + rounded(down * size)
+        }
+        Rect { x: ends.left - padding.left, y: ends.top - padding.top, width: ends.right - ends.left + wide, height: ends.bottom - ends.top + padding.top + padding.bottom }
     }
     l.placed[e] = fresh(l.runs, rect)
 }
 
-/// Widens `ends` until everything shown in `node` is inside.
-fn Layout.spread(l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: (f64, f64, f64, f64), depth: u64) {
+/// Where something begins and ends. `foot` is the lowest edge of a box in it.
+struct Ends { left: f64, top: f64, right: f64, bottom: f64, foot: f64 }
+
+/// Widens `ends` until everything shown in `node` is inside. Only text counts for the height.
+fn Layout.spread(l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: Ends, depth: u64) {
     if depth > DEEPEST { return }
     for child in doc.shown(node) {
-        if l.texts[child].0 == l.runs { for t in l.spots[l.texts[child].1] { widen(mut ends, t.x, t.y, t.width, t.height) } }
+        if l.texts[child].0 == l.runs {
+            for t in l.spots[l.texts[child].1] {
+                ends.left = std.f64.min(ends.left, t.x)
+                ends.right = std.f64.max(ends.right, t.x + t.width)
+                ends.top = std.f64.min(ends.top, t.y)
+                ends.bottom = std.f64.max(ends.bottom, t.y + t.height)
+            }
+        }
         let is_box = doc.is_element(child) && l.placed[child].run == l.runs
         if is_box {
             let r = l.placed[child].rect
-            widen(mut ends, r.x, r.y, r.width, r.height)
-        } else { l.spread(doc, child, mut ends, depth + 1) }
-    }
-}
-
-fn widen(mut ends: (f64, f64, f64, f64), x: f64, y: f64, width: f64, height: f64) {
-    ends.0 = std.f64.min(ends.0, x)
-    ends.1 = std.f64.min(ends.1, y)
-    ends.2 = std.f64.max(ends.2, x + width)
-    ends.3 = std.f64.max(ends.3, y + height)
-}
-
-// Flex, grid and tables
-
-/// The items of a flex or grid box. Loose text counts as an item of its own.
-fn Layout.items_of(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, mut later: Vec<(u64, f64, f64)>, mut out: Vec<u64>, depth: u64) {
-    if depth > DEEPEST { return }
-    for c in doc.shown(e) {
-        if doc.nodes[c].kind == cyclops.dom.Kind.Text {
-            if !doc.nodes[c].text.trim().is_empty() { out.push(c) }
-            continue
-        }
-        if doc.nodes[c].kind != cyclops.dom.Kind.Element { continue }
-        let its = l.look(doc, c)
-        if its.outer == Outer.None { continue }
-        if its.is_out { later.push((c, x, y)) } else if its.outer == Outer.Contents { l.items_of(doc, c, x, y, mut later, mut out, depth + 1) } else { out.push(c) }
-    }
-}
-
-/// Lays out one item, a loose text too.
-fn Layout.place(mut l: Layout, doc: cyclops.dom.Document, c: u64, size: f64, x: f64, y: f64, room: f64, holder: Holder, shrinks: bool, given: (f64, f64)) -> Size {
-    if doc.is_element(c) { return l.block(doc, c, x, y, room, holder, shrinks, given) }
-    let width = text_width(collapsed(doc.nodes[c].text).trim().clone(), size)
-    let lines = std.f64.max(1.0, std.f64.ceil(width / std.f64.max(room, 1.0)))
-    let height = lines * size * 1.15
-    let shown = std.f64.min(width, room)
-    l.texts[c] = (l.runs, l.spots.len())
-    l.spots.push([Spot { x, y, width: shown, height, at: 0, len: measure(doc.nodes[c].text.trim()).1 }])
-    Size { width: shown, height, margin: NO_SIDES }
-}
-
-/// What is left over before the first item, and between two.
-fn shares(how: Spread, spare: f64, count: u64) -> (f64, f64) {
-    let n = count.to_f64()
-    if spare <= 0.0 { return (0.0, 0.0) }
-    match how {
-        .Center => (spare / 2.0, 0.0),
-        .End => (spare, 0.0),
-        .Between => (0.0, if count > 1 { spare / (n - 1.0) } else { 0.0 }),
-        .Around => (spare / n / 2.0, spare / n),
-        .Evenly => (spare / (n + 1.0), spare / (n + 1.0)),
-        .Start => (0.0, 0.0),
-    }
-}
-
-struct FlexItem { node: u64, is_element: bool, grow: f64, shrink: f64, align: Align, auto_left: bool, auto_right: bool, base: f64, order: f64 }
-
-fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
-    let is_column = l.styles.is_word(look.direction, "column")
-    let nodes: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut nodes, 0)
-    let gap = either(l.len(doc, if is_column { look.row_gap } else { look.column_gap }, room, look.size), 0.0)
-    let cross = either(l.len(doc, if is_column { look.column_gap } else { look.row_gap }, room, look.size), 0.0)
-    let items: Vec<FlexItem> = []
-    for node in nodes {
-        let item = FlexItem { node, is_element: false, grow: 0.0, shrink: 1.0, align: look.align_items, auto_left: false, auto_right: false, base: 0.0, order: 0.0 }
-        if doc.is_element(node) {
-            let its = l.look(doc, node)
-            item = FlexItem {
-                node, is_element: true, grow: its.grow, shrink: its.shrink, align: its.align_self ?? look.align_items
-                auto_left: its.margin.3 == V_AUTO, auto_right: its.margin.1 == V_AUTO, base: 0.0, order: its.order
+            ends.left = std.f64.min(ends.left, r.x)
+            ends.right = std.f64.max(ends.right, r.x + r.width)
+            ends.foot = std.f64.max(ends.foot, r.y + r.height)
+            if child < l.styles.slots.len() && l.styles.slots[child] != NONE && l.styles.looks[l.styles.slots[child].to_u64()].outer == Outer.Block {
+                ends.top = std.f64.min(ends.top, r.y)
+                ends.bottom = std.f64.max(ends.bottom, r.y + r.height)
             }
         }
-        let at = items.len()
-        while at > 0 && items[at - 1].order > item.order { at -= 1 }
-        try { items.insert(at, item)? } catch { std.NotFound { .. } => {} }
+        // A box inside that is not inline itself has lines of its own.
+        let slot = if is_box && child < l.styles.slots.len() { l.styles.slots[child] } else { NONE }
+        if slot != NONE && (l.styles.looks[slot.to_u64()].outer != Outer.Inline || l.styles.looks[slot.to_u64()].natural.is_some()) { continue }
+        l.spread(doc, child, mut ends, depth + 1)
     }
-    if l.styles.is_word(look.direction, "reverse") { items.reverse() }
-    if is_column { return l.column(doc, look, items, x, y, room, height, gap, holder) }
-    // How wide each item starts, then what is left is shared out.
-    for i in 0..items.len() { items[i].base = l.basis(doc, items[i].node, look.size, room) }
-    let lines: Vec<(u64, u64)> = []
-    let from: u64 = 0
-    let used: f64 = 0.0
-    for i in 0..items.len() {
-        let width = items[i].base + (if i > from { gap } else { 0.0 })
-        if look.wraps && i > from && used + width > room + 0.5 {
-            lines.push((from, i))
-            from = i
-            used = items[i].base
-        } else { used += width }
-    }
-    if from < items.len() { lines.push((from, items.len())) }
-    let top = y
-    for line in lines { top += l.flex_line(doc, look, items, line.0, line.1, x, top, room, if lines.len() == 1 { height } else { UNKNOWN }, gap, holder) + cross }
-    std.f64.max(0.0, top - y - cross)
-}
-
-/// The width an item has before the row shares out what is left, with its margins.
-fn Layout.basis(mut l: Layout, doc: cyclops.dom.Document, node: u64, size: f64, room: f64) -> f64 {
-    if !doc.is_element(node) { return text_width(collapsed(doc.nodes[node].text).trim().clone(), size) }
-    let its = l.look(doc, node)
-    let padding = l.edges(doc, its.padding, room, its.size)
-    let margin = l.edges(doc, its.margin, room, its.size)
-    let extra = padding.left + padding.right + its.border.left + its.border.right
-    let width = l.len(doc, its.basis, room, its.size)
-    if !is_known(width) { width = l.len(doc, its.width, room, its.size) }
-    margin.left + margin.right + (if is_known(width) { if its.is_border_box { std.f64.max(width, extra) } else { width + extra } } else if its.natural is .Some(n) { n.0 + extra } else { std.f64.ceil(l.widest(doc, node, 0)) + extra })
-}
-
-fn Layout.flex_line(mut l: Layout, doc: cyclops.dom.Document, look: Look, items: Vec<FlexItem>, from: u64, to: u64, x: f64, top: f64, room: f64, height: f64, gap: f64, holder: Holder) -> f64 {
-    let total = gap * (to - from - 1).to_f64()
-    let all: f64 = 0.0
-    let shrink: f64 = 0.0
-    let autos: f64 = 0.0
-    for i in from..to {
-        total += items[i].base
-        all += items[i].grow
-        shrink += items[i].shrink * items[i].base
-        if items[i].auto_left { autos += 1.0 }
-        if items[i].auto_right { autos += 1.0 }
-    }
-    let spare = room - total
-    let (first, between): (f64, f64) = if all > 0.0 || autos > 0.0 { (0.0, 0.0) } else { shares(look.justify, spare, to - from) }
-    let at = x + first
-    let tall: f64 = 0.0
-    let sizes: Vec<Size> = []
-    let shares_auto = spare > 0.0 && all == 0.0
-    for i in from..to {
-        let item = items[i]
-        let width = if spare > 0.0 && all > 0.0 { item.base + spare * item.grow / all } else if spare < 0.0 && shrink > 0.0 { std.f64.max(0.0, item.base + spare * item.shrink * item.base / shrink) } else { item.base }
-        if item.auto_left && shares_auto { at += spare / autos }
-        let margins: f64 = 0.0
-        if item.is_element {
-            let its = l.look(doc, item.node)
-            let margin = l.edges(doc, its.margin, room, its.size)
-            margins = margin.left + margin.right
-        }
-        let r = l.place(doc, item.node, look.size, at, top, room, holder, true, (std.f64.max(0.0, width - margins), UNKNOWN))
-        sizes.push(r)
-        tall = std.f64.max(tall, r.height)
-        at += width + gap + between
-        if item.auto_right && shares_auto { at += spare / autos }
-    }
-    if is_known(height) { tall = height }
-    for i in from..to {
-        let item = items[i]
-        let r = sizes[i - from]
-        match item.align {
-            .Center => l.move_by(doc, item.node, 0.0, (tall - r.height) / 2.0, 0),
-            .End => l.move_by(doc, item.node, 0.0, tall - r.height, 0),
-            .Stretch => {
-                if !item.is_element || r.height >= tall { continue }
-                let its = l.look(doc, item.node)
-                if its.height != V_AUTO || !(its.natural is .None) { continue }
-                let inside = tall - r.margin.top - r.margin.bottom
-                let now = l.placed[item.node].rect
-                if its.inner == Inner.Flex {
-                    let _ = l.block(doc, item.node, l.placed[item.node].x, l.placed[item.node].y, room, holder, true, (now.width, inside))
-                } else { l.placed[item.node].rect.height = inside }
-            },
-            .Start => {},
-        }
-    }
-    tall
-}
-
-fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, items: Vec<FlexItem>, x: f64, y: f64, room: f64, height: f64, gap: f64, holder: Holder) -> f64 {
-    let sizes: Vec<Size> = []
-    let total: f64 = if items.is_empty() { 0.0 } else { gap * (items.len() - 1).to_f64() }
-    let all: f64 = 0.0
-    for item in items {
-        let r = l.place(doc, item.node, look.size, x, y, room, holder, !(item.align is .Stretch), (UNKNOWN, UNKNOWN))
-        total += r.height
-        all += item.grow
-        sizes.push(r)
-    }
-    let spare = if is_known(height) { height - total } else { 0.0 }
-    let (first, between): (f64, f64) = if all > 0.0 { (0.0, 0.0) } else { shares(look.justify, spare, items.len()) }
-    let at = y + first
-    for i in 0..items.len() {
-        let item = items[i]
-        let r = sizes[i]
-        let more = if all > 0.0 && spare > 0.0 { spare * item.grow / all } else { 0.0 }
-        let dx = match item.align { .Center => (room - r.width) / 2.0, .End => room - r.width, _ => 0.0 }
-        if more > 0.0 {
-            r = l.place(doc, item.node, look.size, x + dx, at, room, holder, !(item.align is .Stretch), (UNKNOWN, r.height - r.margin.top - r.margin.bottom + more))
-        } else { l.move_by(doc, item.node, dx, at - y, 0) }
-        at += r.height + gap + between
-    }
-    std.f64.max(either(height, 0.0), total)
-}
-
-fn Layout.grid(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
-    let items: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut items, 0)
-    let gap_x = either(l.len(doc, look.column_gap, room, look.size), 0.0)
-    let gap_y = either(l.len(doc, look.row_gap, room, look.size), 0.0)
-    let columns = l.tracks(doc, l.styles.words.text(look.columns), room, gap_x, items.len(), look.size)
-    let col: u64 = 0
-    let top = y
-    let tall: f64 = 0.0
-    for c in items {
-        let span: u64 = 1
-        if doc.is_element(c) {
-            let its = l.look(doc, c)
-            let text = l.styles.words.text(its.column)
-            span = std.num.min(columns.len(), span_in(text) ?? span_in(l.styles.words.text(its.column_end)) ?? (if text is "1 / -1" | "1/-1" { columns.len() } else { 1 }))
-        }
-        if col + span > columns.len() {
-            col = 0
-            top += tall + gap_y
-            tall = 0.0
-        }
-        let left: f64 = 0.0
-        for i in 0..col { left += columns[i] + gap_x }
-        let width = gap_x * (std.num.max(span, 1) - 1).to_f64()
-        for i in col..std.num.min(col + span, columns.len()) { width += columns[i] }
-        let r = l.place(doc, c, look.size, x + left, top, width, holder, false, (UNKNOWN, UNKNOWN))
-        tall = std.f64.max(tall, r.height)
-        col += span
-    }
-    top + tall - y
-}
-
-/// The number in `span 3`.
-fn span_in(text: str) -> Option<u64> {
-    let at = text.find("span ") ?? return .None
-    let rest = text[at + 5..text.len()].trim()
-    let end = number_end(rest, 0)
-    let n = read_number(rest[0..end].clone()) ?? return .None
-    if n >= 1.0 { .Some(std.f64.min(n, 1000.0).to_u64()) } else { .None }
-}
-
-/// The widths of the columns that `grid-template-columns` asks for.
-fn Layout.tracks(mut l: Layout, doc: cyclops.dom.Document, given: str, room: f64, gap: f64, count: u64, size: f64) -> Vec<f64> {
-    if given.is_empty() || given == "none" { return [room] }
-    let text = given
-    for _ in 0..8 {
-        let from = text.find("repeat(") ?? break
-        let end = closing(text, from + 6)
-        let inside = cyclops.css.split(text[from + 7..end].clone(), ',')
-        let comma = text.find_from(",", from) ?? break
-        if inside.len() < 2 || comma >= end { break }
-        let list = text[comma + 1..end].trim().clone()
-        let n = read_number(inside[0]) ?? {
-            let least = if list.starts_with("minmax(") { cyclops.css.split(list[7..closing(list, 6)].clone(), ',')[0].clone() } else { list.clone() }
-            let min = either(l.styles.length_of(doc, least, room, size), 100.0)
-            let fits = std.f64.max(1.0, std.f64.floor((room + gap) / std.f64.max(min + gap, 1.0)))
-            if inside[0] == "auto-fit" { std.f64.min(fits, std.num.max(count, 1).to_f64()) } else { fits }
-        }
-        let repeated = ""
-        for _ in 0..std.f64.min(either(n, 1.0), 1000.0).to_u64() { repeated.push("${list} ") }
-        text = "${text[0..from]}${repeated}${text[std.num.min(end + 1, text.len())..text.len()]}"
-    }
-    let widths: Vec<f64> = []
-    let parts: Vec<f64> = []
-    let taken: f64 = 0.0
-    let all: f64 = 0.0
-    for track in cyclops.css.split(text, ' ') {
-        if track.starts_with("[") { continue }
-        let part = fraction(track)
-        let fixed: f64 = 0.0
-        if part == 0.0 {
-            let one = track.clone()
-            if track.starts_with("minmax(") { for end in cyclops.css.split(track[7..closing(track, 6)].clone(), ',') { one = end.clone() } }
-            fixed = either(l.styles.length_of(doc, one, room, size), 0.0)
-        }
-        widths.push(fixed)
-        parts.push(part)
-        taken += fixed
-        all += part
-    }
-    if widths.is_empty() { return [room] }
-    let rest = std.f64.max(0.0, room - taken - gap * (widths.len() - 1).to_f64())
-    for i in 0..widths.len() { if parts[i] > 0.0 { widths[i] = rest * parts[i] / all } }
-    widths
-}
-
-/// Where the bracket that opens at `from` closes.
-fn closing(text: str, from: u64) -> u64 {
-    let src: [u8] = text
-    let level: i64 = 0
-    for i in from..src.len {
-        if src[i] == '(' { level += 1 }
-        if src[i] == ')' {
-            level -= 1
-            if level == 0 { return i }
-        }
-    }
-    src.len
-}
-
-/// The share of a flexible column, 0 for a fixed one.
-fn fraction(track: str) -> f64 {
-    if track is "auto" | "min-content" | "max-content" { return 1.0 }
-    let plain = if track.ends_with(")") { track[0..track.len() - 1].clone() } else { track.clone() }
-    if !plain.ends_with("fr") { return 0.0 }
-    let src: [u8] = plain
-    let from = plain.len() - 2
-    while from > 0 && ((src[from - 1] >= '0' && src[from - 1] <= '9') || src[from - 1] == '.') { from -= 1 }
-    read_number(plain[from..plain.len() - 2].clone()) ?? 0.0
-}
-
-/// The cells of a table row share its width by how much they hold.
-fn Layout.row(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, room: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
-    let cells: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut cells, 0)
-    let wants: Vec<f64> = []
-    let all: f64 = 0.0
-    for c in cells {
-        let want: f64 = 1.0
-        if doc.is_element(c) {
-            let its = l.look(doc, c)
-            want = std.f64.max(1.0, either(l.len(doc, its.width, room, 16.0), l.widest(doc, c, 0) + 2.0))
-        }
-        wants.push(want)
-        all += want
-    }
-    let size = l.look(doc, e).size
-    let at = x
-    let tall: f64 = 0.0
-    for i in 0..cells.len() {
-        let width = room * wants[i] / all
-        let r = l.place(doc, cells[i], size, at, y, width, holder, false, (width, UNKNOWN))
-        at += width
-        tall = std.f64.max(tall, r.height)
-    }
-    for c in cells { if doc.is_element(c) && l.placed[c].run == l.runs { l.placed[c].rect.height = tall } }
-    tall
 }
 
 // What scripts ask
