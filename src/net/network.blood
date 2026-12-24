@@ -41,8 +41,9 @@ pub enum EventKind {
     /// The answer was to ask elsewhere, and that is done now.
     Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: str, method: str },
     Data(Vec<u8>),
-    /// The rest of the body, or all of it, and the same as it came, if that was packed.
-    End { body: Vec<u8>, packed: Option<Packed> },
+    /// The rest of the body, or all of it, and the same as it came, if that was packed. `place` is
+    /// where it is kept, if it is.
+    End { body: Vec<u8>, packed: Option<Packed>, place: str },
     Fail(str),
     Message { is_text: bool, data: Vec<u8> },
     Closed { code: u64, reason: str, is_clean: bool },
@@ -927,7 +928,8 @@ priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
         body = plain
     }
     if n.conns[i].keep.take() is .Some(headers) && n.conns[i].request is .Some(r) { n.keep(r, headers, packed.clone() ?? Packed { bytes: body.clone(), how: "" }) }
-    n.finish(i, .End { body: move body, packed: move packed })
+    let place = if n.conns[i].request is .Some(r) { n.place_of(r) } else { "" }
+    n.finish(i, .End { body: move body, packed: move packed, place })
     if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
 }
 

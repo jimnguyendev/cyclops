@@ -873,7 +873,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
         }
     }
     tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false, is_kept: false } })
-    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End { body: move body, packed: .None } })
+    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End { body: move body, packed: .None, place: "" } })
     true
 }
 
@@ -931,7 +931,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             tab.tell(.Chunk { id: name, size: bytes.len() })
             tab.answer(key, "data", "", .Some(bytes))
         },
-        .End { body: bytes, packed } => {
+        .End { body: bytes, packed, place } => {
             if tab.is_watched {
                 tab.kinds.retain { k => k.0 != key }
                 tab.keep_body(name, move if move packed is .Some(p) { p } else { cyclops.net.Packed { bytes: bytes.clone(), how: "" } })
@@ -946,6 +946,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 }
                 return
             }
+            if kind == "Script" && !place.is_empty() { tab.vm.await_script(cyclops.js.Awaited { len: bytes.len(), notes: cyclops.net.read_notes(place), place }) }
             tab.look_for_canvas(bytes)
             tab.answer(key, "end", "", .Some(bytes))
         },
@@ -983,6 +984,7 @@ pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
     tab.settle_arrival(mut shared)
     tab.wind(now)
     tab.run_timers(mut shared)
+    for n in std.mem.take(mut tab.vm.noted) { cyclops.net.keep_notes(n.0, n.1) }
     tab.watch_quiet(shared)
 }
 

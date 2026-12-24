@@ -26,8 +26,12 @@ fn Vm.run_code(mut vm: Vm, code: u32) -> Value needs { Cpu } fails { Throw } {
 /// Compiles a script and answers the index of its code.
 pub fn Vm.load(mut vm: Vm, source: str, url: str, is_module: bool = false, site: u32 = NONE) -> u32 needs { Cpu } fails { Throw } {
     let bytes: [u8] = source
-    vm.program.sources.push(Source { text: bytes.to_vec(), url: url.clone() })
+    let is_plain = site == NONE && !is_module
+    let (notes, place) = if is_plain { vm.notes_for(bytes) } else { (Notes {}, "") }
+    vm.program.sources.push(Source { text: bytes.to_vec(), url: url.clone(), notes })
+    let at = vm.program.sources.len() - 1
     let result: Result<u32, SyntaxError> = try vm.compile(source, is_module, site)
+    if !place.is_empty() && result is .Ok(_) { vm.keep_notes(at, place) }
     match result {
         .Ok(code) => code,
         .Err(e) => fail vm.error(.SyntaxError, "${e.message} (${url}, offset ${e.at})"),
@@ -38,10 +42,14 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 needs 
     let whose = vm.turn_to(COMPILING)
     let p = Parser.script(std.mem.replace(mut vm.atoms, Atoms.empty()), source)
     if site < INDIRECT { p.follow(vm.program.evals[site.to_u64()]) }
+    let source_id = vm.program.sources.len() - 1
+    let is_first = vm.program.sources[source_id].notes.list.is_empty()
+    if !is_first { p.recall(std.mem.take(mut vm.program.sources[source_id].notes), .None) }
     let parsed: Result<u32, SyntaxError> = if is_module { try p.module_program() } else { try p.program() }
+    if !is_first { vm.program.sources[source_id].notes = std.mem.take(mut p.notes) }
     let c = Compiler.new(std.mem.take(mut p.ast), std.mem.replace(mut p.atoms, Atoms.empty()), std.mem.replace(mut vm.program, Program {}))
     c.is_lazy = site == NONE && !is_module && !c.out.is_chunked
-    c.takes_notes = c.is_lazy
+    c.takes_notes = c.is_lazy && is_first
     let code: Result<u32, SyntaxError> = match move parsed {
         .Ok(function) => if site == NONE { try c.script(function) } else { try c.evaluated(function, site.to_u64()) },
         .Err(e) => .Err(move e),

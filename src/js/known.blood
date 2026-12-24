@@ -142,3 +142,87 @@ fn Compiler.known_function(mut c: Compiler, i: u64) -> u32 {
     let _ = c.emit(.Closure(index))
     index
 }
+
+// Beyond the page
+
+/// Scripts that are shorter are read again: that takes no longer than to look for a file.
+const WORTH_NOTING: u64 = 32768
+/// How many scripts may be on their way at a time.
+priv const MOST_AWAITED: u64 = 64
+
+/// The notes about a script as they are kept: for this engine, for exactly this text.
+@derive(bind.Pack)
+priv struct KeptNotes { stamp: str, len: u64, hash: u64, texts: Vec<Text>, names: Vec<u32>, list: Vec<Known> }
+
+/// A script that has come and will be run soon. `place` is where its notes belong.
+pub struct Awaited { pub len: u64, pub place: str, pub notes: Vec<u8> }
+
+/// Tells the machine of a script before it gets it, with the notes that were kept.
+pub fn Vm.await_script(mut vm: Vm, move script: Awaited) {
+    if script.len < WORTH_NOTING { return }
+    if vm.awaited.len() == MOST_AWAITED { let _ = vm.awaited.try_remove(0) }
+    vm.awaited.push(move script)
+}
+
+priv fn script_hash(text: [u8]) -> u64 {
+    let h = std.hash.WyHash.new(0)
+    h.update(text)
+    h.finish()
+}
+
+/// What is known about a script that is about to be read, and where its notes belong if there are
+/// none yet.
+fn Vm.notes_for(mut vm: Vm, text: [u8]) -> (Notes, str) {
+    let place = ""
+    if text.len < WORTH_NOTING { return (Notes {}, place) }
+    let i: u64 = 0
+    while i < vm.awaited.len() {
+        if vm.awaited[i].len != text.len {
+            i += 1
+            continue
+        }
+        let script = vm.awaited.try_remove(i) ?? break
+        place = script.place
+        if vm.unpack_notes(script.notes, text) is .Some(notes) { return (notes, "") }
+    }
+    (Notes {}, place)
+}
+
+priv fn Vm.unpack_notes(mut vm: Vm, bytes: Vec<u8>, text: [u8]) -> Option<Notes> {
+    if bytes.is_empty() { return .None }
+    let r: bind.Reader = bind.reader(bytes.view_of()) ?? return .None
+    let read: Result<KeptNotes, std.Malformed> = try bind.Pack.unpack(bytes.view_of(), mut r)
+    let .Ok(kept) = move read else { return .None }
+    if kept.stamp != STAMP || kept.len != text.len || kept.hash != script_hash(text) { return .None }
+    let atoms: Vec<u32> = [vm.atoms.of_text(t) for t in kept.texts]
+    let names: Vec<u32> = Vec.with_capacity(kept.names.len())
+    for n in kept.names { names.push(if n.to_u64() < atoms.len() { atoms[n.to_u64()] } else { return .None }) }
+    let last: u32 = 0
+    for k in kept.list {
+        if k.rest < last || k.to <= k.rest || k.to.to_u64() > text.len || k.names.to_u64() + k.count.to_u64() > names.len() { return .None }
+        last = k.rest
+    }
+    .Some(Notes { list: kept.list, names })
+}
+
+/// Has the notes about script `source` kept at `place`.
+fn Vm.keep_notes(mut vm: Vm, source: u64, move place: str) {
+    let texts: Vec<Text> = []
+    let numbers: Map<u32, u32> = Map.new()
+    let names: Vec<u32> = Vec.with_capacity(vm.program.sources[source].notes.names.len())
+    for atom in vm.program.sources[source].notes.names {
+        if numbers.lookup(atom) is .Some(n) {
+            names.push(n)
+            continue
+        }
+        let n = texts.len().to_u32()
+        texts.push(vm.atoms.text(atom).clone())
+        numbers.insert(atom, n)
+        names.push(n)
+    }
+    let text = vm.program.sources[source].text.view_of()
+    let kept = KeptNotes { stamp: STAMP, len: text.len, hash: script_hash(text), texts, names, list: vm.program.sources[source].notes.list.clone() }
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(kept, mut bytes.items)
+    vm.noted.push((place, move bytes))
+}
