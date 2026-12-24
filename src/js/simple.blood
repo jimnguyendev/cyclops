@@ -8,19 +8,35 @@
 /// up yet, ends the loop *before* it did anything. `Vm.execute` then does that instruction.
 namespace cyclops.js
 
-fn Vm.run_simple(mut vm: Vm, floor: u64) {
+/// Answers the instruction that was not simple; the next one follows it.
+fn Vm.run_simple(mut vm: Vm, floor: u64) -> Op {
     // Taken out of the machine, their addresses can stay in registers as well.
     let ops = std.mem.take(mut vm.program.ops)
     let stack = std.mem.take(mut vm.stack.at)
-    let (pc, top) = vm.simple(ops, mut stack, floor)
-    vm.pc = pc
-    vm.stack.top = top
+    let met: Option<Op> = .None
+    while met.is_none() {
+        let first = vm.program.first.to_u64()
+        let (pc, top, op) = if vm.pc >= first { vm.simple(ops, first, mut stack, floor) } else { vm.simple_fixed(mut stack, floor) }
+        vm.pc = pc
+        vm.stack.top = top
+        met = op
+    }
     vm.program.ops = move ops
     vm.stack.at = move stack
+    met ?? .Nop
 }
 
+/// One instruction, wherever it is kept.
+fn Vm.op_at(vm: Vm, pc: u64) -> Op {
+    let first = vm.program.first.to_u64()
+    if pc >= first { vm.program.ops[pc - first] } else { fixed_op(pc) }
+}
+
+/// `ops` are the instructions from number `origin` on. Answers `None` for the instruction if a call
+/// or a return leads to code that is somewhere else.
+@inline(never)
 @overflow(wrap)
-fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64) {
+fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64) -> (u64, u64, Option<Op>) {
     let pc = vm.pc
     let top = vm.stack.top
     let base = vm.base
@@ -29,7 +45,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
     // No instruction here pushes more than two values.
     let limit = stack.len - 2
     while top < limit {
-        match ops[pc] {
+        match ops[pc - origin] {
             .Nop | .Renew(_) => {},
             .Int(i) => {
                 stack[top] = .Number(i.to_f64())
@@ -149,7 +165,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
             .Bin(kind) => {
                 let result = vm.operated(kind, stack[top - 2], stack[top - 1])
                 if result is .Unset { break }
-                if result is .Bool(yes) && ops[pc + 1] is .JumpIfFalse(to) {
+                if result is .Bool(yes) && ops[pc + 1 - origin] is .JumpIfFalse(to) {
                     top -= 2
                     pc = if yes { pc + 2 } else { to.to_u64() }
                     continue
@@ -160,7 +176,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
             .BinLocals(kind, a, b) => {
                 let result = vm.operated(kind, stack[base + a.to_u64()], stack[base + b.to_u64()])
                 if result is .Unset { break }
-                if result is .Bool(yes) && ops[pc + 3] is .JumpIfFalse(to) {
+                if result is .Bool(yes) && ops[pc + 3 - origin] is .JumpIfFalse(to) {
                     pc = if yes { pc + 4 } else { to.to_u64() }
                     continue
                 }
@@ -172,7 +188,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
                 let .Number(x) = stack[base + a.to_u64()] else { break }
                 let result = calculate(kind, x, y.to_f64())
                 if result is .Unset { break }
-                if result is .Bool(yes) && ops[pc + 3] is .JumpIfFalse(to) {
+                if result is .Bool(yes) && ops[pc + 3 - origin] is .JumpIfFalse(to) {
                     pc = if yes { pc + 4 } else { to.to_u64() }
                     continue
                 }
@@ -183,7 +199,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
             .BinLocal(kind, b) => {
                 let result = vm.operated(kind, stack[top - 1], stack[base + b.to_u64()])
                 if result is .Unset { break }
-                if result is .Bool(yes) && ops[pc + 2] is .JumpIfFalse(to) {
+                if result is .Bool(yes) && ops[pc + 2 - origin] is .JumpIfFalse(to) {
                     top -= 1
                     pc = if yes { pc + 3 } else { to.to_u64() }
                     continue
@@ -195,7 +211,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
                 let .Number(x) = stack[top - 1] else { break }
                 let result = calculate(kind, x, y.to_f64())
                 if result is .Unset { break }
-                if result is .Bool(yes) && ops[pc + 2] is .JumpIfFalse(to) {
+                if result is .Bool(yes) && ops[pc + 2 - origin] is .JumpIfFalse(to) {
                     top -= 1
                     pc = if yes { pc + 3 } else { to.to_u64() }
                     continue
@@ -438,6 +454,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
                 base = from
                 this_ = receiver
                 function = id.to_u64()
+                if pc - origin >= ops.len { return (pc, top, .None) }
                 continue
             },
             .Return => {
@@ -454,13 +471,14 @@ fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64
                 vm.base = base
                 this_ = vm.frames[last - 1].this_
                 function = vm.frames[last - 1].function.to_u64()
+                if pc - origin >= ops.len { return (pc, top, .None) }
                 continue
             },
             _ => break,
         }
         pc += 1
     }
-    (pc, top)
+    (pc, top, .Some(ops[pc - origin]))
 }
 
 @inline

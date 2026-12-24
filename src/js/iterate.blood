@@ -229,7 +229,7 @@ pub fn Vm.resume(mut vm: Vm, co: u32, mode: Resume, value: Value) -> Value fails
     let nested = vm.nested
     vm.nested += 1
     // `yield*` passes errors on to the inner generator instead of throwing them here.
-    let throws = mode == Resume.Throw && !(vm.program.ops[vm.pc] is .YieldAll(_))
+    let throws = mode == Resume.Throw && !(vm.op_at(vm.pc) is .YieldAll(_))
     let result: Result<Value, Throw> = if throws { try vm.throw_into(value, floor) } else {
         if !is_fresh { vm.stack.push(value) }
         try vm.run_frames(floor)

@@ -25,12 +25,25 @@ embed("PICTURE_TOOLS", tools, ["picture.js"], "Pictures of the page.", true);
 embed("DEBUG_TOOLS", tools, ["extract.js", "picture.js", "debug.js"], "For a page with a debugger.", true);
 // What the compiled prelude depends on, see src/js/image.blood.
 const engine = new URL("../src/js/", import.meta.url), hash = createHash("sha256");
-for (const file of readdirSync(engine).sort()) if (file.endsWith(".blood") && !file.startsWith("prelude")) hash.update(readFileSync(new URL(file, engine)));
+for (const folder of [engine, new URL("../src/regex/", import.meta.url)]) for (const file of readdirSync(folder).sort()) if (file.endsWith(".blood") && !file.startsWith("prelude")) hash.update(readFileSync(new URL(file, folder)));
+hash.update(readFileSync(new URL("../package.blood", import.meta.url)));
 hash.update(out);
 const stamp = hash.digest("hex").slice(0, 16);
 out += `\n/// Names the sources that a compiled prelude must come from.\nconst STAMP: str = "${stamp}"\n`;
 const image = new URL("../src/js/prelude_image.blood", import.meta.url);
-if (!existsSync(image)) writeFileSync(image, 'namespace cyclops.js\n\nconst IMAGE: str = ""\n');
-if (process.argv.includes("--has-image")) process.exit(readFileSync(image, "utf8").includes(`"${stamp}`) ? 0 : 1);
+const hasImage = existsSync(image) && readFileSync(image, "utf8").includes(`"${stamp}`);
+if (process.argv.includes("--has-image")) process.exit(hasImage ? 0 : 1);
+// An image of another engine is of no use, and it may not even compile.
+if (!hasImage) writeFileSync(image, `/// There is no image of the prelude yet, see image.blood.
+namespace cyclops.js
+
+const IMAGE: str = ""
+const MARKS: str = ""
+const FIXED_END: u32 = 0
+
+fn fixed_op(_: u64) -> Op { .Nop }
+
+fn Vm.simple_fixed(mut vm: Vm, mut stack: [Value], floor: u64) -> (u64, u64, Option<Op>) { vm.simple([.Nop], vm.pc, mut stack, floor) }
+`);
 if (process.argv.includes("--check")) { if (readFileSync(target, "utf8") !== out) { console.error("src/js/prelude.blood is out of date: node tools/embed_prelude.mjs"); process.exit(1); } }
 else writeFileSync(target, out);

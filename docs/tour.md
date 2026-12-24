@@ -95,7 +95,7 @@ Try: run `node tools/fuzz_js.mjs` after changing one operator in `calculate_othe
 
 Much of a browser is easier to write in JavaScript than in Blood: `Array.prototype.map`, events, `fetch`, form controls, IndexedDB. These files run in every page before its first script. They get an object `host` with raw functions of the engine, which the page never sees.
 
-The prelude is 600 KB. Compiling it for every page took two thirds of the time a page needed to start. Now the build compiles it once and keeps the bytecode in the program (`image.blood`).
+The prelude is 600 KB. Compiling it for every page took two thirds of the time a page needed to start. So the build runs it once and keeps what came out of it in the program: the bytecode as constant tables, which all pages read and nobody copies, and the heap as text, which a new page unpacks (`image.blood`). A page starts in 3 to 4 ms instead of 9. V8 calls the same idea a startup snapshot. It works only if the prelude never looks at the page while it starts, and a test makes sure of that.
 
 ## 9. A page
 

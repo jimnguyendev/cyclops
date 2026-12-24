@@ -13,9 +13,11 @@ pub enum AtomKind { Text, Symbol, Private }
 pub struct Atoms {
     pub texts: Vec<Text>
     pub kinds: Vec<AtomKind>
-    /// Plain ASCII names, which are nearly all of them, can be looked up without a copy.
-    priv ascii: Map<str, u32>
-    priv other: Map<Text, u32>
+    /// Where each name is in `texts`, plus one: a hash table that keeps no second copy of a name.
+    /// The place of a name follows from its hash; if it is taken, the next free one counts.
+    pub places: Vec<u32>
+    /// How many places are taken.
+    pub taken: u64
 }
 
 /// Atoms the engine itself refers to. Their numbers are their places in this list, and the first
@@ -91,10 +93,10 @@ pub const P_FIELDS: u32 = 89
 pub const S_UNSCOPABLES: u32 = 90
 
 /// Without the names every script needs. Stands in while the real one is lent out.
-pub fn Atoms.empty() -> Atoms { Atoms { texts: [], kinds: [], ascii: Map.new(), other: Map.new() } }
+pub fn Atoms.empty() -> Atoms { Atoms { texts: [], kinds: [], places: [], taken: 0 } }
 
 pub fn Atoms.new() -> Atoms {
-    let atoms = Atoms { texts: [], kinds: [], ascii: Map.new(), other: Map.new() }
+    let atoms = Atoms.empty()
     for i in 0..FIRST.len { let _ = atoms.of_str(FIRST[i]) }
     for name in ["Symbol.iterator", "Symbol.asyncIterator", "Symbol.hasInstance", "Symbol.toPrimitive", "Symbol.toStringTag", "Symbol.species"] {
         let _ = atoms.unique(Text.of_str(name), .Symbol)
@@ -107,22 +109,68 @@ pub fn Atoms.new() -> Atoms {
 pub fn Atoms.of_str(mut atoms: Atoms, text: str) -> u32 {
     let bytes: [u8] = text
     if !is_ascii(bytes) { return atoms.of_text(Text.of_str(text)) }
-    if atoms.ascii.get_view(text) is .Some(found) { return found.to_owned() }
-    let id = atoms.texts.len().to_u32()
-    atoms.texts.push(.Narrow(bytes.to_vec()))
-    atoms.kinds.push(.Text)
-    atoms.ascii.insert(text.clone(), id)
-    id
+    let at = atoms.narrow_place(bytes)
+    if at < atoms.places.len() && atoms.places[at] != 0 { return atoms.places[at] - 1 }
+    atoms.add(.Narrow(bytes.to_vec()), at)
 }
 
 pub fn Atoms.of_text(mut atoms: Atoms, text: Text) -> u32 {
-    if text is .Narrow(b) && is_ascii(b) { return atoms.of_str(std.text.from_utf8_slice(b) ?? "") }
-    if atoms.other.get_view(text) is .Some(found) { return found.to_owned() }
-    let id = atoms.texts.len().to_u32()
-    atoms.texts.push(text.clone())
+    let at = match text { .Narrow(b) => atoms.narrow_place(b), .Wide(w) => atoms.wide_place(w) }
+    if at < atoms.places.len() && atoms.places[at] != 0 { return atoms.places[at] - 1 }
+    atoms.add(text.clone(), at)
+}
+
+/// Where a name is among `places`, or the free place where it belongs.
+fn Atoms.narrow_place(atoms: Atoms, bytes: [u8]) -> u64 {
+    let size = atoms.places.len()
+    if size == 0 { return 0 }
+    let at = std.hash.wyhash(bytes, 0) & (size - 1)
+    while atoms.places[at] != 0 {
+        if atoms.texts[(atoms.places[at] - 1).to_u64()] is .Narrow(b) && std.bytes.eq(b, bytes) { break }
+        at = at + 1 & (size - 1)
+    }
+    at
+}
+
+fn Atoms.wide_place(atoms: Atoms, units: [u16]) -> u64 {
+    let size = atoms.places.len()
+    if size == 0 { return 0 }
+    let at = hash_of(units) & (size - 1)
+    while atoms.places[at] != 0 {
+        if atoms.texts[(atoms.places[at] - 1).to_u64()] is .Wide(w) && w.view_of() == units { break }
+        at = at + 1 & (size - 1)
+    }
+    at
+}
+
+@overflow(wrap)
+fn hash_of(units: [u16]) -> u64 {
+    let hash = 0xcbf2_9ce4_8422_2325u64
+    for unit in units { hash = (hash ^ unit.to_u64()) * 0x100_0000_01b3 }
+    hash ^ hash >> 32
+}
+
+/// A new name. `at` is its free place, see `narrow_place`.
+fn Atoms.add(mut atoms: Atoms, move text: Text, at: u64) -> u32 {
+    atoms.texts.push(move text)
     atoms.kinds.push(.Text)
-    atoms.other.insert(text.clone(), id)
+    let id = (atoms.texts.len() - 1).to_u32()
+    // A quarter stays free, so that no search takes long.
+    if (atoms.taken + 1) * 4 > atoms.places.len() * 3 {
+        atoms.places = Vec.filled(std.num.max(atoms.places.len() * 2, 256), 0u32)
+        atoms.taken = 0
+        for i in 0..atoms.texts.len() { if atoms.kinds[i] is .Text { atoms.enter(i) } }
+    } else {
+        atoms.places[at] = id + 1
+        atoms.taken += 1
+    }
     id
+}
+
+fn Atoms.enter(mut atoms: Atoms, i: u64) {
+    let at = match atoms.texts[i] { .Narrow(b) => atoms.narrow_place(b), .Wide(w) => atoms.wide_place(w) }
+    atoms.places[at] = i.to_u32() + 1
+    atoms.taken += 1
 }
 
 /// An atom that equals no other, whatever its text: a symbol or a `#private` name.
@@ -130,16 +178,6 @@ pub fn Atoms.unique(mut atoms: Atoms, move text: Text, kind: AtomKind) -> u32 {
     atoms.texts.push(move text)
     atoms.kinds.push(kind)
     (atoms.texts.len() - 1).to_u32()
-}
-
-/// Adds the atom number `texts.len()`, as another table had it.
-pub fn Atoms.restore(mut atoms: Atoms, move text: Text, kind: AtomKind) {
-    let id = atoms.texts.len().to_u32()
-    if kind is .Text {
-        if text is .Narrow(b) && is_ascii(b) { atoms.ascii.insert(std.text.from_utf8_slice(b) ?? "", id) } else { atoms.other.insert(text.clone(), id) }
-    }
-    atoms.texts.push(move text)
-    atoms.kinds.push(kind)
 }
 
 /// The key for a property called `text`: `"12"` is the index 12, `"012"` is a name.

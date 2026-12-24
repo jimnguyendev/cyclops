@@ -441,8 +441,7 @@ fn Vm.tick(mut vm: Vm) fails { Throw } {
 
 fn Vm.execute(mut vm: Vm, floor: u64) -> Value fails { Throw } {
     while true {
-        vm.run_simple(floor)
-        let op = vm.program.ops[vm.pc]
+        let op = vm.run_simple(floor)
         vm.pc += 1
         match op {
             .Nop | .Renew(_) => {},
@@ -1059,7 +1058,7 @@ fn Vm.operate(mut vm: Vm, kind: BinaryOp, a: Value, b: Value) -> Value fails { T
 /// mostly made for the jump behind it, which can then happen at once.
 @inline
 fn Vm.put_top(mut vm: Vm, result: Value) {
-    if result is .Bool(yes) && vm.program.ops[vm.pc] is .JumpIfFalse(to) {
+    if result is .Bool(yes) && vm.op_at(vm.pc) is .JumpIfFalse(to) {
         vm.pc = if yes { vm.pc + 1 } else { to.to_u64() }
         let _ = vm.pop()
         return

@@ -610,7 +610,9 @@ platform(XMLSerializer);
 
 for (const [name, C] of [["element", Element], ["text", Text], ["comment", Comment], ["document", HTMLDocument], ["fragment", DocumentFragment]]) host.setProto(name, C.prototype);
 const document = host.document();
-INFO.set(document, { url: host.pageUrl(), ready: "loading", type: "text/html", isHtml: true, window, referrer: "" });
+// The prelude runs once for all pages, so the address comes later.
+host.setHook("address", (url) => { INFO.get(document).url = url; });
+INFO.set(document, { url: "about:blank", ready: "loading", type: "text/html", isHtml: true, window, referrer: "" });
 host.upgrade = upgrade;
 host.setInnerOf = setInner;
 host.setHook("adopt", (node) => { if (host.kind(node) === DOCTYPE) setPrototypeOf(node, DocumentType.prototype); else if (host.space(node) === 0 && customs.size && host.name(node).includes("-")) { /* upgraded once it is in the document */ } });

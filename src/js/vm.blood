@@ -4,7 +4,20 @@ namespace cyclops.js
 /// `seed` should come from the operating system: `crypto.getRandomValues` is derived from it.
 /// A bare machine has no prelude. It stands in until there is a page.
 pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false) -> Vm {
-    let vm = Vm {
+    let vm = Vm.empty(move document, url, move seed, epoch_ms)
+    if !is_bare {
+        if !vm.thaw() { vm.setup() }
+        vm.no_gc = 0
+        let address = vm.str_(url)
+        vm.run_hook("address", [address])
+    }
+    vm.no_gc = 0
+    vm
+}
+
+/// A machine with nothing in it, not even the language's own objects.
+fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64) -> Vm {
+    Vm {
         atoms: Atoms.new(), program: Program {}, strings: [], objects: [], shapes: first_shapes(), steps_taken: Map.new(), dicts: [], free_dicts: [], next_own: SHAPE_OWN, seen: no_seen(), epoch: 1, cells: [], free_strings: [], bigs: [], free_bigs: [], private_key: NONE, free_objects: [], free_cells: []
         atom_strings: [], chars: [], stack: Stack.new(), frames: [], handlers: [], pc: 0, base: 0, global: 0, lets: Map.new(), evals: Map.new(), protos: []
         maps: [], promises: [], coroutines: [], buffers: [], wasm: Wasm {}, regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
@@ -12,21 +25,13 @@ pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>,
         timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
         hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
         selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
-        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, own_atoms: 0, tools: []
+        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, tools: []
     }
-    if !is_bare {
-        // Room for the prelude and a page of some size. Memory nobody has written to costs nothing,
-        // but a list that outgrows its place leaves the old one behind.
-        vm.objects = Vec.with_capacity(32768)
-        vm.strings = Vec.with_capacity(32768)
-    }
-    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), left: NONE, right: NONE, len: 1, atom: NONE })) }
-    if !is_bare { vm.setup() }
-    vm.no_gc = 0
-    vm
 }
 
+/// The objects of the language, and what the prelude makes of them.
 fn Vm.setup(mut vm: Vm) {
+    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), left: NONE, right: NONE, len: 1, atom: NONE })) }
     let object_proto = vm.new_object(.Plain, NONE)
     let function_proto = vm.new_object(.Plain, object_proto)
     for i in 0..PROTO_COUNT { vm.protos.push(object_proto) }

@@ -503,9 +503,14 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     c.completion = completion
     c.withs.truncate(withs)
     let done = c.fns.try_pop() ?? fail SyntaxError { message: "no function", at: 0 }
-    let start = c.out.ops.len().to_u32()
+    if c.out.is_chunked {
+        assert done.ops.len() <= CHUNK
+        if c.out.ops.len() % CHUNK + done.ops.len() > CHUNK { while c.out.ops.len() % CHUNK != 0 { c.out.ops.push(.Nop) } }
+    }
+    let place = c.out.ops.len()
+    let start = c.out.first + place.to_u32()
     for op in done.ops { c.out.ops.push(op.moved(start)) }
-    fuse(mut c.out.ops, start.to_u64())
+    fuse(mut c.out.ops, place)
     for m in done.marks { c.out.marks.push(Mark { pc: m.pc + start, at: m.at }) }
     let is_async = c.ast.functions[i].is_async
     let has_rest = params.len > 0 && c.ast.e(c.ast.item(params, params.len - 1)) is .Spread(_)

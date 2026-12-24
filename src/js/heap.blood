@@ -5,7 +5,7 @@
 /// refers to any more, and they are used again.
 namespace cyclops.js
 
-@derive(Copy)
+@derive(Copy, bind.Pack)
 pub enum Value {
     Undefined, Null, Bool(bool), Number(f64), String(u32), Symbol(u32), Object(u32), Big(u32),
     /// A variable shared by closures. Only slots and closures hold these, never a script.
@@ -27,11 +27,11 @@ pub struct StringCell {
     atom: u32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum TypedKind { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float32, Float64, BigInt64, BigUint64 }
 
 /// What an object is beyond a bag of properties. Numbers point into tables of the `Vm`.
-@derive(Copy)
+@derive(Copy, bind.Pack)
 pub enum Class {
     Plain,
     Array,
@@ -74,6 +74,7 @@ pub const HIDDEN: u8 = 5
 @derive(Copy)
 pub struct Slot { pub value: Value, pub flags: u8 }
 
+@derive(bind.Pack)
 pub struct Object {
     pub class: Class
     pub proto: u32
@@ -229,8 +230,6 @@ pub struct Vm {
     no_gc: u64
     nested: u64
     pub collections: u64
-    /// How many atoms there were before the prelude, see `image.blood`.
-    own_atoms: u64
     /// Parts that `load_tools` can start without compiling them.
     tools: Vec<(str, u32)>
 }
@@ -419,7 +418,7 @@ pub fn Vm.put(mut vm: Vm, object: u32, name: str, value: Value) {
 
 // Errors
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum ErrorKind { Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError }
 
 pub fn ErrorKind.name(kind: ErrorKind) -> str {
@@ -465,14 +464,21 @@ pub fn Vm.trace(mut vm: Vm) -> str {
 }
 
 /// The offset in the source of the last call of this function at or before `pc`, or where it begins.
-pub fn Vm.source_offset(vm: Vm, pc: u32, code: u64) -> u32 {
+pub fn Vm.source_offset(mut vm: Vm, pc: u32, code: u64) -> u32 {
+    if pc < vm.program.first { vm.program.fill_marks() }
+    let mark = if pc < vm.program.first { last_mark(vm.program.fixed_marks, pc) } else { last_mark(vm.program.marks, pc) }
+    if mark.pc < vm.program.codes[code].start { vm.program.codes[code].from } else { mark.at }
+}
+
+/// The last one before `pc`.
+fn last_mark(marks: Vec<Mark>, pc: u32) -> Mark {
     let low: u64 = 0
-    let high = vm.program.marks.len()
+    let high = marks.len()
     while low < high {
         let middle = (low + high) / 2
-        if vm.program.marks[middle].pc < pc { low = middle + 1 } else { high = middle }
+        if marks[middle].pc < pc { low = middle + 1 } else { high = middle }
     }
-    if low == 0 || vm.program.marks[low - 1].pc < vm.program.codes[code].start { vm.program.codes[code].from } else { vm.program.marks[low - 1].at }
+    if low == 0 { Mark { pc: 0, at: 0 } } else { marks[low - 1] }
 }
 
 fn Vm.place(mut vm: Vm, source: u32, at: u32) -> str {

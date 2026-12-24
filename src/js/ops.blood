@@ -4,7 +4,7 @@
 /// push the sum. Comments show the stack before and after, top on the right.
 namespace cyclops.js
 
-@derive(Copy, bind.Pack)
+@derive(Copy, Show, bind.Pack)
 pub enum Op {
     Nop,
     Int(i32),
@@ -319,12 +319,19 @@ pub struct Tagged { pub cooked: Vec<u32>, pub raw: Vec<u32>, pub object: Option<
 
 /// All code of a page, script after script.
 pub struct Program {
+    /// The number of the first instruction in `ops`. Those before it are in the image and the same
+    /// for every page, see `image.blood`.
+    pub first: u32 = 0
+    /// No function lies across the edge of a chunk.
+    is_chunked: bool = false
     pub ops: Vec<Op> = []
     pub codes: Vec<Code> = []
     pub numbers: Vec<f64> = []
     pub tagged: Vec<Tagged> = []
     pub regexes: Vec<(u32, u32)> = []
     pub marks: Vec<Mark> = []
+    /// Those of the image, once somebody asked.
+    fixed_marks: Vec<Mark> = []
     pub sources: Vec<Source> = []
     pub evals: Vec<EvalSite> = []
 }
