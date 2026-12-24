@@ -40,12 +40,13 @@ pub fn Vm.is_out_of_steps(vm: Vm) -> bool { vm.steps > vm.step_limit }
 
 /// `tick` compares the steps with one number only, whatever there is to do at some time.
 fn Vm.plan_pause(mut vm: Vm) {
-    vm.pause_at = std.num.min(vm.step_limit, vm.hot.look_at)
+    vm.pause_at = std.num.min(std.num.min(vm.step_limit, vm.leash_at), vm.hot.look_at)
     if vm.profile is .Some(_) { vm.pause_at = std.num.min(vm.pause_at, vm.sample_at) }
 }
 
 @cold
-fn Vm.pause(mut vm: Vm) fails { Throw } {
+fn Vm.pause(mut vm: Vm) needs { Cpu } fails { Throw } {
+    if vm.steps >= vm.leash_at { vm.look_at_leash() }
     if vm.steps > vm.step_limit { fail vm.error(.RangeError, "Script ran for too long") }
     if vm.steps >= vm.sample_at {
         vm.sample()
@@ -76,8 +77,8 @@ priv fn Vm.sample(mut vm: Vm) {
     vm.profile = .Some(move p)
 }
 
-/// Ends the profile and answers it as DevTools wants it. The times are those of `Vm.clock`, which
-/// goes by steps too. `None` if none was started.
+/// Ends the profile and answers it as DevTools wants it. Its times are steps too, at a
+/// rate that was once about right. `None` if none was started.
 pub fn Vm.end_profile(mut vm: Vm) -> Option<str> {
     let p = std.mem.take(mut vm.profile) ?? return .None
     vm.plan_pause()

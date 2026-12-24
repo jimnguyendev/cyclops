@@ -6,7 +6,14 @@
 namespace cyclops.page
 
 /// What all tabs use together.
-pub struct Shared { pub net: cyclops.net.Network, pub fonts: cyclops.paint.Fonts }
+pub struct Shared {
+    pub net: cyclops.net.Network
+    pub fonts: cyclops.paint.Fonts
+    /// Somebody uses the pages, so they follow the real clock.
+    pub is_live: bool = false
+    /// With this whoever owns the thread stops all scripts on it.
+    pub leash: cyclops.js.Leash = cyclops.js.Leash {}
+}
 
 pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll } {
     let Shared { net, .. } = move s
@@ -346,6 +353,9 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.vm.drop_code()
     tab.vm = machine(source, arrival.url)
     if tab.is_frame() || tab.is_worker() { tab.vm.memory_limit = FRAME_MEMORY }
+    if shared.is_live { tab.vm.set_clock(0.0) }
+    // Nobody waits for a worker on a thread of its own, so it may take its time.
+    tab.vm.tie(shared.leash, tab.is_worker())
     if tab.is_profiled { tab.vm.start_profile() }
     tab.look_for_canvas(arrival.body)
     tab.started = std.sys.Clock.now()
@@ -961,9 +971,14 @@ priv fn Tab.keep_body(mut tab: Tab, name: str, move body: cyclops.net.Packed) {
 pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     tab.settle_arrival(mut shared)
-    tab.vm.now_ms = std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6)
+    tab.wind(now)
     tab.run_timers(mut shared)
     tab.watch_quiet(shared)
+}
+
+/// Moves the page's clock to now.
+pub fn Tab.wind(mut tab: Tab, now: u64) needs { cyclops.js.Cpu } {
+    tab.vm.set_clock(std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6))
 }
 
 /// Throws away what nobody needs once the page has done nothing much for a while. Answers whether

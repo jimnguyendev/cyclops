@@ -450,7 +450,7 @@ fn Vm.drop_frame(mut vm: Vm) {
 
 /// Counts jumps and calls, and gives the collector its chance.
 @inline
-fn Vm.tick(mut vm: Vm) fails { Throw } {
+fn Vm.tick(mut vm: Vm) needs { Cpu } fails { Throw } {
     vm.steps += 1
     if vm.steps > vm.pause_at { vm.pause()? }
     if vm.memory > vm.gc_at { vm.maybe_collect()? }

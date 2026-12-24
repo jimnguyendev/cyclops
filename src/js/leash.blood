@@ -1,0 +1,58 @@
+/// Stopping a machine from another thread.
+///
+/// A script that never ends cannot be asked to: it reads no messages. So every machine looks at a
+/// word of memory from time to time, which whoever owns its thread can write. The words are never
+/// given back, because nobody knows who still looks at them. They are few and get used again: a
+/// word holds the name of who should stop, and names are not used twice.
+namespace cyclops.js
+
+/// Which word to look at, and under which name. No address means that nobody can stop this machine.
+@derive(Copy)
+pub struct Leash { at: u64 = 0, name: u64 = 0 }
+
+priv const WORDS: u64 = 2048
+/// Steps from one look to the next, a fraction of a second.
+const LEASH_EVERY: u64 = 10_000_000
+
+/// Memory for the words of a whole process, or 0.
+pub fn new_leashes() -> u64 needs { Cpu } {
+    // Readable and writable; private and of no file, which macOS and Linux write differently.
+    let at = Cpu.map(0, WORDS * 8, 3, if std.os.target_os() == 1 { 0x1002 } else { 0x22 }, -1, 0)
+    if at == std.u64.MAX { 0 } else { at }
+}
+
+/// `name` is never 0.
+pub fn leash_of(words: u64, name: u64) -> Leash { if words == 0 { Leash {} } else { Leash { at: words + name % WORDS * 8, name } } }
+
+/// Whoever is on the leash stops at its next look, and runs nothing more.
+pub fn Leash.pull(l: Leash) needs { Cpu } {
+    if l.at == 0 { return }
+    let bytes = [((l.name >> (8 * i)) & 255).to_u8() for i in 0u64..8]
+    let _ = Cpu.write_bytes(l.at, bytes, 8)
+}
+
+pub fn Leash.is_pulled(l: Leash) -> bool needs { Cpu } {
+    if l.at == 0 { return false }
+    let bytes = [0u8; 8]
+    let _ = Cpu.read(mut bytes[..], l.at, 8)
+    let word: u64 = 0
+    for i in 0u64..8 { word |= bytes[i].to_u64() << (8 * i) }
+    word == l.name
+}
+
+/// Puts the machine on a leash. Whoever can be stopped may run for as long as it wants.
+pub fn Vm.tie(mut vm: Vm, leash: Leash, is_free: bool) {
+    vm.leash = leash
+    if leash.at == 0 { return }
+    if is_free { vm.step_limit = FREE }
+    vm.leash_at = vm.steps + LEASH_EVERY
+    vm.plan_pause()
+}
+
+/// So many steps are years, and leave room for counting in jumps.
+priv const FREE: u64 = 1_000_000_000_000_000
+
+fn Vm.look_at_leash(mut vm: Vm) needs { Cpu } {
+    vm.leash_at = vm.steps + LEASH_EVERY
+    if vm.leash.is_pulled() { vm.step_limit = 0 }
+}

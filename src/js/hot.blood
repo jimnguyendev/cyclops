@@ -121,7 +121,8 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
         }
     }
     // Only what the interpreter does itself counts for the next look.
-    let end = if vm.profile is .Some(_) { std.num.min(vm.step_limit, vm.sample_at) } else { vm.step_limit }
+    let end = std.num.min(vm.step_limit, vm.leash_at)
+    if vm.profile is .Some(_) { end = std.num.min(end, vm.sample_at) }
     if vm.steps + 1 >= end || vm.frames.len() + 10 > MAX_FRAMES || vm.memory > vm.gc_at { return }
     let m = std.mem.take(mut vm.made) ?? return
     let low = vm.base - 2

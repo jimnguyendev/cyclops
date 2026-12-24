@@ -211,6 +211,8 @@ pub struct Vm {
     pub next_timer: u64
     /// Milliseconds the page has lived, as far as its timers can tell, and when that started.
     pub now_ms: f64
+    /// What the real clock said at `now_ms`, or 0 if the page does not follow it.
+    real_from: u64
     pub epoch_ms: f64
     pub random: u64
     pub console: Vec<ConsoleLine>
@@ -243,6 +245,9 @@ pub struct Vm {
     steps: u64
     /// At how many steps `tick` has something to do, see `profile.blood`.
     pause_at: u64
+    /// See `leash.blood`.
+    leash: Leash
+    leash_at: u64
     sample_at: u64
     profile: Option<Profile>
     pub hot: Hot

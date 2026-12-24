@@ -226,7 +226,8 @@ fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value needs { Cpu } fails { T
 
 fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Throw } {
     loop {
-        let fuel = if vm.steps < vm.step_limit { (vm.step_limit - vm.steps) * JUMPS_PER_STEP } else { 0 }
+        let end = std.num.min(vm.step_limit, vm.steps + LEASH_EVERY)
+        let fuel = if vm.steps < end { (end - vm.steps) * JUMPS_PER_STEP } else { 0 }
         let had = fuel
         vm.lend()
         let outcome = vm.wasm.store.go_on(mut run, mut fuel, MAX_BULK / cyclops.wasm.PAGE)
@@ -240,6 +241,10 @@ fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Thro
             .Done => return,
             .Trap(text) => fail vm.wasm_error(text),
             .Tired => {
+                if vm.steps < vm.step_limit {
+                    vm.look_at_leash()
+                    continue
+                }
                 vm.steps = vm.step_limit + 1
                 fail vm.error(.RangeError, "Script ran for too long")
             },

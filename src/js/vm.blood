@@ -22,10 +22,10 @@ fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, e
         atom_strings: [], chars: [], stack: Stack.new(), frames: [], handlers: [], pc: 0, base: 0, global: 0, lets: Map.new(), evals: Map.new(), protos: []
         maps: [], promises: [], coroutines: [], buffers: Buffers { anchor: Anchor { mark: 0 }, at: [] }, surfaces: [], fonts: cyclops.paint.Fonts.new(), draws: false, wasm: Wasm {}, regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
         free_coroutines: [], free_buffers: [], free_surfaces: [], jobs: std.VecDeque.new(), roots: [], document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), wrappers: Map.new()
-        timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
+        timers: [], next_timer: 1, now_ms: 0.0, real_from: 0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
         hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
         selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
-        step_limit: 1_000_000_000, pause_at: 1_000_000_000, sample_at: 0, profile: .None, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, bulk: 0, gc_at: FIRST_GC, live: 0, no_gc: 1, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
+        step_limit: 1_000_000_000, pause_at: 1_000_000_000, leash: Leash {}, leash_at: std.u64.MAX, sample_at: 0, profile: .None, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, bulk: 0, gc_at: FIRST_GC, live: 0, no_gc: 1, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
     }
 }
 
@@ -88,17 +88,38 @@ fn Vm.put_hidden(mut vm: Vm, name: str, value: Value) {
     vm.define(vm.global, key, value, 0)
 }
 
-/// The page's time. It moves on while a script runs, by the work done, so that a loop that waits
-/// for the clock comes to an end.
-pub fn Vm.clock(vm: Vm) -> f64 { vm.now_ms + vm.steps.to_f64() / STEPS_PER_MS }
+/// The time of the page, in milliseconds since it began.
+///
+/// A page that somebody uses follows the real clock. Without that, as for the command line, time
+/// passes with the steps of the scripts, so that the same page does the same thing each time, and a
+/// loop that waits for the clock still comes to an end.
+pub fn Vm.clock(vm: Vm) -> f64 needs { Cpu } {
+    if vm.real_from == 0 { return vm.now_ms + vm.steps.to_f64() / STEPS_PER_MS }
+    vm.now_ms + (real_time() - vm.real_from).to_f64() / 1.0e6
+}
 
 const STEPS_PER_MS: f64 = 50000.0
 
+/// From now on the real clock counts, and it says `ms`.
+pub fn Vm.set_clock(mut vm: Vm, ms: f64) needs { Cpu } {
+    vm.now_ms = ms
+    vm.real_from = real_time()
+}
+
+/// Nanoseconds since some moment, never going back.
+priv fn real_time() -> u64 needs { Cpu } {
+    let parts = [0u64; 2]
+    let _ = Cpu.time(if std.os.target_os() == 1 { 6 } else { 1 }, mut parts[..])
+    parts[0] * 1_000_000_000 + parts[1]
+}
+
 /// A new task begins: the last one took its time.
-fn Vm.begin_task(mut vm: Vm) {
+fn Vm.begin_task(mut vm: Vm) needs { Cpu } {
     vm.now_ms = vm.clock()
+    if vm.real_from != 0 { vm.real_from = real_time() }
     vm.sample_at -= std.num.min(vm.steps, vm.sample_at)
     vm.hot.look_at -= std.num.min(vm.steps, vm.hot.look_at)
+    if vm.leash_at != std.u64.MAX { vm.leash_at -= std.num.min(vm.steps, vm.leash_at) }
     vm.plan_pause()
     vm.steps = 0
     vm.hot.rest = .None
@@ -255,7 +276,7 @@ pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Cpu } {
 
 /// Runs timer number `at` and moves the clock to when it was due.
 pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Cpu } {
-    if vm.timers[at].due_ms > vm.now_ms { vm.now_ms = vm.timers[at].due_ms }
+    if vm.timers[at].due_ms > vm.now_ms && vm.real_from == 0 { vm.now_ms = vm.timers[at].due_ms }
     let handler = vm.timers[at].handler
     let args = vm.timers[at].args.clone()
     if vm.timers[at].every_ms is .Some(every) { vm.timers[at].due_ms = vm.now_ms + every } else { let _ = vm.timers.try_remove(at) }
