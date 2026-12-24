@@ -1,0 +1,108 @@
+/// Style sheets that move things: `animation` and `@keyframes`.
+///
+/// Nothing moves here. An animation that ends and stays as it ended counts as over from the start,
+/// so that a page which fades its content in shows it. One that goes on for ever, or leaves nothing
+/// behind, is as if it were not there.
+namespace cyclops.layout
+
+/// The first and the last frame, as numbers of rules. What they declare is asked for when needed.
+@derive(Copy, Eq)
+struct Frames { first: u32, last: u32 }
+
+/// What the longhands of `animation` say, or the shorthand.
+struct Motion { name: str, count: f64, direction: str, fill: str, is_paused: bool }
+
+/// The frames of a `@keyframes` rule. The last one with a name counts.
+pub fn Styles.add_frames(mut s: Styles, name: str, first: u32, last: u32) {
+    let id = s.words.id(name)
+    let frames = Frames { first, last }
+    if s.frames.lookup(id) is .Some(old) { if old == frames { return } }
+    s.frames.insert(id, frames)
+    while s.blocks.len() <= std.num.max(first, last).to_u64() { s.blocks.push(.Unknown) }
+    // Tables that were made without them are void.
+    s.forget_tables()
+}
+
+/// The rules whose declarations go on top of `values`, for the frames that animations end with.
+fn Styles.end_frames(mut s: Styles, values: Map<u32, u32>) -> Vec<u32> {
+    if s.frames.len() == 0 { return [] }
+    let out: Vec<u32> = []
+    for m in s.motions(values) {
+        let frames = s.frames.lookup(s.words.id(m.name)) ?? continue
+        let is_back = m.direction is "reverse" | "alternate-reverse"
+        if m.is_paused {
+            out.push(if is_back { frames.last } else { frames.first })
+            continue
+        }
+        if m.count == std.f64.INFINITY || !(m.fill is "forwards" | "both") { continue }
+        // Going to and fro, every second round ends where it began.
+        if m.direction.starts_with("alternate") && std.f64.ceil(m.count).to_u64() % 2 == 0 { is_back = !is_back }
+        out.push(if is_back { frames.first } else { frames.last })
+    }
+    out
+}
+
+fn Styles.motions(mut s: Styles, values: Map<u32, u32>) -> Vec<Motion> {
+    let out: Vec<Motion> = []
+    let short = s.said(values, "animation")
+    for part in cyclops.css.split(short, ',') { out.push(motion_of(part)) }
+    let names = cyclops.css.split(s.said(values, "animation-name"), ',')
+    if !names.is_empty() {
+        while out.len() > names.len() { let _ = out.try_pop() }
+        while out.len() < names.len() { out.push(motion_of("")) }
+        for i in 0..names.len() { out[i].name = name_in(names[i]) }
+    }
+    if out.is_empty() { return [] }
+    let counts = cyclops.css.split(s.said(values, "animation-iteration-count"), ',')
+    let ways = cyclops.css.split(s.said(values, "animation-direction"), ',')
+    let fills = cyclops.css.split(s.said(values, "animation-fill-mode"), ',')
+    let states = cyclops.css.split(s.said(values, "animation-play-state"), ',')
+    // Shorter lists start over.
+    for i in 0..out.len() {
+        if !counts.is_empty() { out[i].count = count_of(counts[i % counts.len()]) ?? 1.0 }
+        if !ways.is_empty() { out[i].direction = ways[i % ways.len()].clone() }
+        if !fills.is_empty() { out[i].fill = fills[i % fills.len()].clone() }
+        if !states.is_empty() { out[i].is_paused = states[i % states.len()] == "paused" }
+    }
+    out
+}
+
+fn Styles.said(mut s: Styles, values: Map<u32, u32>, name: str) -> str {
+    match values.lookup(s.words.id(name)) { .Some(v) => s.words.text(v), .None => "" }
+}
+
+fn count_of(text: str) -> Option<f64> { if text == "infinite" { .Some(std.f64.INFINITY) } else { .Some(std.num.parse_f64(text) ?? return .None) } }
+
+/// `fadeIn .3s ease-out 1s both` as its parts. The times do not matter here.
+fn motion_of(text: str) -> Motion {
+    let m = Motion { name: "", count: 1.0, direction: "normal", fill: "none", is_paused: false }
+    for word in cyclops.css.split(text, ' ') {
+        if count_of(word) is .Some(n) {
+            m.count = n
+            continue
+        }
+        match word {
+            "normal" | "reverse" | "alternate" | "alternate-reverse" => m.direction = word.clone(),
+            "forwards" | "backwards" | "both" => m.fill = word.clone(),
+            "paused" => m.is_paused = true,
+            "running" | "none" | "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end" => {},
+            _ => if !(word.contains("(") || is_time(word)) { m.name = name_in(word) },
+        }
+    }
+    m
+}
+
+/// A name may stand in quotes.
+fn name_in(text: str) -> str { if text.starts_with("\"") || text.starts_with("'") { unquoted(text) } else { text.clone() } }
+
+fn is_time(word: str) -> bool {
+    let digits = if word.ends_with("ms") { word[0..word.len() - 2].clone() } else if word.ends_with("s") { word[0..word.len() - 1].clone() } else { return false }
+    count_of(digits).is_some()
+}
+
+test "the parts of an animation" {
+    let m = motion_of("fadeIn .3s cubic-bezier(0, 0, 1, 1) 1s 2 alternate both")
+    assert m.name == "fadeIn" && m.count == 2.0 && m.direction == "alternate" && m.fill == "both" && !m.is_paused
+    assert motion_of("'a b' 1s").name == "a b"
+    assert motion_of("1s infinite spin").count == std.f64.INFINITY
+}

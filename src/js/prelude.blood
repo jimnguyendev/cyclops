@@ -3526,6 +3526,7 @@ const ruleIndex = (root) => {
       if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer), all); }
       if (a.rules) walk(a.rules, layer, { selector: all });
     }
+    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
     else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
@@ -3537,8 +3538,9 @@ const ruleIndex = (root) => {
   if (root === document) host.setFontRules?.(faces);
   INDEX.set(root, { key: sheetChanges, at: host.changes(), sheets });
 };
-/** Rules by the number they have on the other side, in `src/layout`. */
+/** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
 const NUMBERED = [];
+const declaredBy = (n) => { const r = NUMBERED[n]; if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
 const flat = (map) => { const out = []; for (const [n, d] of map) out.push(n, d.value, d.important); return out; };
 let indexedAt = -1, indexedKey = -1;
 /** Hands over the rules of every tree if a style sheet or the page changed. */
@@ -3546,7 +3548,7 @@ const index = (root) => { const now = host.changes(); if (indexedAt !== now || i
 /** Asks the layout something. It answers with a list if it needs declarations first. */
 /** Addresses count from the style sheet they stand in. */
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? placed(flat(mapOf(NUMBERED[n])), SHEET.get(NUMBERED[n].parentStyleSheet)?.href) : placed(flat(readBlock(n)))); } };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(readBlock(n)))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return ask(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return ask(host.fontSizeAt, e); };
@@ -7581,4 +7583,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "b81ff471dc38a417"
+const STAMP: str = "0bd6b4d86e979d40"

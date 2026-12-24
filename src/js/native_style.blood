@@ -5,11 +5,11 @@
 namespace cyclops.js
 
 @derive(Copy, Eq, bind.Pack)
-enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
-        ("startIndex", .StartIndex), ("addRule", .AddRule), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
+        ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent)
         ("isInherited", .Inherits), ("initialOf", .Initial)
@@ -37,6 +37,13 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
             let selectors = vm.to_utf8(d)?
             if vm.layout.styles.add_rule(index, rule, layer, selectors) { vm.document.style_is_matched = true }
+            return .Undefined
+        },
+        // name, numbers of the first and the last frame
+        .AddFrames => {
+            let name = vm.to_utf8(a)?
+            let (first, last) = (vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
+            vm.layout.styles.add_frames(name, first, last)
             return .Undefined
         },
         // number of a rule or text of an attribute, then name, value, importance and so on

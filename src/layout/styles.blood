@@ -62,6 +62,8 @@ pub struct Styles {
     /// Goes up when an index changes.
     generation: u64
     blocks: Vec<Block>
+    /// `@keyframes`, by name.
+    frames: Map<u32, Frames>
     own_ids: Map<str, u32>
     own_texts: Vec<str>
     own_blocks: Vec<Block>
@@ -91,7 +93,7 @@ pub struct Styles {
 
 pub fn Styles.new() -> Styles {
     Styles {
-        words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
+        words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
         known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
     }
 }
@@ -219,11 +221,15 @@ pub fn Styles.set_image(mut s: Styles, node: u64, width: f64, height: f64) { s.i
 /// Animations write a new `style` for every frame. Now and then everything is thrown away.
 pub fn Styles.tidy(mut s: Styles) {
     if s.own_blocks.len() < 20_000 && s.merged.len() < 50_000 { return }
-    s.generation += 1
-    s.supplies += 1
     s.own_ids = Map.new()
     s.own_texts = []
     s.own_blocks = []
+    s.forget_tables()
+}
+
+fn Styles.forget_tables(mut s: Styles) {
+    s.generation += 1
+    s.supplies += 1
     s.merged = []
     s.merged_ids = Map.new()
     s.known = []
@@ -361,10 +367,7 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
     for rule in rules {
         if s.blocks[rule.to_u64()] is .Here(_) { continue }
         is_complete = false
-        if s.blocks[rule.to_u64()] is .Unknown {
-            s.blocks[rule.to_u64()] = .Asked
-            s.needs.push(.Rule(rule))
-        }
+        s.want_rule(rule)
     }
     if own != NONE && !(s.own_blocks[own.to_u64()] is .Here(_)) {
         is_complete = false
@@ -378,15 +381,32 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
     let important: std.Set<u32> = std.Set.new()
     for rule in rules { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
     if own != NONE { if s.own_blocks[own.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
+    // Animations go before everything but what is important.
+    let frames = s.end_frames(values)
+    for rule in frames {
+        if s.blocks[rule.to_u64()] is .Here(_) { continue }
+        is_complete = false
+        s.want_rule(rule)
+    }
+    if !is_complete { return NONE }
+    for rule in frames { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
     let id = s.merged.len().to_u32()
     s.merged.push(Merged { rules: rules.clone(), own, values })
     s.merged_ids.insert(hash, id)
     id
 }
 
+fn Styles.want_rule(mut s: Styles, rule: u32) {
+    if !(s.blocks[rule.to_u64()] is .Unknown) { return }
+    s.blocks[rule.to_u64()] = .Asked
+    s.needs.push(.Rule(rule))
+}
+
 fn apply(block: Vec<Declaration>, mut values: Map<u32, u32>, mut important: std.Set<u32>) {
     for d in block {
         if d.important { important.insert(d.name) } else if important.len() > 0 && important.contains(d.name) { continue }
+        // The shorthand resets what came before in parts.
+        if d.name == P_ANIMATION { for part in ANIMATION_PARTS { let _ = values.remove(part) } }
         values.insert(d.name, d.value)
     }
 }
