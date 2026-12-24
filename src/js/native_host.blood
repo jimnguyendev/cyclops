@@ -5,7 +5,7 @@ namespace cyclops.js
 
 @derive(Copy, Eq, bind.Pack)
 pub enum HostFn {
-    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, BytesHave, Defer
+    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Park, Unpark, BytesHave, Defer
     SetUrl, FunctionInfo, Report, IsClass, Digest, RunJobs, Pack, Unpack, SplitCss, CssRules
     BytesOf, TextOf, FromBase64, ToBase64
 }
@@ -14,7 +14,7 @@ fn host_table() -> Vec<(str, HostFn)> {
     [
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
-        ("load", .Load), ("loadModule", .LoadModule), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
+        ("load", .Load), ("loadModule", .LoadModule), ("park", .Park), ("unpark", .Unpark), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
         ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
     ]
@@ -101,12 +101,10 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
             let url = vm.to_utf8(b)?
             return vm.load_module(source, url)?
         },
-        .Load => {
-            // Runs a script by its text or by the bytes that came for it, as an inserted `<script>` does.
-            let source = if vm.view_of(a) is .Some(v) { script_text(vm.buffers[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(a)? }
-            let url = vm.to_utf8(b)?
-            return vm.run_script(source, url)?
-        },
+        // `Vm.enter` runs the script, so that no native function is in between.
+        .Load => {},
+        .Park => return vm.park(vm.to_number(a)?, args.from - 2)?,
+        .Unpark => vm.unpark(a),
         .BytesHave => {
             let word = vm.to_utf8(b)?
             let v = vm.view_of(a) ?? return .Bool(false)
@@ -494,6 +492,13 @@ fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 fails { Throw } {
             fail vm.error(.SyntaxError, "not a valid selector")
         },
     }
+}
+
+/// Compiles the script that `host.load` was given, by its text or by the bytes that came for it, and its address.
+fn Vm.load_given(mut vm: Vm, args: Args) -> u32 fails { Throw } {
+    let source = if vm.view_of(vm.arg(args, 0)) is .Some(v) { script_text(vm.buffers[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(vm.arg(args, 0))? }
+    let url = vm.to_utf8(vm.arg(args, 1))?
+    vm.load(source, url)?
 }
 
 /// The bytes of a script as text, without the mark that some files begin with.

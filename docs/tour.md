@@ -129,6 +129,8 @@ Puppeteer and Playwright both speak it, but not in the same way: Playwright atta
 
 A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 6 MB and 7 ms.
 
+`importScripts` is the one call in a worker that has to stop in the middle of a script until the network has answered, while the thread has other tabs to run. The interpreter keeps its calls in lists of its own and not on the stack of the machine, so `park.blood` can lay these lists aside, let the answer in, and put them back. Messages that come meanwhile wait in their order.
+
 ## 11. The kernel
 
 `src/cdp/kernel.blood`, `house.blood`, `server.blood`

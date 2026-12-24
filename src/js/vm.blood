@@ -25,7 +25,7 @@ fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, e
         timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
         hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
         selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
-        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, tools: []
+        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
     }
 }
 
@@ -115,19 +115,22 @@ pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value fails { Throw } {
 
 /// Calls a function as a task of its own, such as a timer.
 pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) {
+    if vm.holds(function, this_, args) { return }
     vm.begin_task()
     let height = vm.roots.len()
     vm.roots.push(function)
     vm.roots.push(this_)
     let result: Result<Value, Throw> = try vm.call_open(function, this_, args)
     vm.roots.truncate(height)
-    if result is .Err(e) { vm.report(e.value) }
+    if result is .Err(e) && !vm.has_parked() { vm.report(e.value) }
     vm.run_jobs()
     vm.report_unhandled()
+    vm.go_on()
 }
 
 /// Rejected promises that nobody has looked at by the end of the task.
 fn Vm.report_unhandled(mut vm: Vm) {
+    if vm.parked is .Some(_) { return }
     while !vm.unhandled.is_empty() {
         for promise in std.mem.take(mut vm.unhandled) {
             let .Object(id) = promise else { continue }

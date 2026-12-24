@@ -182,6 +182,14 @@ fn Vm.enter(mut vm: Vm, argc: u64, new_target: u32) -> bool fails { Throw } {
                 for value in args { vm.stack.push(value) }
                 argc = args.len()
             },
+            .Native(.Host(.Load)) => {
+                // Compiles a script and goes on with it as the function to call.
+                let code = vm.load_given(Args { from: at + 2, len: argc })?
+                vm.stack.at[at] = .Object(vm.global)
+                vm.stack.at[at + 1] = .Object(vm.new_object(.Function { code, home: NONE }, vm.protos[PROTO_FUNCTION]))
+                vm.stack.truncate(at + 2)
+                argc = 0
+            },
             .Native(native) => {
                 let this_ = vm.stack.at[at]
                 let result = vm.native(native, this_, Args { from: at + 2, len: argc }, new_target)?
@@ -385,7 +393,13 @@ pub fn Vm.run_frames(mut vm: Vm, floor: u64) -> Value fails { Throw } {
         vm.nested = nested
         match result {
             .Ok(value) => return value,
-            .Err(thrown) => if vm.unwind(thrown.value, floor)? is .Some(value) { return value },
+            .Err(thrown) => {
+                if vm.parking is .Some(_) {
+                    vm.lay_aside()
+                    fail thrown
+                }
+                if vm.unwind(thrown.value, floor)? is .Some(value) { return value }
+            },
         }
     }
     .Undefined

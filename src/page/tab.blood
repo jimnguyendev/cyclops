@@ -363,18 +363,12 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.vm.run_hook("run", [])
 }
 
-/// Runs the script of a worker. One that wants other scripts first gets a new machine once they are
-/// there: whatever it has begun is forgotten, and only that wish goes out.
+/// Runs the script of a worker.
 priv fn Tab.work(mut tab: Tab, move body: Vec<u8>) {
     tab.is_ready = true
     tab.is_loaded = true
     let job = tab.vm.new_buffer(move body)
-    if (tab.vm.ask("work", [.Object(job)]) ?? "") != "again" { return }
-    tab.vm.requests.clear()
-    tab.vm.timers.clear()
-    tab.vm.console.clear()
-    tab.vm.run_hook("needs", [])
-    tab.is_bare = true
+    tab.vm.run_hook("work", [.Object(job)])
 }
 
 /// For the page: who is around it, or who has opened it.

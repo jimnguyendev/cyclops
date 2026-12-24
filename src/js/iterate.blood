@@ -406,7 +406,7 @@ fn Vm.await_(mut vm: Vm) -> Value fails { Throw } {
 fn Vm.wake(mut vm: Vm, owner: u32, is_error: bool, value: Value) {
     let .Generator(co) = vm.objects[owner.to_u64()].class else { return }
     let result: Result<Value, Throw> = try vm.resume(co, if is_error { .Throw } else { .Next }, value)
-    if vm.is_async_generator(co) { vm.after_step(owner, co, result) }
+    if !vm.has_parked() && vm.is_async_generator(co) { vm.after_step(owner, co, result) }
 }
 
 // Async generators: calls are answered one after the other.

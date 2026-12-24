@@ -26,6 +26,14 @@ const PAGES = [
   { name: "a worker keeps its globals to itself", html: `<script>const of = (text) => new Worker(URL.createObjectURL(new Blob([text]))); const w = of("bundle = 'worker'; this.a = 1; Function('return this')().b = 2; (0, eval)('var c = 3'); postMessage([typeof bundle, a, b, c, typeof page])"); window.page = 1; w.onmessage = (e) => { window.said = [e.data, typeof bundle, typeof a, typeof b, typeof c]; };</script>`, ask: `said`, want: [["string", 1, 2, 3, "undefined"], "undefined", "undefined", "undefined", "undefined"] },
   { name: "what a worker sees around it", html: `<script>const w = new Worker(URL.createObjectURL(new Blob(["postMessage([typeof window, typeof document, typeof parent, typeof localStorage, typeof HTMLElement, self === globalThis, self instanceof DedicatedWorkerGlobalScope, self instanceof WorkerGlobalScope, name, location.protocol, origin, typeof fetch, typeof indexedDB, navigator.userAgent.length > 9, isSecureContext])"])), { name: "me" }); w.onmessage = (e) => { window.said = e.data; said[10] = said[10] === origin; };</script>`, ask: `said`, want: ["undefined", "undefined", "undefined", "undefined", "undefined", true, true, true, "me", "blob:", true, "function", "object", true, true] },
   { name: "a worker imports scripts from the network", html: `<script>const w = new Worker("/worker.js"); window.all = []; w.onmessage = (e) => { all.push(e.data); }; w.postMessage(20); w.postMessage(30);</script>`, ask: `all`, want: ["started", 42, 52] },
+  { name: "a worker imports scripts later", html: `<script>const w = new Worker("/later.js"); window.all = []; w.onmessage = (e) => { all.push(e.data); }; for (const m of ["/one.js", "none", "/two.js", "none", "/nothing.js", "none", "again"]) w.postMessage(m);</script>`, ask: `all`, want: ["/one.js: 1 undefined, finally", "none: 1 undefined, finally", "/two.js: 1 21, finally", "none: 1 21, finally", "/nothing.js: NetworkError, finally", "none: 1 21, finally", "again: 1 21, finally"] },
+  { name: "a worker imports scripts wherever it is", html: `<script>window.all = []; const of = (text) => { const w = new Worker(URL.createObjectURL(new Blob([text.replaceAll("/", location.origin + "/")]))); w.onmessage = (e) => { all.push(e.data); }; w.onerror = (e) => { all.push(e.message); e.preventDefault(); }; };
+    of("(async () => { await null; importScripts('/one.js'); await null; importScripts('/three.js'); return one + three; })().then(postMessage)");
+    of("Promise.resolve('/one.js').then((u) => { importScripts(u); return 'then ' + one; }).then(postMessage)");
+    of("Promise.resolve('/bad.js').then(importScripts).catch((e) => postMessage('caught ' + e.message))");
+    of("setTimeout(() => { ['/one.js', '/three.js'].forEach((u) => importScripts(u)); postMessage('each ' + (one + three)); })");
+    of("new (class { constructor() { importScripts('/one.js'); postMessage('new ' + one); } })()");
+    of("setTimeout(() => importScripts('/bad.js'))");</script>`, ask: `all.map(String).sort()`, want: ["4", "Uncaught Error: bad", "caught bad", "each 4", "new 1", "then 1"] },
   { name: "a module as a worker", html: `<script>const w = new Worker("/module.js", { type: "module" }); w.onmessage = (e) => { window.said = e.data; }; w.postMessage(1);</script>`, ask: `said`, want: [1, "imported", "undefined"] },
   { name: "errors of workers", html: `<script>window.log = []; const of = (url) => { const w = new Worker(url); w.onerror = (e) => { log.push(e.message); e.preventDefault(); }; return w; }; const blob = (text) => URL.createObjectURL(new Blob([text])); of(blob("throw new TypeError('at once')")); of(blob("onmessage = () => { nobody(); }")).postMessage(0); of("/not-there.js"); of(blob("try { importScripts('/nothing.js'); } catch (e) { postMessage(e.name); }")).onmessage = (e) => log.push(e.data); try { new Worker("http://localhost:PORT/worker.js"); } catch (e) { log.push(e.name); }</script>`, ask: `log.sort()`, want: ["", "NetworkError", "SecurityError", "Uncaught ReferenceError: nobody is not defined", "Uncaught TypeError: at once"] },
   { name: "ports, bytes and blobs go to a worker and back", html: `<script>const w = new Worker(URL.createObjectURL(new Blob(["onmessage = async (e) => { const { bytes, port, url } = e.data; const text = await (await fetch(url)).text(); port.postMessage([bytes.length, bytes[2], text]); postMessage(URL.createObjectURL(new Blob(['back']))); }"]))); const c = new MessageChannel(); window.all = []; c.port1.onmessage = (e) => { all.push(e.data); }; w.onmessage = async (e) => { all.push(await (await fetch(e.data)).text()); }; w.postMessage({ bytes: new Uint8Array([1, 2, 3]), port: c.port2, url: URL.createObjectURL(new Blob(["there"])) }, [c.port2]);</script>`, ask: `all.map(String).sort()`, want: ["3,3,there", "back"] },
@@ -45,7 +53,8 @@ const INNER = {
 const RED = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==", "base64");
 const FILES = {
   "/worker.js": ["text/javascript", `postMessage("started"); importScripts("/one.js", "/two.js"); function onmessage(e) { postMessage(e.data + one + two); }`],
-  "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"],
+  "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"], "/bad.js": ["text/javascript", "throw new Error('bad')"],
+  "/later.js": ["text/javascript", `onmessage = (e) => { let said; try { if (e.data[0] === "/") importScripts(e.data); said = globalThis.one + " " + (typeof two === "undefined" ? undefined : two); } catch (x) { said = x.name; } finally { said += ", finally"; } postMessage(e.data + ": " + said); };`],
   "/module.js": ["text/javascript", `import { what } from "/part.js"; onmessage = (e) => postMessage([e.data, what, typeof this]);`], "/part.js": ["text/javascript", `export const what = "imported";`],
   "/red.png": ["image/png", RED], "/open.png": ["image/png", RED], "/add.wasm": ["application/wasm", Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")] };
 const wanted = PAGES.filter((p) => p.name.includes(process.argv[2] ?? ""));
@@ -60,12 +69,16 @@ const server = createServer((request, response) => {
 }).listen(0);
 await new Promise((done) => server.on("listening", done));
 
-let bad = 0;
-for (const [n, page] of wanted.entries()) {
-  const args = ["fetch", `http://127.0.0.1:${server.address().port}/page/${n}`, "--eval", `JSON.stringify(${page.ask})`];
-  const said = await new Promise((done) => execFile(process.env.CYCLOPS ?? "./cyclops", args, { encoding: "utf8", timeout: 20_000 }, (error, out, err) => done((out || err || String(error)).trim())));
-  if (said !== JSON.stringify(page.want)) { bad++; console.log(`BAD ${page.name}\n    wanted ${JSON.stringify(page.want)}\n    got    ${said.slice(0, 300)}`); }
-}
+let bad = 0, next = 0;
+const line = async () => {
+  while (next < wanted.length) {
+    const n = next++, page = wanted[n];
+    const args = ["fetch", `http://127.0.0.1:${server.address().port}/page/${n}`, "--eval", `JSON.stringify(${page.ask})`];
+    const said = await new Promise((done) => execFile(process.env.CYCLOPS ?? "./cyclops", args, { encoding: "utf8", timeout: 20_000 }, (error, out, err) => done((out || err || String(error)).trim())));
+    if (said !== JSON.stringify(page.want)) { bad++; console.log(`BAD ${page.name}\n    wanted ${JSON.stringify(page.want)}\n    got    ${said.slice(0, 300)}`); }
+  }
+};
+await Promise.all([line(), line(), line()]);
 server.close();
 console.log(`${wanted.length - bad}/${wanted.length} pages`);
 process.exitCode = bad ? 1 : 0;

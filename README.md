@@ -110,7 +110,7 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - In screenshots: AVIF images and filters. A frame of the same origin stays empty once the page around it has reached into it.
 - Text in the usual fonts needs them on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
-- Workers have a JavaScript machine of their own and run in turn with their page, on its thread. `importScripts` takes files from the network only while a worker starts.
+- Workers have a JavaScript machine of their own and run in turn with their page, on its thread. `importScripts` cannot wait for the network inside a generator or a callback of a native function.
 - Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
