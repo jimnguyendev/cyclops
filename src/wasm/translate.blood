@@ -45,7 +45,7 @@ struct Translator {
     blocks: Vec<Block> = []
     locals: Vec<u8> = []
     local_at: Vec<u32> = []
-    /// Where the way back is kept.
+    /// Where the way back is kept: for the interpreter, and in the next place for machine code.
     link: u32 = 0
     top: u32 = 0
     most: u32 = 0
@@ -94,7 +94,7 @@ fn Module.function(mut m: Module, mut t: Translator, mut r: Reader, type_: u64) 
     }
     let results = m.types[type_].results.clone()
     t.link = std.num.max(at, width_of(results).to_u32())
-    t.top = t.link + 1
+    t.top = t.link + 2
     t.most = t.top
     t.is_dead = false
     t.made_by = NOWHERE

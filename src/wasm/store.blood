@@ -44,6 +44,9 @@ pub struct Store {
     /// The frames of all running functions. The first free place is `top`.
     pub stack: Vec<u64> = []
     pub top: u64 = 0
+    /// Whether whoever runs the store can run machine code, and whether all of it should be that.
+    pub has_machine: bool = false
+    pub is_eager: bool = false
     /// Calls that led into another instance.
     away: Vec<Away> = []
     /// Numbers that can be given again: of functions, tables, memories, globals, instances, modules.
@@ -290,3 +293,92 @@ pub fn Store.function_number(s: Store, instance: u32, code: u32) -> u32 { s.modu
 pub fn Store.shared_type(s: Store, module: u64, type_: u32) -> u32 { s.modules[module].shared_types[type_.to_u64()] }
 
 pub fn Store.open_stack(mut s: Store) { if s.stack.is_empty() { s.stack = Vec.filled(STACK, 0u64) } }
+
+// Machine code
+
+fn Module.entry(m: Module, pc: u64) -> u32 { if pc < m.entries.len() { m.entries[pc] } else { 0 } }
+
+/// Which function step `pc` belongs to.
+fn Module.function_at(m: Module, pc: u64) -> u64 {
+    let (low, high) = (0u64, m.starts.len())
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if m.starts[middle].to_u64() <= pc { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// Whether the running function could become machine code and is not yet.
+fn Store.can_compile(s: Store, run: Run) -> bool {
+    let m = s.instances[run.instance.to_u64()].module.to_u64()
+    let f = s.modules[m].function_at(run.pc)
+    s.modules[m].entry(s.modules[m].starts[f].to_u64()) == 0 && !s.modules[m].refused.contains(f.to_u32())
+}
+
+/// The machine code of the running function. `number` is for its first call, see `Piece.calls`.
+pub fn Store.compile(mut s: Store, run: Run, number: u64) -> Option<Piece> {
+    let i = run.instance.to_u64()
+    let m = s.instances[i].module.to_u64()
+    let f = s.modules[m].function_at(run.pc)
+    let first = s.modules[m].starts[f].to_u64()
+    let end = if f + 1 < s.modules[m].starts.len() { s.modules[m].starts[f + 1].to_u64() } else { s.modules[m].ops.len() }
+    let params: Vec<u32> = Vec.filled(end - first, 0u32)
+    for k in first..end {
+        let op = s.modules[m].ops[k]
+        let type_: u64 = match op.code {
+            .Call => s.modules[m].funcs[s.modules[m].imported[0].to_u64() + s.modules[m].function_at(op.d.to_u64())].to_u64()
+            .CallImport => s.modules[m].funcs[op.b.to_u64()].to_u64()
+            .CallIndirect => s.modules[m].sites[op.d.to_u64()].0.to_u64()
+            _ => continue,
+        }
+        params[k - first] = width_of(s.modules[m].types[type_].params).to_u32()
+    }
+    let own = s.modules[m].funcs[s.modules[m].imported[0].to_u64() + f].to_u64()
+    let made = compile(s.modules[m].ops, first, end, width_of(s.modules[m].types[own].results), number, params)
+    if made is .None { let _ = s.modules[m].refused.insert(f.to_u32()) }
+    made
+}
+
+/// The code is at `at` now, counted in instructions.
+pub fn Store.note_entries(mut s: Store, instance: u32, entries: Vec<(u32, u32)>, at: u32) {
+    let m = s.instances[instance.to_u64()].module.to_u64()
+    if s.modules[m].entries.is_empty() { s.modules[m].entries = Vec.filled(s.modules[m].ops.len(), 0u32) }
+    for e in entries { s.modules[m].entries[e.0.to_u64()] = at + e.1 }
+}
+
+/// The place of the machine code for step `pc`, or 0.
+pub fn Store.entry_of(s: Store, instance: u32, pc: u64) -> u32 { s.modules[s.instances[instance.to_u64()].module.to_u64()].entry(pc) }
+
+/// Nothing is machine code any more.
+pub fn Store.forget_code(mut s: Store) {
+    for i in 0..s.modules.len() {
+        s.modules[i].entries = []
+        s.modules[i].refused = Set.new()
+    }
+}
+
+/// What the global variables of an instance hold, two words for each, and back again.
+pub fn Store.read_globals(s: Store, instance: u32, mut to: Vec<u64>) {
+    let i = instance.to_u64()
+    while to.len() < 2 * s.instances[i].globals.len() + 2 { to.push(0) }
+    for k in 0..s.instances[i].globals.len() {
+        let g = s.instances[i].globals[k].to_u64()
+        to[2 * k] = s.globals[g].value[0]
+        to[2 * k + 1] = s.globals[g].value[1]
+    }
+}
+pub fn Store.write_globals(mut s: Store, instance: u32, from: Vec<u64>) {
+    let i = instance.to_u64()
+    for k in 0..s.instances[i].globals.len() {
+        let g = s.instances[i].globals[k].to_u64()
+        if !s.globals[g].type_.is_mutable { continue }
+        s.globals[g].value = [from[2 * k], from[2 * k + 1]]
+    }
+}
+
+/// Which steps have this number, one for each module.
+pub fn Store.step_name(s: Store, step: u64) -> str {
+    let names: Vec<str> = []
+    for m in s.modules { if step < m.ops.len() { names.push("${m.ops[step].code}${if m.ops[step].code == .Vector { " ${m.ops[step + 1].d}" } else { "" }}") } }
+    std.text.join(names, " or ")
+}

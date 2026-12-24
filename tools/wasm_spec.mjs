@@ -182,7 +182,7 @@ const scriptOf = (file) => {
   return { script: out.join("\n"), left };
 };
 
-const dir = mkdtempSync(join(tmpdir(), "cyclops-wasm-")), command = flag("--node") ? ["node"] : [process.env.CYCLOPS ?? "./cyclops", "js", "--console"];
+const dir = mkdtempSync(join(tmpdir(), "cyclops-wasm-")), command = flag("--node") ? ["node"] : [process.env.CYCLOPS ?? "./cyclops", "js", ...(process.env.FLAGS ?? "").split(" ").filter(Boolean), "--console"];
 let all = 0, passed = 0, notRun = 0;
 const queue = [...names], broken = [];
 await Promise.all(Array.from({ length: Number(process.env.JOBS ?? 3) }, async () => {

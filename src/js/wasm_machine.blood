@@ -1,0 +1,154 @@
+/// Runs the machine code that `wasm/compile.blood` makes.
+///
+/// The interpreter of WebAssembly says when a function runs often. It becomes machine code, is put
+/// behind what is there already, and its calls are led to functions that have code as well. A call
+/// of one that has none ends up here, and that one is made then.
+namespace cyclops.js
+
+/// Memory for code, and what it shares with the outside.
+struct WasmCode {
+    space: Space
+    enter: u64
+    state: Vec<u64>
+    globals: Vec<u64>
+    /// Every call in the code: its place, and the step it leads to.
+    calls: Vec<(u32, u32)>
+    /// For the report: how many functions there are, and how often the code was entered.
+    functions: u64 = 0
+    turns: u64 = 0
+    /// How often each step was left to the interpreter.
+    left: Map<u32, u64> = Map.new()
+}
+
+/// It is only taken as far as it is used. Calls reach 128 MB.
+priv const WASM_SPACE: u64 = 64 * 1024 * 1024
+/// Registers 19 to 30 and the floating-point registers 8 to 15 are given back as they were.
+priv const SAVED: u32 = 160
+
+/// Makes ready for machine code, if there is any here.
+fn Vm.open_wasm_code(mut vm: Vm) needs { Cpu } {
+    if vm.hot.is_off || vm.wasm.code.is_some() { return }
+    let space = new_space(WASM_SPACE) ?? return
+    let c = cyclops.machine.Code { words: [] }
+    // Place 0 stands for code that is not there.
+    c.ret()
+    let enter = c.here()
+    c.sub_i(cyclops.machine.SP, cyclops.machine.SP, SAVED)
+    for i in 0..6u32 { c.stp_x(19 + 2 * i, 20 + 2 * i, cyclops.machine.SP, 16 * i) }
+    for i in 0..8u32 { c.str_d(8 + i, cyclops.machine.SP, 96 + 8 * i) }
+    c.mov_x(cyclops.wasm.R_STATE, 0)
+    // x18 belongs to the system, and x16 is free at the start of every piece.
+    c.mov_x(16, 1)
+    for (r, word) in wasm_registers() { c.ldr_x(r, cyclops.wasm.R_STATE, (word * 8).to_u32()) }
+    c.br(16)
+    let leave = c.here()
+    for (r, word) in [(cyclops.wasm.R_FRAME, cyclops.wasm.S_FRAME), (cyclops.wasm.R_FUEL, cyclops.wasm.S_FUEL), (cyclops.wasm.R_LINK, cyclops.wasm.S_LINK), (cyclops.wasm.R_BACK, cyclops.wasm.S_BACK)] { c.str_x(r, cyclops.wasm.R_STATE, (word * 8).to_u32()) }
+    for i in 0..6u32 { c.ldp_x(19 + 2 * i, 20 + 2 * i, cyclops.machine.SP, 16 * i) }
+    for i in 0..8u32 { c.ldr_d(8 + i, cyclops.machine.SP, 96 + 8 * i) }
+    c.add_i(cyclops.machine.SP, cyclops.machine.SP, SAVED)
+    c.ret()
+    space.write(0, c.words[..])
+    space.used = c.words.len()
+    let state: Vec<u64> = std.Vec.filled(cyclops.wasm.S_COUNT, 0)
+    state[cyclops.wasm.S_LEAVE] = space.at + leave * 4
+    vm.wasm.code = .Some(WasmCode { space: move space, enter, state: move state, globals: [], calls: [] })
+    vm.wasm.store.has_machine = true
+    vm.wasm.store.is_eager = vm.hot.is_eager
+}
+
+priv fn wasm_registers() -> [(u32, u64); 7] {
+    [
+        (cyclops.wasm.R_FRAME, cyclops.wasm.S_FRAME), (cyclops.wasm.R_MEMORY, cyclops.wasm.S_MEMORY), (cyclops.wasm.R_NEAR, cyclops.wasm.S_NEAR), (cyclops.wasm.R_FUEL, cyclops.wasm.S_FUEL)
+        (cyclops.wasm.R_GLOBALS, cyclops.wasm.S_GLOBALS), (cyclops.wasm.R_LINK, cyclops.wasm.S_LINK), (cyclops.wasm.R_BACK, cyclops.wasm.S_BACK)
+    ]
+}
+
+/// Makes the running function machine code.
+fn Vm.make_wasm_code(mut vm: Vm, run: cyclops.wasm.Run) needs { Cpu } {
+    let w = std.mem.take(mut vm.wasm.code) ?? return
+    let number = w.calls.len()
+    if vm.wasm.store.compile(run, number) is .Some(piece) {
+        let at = w.space.used
+        if at + piece.words.len() > w.space.len { vm.wasm.store.has_machine = false } else {
+            vm.wasm.store.note_entries(run.instance, piece.entries, at.to_u32())
+            for (from, to) in piece.calls {
+                w.calls.push((at.to_u32() + from, to))
+                let there = vm.wasm.store.entry_of(run.instance, to.to_u64())
+                if there != 0 { piece.words[from.to_u64()] = call_to(at + from.to_u64(), there.to_u64()) }
+            }
+            w.space.write(at, piece.words[..])
+            w.space.used = at + piece.words.len()
+            w.functions += 1
+        }
+    }
+    vm.wasm.code = .Some(move w)
+}
+
+/// `bl` from one place to another.
+priv fn call_to(from: u64, to: u64) -> u32 { 0x94000000 | ((to.to_i64() - from.to_i64()).to_u64() & 0x3ffffff).to_u32() }
+
+/// Goes on in machine code, until it is the interpreter's turn.
+fn Vm.enter_wasm(mut vm: Vm, mut run: cyclops.wasm.Run, mut fuel: u64) needs { Cpu } {
+    let w = std.mem.take(mut vm.wasm.code) ?? return
+    let i = run.instance.to_u64()
+    let stack = Cpu.of_words(vm.wasm.store.stack[..], 0, 0)
+    w.state[cyclops.wasm.S_FRAME] = stack + run.base * 8
+    w.state[cyclops.wasm.S_STACK_END] = stack + vm.wasm.store.stack.len() * 8
+    let length: u64 = 0
+    if !vm.wasm.store.instances[i].memories.is_empty() {
+        let k = vm.wasm.store.instances[i].memories[0].to_u64()
+        length = vm.wasm.store.memories[k].bytes.len()
+        w.state[cyclops.wasm.S_MEMORY] = Cpu.of_bytes(vm.wasm.store.memories[k].bytes[..], 0, 0)
+    }
+    w.state[cyclops.wasm.S_LENGTH] = length
+    w.state[cyclops.wasm.S_NEAR] = if length < cyclops.wasm.REACH { 0 } else { length - cyclops.wasm.REACH + 1 }
+    vm.wasm.store.read_globals(run.instance, mut w.globals)
+    w.state[cyclops.wasm.S_GLOBALS] = Cpu.of_words(w.globals[..], 0, 0)
+    loop {
+        w.state[cyclops.wasm.S_FUEL] = fuel
+        w.state[cyclops.wasm.S_LINK] = run.link
+        w.state[cyclops.wasm.S_BACK] = run.back
+        w.state[cyclops.wasm.S_CALL] = 0
+        let target = w.space.at + vm.wasm.store.entry_of(run.instance, run.pc).to_u64() * 4
+        let _ = Cpu.enter(w.space.at + w.enter * 4, mut w.state[..], target)
+        fuel = w.state[cyclops.wasm.S_FUEL]
+        run.pc = w.state[cyclops.wasm.S_PC]
+        run.base = (w.state[cyclops.wasm.S_FRAME] - stack) / 8
+        run.link = w.state[cyclops.wasm.S_LINK]
+        run.back = w.state[cyclops.wasm.S_BACK]
+        let call = w.state[cyclops.wasm.S_CALL]
+        run.is_step = call == 0
+        w.turns += 1
+        if call == 0 {
+            let step = run.pc.to_u32()
+            w.left.insert(step, (w.left.lookup(step) ?? 0) + 1)
+            break
+        }
+        // A function without code was called. It gets some, and the call leads there from now on.
+        let to = vm.wasm.store.entry_of(run.instance, run.pc)
+        if to == 0 {
+            vm.wasm.code = .Some(move w)
+            vm.make_wasm_code(run)
+            w = std.mem.take(mut vm.wasm.code) ?? return
+            to = vm.wasm.store.entry_of(run.instance, run.pc)
+        }
+        if to == 0 { break }
+        let from = w.calls[call - 1].0.to_u64()
+        w.space.write(from, [call_to(from, to.to_u64())])
+    }
+    vm.wasm.store.write_globals(run.instance, w.globals)
+    vm.wasm.code = .Some(move w)
+}
+
+/// What became machine code, and the steps that were left to the interpreter most often.
+fn Vm.wasm_report(vm: Vm) -> str {
+    let .Some(w) = vm.wasm.code else { return "" }
+    let out = "WebAssembly: ${w.functions} functions, ${w.space.used} instructions, entered ${w.turns} times\n"
+    let left = [(w.left.lookup(step) ?? 0, step) for step in w.left.keys()]
+    left.sort_by({ x, y => y.0.cmp(x.0) })
+    for (count, step) in left {
+        if count < 100 { break }
+        out.push("${count} times at ${vm.wasm.store.step_name(step.to_u64())}\n")
+    }
+    out
+}

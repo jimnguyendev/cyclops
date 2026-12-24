@@ -8,7 +8,17 @@ namespace cyclops.wasm
 
 /// Where a call is.
 @derive(Copy)
-pub struct Run { pub instance: u32, pc: u64, base: u64, away: u64 }
+pub struct Run {
+    pub instance: u32
+    pub pc: u64
+    pub base: u64
+    away: u64
+    /// For a function that is about to begin: the way back, and the same for machine code or 0.
+    pub link: u64 = OUT
+    pub back: u64 = 0
+    /// Only the next step is for the interpreter: machine code could not do it.
+    pub is_step: bool = false
+}
 
 @derive(Copy)
 struct Away { instance: u32, pc: u64, base: u64 }
@@ -20,10 +30,14 @@ pub enum Outcome {
     Host { host: u32, type_: u32, at: u64 }
     /// The budget is used up.
     Tired
+    /// There is machine code for what comes next.
+    Machine
+    /// The function that is running runs often. It could become machine code.
+    Hot
 }
 
 /// Why the inner loop ended.
-enum Exit { Return, Stop(str), Outside { f: u32, at: u64 }, Grow { d: u64, by: u64 }, Tired }
+enum Exit { Return, Stop(str), Outside { f: u32, at: u64 }, Grow { d: u64, by: u64 }, Tired, Step, Machine }
 
 /// The way back of a call that did not come from this instance.
 const OUT: u64 = 0xffff_ffff_ffff_ffff
@@ -42,11 +56,19 @@ pub fn Store.abandon(mut s: Store, run: Run, top: u64) {
     s.top = top
 }
 
+/// After so many jumps and calls the interpreter looks where it is. What it finds there most often
+/// is what takes the most time.
+priv const LOOK_EVERY: u64 = 1000
+
 /// `fuel` is how many jumps back and calls are left, `most` how many pages a memory may have.
 pub fn Store.go_on(mut s: Store, mut run: Run, mut fuel: u64, most: u64) -> Outcome {
     loop {
         let i = run.instance.to_u64()
         let m = s.instances[i].module.to_u64()
+        if !run.is_step && s.has_machine {
+            if s.modules[m].entry(run.pc) != 0 { return .Machine }
+            if s.is_eager && s.modules[m].ops[run.pc].code == .Enter && s.can_compile(run) { return .Hot }
+        }
         let memory: Option<u64> = if s.instances[i].memories.is_empty() { .None } else { .Some(s.instances[i].memories[0].to_u64()) }
         // Taken out of the store, their addresses can stay in registers.
         let ops = std.mem.take(mut s.modules[m].ops)
@@ -54,13 +76,25 @@ pub fn Store.go_on(mut s: Store, mut run: Run, mut fuel: u64, most: u64) -> Outc
         let globals = std.mem.take(mut s.instances[i].globals)
         let bytes: Vec<u8> = []
         if memory is .Some(k) { bytes = std.mem.take(mut s.memories[k].bytes) }
-        let exit = s.work(mut run, mut fuel, ops, mut stack, mut bytes, globals)
+        let entries = std.mem.take(mut s.modules[m].entries)
+        let slice = if s.has_machine { std.num.min(fuel, LOOK_EVERY) } else { fuel }
+        let had = slice
+        let exit = s.work(mut run, mut slice, ops, mut stack, mut bytes, globals, entries)
+        fuel -= had - slice
+        run.is_step = false
+        s.modules[m].entries = move entries
         s.modules[m].ops = move ops
         s.stack = move stack
         s.instances[i].globals = move globals
         if memory is .Some(k) { s.memories[k].bytes = move bytes }
         match exit {
-            .Tired => return .Tired,
+            .Tired => {
+                if fuel == 0 { return .Tired }
+                // The jump leads to the start of a loop, where machine code can be entered.
+                run.is_step = true
+                if s.can_compile(run) { return .Hot }
+            },
+            .Step | .Machine => {},
             .Stop(why) => return .Trap(why),
             .Return => {
                 if s.away.len() == run.away { return .Done }
@@ -87,6 +121,8 @@ pub fn Store.go_on(mut s: Store, mut run: Run, mut fuel: u64, most: u64) -> Outc
                         run.instance = instance
                         run.pc = s.modules[s.instances[instance.to_u64()].module.to_u64()].starts[code.to_u64()].to_u64()
                         run.base = at
+                        run.link = OUT
+                        run.back = 0
                     },
                 }
             },
@@ -119,10 +155,12 @@ fn of_s32(x: i32) -> u64 { x.to_u32().to_u64() }
 fn wide(x: u32) -> u64 { x.to_i32().to_i64().to_u64() }
 
 @overflow(wrap)
-fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [u64], mut mem: [u8], globals: [u32]) -> Exit {
+fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [u64], mut mem: [u8], globals: [u32], entries: [u32]) -> Exit {
     let pc = run.pc
     let base = run.base
-    let link = OUT
+    let link = run.link
+    let other = run.back
+    let one = run.is_step
     let left = fuel
     let exit: Exit = .Return
     loop {
@@ -141,18 +179,28 @@ fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [
 
             // Going elsewhere
             .Enter => {
+                if !one && pc <= entries.len && entries[pc - 1] != 0 {
+                    pc -= 1
+                    exit = .Machine
+                    break
+                }
                 if d + 8 > stack.len {
                     exit = .Stop(DEEP)
                     break
                 }
                 for i in base + op.a.to_u64()..base + op.b.to_u64() { stack[i] = 0 }
                 stack[base + op.b.to_u64()] = link
+                stack[base + op.b.to_u64() + 1] = other
             },
             .Return => {
                 let back = stack[base + op.a.to_u64()]
                 if back == OUT { break }
                 pc = back >> 32
-                base = back & 0xffff_ffff
+                base -= back & 0xffff_ffff
+                if pc < entries.len && entries[pc] != 0 {
+                    exit = .Machine
+                    break
+                }
             },
             .Jump => {
                 if op.d.to_u64() < pc {
@@ -171,8 +219,9 @@ fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [
                     break
                 }
                 left -= 1
-                link = pc << 32 | base
+                link = pc << 32 | op.a.to_u64()
                 pc = op.d.to_u64()
+                other = 0
                 base += op.a.to_u64()
             },
             .CallImport => {
@@ -200,9 +249,10 @@ fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [
                 }
                 left -= 1
                 if s.funcs[f - 1] is .Own { instance, code, .. } && instance == run.instance {
-                    link = pc << 32 | base
+                    link = pc << 32 | op.a.to_u64()
                     pc = s.modules[m].starts[code.to_u64()].to_u64()
-                    base += op.a.to_u64()
+                    other = 0
+                base += op.a.to_u64()
                 } else {
                     exit = .Outside { f: (f - 1).to_u32(), at: base + op.a.to_u64() }
                     break
@@ -866,9 +916,16 @@ fn Store.work(mut s: Store, mut run: Run, mut fuel: u64, ops: [Op], mut stack: [
                 }
             },
         }
+        if one {
+            exit = .Step
+            break
+        }
     }
-    run.pc = pc
+    // The jump or the call was not done yet.
+    run.pc = if exit is .Tired { pc - 1 } else { pc }
     run.base = base
+    run.link = link
+    run.back = other
     fuel = left
     exit
 }

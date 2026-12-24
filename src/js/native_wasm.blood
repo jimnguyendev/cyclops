@@ -36,6 +36,7 @@ struct Wasm {
     free_hosts: Vec<u32> = []
     /// The objects that stand for what is in the store, by kind and number.
     holds: Vec<Vec<u32>> = []
+    code: Option<WasmCode> = .None
     /// Calls into modules that have not come back.
     running: u32 = 0
 }
@@ -196,6 +197,7 @@ fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value needs { Cpu } fails { T
         if !vm.wasm.store.stack.is_empty() { fail vm.error(.RangeError, cyclops.wasm.DEEP) }
         vm.wasm.store.open_stack()
     }
+    if !vm.wasm.store.has_machine { vm.open_wasm_code() }
     for i in 0..given.len() { vm.wasm.store.stack[top + i] = given[i] }
     let run = vm.wasm.store.start(f)
     vm.wasm.running += 1
@@ -220,6 +222,10 @@ fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Thro
         let had = fuel
         vm.lend()
         let outcome = vm.wasm.store.go_on(mut run, mut fuel, vm.memory_limit / cyclops.wasm.PAGE)
+        while outcome is .Machine | .Hot {
+            if outcome is .Hot { vm.make_wasm_code(run) } else { vm.enter_wasm(mut run, mut fuel) }
+            outcome = vm.wasm.store.go_on(mut run, mut fuel, vm.memory_limit / cyclops.wasm.PAGE)
+        }
         vm.take_back()
         vm.steps += (had - fuel) / JUMPS_PER_STEP
         match outcome {
@@ -229,6 +235,7 @@ fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Thro
                 vm.steps = vm.step_limit + 1
                 fail vm.error(.RangeError, "Script ran for too long")
             },
+            .Machine | .Hot => {},
             .Host { host, type_, at } => vm.wasm_host_turn(host, type_.to_u64(), at)?,
         }
     }

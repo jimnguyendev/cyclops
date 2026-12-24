@@ -14,6 +14,8 @@ pub shareable extern service Cpu {
     /// The address of something. `memmove` answers its first argument, and moves nothing here.
     fn of_values(@ptr at: [Value], from: u64, n: u64) -> u64 = "memmove";
     fn of_names(at: Names, from: u64, n: u64) -> u64 = "memmove";
+    fn of_words(@ptr at: [u64], from: u64, n: u64) -> u64 = "memmove";
+    fn of_bytes(@ptr at: [u8], from: u64, n: u64) -> u64 = "memmove";
     fn of_anchor(at: Anchor, from: u64, n: u64) -> u64 = "memmove";
     /// Calls the function at `code`.
     @indirect fn call(code: u64, a: u64, b: u64) -> u64;
@@ -32,21 +34,21 @@ pub struct Space {
     flush: u64
 }
 
-priv const SPACE: u64 = 8 * 1024 * 1024
+const SPACE: u64 = 8 * 1024 * 1024
 /// The library of `dlsym` that means all of them, on macOS.
 priv const ANYWHERE: i64 = -2
 
 /// `None` where there is no machine code: it is only written for ARM processors under macOS yet.
-fn new_space() -> Option<Space> needs { Cpu } {
+fn new_space(size: u64) -> Option<Space> needs { Cpu } {
     if std.os.target_os() != 1 || !(std.os.host_arch_raw() is .Some(.Aarch64)) { return .None }
     let protect = Cpu.symbol(ANYWHERE, c"pthread_jit_write_protect_np")
     let flush = Cpu.symbol(ANYWHERE, c"sys_icache_invalidate")
     if protect == 0 || flush == 0 { return .None }
     // Readable, writable and executable; private, of no file, and for code that is made.
-    let at = Cpu.map(0, SPACE, 7, 0x1802, -1, 0)
+    let at = Cpu.map(0, size, 7, 0x1802, -1, 0)
     if at == 0 || at == std.u64.MAX { return .None }
     let _ = Cpu.call(protect, 1, 0)
-    .Some(Space { at, len: SPACE / 4, used: 0, protect, flush })
+    .Some(Space { at, len: size / 4, used: 0, protect, flush })
 }
 
 /// Writes instructions to place `to`.
@@ -59,4 +61,4 @@ fn Space.write(s: Space, to: u64, words: [u32]) needs { Cpu } {
     let _ = Cpu.call(s.flush, address, words.len * 4)
 }
 
-fn Space.free(s: Space) needs { Cpu } { let _ = Cpu.unmap(s.at, SPACE) }
+fn Space.free(s: Space) needs { Cpu } { let _ = Cpu.unmap(s.at, s.len * 4) }
