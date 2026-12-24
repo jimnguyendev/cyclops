@@ -99,7 +99,7 @@ pub struct ClassNode {
     pub to: u64
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum Bind {
     Var, Let, Const, Class, Function,
     /// The name of a function expression inside it. Sloppy code may assign to it, without effect.
@@ -161,6 +161,9 @@ pub struct Function {
     pub hoisted: Span = NO_SPAN
     /// The name is visible inside: `const f = function g() { g() }`.
     pub binds_name: bool = false
+    /// Where to read it again: at its parameters, or an arrow function from its start. `NONE` if
+    /// it is not in the text like that.
+    pub rest: u32 = NONE
     /// Where its text starts and ends, for `toString()`.
     pub from: u64
     pub to: u64

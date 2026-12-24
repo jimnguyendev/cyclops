@@ -17,6 +17,7 @@ struct Local {
     uses: Vec<u32>
 }
 
+@derive(Copy, bind.Pack)
 struct Outer { name: u32, needs_check: bool, kind: Bind }
 
 @derive(Copy, Eq)
@@ -92,13 +93,19 @@ pub struct Compiler {
     source: u32
     /// Made-up functions that set the fields of a class, and which fields.
     field_lists: Map<u32, Span>
+    /// Whether functions may wait for their first call, see `lazy.blood`.
+    is_lazy: bool
+    /// The outer variables of a function that did.
+    given: Vec<Outer>
+    /// The function that is called right where it is written. It does not wait.
+    called: u32
 }
 
 pub fn Compiler.new(move ast: Ast, move atoms: Atoms, move out: Program) -> Compiler {
     let source = (out.sources.len() - 1).to_u32()
     let imports: Map<u32, (u32, u32)> = Map.new()
     for entry in ast.imports { imports.insert(entry.0, (entry.1, entry.2)) }
-    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], eval_vars: std.Set.new(), completion: NONE, source, field_lists: Map.new() }
+    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], eval_vars: std.Set.new(), completion: NONE, source, field_lists: Map.new(), is_lazy: false, given: [], called: NONE }
 }
 
 /// Compiles the function and everything in it, and returns its index in `Program.codes`.
@@ -438,8 +445,11 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     let vars = c.ast.functions[i].vars
     let is_arrow = c.ast.functions[i].is_arrow
     let is_eval = is_script && !c.fns.is_empty()
+    let is_alone = c.fns.is_empty()
+    let before = c.out.filled()
+    let is_called = c.called == id
     let f = Fn {
-        ops: [], marks: [], locals: [], outers: [], captures: [], specials: [], boxed: [], targets: []
+        ops: [], marks: [], locals: [], outers: std.mem.take(mut c.given), captures: [], specials: [], boxed: [], targets: []
         next_slot: params.len, most_slots: params.len, floor: 0
         is_arrow, is_strict: c.ast.functions[i].is_strict, is_derived: c.ast.functions[i].is_derived
         is_async: c.ast.functions[i].is_async, is_generator: c.ast.functions[i].is_generator, is_script, is_eval, in_params: false, has_fields, vars: NONE, own_locals: 0
@@ -503,18 +513,22 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     c.completion = completion
     c.withs.truncate(withs)
     let done = c.fns.try_pop() ?? fail SyntaxError { message: "no function", at: 0 }
+    let waits = !is_called && c.can_wait(i, done.ops.len(), before)
+    if waits { c.out.drop_since(before) }
     if c.out.is_chunked {
         assert done.ops.len() <= CHUNK
         if c.out.ops.len() % CHUNK + done.ops.len() > CHUNK { while c.out.ops.len() % CHUNK != 0 { c.out.ops.push(.Nop) } }
     }
     let place = c.out.ops.len()
-    let start = c.out.first + place.to_u32()
-    for op in done.ops { c.out.ops.push(op.moved(start)) }
-    fuse(mut c.out.ops, place)
-    for m in done.marks { c.out.marks.push(Mark { pc: m.pc + start, at: m.at }) }
+    let start = if waits { LATER } else { c.out.first + place.to_u32() }
+    if !waits {
+        for op in done.ops { c.out.ops.push(op.moved(start)) }
+        fuse(mut c.out.ops, place)
+        for m in done.marks { c.out.marks.push(Mark { pc: m.pc + start, at: m.at }) }
+    }
     let is_async = c.ast.functions[i].is_async
     let has_rest = params.len > 0 && c.ast.e(c.ast.item(params, params.len - 1)) is .Spread(_)
-    let is_light = !c.ast.functions[i].is_generator && !is_async && !c.ast.functions[i].is_constructor && !has_rest
+    let is_light = !c.ast.functions[i].is_generator && !is_async && !c.ast.functions[i].is_constructor && !has_rest && !waits
     for special in done.specials { if special.0 == A_ARGUMENTS { is_light = false } }
     let code = Code {
         is_light
@@ -523,11 +537,12 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
         is_arrow, is_strict: c.ast.functions[i].is_strict, is_method: c.ast.functions[i].is_method
         is_constructor: c.ast.functions[i].is_constructor, is_derived: c.ast.functions[i].is_derived
         specials: done.specials.clone(), boxed: done.boxed.clone(), captures: done.captures.clone(), source: c.source
+        outers: if waits { done.outers.clone() } else { [] }, rest: c.ast.functions[i].rest, binds_name: c.ast.functions[i].binds_name
         from: c.ast.functions[i].from.to_u32(), to: c.ast.functions[i].to.to_u32()
     }
     c.out.codes.push(move code)
     let index = (c.out.codes.len() - 1).to_u32()
-    if !is_script { let _ = c.emit(.Closure(index)) }
+    if !is_script && !is_alone { let _ = c.emit(.Closure(index)) }
     index
 }
 

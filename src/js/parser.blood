@@ -597,6 +597,7 @@ fn Parser.switch_(mut p: Parser) -> Stmt fails { SyntaxError } {
 
 /// Parameters and body. `f` says what kind of function it is.
 fn Parser.function_rest(mut p: Parser, move f: Function) -> u32 fails { SyntaxError } {
+    f.rest = p.tok.at.to_u32()
     let in_async = p.in_async
     let in_generator = p.in_generator
     let scope = p.scope
@@ -727,7 +728,7 @@ fn Parser.arrow(mut p: Parser, params: Vec<u32>, is_async: bool, from: u64) -> u
     // The parameters were read before anyone knew what they were, so an `eval` in them, or one
     // that came earlier in the function around, counts for the arrow function as well.
     let has_eval = p.has_eval
-    let function = p.function_body(Function { name: A_EMPTY, params: params_list, body: NONE, vars: NO_SPAN, is_arrow: true, is_async, from, to: 0 })?
+    let function = p.function_body(Function { name: A_EMPTY, params: params_list, body: NONE, vars: NO_SPAN, is_arrow: true, is_async, rest: from.to_u32(), from, to: 0 })?
     p.has_eval = has_eval
     p.last_arrow = p.ast.expr(.Function(function))
     p.last_arrow

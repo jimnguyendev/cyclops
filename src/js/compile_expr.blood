@@ -607,6 +607,12 @@ fn Compiler.call(mut c: Compiler, id: u32, callee: u32, args: Span) fails { Synt
         c.init_fields()
         return
     }
+    c.called = match c.ast.e(callee) {
+        .Function(f) => f,
+        // `(function () { ... }).call(this)`
+        .Member { object, .. } => if c.ast.e(object) is .Function(f) { f } else { NONE },
+        _ => NONE,
+    }
     c.callee(callee)?
     let is_spread = c.args(args)?
     c.mark(c.ast.places[callee.to_u64()])
@@ -702,7 +708,8 @@ fn Compiler.write_back(mut c: Compiler, write: Op) {
 /// of the prelude are functions that run once.
 fn Compiler.can_repeat(c: Compiler) -> bool {
     let once: u64 = if c.out.sources[c.source.to_u64()].url.starts_with("cyclops:") { 1 } else { 0 }
-    if c.top() > once { return true }
+    // A function that is compiled by itself is no script: it can be called again.
+    if c.top() > once || !c.fns[0].is_script { return true }
     for f in c.fns { for t in f.targets { if t.is_loop { return true } } }
     false
 }

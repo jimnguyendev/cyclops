@@ -39,6 +39,7 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 fails 
     if site < INDIRECT { p.follow(vm.program.evals[site.to_u64()]) }
     let parsed: Result<u32, SyntaxError> = if is_module { try p.module_program() } else { try p.program() }
     let c = Compiler.new(std.mem.take(mut p.ast), std.mem.replace(mut p.atoms, Atoms.empty()), std.mem.replace(mut vm.program, Program {}))
+    c.is_lazy = site == NONE && !is_module && !c.out.is_chunked
     let code: Result<u32, SyntaxError> = match move parsed {
         .Ok(function) => if site == NONE { try c.script(function) } else { try c.evaluated(function, site.to_u64()) },
         .Err(e) => .Err(move e),
@@ -251,6 +252,7 @@ fn Vm.not_a_function(mut vm: Vm, value: Value) -> Throw {
 fn Vm.push_frame(mut vm: Vm, code: u32, at: u64, argc: u64, new_target: u32) -> bool fails { Throw } {
     if vm.frames.len() >= MAX_FRAMES { fail vm.error(.RangeError, "Maximum call stack size exceeded") }
     let c = code.to_u64()
+    if vm.program.codes[c].start == LATER { vm.finish_code(c)? }
     let base = at + 2
     let .Object(function) = vm.stack.at[at + 1] else { return false }
     let this_ = vm.stack.at[at]
