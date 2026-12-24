@@ -1,6 +1,6 @@
 // Pictures of pages with frames, and pages on paper.
 //
-//   BIN=./cyclops node tools/shots.mjs
+//   CYCLOPS=./cyclops node tools/shots.mjs
 import { createServer } from "node:http";
 import { inflateSync } from "node:zlib";
 import { connect, start, until } from "./client.mjs";

@@ -2,8 +2,8 @@
 // then damages them in thousands of ways. A damaged file may give any picture or none, but it must
 // not bring the browser down.
 //
-//   BIN=./cyclops node tools/images.mjs [seconds] [seed]
-//   BIN=./cyclops node tools/images.mjs --write     after adding a file; look at the pictures first
+//   CYCLOPS=./cyclops node tools/images.mjs [seconds] [seed]
+//   CYCLOPS=./cyclops node tools/images.mjs --write     after adding a file; look at the pictures first
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";

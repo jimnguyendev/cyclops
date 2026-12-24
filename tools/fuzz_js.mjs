@@ -1,6 +1,6 @@
 // Makes up random programs, runs them here and in Node, and compares what they print.
 //
-//   CYCLOPS=./cyclops-js node tools/fuzz_js.mjs [first seed] [last seed]
+//   CYCLOPS=./cyclops node tools/fuzz_js.mjs [first seed] [last seed]
 //
 // CYCLOPS is a command that runs a file with JavaScript. A seed always gives the same program. The
 // programs are about what an engine gets wrong when it is made faster: objects that gain, lose and
@@ -12,7 +12,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const engine = process.env.CYCLOPS ?? "./cyclops-js";
+const engine = process.env.CYCLOPS ?? "./cyclops";
 const [first, last] = [Number(process.argv[2] ?? 1), Number(process.argv[3] ?? 200)];
 const folder = mkdtempSync(join(tmpdir(), "fuzz-"));
 const PER_FILE = 40;
@@ -99,7 +99,7 @@ async function both(programs) {
   const source = text(programs);
   writeFileSync(file, source);
   writeFileSync(file + ".node.js", `const print = console.log; print((0, eval)(${JSON.stringify(source)}))`);
-  const [here, node] = await Promise.all([run(engine, [file]), run(process.execPath, [file + ".node.js"])]);
+  const [here, node] = await Promise.all([run(engine, ["js", file]), run(process.execPath, [file + ".node.js"])]);
   return [here.replace(/^=> /, "").split("\n=====\n"), node.split("\n=====\n")];
 }
 const differs = async (lines) => { const [here, node] = await both([lines]); return here[0] !== node[0] ? [here[0], node[0]] : null; };

@@ -2,7 +2,7 @@
 //
 //   node tools/test262.mjs <checkout> [part of a path] [--list]    --list names every failed test
 //
-// CYCLOPS says which program to run, `./cyclops js` if it is not set.
+// CYCLOPS says which browser to run, `./cyclops` if it is not set.
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 
 const args = process.argv.slice(2), list = args.includes("--list"), [checkout, part = ""] = args.filter((a) => !a.startsWith("--"));
 if (!checkout) { console.error("usage: node tools/test262.mjs <checkout> [part of a path] [--list]"); process.exit(2); }
-const command = process.env.CYCLOPS ? [process.env.CYCLOPS] : ["./cyclops", "js"];
+const command = [process.env.CYCLOPS ?? "./cyclops", "js"];
 
 /** Parts of the language cyclops says it does not have. They are counted, not hidden. */
 const MISSING = new Set(["Temporal", "SharedArrayBuffer", "Atomics", "Atomics.pause", "Atomics.waitAsync", "resizable-arraybuffer", "arraybuffer-transfer", "tail-call-optimization", "ShadowRealm", "decorators", "import-defer", "source-phase-imports", "source-phase-imports-module-source", "import-attributes", "json-modules", "import-text", "import-bytes", "dynamic-import", "top-level-await", "cross-realm", "caller", "explicit-resource-management", "Float16Array", "iterator-sequencing", "joint-iteration", "regexp-modifiers", "canonical-tz", "Intl-enumeration", "uint8array-base64", "Math.sumPrecise", "Array.fromAsync", "nonextensible-applies-to-private", "immutable-arraybuffer", "await-dictionary", "legacy-regexp", "regexp-duplicate-named-groups", "IsHTMLDDA", "host-gc-required", "upsert", "error-stack-accessor"]);

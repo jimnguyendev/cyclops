@@ -212,7 +212,7 @@ eval('var g3 = 1'); [delete g3, typeof g3].join()
 
 const dir = mkdtempSync(join(tmpdir(), 'cyclops-'))
 const files = snippets.map((s, i) => { const file = join(dir, `${i}.js`); writeFileSync(file, s); return file })
-const command = process.env.CYCLOPS ? [process.env.CYCLOPS] : ['./cyclops', 'js']
+const command = [process.env.CYCLOPS ?? './cyclops', 'js']
 const run = promisify(execFile)
 /** Each file runs in a machine of its own; `\x1e` ends the output of one. */
 const cyclops = async (files) => {

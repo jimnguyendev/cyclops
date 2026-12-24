@@ -1,7 +1,7 @@
 // Tabs live on threads of their own, behind a kernel (src/cdp/kernel.blood). Together they must
 // still look like one browser, and a busy one must not hold up the others.
 //
-//   BIN=./cyclops node tools/houses.mjs [part of a name]
+//   CYCLOPS=./cyclops node tools/houses.mjs [part of a name]
 import { createServer } from "node:http";
 import { check, connect, pause, same, start, until } from "./client.mjs";
 

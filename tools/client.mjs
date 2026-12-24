@@ -1,7 +1,7 @@
 // A small client of the DevTools protocol for the tests that need a running browser.
 import { spawn } from "node:child_process";
 
-const BIN = process.env.BIN ?? "./cyclops";
+const BIN = process.env.CYCLOPS ?? "./cyclops";
 export const pause = (ms) => new Promise((d) => setTimeout(d, ms));
 export const check = (ok, what) => { if (!ok) throw new Error(what); };
 export const same = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);

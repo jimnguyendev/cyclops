@@ -1,6 +1,6 @@
 // What pages store must still be there after a reload, and with `--profile-dir` after a restart.
 //
-//   BIN=./cyclops node tools/profiles.mjs [part of a name]
+//   CYCLOPS=./cyclops node tools/profiles.mjs [part of a name]
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, connect, pause, same, start, until } from "./client.mjs";
 
-const only = process.argv[2] ?? "", BIN = process.env.BIN ?? "./cyclops";
+const only = process.argv[2] ?? "", BIN = process.env.CYCLOPS ?? "./cyclops";
 const server = createServer((q, r) => {
   r.setHeader("content-type", "text/html");
   if (q.url === "/set") r.setHeader("set-cookie", ["stays=1; Max-Age=9999; HttpOnly", "goes=2", "old=3; Max-Age=1"]);

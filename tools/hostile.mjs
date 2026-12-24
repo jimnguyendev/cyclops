@@ -1,5 +1,5 @@
 // Pages that try to bring the browser down. Each must end with an answer: an error is fine, a
-// crash or no end is not.     BIN=./cyclops node tools/hostile.mjs [part of a name]
+// crash or no end is not.     CYCLOPS=./cyclops node tools/hostile.mjs [part of a name]
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 
@@ -50,7 +50,7 @@ let bad = 0, next = 0;
 await Promise.all(Array.from({ length: 2 }, async () => {
   while (next < wanted.length) {
     const n = next++, [name] = wanted[n], from = Date.now();
-    const child = spawn(process.env.BIN ?? "./cyclops", ["fetch", `http://127.0.0.1:${server.address().port}/${n}`, "--eval", "document.title"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.env.CYCLOPS ?? "./cyclops", ["fetch", `http://127.0.0.1:${server.address().port}/${n}`, "--eval", "document.title"], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });

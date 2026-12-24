@@ -2,7 +2,7 @@
 // the memory that scripts let go of. Each script runs again and again, and the browser
 // may not keep growing. An element leaves about 200 bytes behind for good, hence the room.
 //
-//   BIN=./cyclops node tools/leaks.mjs
+//   CYCLOPS=./cyclops node tools/leaks.mjs
 import { execSync } from "node:child_process";
 import { createServer } from "node:http";
 import { connect, pause, start } from "./client.mjs";

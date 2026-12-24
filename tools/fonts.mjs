@@ -6,7 +6,7 @@
 // "V" are 700 wide (100 less when they meet), "f" 400, "i" 200, and "fi" together 500. The
 // PostScript ones and the heavy end of the variable one are 200 wider.
 //
-//   BIN=./cyclops node tools/fonts.mjs [seconds] [seed]
+//   CYCLOPS=./cyclops node tools/fonts.mjs [seconds] [seed]
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
