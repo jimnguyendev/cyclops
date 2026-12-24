@@ -4,13 +4,23 @@
 
 A headless browser for agents, written from scratch in [Blood](https://blood-lang.org/). It loads a page, runs its JavaScript and prints the result, or opens a Chrome DevTools Protocol port for Puppeteer and Playwright.
 
-There is no Chromium, V8 or WebKit inside. The HTML parser, the JavaScript engine, CSS, layout, HTTP, WebSocket and the DevTools protocol are all in this repository. The one library is Blood's own TLS package. The result is a single 5 MB file.
+There is no Chromium, V8 or WebKit inside. The HTML parser, the JavaScript engine, CSS, layout, HTTP, WebSocket and the DevTools protocol are all in this repository. The one library is Blood's own TLS package. The result is a single 6 MB file.
 
 It is young. Read [what does not work](#what-does-not-work) before you depend on it.
 
 ## Try it
 
-You need [Blood](https://blood-lang.org/) 0.0.21 and Node 22 or newer (Node only for the build script and the tests). Developed and tested on macOS arm64; nothing else has been tried yet.
+Download a program for Linux (x86-64 or arm64) or macOS (Apple silicon):
+
+```sh
+# or cyclops-linux-arm64, cyclops-macos-arm64
+curl -fsSL https://github.com/jimnguyendev/cyclops/releases/latest/download/cyclops-linux-x86_64.tar.gz | tar xz
+./cyclops/cyclops fetch https://example.com --text
+```
+
+The Linux programs are built and tested on Ubuntu 22.04 and need its glibc (2.35) or a newer one. On x86-64 they need a processor from 2013 or later (AVX2). `SHA256SUMS` is next to the downloads.
+
+To build it yourself you need [Blood](https://blood-lang.org/) 0.0.21, and Node 22 or newer for the build script and the tests:
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
@@ -49,7 +59,9 @@ await page.getByRole("link").click();
 await page.waitForURL(/iana/);
 ```
 
-Navigation, clicks, typing, locators, `evaluate`, `exposeFunction`, request interception, cookies and separate contexts work in both.
+Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, request interception, cookies and separate contexts work in both.
+
+Every tab runs on a thread of its own, together with its frames and the windows it opens. While one tab computes, the others answer within a millisecond. A script that never ends is stopped after about five seconds.
 
 ## How fast it is
 
@@ -57,35 +69,35 @@ Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0
 
 | | Cyclops | obscura | moli | Chrome |
 | --- | ---: | ---: | ---: | ---: |
-| Install size | **5.1 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
-| Start and print a small page | **18.3 ms** | 18.4 ms | 31.0 ms | 544 ms |
-| Large page, 5,000 elements | **39 ms** | 40 ms | 91 ms | 663 ms |
-| App that renders 2,000 rows | **260 ms** | 2,377 ms | 291 ms | 667 ms |
-| JavaScript computation | 115 ms | **37 ms** | 45 ms | 548 ms |
-| `serve` until the first page answers | 28 ms | **20 ms** | 32 ms | 448 ms |
+| Install size | **5.7 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
+| Start and print a small page | **17.0 ms** | 18.4 ms | 31.0 ms | 544 ms |
+| Large page, 5,000 elements | **35 ms** | 40 ms | 91 ms | 663 ms |
+| App that renders 2,000 rows | **239 ms** | 2,377 ms | 291 ms | 667 ms |
+| JavaScript computation | 110 ms | **37 ms** | 45 ms | 548 ms |
+| `serve` until the first page answers | 27 ms | **20 ms** | 32 ms | 448 ms |
 | Peak memory, large page | **22 MB** | 49 MB | 58 MB | 210 MB * |
-| Memory with 10 large pages open | 157 MB | 129 MB | **88 MB** | 704 MB |
+| Memory with 10 large pages open | 173 MB | 129 MB | **88 MB** | 704 MB |
 
 \* Chrome's largest process only. All its processes together take about 1,000 MB.
 
-The first two browsers are a tie at starting and on the large page: the gap is smaller than the noise.
+The first two browsers are a tie at starting and close on the large page: the gap is hardly larger than the noise.
 
 Cyclops interprets JavaScript. The others use V8, which compiles it to machine code. So Cyclops is good at starting, parsing and changing pages, and slow at long computations. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and more places where it loses.
 
 ## What works
 
-- **JavaScript:** 96.0% of the [test262](https://github.com/tc39/test262) tests that were run (37,099 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
-- **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, two-dimensional canvas.
+- **JavaScript:** 97.0% of the [test262](https://github.com/tc39/test262) tests that were run (37,482 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
+- **HTML:** parsed by the standard. 1,874 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
+- **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, two-dimensional canvas, and iframes with a JavaScript world of their own.
 - **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
-- **Real sites:** on 15 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and Hacker News.
+- **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia, the BBC and Hacker News.
 
 ## What does not work
 
 - Screenshots and PDF. Cyclops knows where boxes are but never paints them.
 - WebGL, audio and video.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
-- An iframe has no JavaScript world of its own.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
 - Some large sites come out only in part.
 
@@ -95,7 +107,7 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 
 - Blood's TLS package has not been audited and speaks TLS 1.3 only. Do not use Cyclops for accounts you care about.
 - The DevTools port has no password. It listens on 127.0.0.1 and refuses web pages that try to connect, but any program on the same machine can use it.
-- Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop, and each page has a memory limit of 512 MB.
+- Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop. That stop ends the whole browser, not only the tab. Each page has a memory limit of 512 MB.
 
 ## Reading the code
 
@@ -103,19 +115,19 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
-| `src/url` | Addresses | 147 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop | 1,233 |
-| `src/html` | Bytes to a tree | 542 |
-| `src/dom` | The tree | 462 |
-| `src/css` | Style sheets and selectors | 722 |
-| `src/layout` | The cascade and the boxes | 2,120 |
-| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 13,421 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 5,404 |
-| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 2,825 |
-| `src/regex` | Regular expressions | 1,003 |
-| `src/unicode` | Character tables, mostly generated | 3,788 |
-| `src/page` | Loading, history, timers | 961 |
-| `src/cdp` | The DevTools protocol | 1,853 |
+| `src/url` | Addresses | 132 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,411 |
+| `src/html` | Bytes to a tree | 2,096 |
+| `src/dom` | The tree | 517 |
+| `src/css` | Style sheets and selectors | 724 |
+| `src/layout` | The cascade and the boxes | 2,275 |
+| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 15,255 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 6,516 |
+| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 2,980 |
+| `src/regex` | Regular expressions | 1,066 |
+| `src/unicode` | Character tables, mostly generated | 3,821 |
+| `src/page` | Loading, history, timers | 1,059 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,236 |
 
 ## Tests
 
@@ -127,6 +139,8 @@ node tools/test262.mjs PATH_TO_TEST262             # the official JavaScript sui
 CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known answer
 node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser
+BIN=./cyclops node tools/houses.mjs                # tabs on threads that must look like one browser
+CYCLOPS=./cyclops node tools/html_spec.mjs PATH_TO_WPT
 node tools/bench.mjs --ours PATH_TO_BINARY
 ```
 

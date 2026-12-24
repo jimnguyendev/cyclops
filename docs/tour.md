@@ -20,7 +20,9 @@ Try: write a test for `resolve("//cdn.example/x", ...)` before reading how it is
 
 HTTP/1.1 is text: a few header lines out, header lines and a body back. A body ends in one of three ways: after `Content-Length` bytes, after the last chunk, or when the server hangs up. `http.blood` decides which.
 
-One loop serves every connection of every page. It asks the system which sockets are ready and never waits for a single one. That is why ten pages need one thread.
+One loop serves every connection of a tab. It asks the system which sockets are ready and never waits for a single one.
+
+A connection between two requests belongs to nobody. It goes into the shared `commons.blood`, and the next page that wants the same server gets it, on whichever thread it runs. Before that, every new tab paid 240 ms for a greeting that another tab had already done.
 
 A page from the network must not be sent on to a `file:` address. Without that rule a website could read files on the machine.
 
@@ -75,6 +77,7 @@ Try: switch the memory in `Layout.block` off and time a page with deeply nested 
 2. `compiler.blood` and `compile_expr.blood` turn the tree into instructions for a stack machine (`ops.blood`).
 3. `fuse.blood` joins instructions that often follow each other, such as "read a variable, read a number, add".
 4. `simple.blood` runs the instructions that need only the stack. `interp.blood` runs all the others.
+   `compile_eval.blood` is for direct `eval`, whose code sees the variables around the call: the compiler notes which ones are visible at that place.
 5. `shapes.blood` stores objects. Two objects with the same names in the same order share one list of names, so a lookup that worked once can be repeated without searching.
 6. `gc.blood` finds what nobody can reach any more.
 
@@ -94,7 +97,7 @@ The prelude is 600 KB. Compiling it for every page took two thirds of the time a
 
 ## 9. A page
 
-`src/page/tab.blood`, `load.blood`
+`src/page/tab.blood`, `src/load.blood`
 
 Scripts run in the order of the document, then come `DOMContentLoaded` and `load`. An error ends one script and not the page.
 
@@ -106,4 +109,21 @@ For `cyclops fetch` the page has a clock of its own. When nothing is left to do 
 
 The Chrome DevTools Protocol is JSON over a WebSocket. A client sends `{"id":1,"method":"Runtime.evaluate",...}` and gets an answer with the same `id`. Events have no `id`.
 
-Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells.
+Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
+
+## 11. The kernel
+
+`src/cdp/kernel.blood`, `house.blood`, `server.blood`
+
+At first one thread did everything. A script that computed for five seconds held up every other tab for five seconds.
+
+Now a tab lives in a house: a `Browser` of its own on its own thread, with the frames of the page and the windows it opens. What can reach each other directly lives together, and all else goes through messages. The kernel in front never runs a script, so it always has time. It keeps the clients, knows which houses there are, and sends each command on. It does not have to search: the number in the name of a tab or a session says which house it is in.
+
+| | One thread | Houses |
+| --- | ---: | ---: |
+| Longest wait of a quiet tab while another computes for 4 s | 4,900 ms | 0.3 ms |
+| Memory of ten large pages | 158 MB | 173 MB |
+
+What all pages share is in `src/net/commons.blood` under one lock: cookies, `localStorage`, idle connections. A page keeps a copy of its cookies, and the jar has a counter. Before a page runs, its house compares the counter and fetches a new copy if it has moved. The first version sent messages about changed cookies instead, and one of the ways to change a cookie was forgotten.
+
+Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fail.

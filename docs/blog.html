@@ -93,18 +93,23 @@ td b { color: var(--ruby); }
 <h3>Half of the memory was packing material</h3>
 <p>A blank page held 23,389 objects. Only 12,343 were in use. The rest were small descriptions made while setting up classes, thrown away at once and never collected, since the collector waits for 48 MB. There was also a copy of the prelude's source in every tab. Without both, and without a machine for blank tabs nobody uses, one open large page went from 45 to 25 MB.</p>
 
+<h2>One tab must not stop another</h2>
+<p>For a long time one thread did everything, and I was proud of how simple that was. Then I measured what a quiet tab feels while another one computes for four seconds. It waited 4.9 seconds for the answer to <code>1+1</code>.</p>
+<p>So the browser got what an operating system has. Every tab lives in a house of its own, on its own thread, with its frames and the windows it opens. In front sits a small kernel that never runs a script. It only passes messages, and the number of a tab says which house to pass them to. The quiet tab now waits 0.3 ms.</p>
+<p>It was not free. Ten open pages take 15 MB more. And at first every new tab was slower, because each house looked up names and greeted servers that another house already knew. A connection with nothing to do now belongs to nobody, and whoever needs it next takes it.</p>
+
 <h2>Where it stands</h2>
 <div class="wide"><table>
 <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
-<tr><td>Install size</td><td><b>5.1 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
-<tr><td>Start and print a small page</td><td><b>18.3 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
-<tr><td>App that renders 2,000 rows</td><td><b>260 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
-<tr><td>JavaScript computation</td><td>115 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
-<tr><td>10 large pages open</td><td>157 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
+<tr><td>Install size</td><td><b>5.7 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
+<tr><td>Start and print a small page</td><td><b>17.0 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
+<tr><td>App that renders 2,000 rows</td><td><b>239 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
+<tr><td>JavaScript computation</td><td>110 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
+<tr><td>10 large pages open</td><td>173 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
 </table></div>
 <p class="by">The best of each row is red.</p>
 <p>The start is a tie with obscura. V8 wins wherever a script computes for long, and Cyclops still needs too much memory for each page. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> have the method and every loss.</p>
-<p>On 15 of 24 sites it prints at least 97% of the words Chrome does. It has no screenshots, no WebAssembly and no HTTP/2. Sites that check for bots show it the check, and it will not pretend to be somebody else.</p>
+<p>On 20 of 24 sites it prints at least 97% of the words Chrome does. It has no screenshots and no HTTP/2. Sites that check for bots show it the check, and it will not pretend to be somebody else.</p>
 
 <h2>What I would tell someone starting</h2>
 <ul>

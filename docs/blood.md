@@ -31,12 +31,22 @@ Tests that did not change come from a cache, so running all of them again takes 
 
 `needs { std.sys.Net }` says that a function may use the network. The HTML parser and the JavaScript machine have no `needs` at all, so the compiler guarantees that they read no file, no clock and no socket.
 
+## Threads
+
+- `scope { ... }` waits for everything that was started in it with `fork { f(x) }`. A fork can only borrow what is safe to share. To give a thread something of its own, send it through a `Channel`.
+- A `linear` value has to be used up exactly once. That is right for sockets and wakers: the compiler finds each path on which one would leak. `Shared.release_mutex_with` lets the last owner take apart what is inside.
+- A thread that sleeps in `Poll.wait` does not notice a channel. Give it a `Waker` and ring after each `send`.
+- When the last `Sink` of a channel is released, the channel closes.
+- `std.sync.Shared.with_mutex` takes a closure literal. A closure inside that closure cannot be passed on, so keep what happens under the lock simple.
+
 ## Speed
 
 - `==` on an enum with a payload compares the payload too. `value is .Name` only looks at the kind.
 - `u32` and `f64` checks are cheap, but they add up in a loop that runs a billion times. `@overflow(wrap)` removes the overflow checks of one function. Bounds checks always stay.
 - A slice parameter (`mut stack: [Value]`) keeps address and length in registers. Going through a field of a big struct loads both again each time.
 - A place in the code or a height of the stack that lives in a struct makes every step wait for the one before. As local variables they made our loops more than twice as fast.
+- A constant array that holds a `str` is copied as a whole each time it is read. Use `match` in a hot place.
+- `blood profile` shows on one screen where the time goes.
 - `@include_bytes` is not built yet in 0.0.21. We embed binary data as text.
 
 ## Easy to miss
