@@ -77,6 +77,8 @@ The page in a frame of another origin is a tab of its own. For a picture, the pa
 
 A PDF needs two more things. `sheets.blood` cuts the page where no line of text is hurt, and `src/paint/pdf.blood` writes the file: numbered objects, and a table that says where each begins. A sheet is a picture under text that is not shown, the way scanned books are made searchable.
 
+`clips.blood` cuts a drawing along any outline, for `clipPath` and `clip-path: url(#id)`. `frames.blood` reads `@keyframes`: nothing moves here, so an element is shown the way its animation leaves it. Many pages start with everything transparent and fade it in, and without this they would be empty.
+
 A `canvas` uses the same painter. `57_canvas.js` keeps the state that a page sets, `native_canvas.blood` takes a path as one list of numbers, and `blend.blood` lays the paint. A canvas writes at once and cannot wait for a font to be read from disk, which only the browser around the page may do. So the browser looks into every script that arrives, and reads the plain fonts before it runs one that mentions `getContext`.
 
 This part was JavaScript at first, in the prelude. It took 80 to 90 % of the time on large pages. The old version was kept until both agreed on every box of 300 random pages.
@@ -124,6 +126,8 @@ For `cyclops fetch` the page has a clock of its own. When nothing is left to do 
 The Chrome DevTools Protocol is JSON over a WebSocket. A client sends `{"id":1,"method":"Runtime.evaluate",...}` and gets an answer with the same `id`. Events have no `id`.
 
 Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
+
+A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 6 MB and 7 ms.
 
 ## 11. The kernel
 

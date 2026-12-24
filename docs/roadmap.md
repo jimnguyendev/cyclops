@@ -1,13 +1,13 @@
 # Roadmap
 
-What is missing, roughly in the order it will be done. Numbers are from 2026-12-24.
+What is missing, roughly in the order it will be done. Numbers are from 2026-12-25.
 
 The browser is built like an operating system: first what isolates and schedules, then what draws, then the long tail. A tab that hangs hurts more than a rare feature that is missing.
 
 ## Next
 
-1. **A machine of its own for every worker.** A worker runs in the page's machine today, and only its declared variables are its own. What it assigns without declaring, or through `this`, lands in the page. Large applications name their parts that way and then mistake the page for a worker. Frames of other origins have machines of their own already; workers should use the same way.
-2. **Pages that compute for a minute.** Some news sites keep the interpreter busy for that long, and `--timeout` stops them late.
+1. **Pages that compute for a minute.** Some news sites keep the interpreter busy for that long, and `--timeout` stops them late. Applications that derive a key in JavaScript (PBKDF2 over SHA-256, tens of thousands of rounds) hold up their own page for 20 seconds and more.
+2. **Events of animations.** Pictures show where an animation ends. A page that waits for `animationend` or `transitionend` waits forever.
 3. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
 4. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
 5. **Layout of what changed.** Every change lays the whole page out again.
@@ -15,6 +15,7 @@ The browser is built like an operating system: first what isolates and schedules
 ## Later
 
 - HTTP/2 and HTTP/3.
+- Workers on threads of their own. They have their own machines now, but take turns with the page.
 - The `sandbox` attribute of iframes. Scripts of a frame of the same origin stop once the page around it reaches into the frame.
 - Some large sites render only in part, see the table in [benchmarks.md](benchmarks.md).
 - Transactions of IndexedDB lock a database within one page only. Two pages that write the same record at the same moment can each see their own value until one of them is loaded again.

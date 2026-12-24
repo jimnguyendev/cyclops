@@ -96,10 +96,10 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 
 - **JavaScript:** 97.0% of the [test262](https://github.com/tc39/test262) tests that were run (37,482 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
 - **HTML:** parsed by the standard. 1,874 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
-- **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
+- **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
 - **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
-- **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
+- **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, `clip-path`, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **PDF:** `page.pdf()` and `--pdf FILE`, with print styles, page breaks, links and text that can be searched and copied. The text lies unseen over a picture of the sheet, so letters are pixels when enlarged.
 - **Canvas:** two-dimensional, with real pixels: paths, text, gradients, patterns, shadows, all blend modes, `drawImage`, `getImageData`, `toBlob`, `createImageBitmap` and `OffscreenCanvas`. Pixels of other origins stay unreadable, as in any browser.
 - **Real sites:** on 18 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and Hacker News.
@@ -110,7 +110,8 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - In screenshots: AVIF images and filters. A frame of the same origin stays empty once the page around it has reached into it.
 - Text in the usual fonts needs them on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
-- Workers share the page's JavaScript machine. A variable that a worker assigns without declaring it appears in the page.
+- Workers have a JavaScript machine of their own and run in turn with their page, on its thread. `importScripts` takes files from the network only while a worker starts.
+- Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
 - Some large sites come out only in part.
@@ -135,15 +136,15 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | `src/html` | Bytes to a tree | 2,196 |
 | `src/dom` | The tree | 625 |
 | `src/css` | Style sheets and selectors | 953 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,242 |
-| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,195 |
-| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 16,099 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 6,661 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,458 |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,237 |
+| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 16,128 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 6,764 |
 | `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 3,017 |
 | `src/regex` | Regular expressions | 1,068 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,179 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,299 |
+| `src/page` | Loading, history, timers | 1,210 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,371 |
 
 ## Tests
 
