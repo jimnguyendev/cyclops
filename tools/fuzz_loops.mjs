@@ -118,7 +118,7 @@ await Promise.all(Array.from({ length: Number(process.env.JOBS ?? 3) }, async ()
   for (let from; (from = starts.shift()) !== undefined;) {
     const seeds = Array.from({ length: Math.min(PER_FILE, last - from + 1) }, (_, i) => from + i), [here, node] = await both(seeds.map(program));
     // One that runs without end takes the others of its file with it, so they get a run of their own.
-    if (here[0].startsWith("crash") || here.length !== node.length) { for (const seed of seeds) if (await differs(program(seed))) wrong.push(seed); continue; }
+    if (here[0].startsWith("crash") || node[0].startsWith("crash") || here.length !== node.length) { for (const seed of seeds) if (await differs(program(seed))) wrong.push(seed); continue; }
     seeds.forEach((seed, i) => { if (here[i] !== node[i]) wrong.push(seed); });
   }
 }));
@@ -131,6 +131,18 @@ for (const seed of wrong.slice(0, Number(process.env.SHOW ?? 3))) {
   console.log(`\nseed ${seed}:\n  ${found.p.locals.filter((l) => used.includes(l.split(" ")[1])).join(" ")}\n  ${found.p.body.map(write).join("\n  ")}`);
   if (found.here[0].startsWith("crash")) { console.log(`  ${found.here[0]}`); continue; }
   found.node.forEach((line, i) => { if (line !== found.here[i]) console.log(`  line ${i}\n    here ${found.here[i]?.slice(0, 200)}\n    node ${line.slice(0, 200)}`); });
+}
+// A small function called from 600 places gets a version for each. Making them must not take longer
+// than running them: it once took minutes, because each new one was compared with copies of all.
+{
+  const calls = (f) => Array.from({ length: 10 }, (_, k) => `p = put(a, x + ${k + f}, p & 31);`).join(" "), names = Array.from({ length: 60 }, (_, f) => "f" + f);
+  const file = join(folder, "places.js"), text = `function put(a, v, at) { for (let i = 0; i < 4; i++) a[at + i] = v >>> (8 * i) & 255; return at + 4; }
+    const a = new Uint8Array(64); let n = 0; ${names.map((name, f) => `function ${name}(x) { let p = 0; ${calls(f)} return p; }`).join("\n")}
+    for (let r = 0; r < 400; r++) { ${names.map((name) => `n += ${name}(r);`).join(" ")} } console.log(n, a.join());`;
+  writeFileSync(file, text);
+  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 5000 }, (error, out) => done(error?.killed ? "took more than 5 s" : out.split("\n")[0])));
+  const [here, node] = await Promise.all([run(engine, ["js", "--console", file]), run(process.execPath, [file])]);
+  if (here !== node) { wrong.push("places"); console.log(`a function called from 600 places: here ${here.slice(0, 80)}, node ${node.slice(0, 80)}`); }
 }
 rmSync(folder, { recursive: true });
 process.exit(wrong.length ? 1 : 0);

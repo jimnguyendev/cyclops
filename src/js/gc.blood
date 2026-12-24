@@ -54,10 +54,17 @@ fn Marks.add_reaction(mut m: Marks, r: Reaction) {
     m.add_object(r.target)
 }
 
+/// How much more may be made before asking again, when something in use cannot be found just now.
+priv const PUT_OFF: u64 = 8_000_000
+
 fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
     if vm.no_gc == 0 {
         vm.collect()
         vm.gc_at = next_look(vm.memory)
+    } else {
+        // Not now. But machine code and the fast loops stop at `gc_at`, so it has to move, or
+        // everything until the return would be left to the slow way.
+        vm.gc_at = vm.memory + PUT_OFF
     }
     if vm.memory > vm.memory_limit {
         vm.gc_at = vm.memory + vm.memory_limit / 4

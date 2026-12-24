@@ -8,41 +8,38 @@
 /// has too many versions gets a last one that knows nothing and fits all.
 namespace cyclops.js
 
-priv const MAX_VERSIONS: u32 = 5
+priv const MAX_VERSIONS: u64 = 5
 
 /// Answers whether the code goes on somewhere else, and this piece is finished.
 fn Grow.join(mut g: Grow) -> bool {
     g.narrow()
     let pc = g.x.pc
-    let count: u32 = 0
+    // A small function that is called from many places has hundreds of versions, though few for
+    // each of the places. So the list is taken out and looked through once, and not copied.
+    let all = g.m.versions.remove(pc) ?? []
+    let beside = [i for i in 0..all.len() if all[i].context.is_beside(g.x)]
     let best: Option<u64> = .None
     let least = std.u32.MAX
-    let n = if g.m.versions.lookup(pc) is .Some(list) { list.len() } else { 0 }
-    for i in 0..n {
-        let there = g.m.versions.lookup(pc) ?? break
-        if !there[i].context.is_beside(g.x) { continue }
-        count += 1
-        if loss(g.x, there[i].context) is .Some(lost) && lost < least {
+    for i in beside {
+        if loss(g.x, all[i].context) is .Some(lost) && lost < least {
             least = lost
             best = .Some(i)
         }
     }
-    if least > 0 && count >= MAX_VERSIONS && best.is_none() {
+    let is_full = beside.len() >= MAX_VERSIONS
+    if least > 0 && is_full && best.is_none() {
         for i in 0..g.x.items.len() {
             g.spill(i)
             let hint = g.x.items[i].hint
             g.x.items[i] = Item { hint, ..NOWHERE }
         }
         g.x.is_current = false
-        for i in 0..n {
-            let there = g.m.versions.lookup(pc) ?? break
-            if there[i].context.is_beside(g.x) && loss(g.x, there[i].context) is .Some(_) { best = .Some(i) }
-        }
-    } else if least > 0 && count < MAX_VERSIONS { best = .None }
+        for i in beside { if loss(g.x, all[i].context) is .Some(_) { best = .Some(i) } }
+    } else if least > 0 && !is_full { best = .None }
     if best is .Some(i) {
-        let there = g.m.versions.lookup(pc) ?? return false
-        let to = there[i].context.twin()
-        let at = there[i].at
+        let to = all[i].context.twin()
+        let at = all[i].at
+        g.m.versions.insert(pc, move all)
         g.move_to(to)
         g.go_to(at)
         return true
@@ -50,19 +47,16 @@ fn Grow.join(mut g: Grow) -> bool {
     // What is known as one number here and as another there changes from turn to turn.
     for i in 0..g.x.items.len() {
         if !g.x.items[i].is_constant() || !g.x.items[i].is_number() { continue }
-        for k in 0..n {
-            let there = g.m.versions.lookup(pc) ?? break
-            if there[k].context.is_beside(g.x) && !is_same_home(there[k].context.items[i].home, g.x.items[i].home) {
+        for k in beside {
+            if !is_same_home(all[k].context.items[i].home, g.x.items[i].home) {
                 g.begin()
                 g.loosen(i)
                 break
             }
         }
     }
-    let version = Version { at: g.origin + g.c.here(), context: g.x.twin() }
-    let list = g.m.versions.remove(pc) ?? []
-    list.push(move version)
-    g.m.versions.insert(pc, move list)
+    all.push(Version { at: g.origin + g.c.here(), context: g.x.twin() })
+    g.m.versions.insert(pc, move all)
     false
 }
 

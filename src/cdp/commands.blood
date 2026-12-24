@@ -391,6 +391,8 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             }
             return .Yes("{\"pages\":[${std.text.join(pages, ",")}]}")
         },
+        // Our own: what became machine code, and where it stops. A line for each, see `hot.blood`.
+        "Cyclops.getMachine" => return .Yes("{\"report\":${q(b.targets[i].tab.vm.machine_report())}}"),
         "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
         "Runtime.evaluate" | "Runtime.callFunctionOn" => {
             let world = cyclops.page.number(params, if method == "Runtime.evaluate" { "contextId" } else { "executionContextId" })
