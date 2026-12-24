@@ -197,6 +197,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Cpu } 
 
 fn Vm.new_surface(mut vm: Vm, move canvas: cyclops.paint.Canvas) -> Value {
     vm.memory += canvas.pixels.len() * 4
+    vm.bulk += canvas.pixels.len() * 4
     let i = vm.free_surfaces.try_pop() ?? NONE
     if i != NONE { vm.surfaces[i.to_u64()] = move canvas } else {
         vm.surfaces.push(move canvas)

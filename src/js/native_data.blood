@@ -208,9 +208,7 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             if b is .Object(s) && vm.objects[s.to_u64()].class is .Typed { kind: k2, buffer: b2, from: f2, len: l2 } {
                 if at < 0.0 || at + l2.to_f64() > len.to_f64() { fail vm.error(.RangeError, "offset is out of bounds") }
                 if k2 == kind {
-                    let part = vm.buffers.at[b2.to_u64()].slice(f2.to_u64(), (f2 + l2 * k2.size()).to_u64())
-                    let start = (from + at.to_u32() * kind.size()).to_u64()
-                    for i in 0..part.len() { vm.buffers.at[buffer.to_u64()][start + i] = part[i] }
+                    vm.move_bytes(b2, f2.to_u64(), buffer, (from + at.to_u32() * kind.size()).to_u64(), (l2 * k2.size()).to_u64())
                     return .Undefined
                 }
                 for i in 0..l2 { values.push(vm.typed_get(k2, b2, f2, i)) }
@@ -228,7 +226,17 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             let .Typed { kind, buffer, from, .. } = vm.objects[id.to_u64()].class else { fail vm.type_error("this is not a typed array") }
             let first = vm.to_integer(c)?.to_u32()
             let last = vm.to_integer(vm.arg(args, 3))?.to_u32()
-            for i in first..last { vm.typed_set(kind, buffer, from, i, b) }
+            if last <= first { return .Undefined }
+            vm.typed_set(kind, buffer, from, first, b)
+            // What is there already is copied behind itself, twice as much each time.
+            let start = (from + first * kind.size()).to_u64()
+            let whole = ((last - first) * kind.size()).to_u64()
+            let done = kind.size().to_u64()
+            while done < whole {
+                let more = std.num.min(done, whole - done)
+                vm.buffers.at[buffer.to_u64()].copy_within(start + done, start, more)
+                done += more
+            }
             .Undefined
         },
         .ReadBytes | .WriteBytes => {
@@ -521,8 +529,17 @@ fn Vm.regex_split(mut vm: Vm, this_: Value, s: u32, limit: Value) -> Value needs
 
 // Buffers
 
+/// Copies between two buffers, or inside of one, where the parts may overlap.
+fn Vm.move_bytes(mut vm: Vm, source: u32, from: u64, target: u32, to: u64, count: u64) {
+    if source == target { return vm.buffers.at[target.to_u64()].copy_within(to, from, count) }
+    let bytes = std.mem.take(mut vm.buffers.at[source.to_u64()])
+    let _ = std.slice.copy_bytes(mut vm.buffers.at[target.to_u64()][to..to + count], bytes[from..from + count])
+    vm.buffers.at[source.to_u64()] = move bytes
+}
+
 pub fn Vm.new_buffer(mut vm: Vm, move bytes: Vec<u8>) -> u32 {
     vm.memory += bytes.len()
+    vm.bulk += bytes.len()
     let i = vm.free_buffers.try_pop() ?? NONE
     if i != NONE { vm.buffers.at[i.to_u64()] = move bytes } else {
         vm.buffers.at.push(move bytes)

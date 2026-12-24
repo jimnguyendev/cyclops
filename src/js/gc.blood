@@ -57,6 +57,12 @@ fn Marks.add_reaction(mut m: Marks, r: Reaction) {
 /// How much more may be made before asking again, when something in use cannot be found just now.
 priv const PUT_OFF: u64 = 8_000_000
 
+/// `Vm.memory_limit` is for objects and strings, of which a page that needs hundreds of megabytes
+/// has most likely run away. Raw bytes are another matter: a picture of four megapixels is 16 MB
+/// before anybody works on it, and a program that packs it wants many times that. So they are
+/// counted apart, and may grow to about what other browsers give.
+const MAX_BULK: u64 = 2_000_000_000
+
 fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
     if vm.no_gc == 0 {
         vm.collect()
@@ -66,7 +72,11 @@ fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
         // everything until the return would be left to the slow way.
         vm.gc_at = vm.memory + PUT_OFF
     }
-    if vm.memory > vm.memory_limit {
+    if vm.bulk > MAX_BULK {
+        vm.gc_at = vm.memory + MAX_BULK / 8
+        fail vm.error(.RangeError, "Out of memory: the buffers of the page take more than ${MAX_BULK / 1_000_000} MB")
+    }
+    if vm.memory - std.num.min(vm.bulk, vm.memory) > vm.memory_limit {
         vm.gc_at = vm.memory + vm.memory_limit / 4
         fail vm.error(.RangeError, "Out of memory: the page uses more than ${vm.memory_limit / 1_000_000} MB")
     }
@@ -200,6 +210,7 @@ fn Vm.mark_object(vm: Vm, mut m: Marks, o: u64) {
 /// Empties what was not marked and counts what is left.
 fn Vm.sweep(mut vm: Vm, m: Marks) {
     let memory: u64 = 0
+    let bulk: u64 = 0
     vm.free_strings = []
     for i in 0..vm.strings.len() {
         if m.strings[i] {
@@ -235,8 +246,8 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             memory += OBJECT_BYTES + VALUE_BYTES * vm.objects[i].slots.len() + VALUE_BYTES * vm.objects[i].items.len()
             match vm.objects[i].class {
                 .Map(k) | .Set(k) => memory += 160 + 80 * vm.maps[k.to_u64()].keys.len(),
-                .Buffer(k) => memory += vm.buffers.at[k.to_u64()].len(),
-                .Surface(k) => memory += vm.surfaces[k.to_u64()].pixels.len() * 4,
+                .Buffer(k) => bulk += vm.buffers.at[k.to_u64()].len(),
+                .Surface(k) => bulk += vm.surfaces[k.to_u64()].pixels.len() * 4,
                 .Generator(k) => memory += 200 + VALUE_BYTES * vm.coroutines[k.to_u64()].values.len(),
                 .Promise(_) => memory += 80,
                 _ => {},
@@ -289,6 +300,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
         }
         vm.free_objects.push(i.to_u32())
     }
-    vm.memory = memory + vm.sweep_wasm(m)
+    vm.bulk = bulk
+    vm.memory = memory + bulk + vm.sweep_wasm(m)
     vm.live = vm.memory
 }

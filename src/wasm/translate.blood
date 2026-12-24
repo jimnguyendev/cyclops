@@ -157,8 +157,9 @@ fn Translator.move_to(mut t: Translator, d: u32, e: Entry) {
     if e.place is .Number(n) { return t.emit(.Const, d, (n & 0xffff_ffff).to_u32(), (n >> 32).to_u32()) }
     let from = t.place(e)
     if from == d { return }
-    t.emit(.Copy, d, from, 0)
-    if e.kind == V128 { t.emit(.Copy, d + 1, from + 1, 0) }
+    if e.kind != V128 { return t.emit(.Copy, d, from, 0) }
+    t.emit(.Vector, d, from, 0)
+    t.emit(.Nop, V_COPY, 0, 0)
 }
 
 /// Brings the values from number `from` on to their own places.
@@ -551,8 +552,10 @@ fn Module.step(mut m: Module, mut t: Translator, mut r: Reader) fails { Bad } {
             let c = t.place(which)
             let b = t.place(y)
             t.move_to(x.at, x)
-            t.emit(.Select, x.at, c, b)
-            if kind == V128 { t.emit(.Select, x.at + 1, c, b + 1) }
+            if kind == V128 {
+                t.emit(.Vector, x.at, b, 0)
+                t.emit(.Nop, V_SELECT, c, 0)
+            } else { t.emit(.Select, x.at, c, b) }
             t.made_by = NOWHERE
             t.push(kind, .Own)
         },

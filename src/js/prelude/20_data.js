@@ -66,7 +66,7 @@ for (const name of Object.keys(KINDS)) {
 }
 species(TypedArray);
 /** The length, after making sure that `this` is a typed array. */
-const len = (a) => { const info = infoOf(a); if (info === undefined) throw new TypeError("this is not a typed array."); return info[2]; };
+const len = (a) => call(host.typedLength, a);
 const sameKind = (a, ...args) => {
   const D = KINDS[infoOf(a)[4]], C = speciesOf(a, D), out = new C(...args), n = len(out);
   if (args.length === 1 && typeof args[0] === "number" && n < args[0]) throw new TypeError("Derived TypedArray constructor created an array which was too small");
@@ -106,7 +106,7 @@ def(typedProto, {
   join(by) { const n = len(this), sep = by === undefined ? "," : String(by), parts = []; for (let i = 0; i < n; i++) parts.push(this[i]); return parts.join(sep); },
   reverse() { const n = len(this); for (let i = 0, j = n - 1; i < j; i++, j--) { const x = this[i]; this[i] = this[j]; this[j] = x; } return this; },
   sort(f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); const n = len(this), list = []; for (let i = 0; i < n; i++) list.push(this[i]); mergeSort(list, order(f)); for (let i = 0; i < n; i++) this[i] = list[i]; return this; },
-  copyWithin(target, start) { const n = len(this), to = place(target, n, 0), from = place(start, n, 0), end = place(arguments[2], n, n), count = min(end - from, n - to); if (count > 0) { const part = []; for (let i = 0; i < count; i++) part.push(this[from + i]); for (let i = 0; i < count; i++) this[to + i] = part[i]; } return this; },
+  copyWithin(target, start) { const n = len(this), to = place(target, n, 0), from = place(start, n, 0), end = place(arguments[2], n, n), count = min(end - from, n - to); if (count > 0) { const i = infoOf(this); host.typedSet(this, new KINDS[i[4]](i[0], i[1] + from * i[3], count), to); } return this; },
   toReversed() { const n = len(this), out = fresh(this, n); for (let i = 0; i < n; i++) out[i] = this[n - 1 - i]; return out; },
   toSorted(f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); const n = len(this), out = fresh(this, n); for (let i = 0; i < n; i++) out[i] = this[i]; return typedProto.sort.call(out, f); },
   with(index, v) { const n = len(this), i = toInteger(index), at = i < 0 ? n + i : i; v = item(this, v); if (at < 0 || at >= len(this)) throw new RangeError("Invalid typed array index"); const out = fresh(this, n); for (let k = 0; k < n; k++) out[k] = k === at ? v : this[k]; return out; },

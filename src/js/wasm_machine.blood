@@ -13,6 +13,9 @@ struct WasmCode {
     globals: Vec<u64>
     /// Every call in the code: its place, and the step it leads to.
     calls: Vec<(u32, u32)>
+    /// Two words for each table of the instance, and for each function that was called through one.
+    tables: Vec<u64>
+    functions_at: Vec<u64>
     /// For the report: how many functions there are, and how often the code was entered.
     functions: u64 = 0
     turns: u64 = 0
@@ -51,7 +54,7 @@ fn Vm.open_wasm_code(mut vm: Vm) needs { Cpu } {
     space.used = c.words.len()
     let state: Vec<u64> = std.Vec.filled(cyclops.wasm.S_COUNT, 0)
     state[cyclops.wasm.S_LEAVE] = space.at + leave * 4
-    vm.wasm.code = .Some(WasmCode { space: move space, enter, state: move state, globals: [], calls: [] })
+    vm.wasm.code = .Some(WasmCode { space: move space, enter, state: move state, globals: [], calls: [], tables: [], functions_at: [] })
     vm.wasm.store.has_machine = true
     vm.wasm.store.is_eager = vm.hot.is_eager
 }
@@ -84,6 +87,33 @@ fn Vm.make_wasm_code(mut vm: Vm, run: cyclops.wasm.Run) needs { Cpu } {
     vm.wasm.code = .Some(move w)
 }
 
+/// If the code has stopped at an indirect call, the next one of the same function goes there itself.
+priv fn Vm.learn_target(mut vm: Vm, run: cyclops.wasm.Run) needs { Cpu } {
+    let (f, type_, start) = vm.wasm.store.indirect_target(run) ?? return
+    if vm.wasm.store.entry_of(run.instance, start) == 0 {
+        let there = run
+        there.pc = start
+        if vm.wasm.store.can_compile(there) { vm.make_wasm_code(there) }
+    }
+    let to = vm.wasm.store.entry_of(run.instance, start).to_u64()
+    let w = std.mem.take(mut vm.wasm.code) ?? return
+    if to != 0 {
+        w.functions_at[2 * f.to_u64() + 2] = run.instance.to_u64() << 32 | type_.to_u64()
+        w.functions_at[2 * f.to_u64() + 3] = w.space.at + to * 4
+    }
+    vm.wasm.code = .Some(move w)
+}
+
+/// Functions, instances or modules were given up, and their numbers will be given to others.
+fn Vm.forget_targets(mut vm: Vm) {
+    let w = std.mem.take(mut vm.wasm.code) ?? return
+    w.functions_at.clear()
+    vm.wasm.code = .Some(move w)
+}
+
+/// Of an instance that cannot be.
+priv const NO_FUNCTION: u64 = 0xffff_ffff_ffff_ffff
+
 /// `bl` from one place to another.
 priv fn call_to(from: u64, to: u64) -> u32 { 0x94000000 | ((to.to_i64() - from.to_i64()).to_u64() & 0x3ffffff).to_u32() }
 
@@ -104,6 +134,16 @@ fn Vm.enter_wasm(mut vm: Vm, mut run: cyclops.wasm.Run, mut fuel: u64) needs { C
     w.state[cyclops.wasm.S_NEAR] = if length < cyclops.wasm.REACH { 0 } else { length - cyclops.wasm.REACH + 1 }
     vm.wasm.store.read_globals(run.instance, mut w.globals)
     w.state[cyclops.wasm.S_GLOBALS] = Cpu.of_words(w.globals[..], 0, 0)
+    w.tables.clear()
+    for t in vm.wasm.store.instances[i].tables {
+        let n = vm.wasm.store.tables[t.to_u64()].items.len()
+        w.tables.push(if n == 0 { 0 } else { Cpu.of_words(vm.wasm.store.tables[t.to_u64()].items[..], 0, 0) })
+        w.tables.push(n)
+    }
+    if !w.tables.is_empty() { w.state[cyclops.wasm.S_TABLES] = Cpu.of_words(w.tables[..], 0, 0) }
+    while w.functions_at.len() < 2 * vm.wasm.store.funcs.len() + 2 { w.functions_at.push(NO_FUNCTION) }
+    w.state[cyclops.wasm.S_FUNCTIONS] = Cpu.of_words(w.functions_at[..], 0, 0)
+    w.state[cyclops.wasm.S_SELF] = run.instance.to_u64() << 32
     loop {
         w.state[cyclops.wasm.S_FUEL] = fuel
         w.state[cyclops.wasm.S_LINK] = run.link
@@ -138,6 +178,7 @@ fn Vm.enter_wasm(mut vm: Vm, mut run: cyclops.wasm.Run, mut fuel: u64) needs { C
     }
     vm.wasm.store.write_globals(run.instance, w.globals)
     vm.wasm.code = .Some(move w)
+    if run.is_step && fuel > 0 { vm.learn_target(run) }
 }
 
 /// What became machine code, and the steps that were left to the interpreter most often.

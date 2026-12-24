@@ -157,7 +157,12 @@ fn Vm.take_back(mut vm: Vm) {
         }
         let id = vm.new_buffer(move bytes)
         let .Buffer(place) = vm.objects[id.to_u64()].class else { continue }
-        if i < vm.wasm.lent.len() && vm.wasm.lent[i].0 != NONE { vm.detach(vm.wasm.lent[i].1) }
+        if i < vm.wasm.lent.len() && vm.wasm.lent[i].0 != NONE {
+            // Its bytes were counted with the old buffer, and now they are with the new one.
+            vm.memory -= std.num.min(vm.wasm.lent[i].2, vm.memory)
+            vm.bulk -= std.num.min(vm.wasm.lent[i].2, vm.bulk)
+            vm.detach(vm.wasm.lent[i].1)
+        }
         vm.note_lent(i, (id, place, size))
     }
 }
@@ -169,6 +174,9 @@ fn Vm.note_lent(mut vm: Vm, i: u64, lent: (u32, u32, u64)) {
 
 /// The arrays that look into a buffer which is gone have no elements any more.
 fn Vm.detach(mut vm: Vm, place: u32) {
+    let size = vm.buffers.at[place.to_u64()].len()
+    vm.memory -= std.num.min(size, vm.memory)
+    vm.bulk -= std.num.min(size, vm.bulk)
     vm.buffers.at[place.to_u64()] = []
     for i in 0..vm.objects.len() {
         if vm.objects[i].class is .Typed { kind, buffer, .. } && buffer == place { vm.objects[i].class = .Typed { kind, buffer, from: 0, len: 0 } }
@@ -221,10 +229,10 @@ fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Thro
         let fuel = if vm.steps < vm.step_limit { (vm.step_limit - vm.steps) * JUMPS_PER_STEP } else { 0 }
         let had = fuel
         vm.lend()
-        let outcome = vm.wasm.store.go_on(mut run, mut fuel, vm.memory_limit / cyclops.wasm.PAGE)
+        let outcome = vm.wasm.store.go_on(mut run, mut fuel, MAX_BULK / cyclops.wasm.PAGE)
         while outcome is .Machine | .Hot {
             if outcome is .Hot { vm.make_wasm_code(run) } else { vm.enter_wasm(mut run, mut fuel) }
-            outcome = vm.wasm.store.go_on(mut run, mut fuel, vm.memory_limit / cyclops.wasm.PAGE)
+            outcome = vm.wasm.store.go_on(mut run, mut fuel, MAX_BULK / cyclops.wasm.PAGE)
         }
         vm.take_back()
         vm.steps += (had - fuel) / JUMPS_PER_STEP
@@ -354,7 +362,7 @@ fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value needs { Cpu } fail
                 let n = vm.held_number(numbers[k])?.to_u32()
                 given.push(match vm.wasm.store.modules[module].imports[k].shape { .Func(_) => .Func(n), .Table(_) => .Table(n), .Memory(_) => .Memory(n), .Global(_) => .Global(n) })
             }
-            for limits in vm.wasm.store.modules[module].memories { if limits.min * cyclops.wasm.PAGE > vm.memory_limit { fail vm.error(.RangeError, "WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance") } }
+            for limits in vm.wasm.store.modules[module].memories { if limits.min * cyclops.wasm.PAGE > MAX_BULK { fail vm.error(.RangeError, "WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance") } }
             vm.lend()
             let made: Result<(u32, Option<u32>), cyclops.wasm.Stop> = try vm.wasm.store.instantiate(module.to_u32(), given)
             vm.take_back()
@@ -383,7 +391,7 @@ fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value needs { Cpu } fail
         .IsFunction => .Bool(vm.wasm_function(a).is_some()),
         .NewMemory => {
             let limits = vm.need_limits(a, b)?
-            if limits.min * cyclops.wasm.PAGE > vm.memory_limit { fail vm.error(.RangeError, "WebAssembly.Memory(): could not allocate memory") }
+            if limits.min * cyclops.wasm.PAGE > MAX_BULK { fail vm.error(.RangeError, "WebAssembly.Memory(): could not allocate memory") }
             let made = vm.wasm.store.add_memory(limits)
             // Only the new one is in the store now.
             vm.lend_new(made.to_u64())
@@ -394,7 +402,7 @@ fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value needs { Cpu } fail
             let i = vm.need_index(a)?
             let by = vm.need_index(b)?
             vm.lend()
-            let had = vm.wasm.store.grow_memory(i, by, vm.memory_limit / cyclops.wasm.PAGE)
+            let had = vm.wasm.store.grow_memory(i, by, MAX_BULK / cyclops.wasm.PAGE)
             // Even growing by nothing makes a new buffer.
             if had.is_some() { vm.wasm.lent[i].2 = std.num.max(1, vm.wasm.lent[i].2 + 1) }
             vm.take_back()

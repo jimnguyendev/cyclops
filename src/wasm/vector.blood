@@ -99,7 +99,8 @@ fn Module.vector(mut m: Module, mut t: Translator, mut r: Reader) fails { Bad } 
             t.emit(.Nop, code, lane, offset)
         },
         .Const => {
-            for i in 0..4u32 { if i % 2 == 0 { t.emit(.Const, t.top + i / 2, r.fixed(4)?.to_u32(), r.fixed(4)?.to_u32()) } }
+            t.emit(.Vector, t.top, r.fixed(4)?.to_u32(), r.fixed(4)?.to_u32())
+            t.emit(.Nop, V_CONST, r.fixed(4)?.to_u32(), r.fixed(4)?.to_u32())
             t.made_by = NOWHERE
             t.push(V128, .Own)
         },
@@ -246,8 +247,19 @@ fn vector_step(op: Op, ops: [Op], pc: u64, base: u64, mut stack: [u64], mut mem:
     let more = ops[pc]
     let code = more.d
     let d = base + op.d.to_u64()
+    if code == V_CONST {
+        stack[d] = op.a.to_u64() | op.b.to_u64() << 32
+        stack[d + 1] = more.a.to_u64() | more.b.to_u64() << 32
+        return false
+    }
     let a = base + op.a.to_u64()
     let b = base + op.b.to_u64()
+    if code >= V_COPY {
+        if code == V_SELECT && stack[base + more.a.to_u64()].to_u32() != 0 { return false }
+        stack[d] = stack[a]
+        stack[d + 1] = stack[a + 1]
+        return false
+    }
     if code < 12 || (code >= 84 && code <= 93) { return memory_vector(op, more, base, mut stack, mut mem) }
     let x = Wide { low: stack[a], high: if a + 1 < stack.len { stack[a + 1] } else { 0 } }
     let y = Wide { low: stack[b], high: stack[b + 1] }

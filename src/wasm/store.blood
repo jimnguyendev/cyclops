@@ -309,7 +309,7 @@ fn Module.function_at(m: Module, pc: u64) -> u64 {
 }
 
 /// Whether the running function could become machine code and is not yet.
-fn Store.can_compile(s: Store, run: Run) -> bool {
+pub fn Store.can_compile(s: Store, run: Run) -> bool {
     let m = s.instances[run.instance.to_u64()].module.to_u64()
     let f = s.modules[m].function_at(run.pc)
     s.modules[m].entry(s.modules[m].starts[f].to_u64()) == 0 && !s.modules[m].refused.contains(f.to_u32())
@@ -334,9 +334,28 @@ pub fn Store.compile(mut s: Store, run: Run, number: u64) -> Option<Piece> {
         params[k - first] = width_of(s.modules[m].types[type_].params).to_u32()
     }
     let own = s.modules[m].funcs[s.modules[m].imported[0].to_u64() + f].to_u64()
-    let made = compile(s.modules[m].ops, first, end, width_of(s.modules[m].types[own].results), number, params)
+    let made = compile(s.modules[m].ops, first, end, width_of(s.modules[m].types[own].results), number, params, s.call_sites(m))
     if made is .None { let _ = s.modules[m].refused.insert(f.to_u32()) }
     made
+}
+
+/// Type and table of each indirect call, the types by the numbers that all modules share.
+priv fn Store.call_sites(s: Store, m: u64) -> Vec<(u32, u32)> { [(s.modules[m].shared_types[site.0.to_u64()], site.1) for site in s.modules[m].sites] }
+
+/// The function that the indirect call at `run` leads to, if it belongs to the same instance: its
+/// number, its type, and its first step.
+pub fn Store.indirect_target(s: Store, run: Run) -> Option<(u32, u32, u64)> {
+    let i = run.instance.to_u64()
+    let m = s.instances[i].module.to_u64()
+    let op = s.modules[m].ops[run.pc]
+    if op.code != .CallIndirect { return .None }
+    let table = s.instances[i].tables[s.modules[m].sites[op.d.to_u64()].1.to_u64()].to_u64()
+    let which = s.stack[run.base + op.b.to_u64()] & 0xffff_ffff
+    if which >= s.tables[table].items.len() || s.tables[table].items[which] == 0 { return .None }
+    let f = s.tables[table].items[which] - 1
+    let .Own { instance, code, type_ } = s.funcs[f] else { return .None }
+    if instance != run.instance { return .None }
+    .Some((f.to_u32(), type_, s.modules[m].starts[code.to_u64()].to_u64()))
 }
 
 /// The code is at `at` now, counted in instructions.
