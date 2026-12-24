@@ -592,7 +592,7 @@ fn Grow.whole_of(mut g: Grow, i: u64) -> u32 {
 fn Vm.grow_test(mut vm: Vm, mut g: Grow, cond: u32, result: Value, next: u32) -> bool {
     let h = g.height() - 2
     g.x.items.truncate(h)
-    if vm.first_op(next.to_u64()) is .JumpIfFalse(to) { return g.fork(cond, result, (next + 1, h), (to, h)) }
+    if vm.first_op(next.to_u64()) is .JumpIfFalse(to) { return vm.fork(mut g, cond, result, (next + 1, h), (to, h)) }
     let d = g.int()
     g.c.cset(d, cond)
     g.x.items.push(item_of(.Bool, .Int(d), result))
@@ -692,29 +692,29 @@ fn Vm.grow_jump(mut vm: Vm, mut g: Grow, yes: (u32, u64), no: (u32, u64)) -> boo
             g.x.pc = pc
             true
         },
-        .When(cond) => g.fork(cond, if hint is .Unset { hint } else { .Bool(vm.truthy(hint)) }, yes, no),
+        .When(cond) => vm.fork(mut g, cond, if hint is .Unset { hint } else { .Bool(vm.truthy(hint)) }, yes, no),
         .Nobody => g.stop(),
     }
 }
 
 /// Goes on where the program goes now. The other way is made when it is taken.
-fn Grow.fork(mut g: Grow, cond: u32, now: Value, yes: (u32, u64), no: (u32, u64)) -> bool {
+fn Vm.fork(vm: Vm, mut g: Grow, cond: u32, now: Value, yes: (u32, u64), no: (u32, u64)) -> bool {
     match now {
         .Bool(true) => {
-            g.go_later(.Some(cond ^ 1), no.0, no.1)
+            vm.go_later(mut g, .Some(cond ^ 1), no.0, no.1)
             g.x.items.truncate(yes.1)
             g.x.pc = yes.0
             true
         },
         .Bool(false) => {
-            g.go_later(.Some(cond), yes.0, yes.1)
+            vm.go_later(mut g, .Some(cond), yes.0, yes.1)
             g.x.items.truncate(no.1)
             g.x.pc = no.0
             true
         },
         _ => {
-            g.go_later(.Some(cond), yes.0, yes.1)
-            g.go_later(.None, no.0, no.1)
+            vm.go_later(mut g, .Some(cond), yes.0, yes.1)
+            vm.go_later(mut g, .None, no.0, no.1)
             false
         },
     }

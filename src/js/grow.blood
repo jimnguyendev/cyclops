@@ -69,6 +69,8 @@ pub struct Made {
     /// The targets of all jumps in the functions in `known`.
     targets: std.Set<u32>
     known: std.Set<u32>
+    /// Which variables these functions still read, and where. See `live.blood`.
+    alive: Map<u32, Alive>
     /// How often the code for an instruction was made again because a check had failed.
     failed: Map<u32, u32>
     /// Where the pieces begin.
@@ -162,10 +164,11 @@ fn Grow.pause(mut g: Grow) -> bool {
 }
 
 /// Ends the piece at `pc`, to go on when somebody gets there.
-fn Grow.go_later(mut g: Grow, when: Option<u32>, pc: u32, height: u64) {
+fn Vm.go_later(vm: Vm, mut g: Grow, when: Option<u32>, pc: u32, height: u64) {
     let context = g.x.twin()
     context.pc = pc
     context.items.truncate(height)
+    vm.forget_unused(mut g.m, mut context, context.levels.len() - 1, pc)
     let id = g.new_exit(.Branch, context.save())
     let at = if when is .Some(w) { g.c.b_when(w) } else { g.c.b() }
     g.cuts.push((at, id))
@@ -560,12 +563,13 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         g.begin(need)
         if can_meet && g.m.targets.contains(g.x.pc) {
             let level = g.x.level()
+            vm.forget_unused(mut g.m, mut g.x, g.x.levels.len() - 1, g.x.pc)
             if g.join((level.base + vm.program.codes[level.code.to_u64()].slots).to_u64(), vm.epoch) { break }
             g.begin(need)
         }
         can_meet = true
         if g.c.here() > MAX_PIECE {
-            g.go_later(.None, g.x.pc, g.height())
+            vm.go_later(mut g, .None, g.x.pc, g.height())
             break
         }
         g.x.done += 1

@@ -767,6 +767,7 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
     }
     vm.know_targets(mut g.m, code)
     let _ = g.m.targets.insert(g.x.pc)
+    vm.forget_unused(mut g.m, mut g.x, g.x.levels.len() - 1, g.x.pc)
     g.x.levels.push(Running { code, base: from.to_u32(), back: g.x.pc, is_new })
     g.x.pc = vm.program.codes[c].start
     true
