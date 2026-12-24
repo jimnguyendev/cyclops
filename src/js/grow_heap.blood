@@ -67,7 +67,7 @@ fn Grow.know(mut g: Grow, i: u64, id: u32) {
     g.c.constant(T0, id.to_u64())
     g.c.cmp_w(r, T0)
     g.check(cyclops.machine.NE)
-    g.held.push(.Object(id))
+    g.mentioned.push(id)
     g.learn(i, .Known(id))
 }
 
@@ -88,8 +88,26 @@ fn Vm.up_cell(vm: Vm, mut g: Grow, i: u64, at: u32) -> Option<Item> {
     if !g.look_at(i) { return .None }
     let .Object(id) = g.x.items[i].hint else { return .None }
     let .Cell(cell) = vm.objects[id.to_u64()].items[at.to_u64()] else { return .None }
+    if vm.know_function(mut g, i, id) { return .Some(item_of(.Cell, .Whole(cell.to_i64()), .Cell(cell))) }
+    g.address_of(g.x.items[i])
+    g.c.ldr_x(T1, T1, g.m.map.items)
+    let place = g.reach(at)
+    let r = g.int()
+    g.c.ldr_w(r, T1, place + 8)
+    .Some(item_of(.Cell, .Int(r), .Cell(cell)))
+}
+
+/// Makes sure that item `i` is the function it was, or, if there are many of its kind, that it has
+/// the same code. Those differ only in the cells they took along. Answers which of the two it is.
+fn Vm.know_function(vm: Vm, mut g: Grow, i: u64, id: u32) -> bool {
+    if g.x.items[i].is_constant() { return true }
+    if vm.objects[id.to_u64()].class is .Function { code, .. } && vm.program.codes[code.to_u64()].made > 1 {
+        g.load(i)
+        g.expect_sort(i, .Code(code))
+        return false
+    }
     g.know(i, id)
-    .Some(item_of(.Cell, .Whole(cell.to_i64()), .Cell(cell)))
+    true
 }
 
 /// Puts the address of a cell into T1.
@@ -224,7 +242,7 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
         if place.holder == NONE { return .Some(missing_item()) }
         from = place.holder
         holder = known_object(from)
-        g.held.push(.Object(from))
+        g.mentioned.push(from)
     }
     let hint = g.noted(W_FIELD, from, place.slot, vm.objects[from.to_u64()].slots[place.slot.to_u64()])
     g.address_of(holder)
@@ -268,6 +286,8 @@ fn Vm.grow_append(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     if to == NONE { return false }
     g.expect_shape(i, shape)
     g.ask(.Append(key), i, g.height() - 1, .Slot)
+    // Another item can be the same object without anybody knowing it.
+    for k in 0..g.x.items.len() { if g.x.items[k].shape == shape { g.x.items[k].shape = NONE } }
     g.learn(i, .Shape(to))
     // The object does not have it yet while this is made, so it is no example any more.
     g.learn(i, .Unlike)
@@ -307,6 +327,10 @@ fn Grow.expect_sort(mut g: Grow, i: u64, sort: Sort) {
         .Typed(kind) => {
             g.expect_byte(g.m.map.class, g.m.map.typed)
             g.expect_byte(g.m.map.kind, kind.number())
+        },
+        .Code(code) => {
+            g.expect_byte(g.m.map.class, g.m.map.function)
+            g.expect_word(g.m.map.code, code)
         },
         .Unsure => {},
     }
@@ -501,7 +525,8 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
         if !g.look_at(at) { return g.pause() }
         if g.x.items[at].kind == Kind.Undefined || g.x.items[at].kind == Kind.Null { g.x.items[at] = known_object(vm.global) }
     }
-    g.know(at + 1, id)
+    if is_new { g.know(at + 1, id) }
+    let is_known = vm.know_function(mut g, at + 1, id)
     let from = at + 2
     let params = vm.program.codes[c].params.to_u64()
     if argc > params { g.x.items.truncate(from + params) }
@@ -513,8 +538,16 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
                 if !g.settle(at) { return g.pause() }
                 g.x.items[at]
             },
-            A_HOME => if home == NONE { missing_item() } else { known_object(home) },
-            A_FUNCTION => known_object(id),
+            A_HOME => if home == NONE { missing_item() } else if is_known { known_object(home) } else {
+                g.address_of(g.x.items[at + 1])
+                let r = g.int()
+                g.c.ldr_w(r, T1, g.m.map.home)
+                item_of(.Thing, .Int(r), .Object(home))
+            },
+            A_FUNCTION => {
+                g.load(at + 1)
+                g.x.items[at + 1]
+            },
             A_TARGET if is_new => known_object(id),
             _ => missing_item(),
         }
@@ -565,7 +598,7 @@ fn Vm.grow_new(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool needs { Cpu 
     g.c.constant(T0, proto.to_u64())
     g.c.cmp_w(T0, T2)
     g.check(cyclops.machine.NE)
-    g.held.push(.Object(proto))
+    g.mentioned.push(proto)
     let r = g.int()
     g.ask(.Object(proto), at, at, .Int(r))
     g.x.items[at] = Item { proto, shape: SHAPE_EMPTY, ..item_of(.Thing, .Int(r), .Unset) }

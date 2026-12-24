@@ -176,6 +176,19 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.ask(.Object(vm.protos[PROTO_OBJECT]), h, h, .Int(r))
             g.x.items[h] = item_of(.Thing, .Int(r), .Unset)
         },
+        .Closure(code) => {
+            let c = code.to_u64()
+            // There can be more cells than registers, so they are not looked at. What is not in a slot goes there.
+            g.put_down(base - 1)
+            for i in 0..vm.program.codes[c].captures.len() {
+                let capture = vm.program.codes[c].captures[i]
+                if capture.from_local { g.put_down(base + capture.index.to_u64()) }
+            }
+            let r = g.int()
+            g.x.items.push(missing_item())
+            g.ask(.Closure(code, base.to_u32()), h, h, .Int(r))
+            g.x.items[h] = Item { sort: .Code(code), ..item_of(.Thing, .Int(r), .Unset) }
+        },
         .NewArray => {
             let r = g.int()
             g.x.items.push(missing_item())
@@ -236,16 +249,16 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.x.pc = pc + 2
         },
         .GetIndex => {
-            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return g.pause()
+            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return vm.grow_get_any(mut g, h - 2, h - 1, h - 2)
             g.x.items.truncate(h - 2)
             g.x.items.push(item)
         },
         .GetIndexKeep => {
-            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return g.pause()
+            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return vm.grow_get_any(mut g, h - 2, h - 1, h - 1)
             g.x.items[h - 1] = item
         },
         .SetIndex => {
-            if !vm.grow_put_element(mut g, h - 3, h - 2, h - 1) { return g.pause() }
+            if !vm.grow_put_element(mut g, h - 3, h - 2, h - 1) && !vm.grow_put_any(mut g, h - 3, h - 2) { return false }
             g.move_item(h - 1, h - 3)
             g.x.items.truncate(h - 2)
         },

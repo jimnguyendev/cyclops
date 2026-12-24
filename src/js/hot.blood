@@ -18,6 +18,8 @@ pub struct Hot {
     rest: Option<Rest> = .None
     /// Objects that machine code mentions.
     held: Vec<Value> = []
+    /// Objects that it mentions, which it does not keep. See `weak.blood`.
+    mentioned: std.Set<u32> = std.Set.new()
     /// For tests: whether to begin at once.
     pub is_eager: bool = false
     pub is_off: bool = false
@@ -29,7 +31,7 @@ const NOWHERE_YET: u64 = 0xffff_ffff_ffff_ffff
 struct Entry {
     pc: u32
     was: Op
-    /// Code for this place, by the function that was running.
+    /// Code for this place, by the function that was running, or `NONE` for all with its code.
     starts: Vec<(u32, u32)>
     runs: u64
     /// Jumps back, and instructions otherwise.
@@ -198,7 +200,7 @@ priv fn Vm.point(vm: Vm, mut m: Made, low: u64) needs { Cpu } {
     m.state[S_STACK] = Cpu.of_values(vm.stack.at[low..low + 1], 0, 0)
     m.state[S_CELLS] = if vm.cells.is_empty() { 0 } else { Cpu.of_values(vm.cells[0..1], 0, 0) }
     m.state[S_OBJECTS] = Cpu.of_names(vm.objects[0].names, 0, 0) - m.map.stride.to_u64()
-    m.state[S_BUFFERS] = Cpu.buffers_from(vm.buffers.anchor, m.map)
+    m.state[S_BUFFERS] = (Cpu.of_anchor(vm.buffers.anchor, 0, 0).to_i64() + m.map.buffers).to_u64()
 }
 
 /// The exit that code for this entrance and the running function begins behind. `None` if there are
@@ -206,14 +208,16 @@ priv fn Vm.point(vm: Vm, mut m: Made, low: u64) needs { Cpu } {
 priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
     let frame = vm.frames[vm.frames.len() - 1]
     vm.stack.at[low] = frame.this_
-    for start in vm.hot.entries[k].starts { if start.0 == frame.function { return .Some(start.1) } }
+    for start in vm.hot.entries[k].starts { if start.0 == frame.function || start.0 == NONE { return .Some(start.1) } }
     if vm.hot.entries[k].starts.len() >= 4 { return .None }
     vm.know_targets(mut m, frame.code)
     let items: Vec<Item> = std.Vec.filled(vm.stack.len() - low, NOWHERE)
-    items[1] = known_object(frame.function)
-    vm.hot.held.push(.Object(frame.function))
+    // Where many functions have this code, what is made for one will do for all.
+    let is_one = vm.program.codes[frame.code.to_u64()].made <= 1
+    items[1] = if is_one { known_object(frame.function) } else { Item { sort: .Code(frame.code), ..item_of(.Thing, .Slot, .Object(frame.function)) } }
+    if is_one { let _ = vm.hot.mentioned.insert(frame.function) }
     let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, is_current: false, done: 0 })
-    vm.hot.entries[k].starts.push((frame.function, id))
+    vm.hot.entries[k].starts.push((if is_one { frame.function } else { NONE }, id))
     .Some(id)
 }
 
@@ -299,7 +303,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
     for i in 0..height {
         x.items[i].shape = NONE
         x.items[i].proto = NONE
-        x.items[i].sort = .Unsure
+        if !(x.items[i].sort is .Code(_)) { x.items[i].sort = .Unsure }
     }
     m.exits[e].height = height.to_u32()
     m.exits[e].next = m.begin_at(move x)
@@ -352,8 +356,22 @@ fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>) {
     vm.pc = x.pc.to_u64()
 }
 
-/// Where the list of buffers begins.
-fn Cpu.buffers_from(anchor: Anchor, map: HeapMap) -> u64 needs { Cpu } { read_word((Cpu.of_anchor(anchor, 0, 0).to_i64() + map.buffers).to_u64()) }
+/// The registers of `which` in twos where two follow each other, because the processor reads and
+/// writes two at once. A second one of 32 stands for none.
+priv fn pairs(which: u32) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let r: u32 = 0
+    while r < 32 {
+        if which >> r & 1 == 0 {
+            r += 1
+            continue
+        }
+        let is_pair = r < 31 && which >> (r + 1) & 1 == 1
+        out.push((r, if is_pair { r + 1 } else { 32 }))
+        r += if is_pair { 2 } else { 1 }
+    }
+    out
+}
 
 fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     let map = measure_heap() ?? return .None
@@ -367,16 +385,18 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     for i in 0..6u32 { c.stp_x(19 + 2 * i, 20 + 2 * i, cyclops.machine.SP, 16 * i) }
     c.mov_x(T1, 1)
     for (r, word) in [(STACK, S_STACK), (CELLS, S_CELLS), (OBJECTS, S_OBJECTS), (BUFFERS, S_BUFFERS), (STEPS, S_STEPS)] { c.ldr_x(r, STATE, (word * 8).to_u32()) }
-    for r in 0..32u32 {
-        if INTS >> r & 1 == 1 { c.ldr_x(r, STATE, S_INTS.to_u32() * 8 + r * 8) }
-        if REALS >> r & 1 == 1 { c.ldr_d(r, STATE, S_REALS.to_u32() * 8 + r * 8) }
-    }
+    // The list of buffers can have moved, but not the place that says where it is.
+    c.ldr_x(BUFFERS, BUFFERS, 0)
+    let ints = S_INTS.to_u32() * 8
+    let reals = S_REALS.to_u32() * 8
+    for (r, u) in pairs(INTS) { if u < 32 { c.ldp_x(r, u, STATE, ints + r * 8) } else { c.ldr_x(r, STATE, ints + r * 8) } }
+    c.add_i(T0, STATE, reals)
+    for (r, u) in pairs(REALS) { if u < 32 { c.ldp_d(r, u, T0, r * 8) } else { c.ldr_d(r, T0, r * 8) } }
     c.br(T1)
     let leave = c.here()
-    for r in 0..32u32 {
-        if INTS >> r & 1 == 1 { c.str_x(r, STATE, S_INTS.to_u32() * 8 + r * 8) }
-        if REALS >> r & 1 == 1 { c.str_d(r, STATE, S_REALS.to_u32() * 8 + r * 8) }
-    }
+    for (r, u) in pairs(INTS) { if u < 32 { c.stp_x(r, u, STATE, ints + r * 8) } else { c.str_x(r, STATE, ints + r * 8) } }
+    c.add_i(T0, STATE, reals)
+    for (r, u) in pairs(REALS) { if u < 32 { c.stp_d(r, u, T0, r * 8) } else { c.str_d(r, T0, r * 8) } }
     c.str_x(STEPS, STATE, (S_STEPS * 8).to_u32())
     c.mov_x(0, T1)
     for i in 0..6u32 { c.ldp_x(19 + 2 * i, 20 + 2 * i, cyclops.machine.SP, 16 * i) }

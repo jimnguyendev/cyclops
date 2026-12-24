@@ -1255,21 +1255,27 @@ fn Vm.get_private(mut vm: Vm, value: Value, key: u32) -> Value needs { Cpu } fai
 }
 
 fn Vm.closure(mut vm: Vm, code: u32) {
+    let id = vm.new_closure(code, vm.base, vm.frames[vm.frames.len() - 1].function)
+    vm.push(.Object(id))
+}
+
+/// A function that takes its cells from function `around`, whose variables begin at `base`.
+fn Vm.new_closure(mut vm: Vm, code: u32, base: u64, around: u32) -> u32 {
     let c = code.to_u64()
+    vm.program.codes[c].made = std.u32.saturating_add(vm.program.codes[c].made, 1)
     let proto = vm.protos[match vm.program.codes[c].kind { .Plain => PROTO_FUNCTION, .Generator => PROTO_GENERATOR_FUNCTION, .Async => PROTO_ASYNC_FUNCTION, .AsyncGenerator => PROTO_ASYNC_GENERATOR_FUNCTION }]
     let id = vm.new_object(.Function { code, home: NONE }, proto)
     let o = id.to_u64()
-    let function = vm.frames[vm.frames.len() - 1].function.to_u64()
     let count = vm.program.codes[c].captures.len()
     vm.memory += VALUE_BYTES * count
     // Most functions take one or two cells along; a list that grows by itself starts with four.
     if count > 0 { vm.objects[o].items = Vec.with_capacity(count) }
     for i in 0..count {
         let capture = vm.program.codes[c].captures[i]
-        let cell = if capture.from_local { vm.stack.at[vm.base + capture.index.to_u64()] } else { vm.objects[function].items[capture.index.to_u64()] }
+        let cell = if capture.from_local { vm.stack.at[base + capture.index.to_u64()] } else { vm.objects[around.to_u64()].items[capture.index.to_u64()] }
         vm.objects[o].items.push(cell)
     }
-    vm.push(.Object(id))
+    id
 }
 
 /// `prototype`, `name` and `length` of a function are made when somebody looks, because most

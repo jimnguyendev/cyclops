@@ -98,8 +98,9 @@ struct Grow {
     used: Vec<u64>
     clock: u64
     wrote: Vec<Wrote>
-    /// Objects that the code mentions, for the collector.
+    /// Texts that the code mentions, for the collector, and objects. See `weak.blood`.
     held: Vec<Value>
+    mentioned: Vec<u32>
 }
 
 // Exits
@@ -222,6 +223,9 @@ fn Grow.spill(mut g: Grow, i: u64) {
     g.put_value(STACK, slot_of(i), item, i)
     g.x.items[i].home = .Slot
 }
+
+/// Has the slot of an item hold its value as well.
+fn Grow.put_down(mut g: Grow, i: u64) { if !(g.x.items[i].home is .Slot) { g.put_value(STACK, slot_of(i), g.x.items[i], i) } }
 
 @inline fn slot_of(i: u64) -> u32 { (i * 16).to_u32() }
 
@@ -510,7 +514,7 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         context.items[i].hint = hint
     }
     let before = context.twin()
-    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, wrote: [], held: [] }
+    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, wrote: [], held: [], mentioned: [] }
     if way is .Widen(i) {
         g.begin()
         let r = g.real_of(i.to_u64())
@@ -533,6 +537,7 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         g.is_first = false
     }
     vm.hot.held.append_copy(g.held)
+    for id in g.mentioned { let _ = vm.hot.mentioned.insert(id) }
     for k in g.open {
         g.m.exits[k.to_u64()].at = origin + g.c.here()
         g.c.constant(T1, k.to_u64())

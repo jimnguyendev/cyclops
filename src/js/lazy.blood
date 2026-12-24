@@ -68,6 +68,7 @@ fn Vm.finish_code(mut vm: Vm, code: u64) needs { Cpu } fails { Throw } {
         .Ok(_) => {
             let full = vm.program.codes.try_pop() ?? return
             full.captures = std.mem.take(mut vm.program.codes[code].captures)
+            full.made = vm.program.codes[code].made
             vm.program.codes[code] = move full
         },
         .Err(e) => fail vm.error(.SyntaxError, "${e.message} (offset ${e.at})"),

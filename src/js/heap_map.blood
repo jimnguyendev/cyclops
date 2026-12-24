@@ -28,6 +28,10 @@ pub struct HeapMap {
     /// The numbers that stand for these classes.
     array: u32
     typed: u32
+    function: u32
+    /// Of a function.
+    code: u32
+    home: u32
 }
 
 /// What a `Vec` looks like: address, length, room.
@@ -39,6 +43,8 @@ priv const LEN: u32 = 0x5a07_0809
 priv const PROTO: u32 = 0x5a0a_0b0c
 priv const OTHER: u32 = 0x5a0a_0b0d
 priv const SHAPE: u32 = 0x5a0d_0e0f
+priv const CODE: u32 = 0x5a10_1112
+priv const HOME: u32 = 0x5a13_1415
 
 priv fn sample(class: Class, item_flags: u8, proto: u32) -> Object {
     let slots: Vec<Value> = Vec.with_capacity(9)
@@ -93,6 +99,7 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
         sample(.Plain, OPEN, OTHER), sample(.Typed { kind: words, buffer: BUFFER, from: FROM, len: LEN }, OPEN, PROTO)
         sample(.Plain, OPEN, OTHER), sample(.Typed { kind: small, buffer: BUFFER, from: FROM, len: LEN }, OPEN, OTHER)
         sample(.Plain, OPEN, OTHER), sample(.Array, OPEN, OTHER), sample(.Plain, OPEN, OTHER), sample(.Plain, 0, OTHER), sample(.Plain, OPEN, OTHER)
+        sample(.Function { code: CODE, home: HOME }, OPEN, OTHER), sample(.Plain, OPEN, OTHER)
     ]
     let first = Cpu.of_names(objects[0].names, 0, 0)
     let stride = Cpu.of_names(objects[1].names, 0, 0) - first
@@ -103,6 +110,9 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
     let array = bytes_at(first + 4 * stride, 2 * stride)
     let closed = bytes_at(first + 6 * stride, 2 * stride)
     let plain = bytes_at(first + 5 * stride, 2 * stride)
+    let function = bytes_at(first + 8 * stride, 2 * stride)
+    let code = find(function, 4, CODE.to_u64()) ?? return .None
+    let home = find(function, 4, HOME.to_u64()) ?? return .None
     let buffer = find(typed, 4, BUFFER.to_u64()) ?? return .None
     let from = find(typed, 4, FROM.to_u64()) ?? return .None
     let len = find(typed, 4, LEN.to_u64()) ?? return .None
@@ -146,6 +156,7 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
         stride: stride.to_u32(), shape: stride.to_u32(), proto, class: class_at, kind: kind ?? return .None, buffer, from, len
         item_flags: flags ?? return .None, slots, items, buffers: to_list ?? return .None
         array: array[class_at.to_u64()].to_u32(), typed: typed[class_at.to_u64()].to_u32()
+        function: function[class_at.to_u64()].to_u32(), code, home
     })
 }
 

@@ -13,6 +13,8 @@ const scripts = {
   "elements that were on the page": `for (let i = 0; i < 300; i++) { const e = document.createElement("p"); e.textContent = "a" + i; e.onclick = () => e; document.body.append(e); e.remove(); }`,
   "bytes": `for (let i = 0; i < 20; i++) new Uint8Array(200000).fill(1)`,
   "WebAssembly": `for (let i = 0; i < 4; i++) { const m = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,0,1,7,5,1,1,109,2,0]))).exports.m; m.grow(100); new Uint8Array(m.buffer).fill(1); }`,
+  // Machine code knows the functions that it was made for, but must not keep them.
+  "functions made anew": `(() => { const make = (k) => { const big = new Array(20000).fill(k); let n = 0; const add = (x) => (n = (n + big[x & 1023]) | 0); return () => { for (let i = 0; i < 3000; i++) add(i); return n; }; }; for (let i = 0; i < 12; i++) make(i)(); })()`,
   "fonts": `(async () => { for (let i = 0; i < 20; i++) try { await new FontFace("X", new ArrayBuffer(200000)).loaded; } catch {} })()`,
 };
 // A page from a server sleeps, also once its connection has been idle for longer than it is kept.

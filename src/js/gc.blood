@@ -243,6 +243,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
         vm.maps[i].iterators = [id for id in vm.maps[i].iterators if m.objects[id.to_u64()]]
     }
     vm.free_objects = []
+    let is_spent = vm.forget_dead(m)
     for i in 0..vm.objects.len() {
         if m.objects[i] {
             memory += OBJECT_BYTES + VALUE_BYTES * vm.objects[i].slots.len() + VALUE_BYTES * vm.objects[i].items.len()
@@ -300,7 +301,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             vm.objects[i].slots = []
             vm.objects[i].items = []
         }
-        vm.free_objects.push(i.to_u32())
+        if !is_spent[i] { vm.free_objects.push(i.to_u32()) }
     }
     vm.bulk = bulk
     vm.memory = memory + bulk + vm.sweep_wasm(m)

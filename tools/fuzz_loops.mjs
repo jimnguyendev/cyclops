@@ -5,7 +5,7 @@
 // What runs often becomes machine code, with a version for each kind of value it has met. So the
 // programs do what upsets that: numbers that outgrow 32 bits, -0 and NaN in the middle of whole
 // numbers, a variable that is a string from the hundredth turn on, objects of another shape, arrays
-// with a hole, functions that call each other, many variables at once. They run with `--eager`,
+// with a hole, functions that call each other, functions that are made anew, many variables at once. They run with `--eager`,
 // which makes machine code from the start. A program that differs is cut down to its smallest form.
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -26,6 +26,8 @@ function program(seed) {
   const next = random(seed), n = (k) => Math.floor(next() * k), pick = (...list) => list[n(list.length)];
   const locals = Array.from({ length: 4 + n(next() < 0.2 ? 30 : 8) }, (_, i) => "v" + i);
   let loops = 0, inner = [];
+  /** Whether functions take the variables along, which then live in cells. */
+  const takes = next() < 0.2;
   const local = () => pick(...locals, ...inner, ...inner);
   const number = () => pick(n(10), n(10), -n(5), n(1000), "2147483647", "-2147483648", "4294967295", "0.5", "1e10", "-0", "NaN", "9007199254740991", "1.5e300");
   const index = () => pick(...inner, `(${expr(1)}) & 7`, n(8), `${local()} & 15`);
@@ -48,6 +50,8 @@ function program(seed) {
       () => `f1.call(${pick("null", "P")}, ${expr(d - 1)}, ${expr(d - 1)})`,
       () => `(typeof ${local()} === ${pick('"number"', '"string"')} ? ${expr(d - 1)} : ${expr(d - 1)})`,
       () => pick("g0", "g1", "c0", "A.length", "U8.length", "'abc'.length"),
+      () => `H[${n(4)}].${pick("up", "in", "deep", "add")}(${expr(d - 1)})`, () => `H[${local()} & 3].${pick("get()", "up(1)", "in(2)", "deep(3)")}`, () => `J[${index()} % 3 | 0]?.(${expr(d - 1)})`,
+      () => (takes ? `((q) => q + ${local()})(${expr(d - 1)})` : `make(${expr(d - 1)}).get()`),
     )();
   }
   function statement(d) {
@@ -58,7 +62,7 @@ function program(seed) {
       () => `${pick(...locals)} = (${pick(...locals)} + ${expr(1)}) | 0;`,
       () => `${pick("A", "B", "U8", "I32", "U32", "F64", "I8", "U16", "F32", "C8")}[${index()}] = ${expr(1)};`,
       () => `${pick("P", "Q", "R")}.${pick("a", "b", "c")} ${pick("=", "+=")} ${expr(1)};`,
-      () => `${pick("g0", "g1", "c0")} = ${expr(1)};`,
+      () => `${pick("g0", "g1", "c0")} = ${expr(1)};`, () => `H[${index()} & 3] = make(${expr(1)});`,
       () => [`if (${expr(1)})`, block(d - 1)], () => [`if (${expr(1)})`, block(d - 1)],
       () => (d > 0 && loops < 5 ? loop(d - 1) : `${pick(...locals)} = ${expr(1)};`),
       () => (inner.length ? `if (${inner.at(-1)} ${pick("===", ">")} ${n(40)}) ${pick("continue", "break", `${pick(...locals)} = "s" + ${n(3)}`, `${pick(...locals)} = null`, `${pick(...locals)} = undefined`, `${pick(...locals)} = 0.25`, "P = { b: 1, a: 2, c: 3, m: P.m, n: P.n }", `Q.x${n(5)} = 1`, "delete A[3]", "A.push(1)", "K.prototype.n = f0", "f2 = f0")};` : ";"),
@@ -76,6 +80,9 @@ function program(seed) {
 const write = (s) => typeof s === "string" ? s : `${s[0]} { ${s[1].map(write).join(" ")} }`;
 const HEAD = `var g0 = 1, g1 = 0.5; let c0 = 3; const A = [1, 2, 3, 4, 5, 6, 7, 8], B = [0.5, 1, -1, 2147483647, NaN, 0, 1e9, 3], U8 = new Uint8Array(16), I8 = new Int8Array(16), I32 = new Int32Array(16), U32 = new Uint32Array(16), F64 = new Float64Array(16), F32 = new Float32Array(16), U16 = new Uint16Array(16), C8 = new Uint8ClampedArray(16);
 class K { constructor(a) { this.a = a; this.b = 2; this.c = 0.5; } m(x) { return this.a + x; } n(x) { this.b = x; return this.c; } }
+/** Many functions with the same code, that differ in what they took along. */
+const make = (k) => { let n = k, s = 0; return { up: (x) => { n = (n + x) | 0; return n; }, get: () => n, in(x) { s += x; return super.valueOf === Object.prototype.valueOf ? s : 0; }, deep: (x) => ((y) => y + n + s)(x), add(x) { return this.get() + x; } }; };
+const H = [make(1), make(2), make(0.5), make(-3)], J = [1, 2, 3].map((k) => function self(x) { return x > 5 && x < 50 ? self(x - 5) + k : k; });
 let P = new K(1), Q = new K(7), R = { a: 1, b: 2, c: 3 };
 function f0(a, b) { return a + b; } function f1(a, b) { if (a > b) return a; return b | 0; } let f2 = function (a, b) { let s = a; for (let i = 0; i < 3; i++) s = (s + b) | 0; return s; }; const f3 = (a, b) => f0(a, 1) - f1(b, a);
 const show = (v) => Object.is(v, -0) ? "-0" : typeof v === "string" ? JSON.stringify(v.length > 50 ? v.slice(0, 50) + v.length : v) : typeof v === "object" && v ? "O" : typeof v === "function" ? "F" : String(v);`;
