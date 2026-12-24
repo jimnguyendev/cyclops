@@ -232,6 +232,41 @@ pub fn Document.set_shadow(mut doc: Document, id: u64, root: u64) {
     doc.hosts.insert(root, id)
 }
 
+/// For each node the top of all it belongs to: the page, or a tree that is not in it. A shadow tree
+/// belongs to its element and the content of a template to the template.
+pub fn Document.tops(doc: Document) -> Vec<u64> {
+    let above: Vec<u64> = [n.parent for n in doc.nodes]
+    for i in 0..doc.nodes.len() { if doc.nodes[i].content != NIL { above[doc.nodes[i].content] = i } }
+    doc.hosts.for_each({ root, holder => above[root] = holder })
+    let out: Vec<u64> = std.Vec.filled(above.len(), NIL)
+    let way: Vec<u64> = []
+    for i in 0..above.len() {
+        let at = i
+        while out[at] == NIL {
+            way.push(at)
+            if above[at] == NIL { out[at] = at } else { at = above[at] }
+        }
+        for w in way { out[w] = out[at] }
+        way = []
+    }
+    out
+}
+
+/// Empties a node that nothing can reach. Its number is not used again.
+pub fn Document.forget(mut doc: Document, id: u64) {
+    if doc.nodes[id].kind is .Element && doc.states.len() > 0 { for k in 0..4u64 { let _ = doc.states.remove(id * 4 + k) } }
+    doc.nodes[id].text = ""
+    doc.nodes[id].attrs = []
+    doc.nodes[id].parent = NIL
+    doc.nodes[id].first = NIL
+    doc.nodes[id].last = NIL
+    doc.nodes[id].next = NIL
+    doc.nodes[id].prev = NIL
+    doc.nodes[id].content = NIL
+    if doc.shadows.remove(id) is .Some(root) { let _ = doc.hosts.remove(root) }
+    let _ = doc.ghosts.remove(id)
+}
+
 /// The root of the shadow tree that `id` holds, or `NIL`.
 pub fn Document.shadow_of(doc: Document, id: u64) -> u64 { if doc.shadows.len() == 0 { NIL } else { doc.shadows.lookup(id) ?? NIL } }
 

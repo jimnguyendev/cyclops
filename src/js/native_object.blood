@@ -218,10 +218,7 @@ fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_targe
             if !(a is .String(_)) { return a }
             let source = vm.to_utf8(a)?
             let code = vm.load(source, "eval", false, INDIRECT)?
-            vm.no_gc += 1
-            let result: Result<Value, Throw> = try vm.run_code(code)
-            vm.no_gc -= 1
-            match result { .Ok(value) => value, .Err(e) => fail e }
+            vm.run_code(code)?
         },
         .FunctionToString => {
             if !vm.is_function(this_) { fail vm.type_error("Function.prototype.toString requires that 'this' be a Function") }

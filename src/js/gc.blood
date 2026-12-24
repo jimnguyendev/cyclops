@@ -72,6 +72,39 @@ pub fn Vm.collect(mut vm: Vm) {
         cells: Vec.filled(vm.cells.len(), false), bigs: Vec.filled(vm.bigs.len(), false), left: []
     }
     vm.mark_roots(mut m)
+    // Elements of the page stay. A tree outside of it stays as a whole while a script holds any of
+    // its nodes, because from one it can get to all others.
+    let tops = vm.document.tops()
+    let loose: Map<u64, Vec<u32>> = Map.new()
+    for node in vm.wrappers.keys() {
+        let object = vm.wrappers.lookup(node) ?? continue
+        let top = tops[node.to_u64()]
+        if top == cyclops.dom.ROOT { m.add_object(object) } else {
+            let known = loose.remove(top) ?? []
+            known.push(object)
+            loose.insert(top, known)
+        }
+    }
+    vm.mark_left(mut m)
+    loop {
+        let found: Vec<u64> = []
+        loose.for_each({ top, objects => { for o in objects { if m.objects[o.to_u64()] {
+            found.push(top)
+            break
+        } } } })
+        if found.is_empty() { break }
+        for top in found { for o in loose.remove(top) ?? [] { m.add_object(o) } }
+        vm.mark_left(mut m)
+    }
+    // Nobody can reach the other trees any more, whether or not a script ever saw them.
+    let kept: std.Set<u64> = std.Set.new()
+    vm.wrappers.for_each({ node, object => { if m.objects[object.to_u64()] { let _ = kept.insert(tops[node.to_u64()]) } } })
+    for node in 0..tops.len() { if tops[node] != cyclops.dom.ROOT && !kept.contains(tops[node]) { vm.document.forget(node) } }
+    for node in vm.wrappers.keys() { if vm.wrappers.lookup(node) is .Some(object) && !m.objects[object.to_u64()] { let _ = vm.wrappers.remove(node) } }
+    vm.sweep(m)
+}
+
+fn Vm.mark_left(vm: Vm, mut m: Marks) {
     while m.left.try_pop() is .Some(value) {
         match value {
             .Object(id) => vm.mark_object(mut m, id.to_u64()),
@@ -83,7 +116,6 @@ pub fn Vm.collect(mut vm: Vm) {
             _ => {},
         }
     }
-    vm.sweep(m)
 }
 
 fn Vm.mark_roots(vm: Vm, mut m: Marks) {
@@ -98,7 +130,6 @@ fn Vm.mark_roots(vm: Vm, mut m: Marks) {
     for found in vm.lets.values_view() { m.add(.Cell(found.0)) }
     for value in vm.hooks.values_view() { m.add(value) }
     vm.mark_wasm(mut m)
-    for id in vm.wrappers.values_view() { m.add_object(id) }
     for timer in vm.timers {
         m.add(timer.handler)
         m.add_all(timer.args)

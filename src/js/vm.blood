@@ -149,7 +149,7 @@ pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) { vm.run_task(vm.hoo
 /// Calls a function of the prelude and answers what it said, as text; `None` for `null`.
 pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> {
     vm.begin_task()
-    let result: Result<Value, Throw> = try vm.call_hook(name, .Undefined, args)
+    let result: Result<Value, Throw> = try vm.call_open(vm.hook(name), .Undefined, args)
     let text: Option<str> = match result {
         .Ok(.Null) | .Ok(.Undefined) => .None,
         .Ok(value) => {
