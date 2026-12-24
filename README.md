@@ -32,6 +32,7 @@ cyclops fetch https://example.com --markdown              # also --text, --links
 cyclops fetch https://example.com --eval 'document.title'
 cyclops fetch https://example.com --text --console        # console and script errors on stderr
 cyclops fetch https://example.com --screenshot page.png   # or .jpg; --full for the whole page
+cyclops fetch https://example.com --pdf page.pdf
 cyclops serve --port 9222                                 # DevTools protocol on 127.0.0.1
 cyclops serve --profile-dir ./me                          # keeps cookies and storage in ./me
 cyclops serve --block-private-networks                    # pages reach the open internet only
@@ -76,18 +77,18 @@ Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0
 
 | | Cyclops | obscura | moli | Chrome |
 | --- | ---: | ---: | ---: | ---: |
-| Install size | **5.7 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
-| Start and print a small page | **17.0 ms** | 18.4 ms | 31.0 ms | 544 ms |
-| Large page, 5,000 elements | **35 ms** | 40 ms | 91 ms | 663 ms |
-| App that renders 2,000 rows | **239 ms** | 2,377 ms | 291 ms | 667 ms |
-| JavaScript computation | 110 ms | **37 ms** | 45 ms | 548 ms |
-| `serve` until the first page answers | 27 ms | **20 ms** | 32 ms | 448 ms |
-| Peak memory, large page | **22 MB** | 49 MB | 58 MB | 210 MB * |
-| Memory with 10 large pages open | 173 MB | 129 MB | **88 MB** | 704 MB |
+| Install size | **9.4 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
+| Start and print a small page | **11.8 ms** | 18.4 ms | 31.0 ms | 544 ms |
+| Large page, 5,000 elements | **32 ms** | 40 ms | 91 ms | 663 ms |
+| App that renders 2,000 rows | **258 ms** | 2,377 ms | 291 ms | 667 ms |
+| JavaScript computation | 115 ms | **37 ms** | 45 ms | 548 ms |
+| `serve` until the first page answers | **15 ms** | 20 ms | 32 ms | 448 ms |
+| Peak memory, large page | **23 MB** | 49 MB | 58 MB | 210 MB * |
+| Memory with 10 large pages open | 148 MB | 129 MB | **88 MB** | 704 MB |
 
 \* Chrome's largest process only. All its processes together take about 1,000 MB.
 
-The first two browsers are a tie at starting and close on the large page: the gap is hardly larger than the noise.
+On the large page the first two are close: the gap is not much larger than the noise.
 
 Cyclops interprets JavaScript. The others use V8, which compiles it to machine code. So Cyclops is good at starting, parsing and changing pages, and slow at long computations. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and more places where it loses.
 
@@ -127,20 +128,21 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
-| `src/url` | Addresses | 132 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,471 |
-| `src/html` | Bytes to a tree | 2,096 |
-| `src/dom` | The tree | 590 |
+| `src/url` | Addresses | 164 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,939 |
+| `src/packing` | Brotli, and the codes it shares with WebP | 589 |
+| `src/html` | Bytes to a tree | 2,196 |
+| `src/dom` | The tree | 625 |
 | `src/css` | Style sheets and selectors | 953 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 6,967 |
-| `src/paint` | Shapes, letters, shadows, and image files | 2,142 |
-| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 15,309 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 6,624 |
-| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 2,980 |
-| `src/regex` | Regular expressions | 1,066 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,242 |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,195 |
+| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 16,099 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 6,661 |
+| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 3,017 |
+| `src/regex` | Regular expressions | 1,068 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,079 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,237 |
+| `src/page` | Loading, history, timers | 1,179 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,299 |
 
 ## Tests
 
