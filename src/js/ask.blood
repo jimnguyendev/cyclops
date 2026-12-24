@@ -122,6 +122,7 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             if native is .Array(f) && f != ArrayFn.IsArray && vm.usual_array(a).is_none() { return false }
             // The arguments are in their slots.
             let at = low + ask.a_at
+            if native is .Dom(f) && !vm.is_known_step(f, vm.stack.at[at + 2]) { return false }
             vm.stack.top = at + 2 + argc.to_u64()
             let done: Result<Value, Throw> = try vm.native(native, a, Args { from: at + 2, len: argc.to_u64() }, NONE)
             match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
@@ -226,8 +227,33 @@ priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
             .Slice | .Fill => are_plain,
             _ => false,
         },
+        // Any value can be a key, and is not asked anything.
+        .Data(f) => match f {
+            .MapGet | .MapHas | .MapSet | .MapDelete | .MapSize | .SetAdd | .SetHas | .SetDelete | .SetSize => items[at].kind == Kind.Thing,
+            .WeakGet | .WeakHas => true,
+            _ => false,
+        },
+        .Dom(f) => items.len() > at + 2 && items[at + 2].kind == Kind.Thing && match f {
+            .Kind | .Name | .Space | .Data | .Parent | .First | .Last | .Next | .Prev | .Content => items.len() == at + 3,
+            .Attr | .HasAttr => items.len() == at + 4 && items[at + 3].kind == Kind.Text,
+            .ChildCount => items.len() <= at + 4,
+            .IsInside => items.len() == at + 4 && items[at + 3].kind == Kind.Thing,
+            _ => false,
+        },
         _ => false,
     }
+}
+
+/// Whether the node that `f` leads to from this one has its object already. To make one for an
+/// element is up to the prelude, which is a script.
+priv fn Vm.is_known_step(vm: Vm, f: DomFn, from: Value) -> bool {
+    let node = vm.node_of(from) ?? return false
+    let to = match f {
+        .Parent => vm.document.nodes[node].parent, .First => vm.document.nodes[node].first, .Last => vm.document.nodes[node].last
+        .Next => vm.document.nodes[node].next, .Prev => vm.document.nodes[node].prev, .Content => vm.document.nodes[node].content
+        _ => return true,
+    }
+    to == cyclops.dom.NIL || vm.wrappers.contains(to.to_u32())
 }
 
 /// Calls a function of the machine with the arguments in their slots.

@@ -513,6 +513,51 @@ fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64, is_slid: bool) -> b
     vm.grow_body(mut g, id, at, argc, false)
 }
 
+/// Property `key` of item `i` where a script has written a getter for it: a call without arguments.
+/// Nearly everything that a page asks of its elements is one. `keeps` says that the object stays on
+/// the stack below the answer. `None` if there is no getter that could become part of this piece.
+fn Vm.grow_getter(mut vm: Vm, mut g: Grow, i: u64, key: u32, keeps: bool, next: u32) -> Option<bool> needs { Cpu } {
+    if g.x.items[i].kind == Kind.Any && !(g.x.items[i].hint is .Object(_)) { return .None }
+    if !g.look_at(i) || g.x.items[i].kind != Kind.Thing || is_odd(key) { return .None }
+    let .Object(id) = g.x.items[i].hint else { return .None }
+    let place = vm.look_up(id, key) ?? return .None
+    if place.holder == NONE || place.flags & ACCESSOR == 0 { return .None }
+    let from = if place.holder == HERE { id } else { place.holder }
+    let .Object(pair) = vm.objects[from.to_u64()].slots[place.slot.to_u64()] else { return .None }
+    let .Object(getter) = vm.objects[pair.to_u64()].items[0] else { return .None }
+    let .Function { code, .. } = vm.objects[getter.to_u64()].class else { return .None }
+    if vm.program.codes[code.to_u64()].start == LATER {
+        let done: Result<(), Throw> = try vm.finish_code(code.to_u64())
+        if done is .Err(_) { return .None }
+    }
+    if !vm.program.codes[code.to_u64()].is_light { return .None }
+    g.load(i)
+    g.expect_shape(i, vm.objects[id.to_u64()].names.shape)
+    let holder = g.x.items[i]
+    if place.holder != HERE {
+        vm.grow_epoch(mut g)
+        g.expect_proto(i, vm.objects[id.to_u64()].proto)
+        holder = known_object(from)
+        g.mentioned.push(from)
+    }
+    // The shape says that there is a pair of functions, and not which: they can be exchanged.
+    g.address_of(holder)
+    g.c.ldr_x(T1, T1, g.m.map.slots)
+    let at = g.reach(place.slot)
+    let r = g.int()
+    g.c.ldr_w(r, T1, at + 8)
+    g.address_of(item_of(.Thing, .Int(r), .Object(pair)))
+    g.c.ldr_x(T1, T1, g.m.map.items)
+    g.expect_word(0, Kind.Thing.tag())
+    g.expect_word(8, getter)
+    g.mentioned.push(getter)
+    if keeps { g.push_copy(i) }
+    let this_at = g.height() - 1
+    g.x.items.push(known_object(getter))
+    g.x.pc = next
+    .Some(vm.grow_body(mut g, getter, this_at, 0, false))
+}
+
 /// Goes on in the code of function `id`, which is item `at + 1`, and is known to be that one.
 fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bool) -> bool {
     let .Function { code, home } = vm.objects[id.to_u64()].class else { return g.stop() }
