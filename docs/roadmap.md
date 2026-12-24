@@ -6,9 +6,11 @@ The browser is built like an operating system: first what isolates and schedules
 
 ## Next
 
-1. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
-2. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
-3. **Layout of what changed.** Every change lays the whole page out again.
+1. **A machine of its own for every worker.** A worker runs in the page's machine today, and only its declared variables are its own. What it assigns without declaring, or through `this`, lands in the page. Large applications name their parts that way and then mistake the page for a worker. Frames of other origins have machines of their own already; workers should use the same way.
+2. **Pages that compute for a minute.** Some news sites keep the interpreter busy for that long, and `--timeout` stops them late.
+3. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
+4. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
+5. **Layout of what changed.** Every change lays the whole page out again.
 
 ## Later
 
