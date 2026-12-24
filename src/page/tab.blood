@@ -197,7 +197,14 @@ pub fn Tab.wake(mut tab: Tab) needs { std.sys.Clock, std.sys.Random } {
     tab.vm = machine(BLANK, "about:blank")
     tab.started = std.sys.Clock.now()
     tab.is_bare = false
+    tab.show_agent()
 }
+
+/// The browser's own name, and what a client put over it.
+priv fn Tab.who(tab: Tab) -> str { "\"userAgent\":${cyclops.js.quote(cyclops.USER_AGENT)},\"agent\":${tab.agent}" }
+
+/// Tells the page that is open who the browser is.
+pub fn Tab.show_agent(mut tab: Tab) { if !tab.is_bare { tab.hook("agent", ["{${tab.who()}}"]) } }
 
 priv fn machine(html: str, url: str) -> cyclops.js.Vm needs { std.sys.Clock, std.sys.Random } {
     let seed = try { std.sys.Random.bytes(32)? } catch { _ => std.Vec.filled(32u64, 0u8) }
@@ -348,7 +355,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
-    tab.hook("start", ["{\"userAgent\":${cyclops.js.quote(cyclops.USER_AGENT)},\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
+    tab.hook("start", ["{${tab.who()},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
     if tab.is_worker() { return tab.work(move arrival.body) }
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }

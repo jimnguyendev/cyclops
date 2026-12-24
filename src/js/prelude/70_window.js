@@ -90,7 +90,8 @@ for (const n of ["locationbar", "menubar", "personalbar", "scrollbars", "statusb
 
 // What the browser says about itself. It does not pretend to be another one unless told to.
 
-const agent = host.agent = { userAgent: "", platform: "Linux x86_64", languages: ["en-US", "en"], cores: 4 };
+const USUAL = { userAgent: "", platform: "Linux x86_64", languages: ["en-US", "en"], cores: 4 };
+const agent = host.agent = { ...USUAL };
 class Navigator {
   constructor() { throw new TypeError("Illegal constructor"); }
   get userAgent() { return agent.userAgent; } get appVersion() { return agent.userAgent.replace(/^Mozilla\//, ""); } get appName() { return "Netscape"; } get appCodeName() { return "Mozilla"; } get product() { return "Gecko"; } get productSub() { return "20030107"; } get vendor() { return ""; } get vendorSub() { return ""; } get platform() { return agent.platform; } get language() { return agent.languages[0]; } get languages() { return LANGUAGES.of === agent.languages ? LANGUAGES.list : (LANGUAGES.of = agent.languages, LANGUAGES.list = Object.freeze([...agent.languages])); } get onLine() { return true; } get cookieEnabled() { return true; } get hardwareConcurrency() { return agent.cores; } get maxTouchPoints() { return view.touch ? 5 : 0; } get doNotTrack() { return null; } get webdriver() { return true; } get pdfViewerEnabled() { return false; } get plugins() { return PLUGINS; } get mimeTypes() { return PLUGINS; }
@@ -200,7 +201,10 @@ const start = () => {
   const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
   step();
 };
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
+/** Who the browser is, and who a client wants it to be. */
+const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
+host.setHook("agent", (json) => introduce(JSON.parse(json)));
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

@@ -85,6 +85,12 @@ const cases = {
     const d = await connect(b.url), p = await d.page(); p.run(SPIN(500)).catch(() => {}); await pause(20); d.close(); const q = await c.page(); same(await q.run("3"), 3, "another client");
     const { sessionId } = await c.send("Target.attachToTarget", { targetId: p.targetId, flatten: true }); same((await c.send("Runtime.evaluate", { expression: "4" }, sessionId)).result.value, 4, "the tab it left");
   },
+  async "an empty page says who the browser is, or who a client wants it to be"(b, c) {
+    const p = await c.page("about:blank"), who = () => p.run("navigator.userAgent + ' on ' + navigator.platform"), usual = await who();
+    check(usual.startsWith("Mozilla/5.0 (compatible; Cyclops/"), usual);
+    await p.send("Emulation.setUserAgentOverride", { userAgent: "Mine/1", platform: "Moon" }); same(await who(), "Mine/1 on Moon", "after the wish");
+    await p.send("Emulation.setUserAgentOverride", { userAgent: "" }); same(await who(), usual, "after taking it back");
+  },
   async "what does not exist is refused"(b, c) {
     for (const [method, params, session] of [["Runtime.evaluate", { expression: "1" }, "5E550000000000000000990000000001"], ["Runtime.evaluate", { expression: "1" }, "nonsense"], ["Target.attachToTarget", { targetId: "7AB00000000000000000990000000001", flatten: true }], ["Target.closeTarget", { targetId: "x" }], ["No.such", {}]])
       check((await c.raw(method, params, session)).error, `${method} ${JSON.stringify(params)} was accepted`);
