@@ -434,13 +434,26 @@ pub fn Vm.machine_report(mut vm: Vm) -> str {
     out.push(vm.wasm_report())
     if vm.made is .Some(m) {
         out.push("${m.space.used} instructions, ${m.exits.len()} exits, ${m.held_contexts()} contexts\n")
+        let stops: Vec<(u64, u32, u32)> = []
         for e in 0..m.exits.len() {
             if m.exits[e].taken == 0 { continue }
-            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { out.push("${m.exits[e].taken} stops at ${x.pc()} ${vm.first_op(x.pc().to_u64())}, ${m.exits[e].hits} back, ${if m.exits[e].way == Way.Leave { "for good" } else { "" }}\n") }
+            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { stops.push((m.exits[e].taken, x.pc(), m.exits[e].hits)) }
         }
+        for stop in stops { out.push("${stop.0} stops at ${stop.1} ${vm.first_op(stop.1.to_u64())}, ${stop.2} back, ${vm.where_is(stop.1)}\n") }
+        let m = vm.made ?? return out
         for pc in m.failed.keys() { out.push("made again at ${pc} ${vm.first_op(pc.to_u64())} x${m.failed.lookup(pc) ?? 0}\n") }
     }
     out
+}
+
+/// The place in the source that belongs to an instruction, or that comes just before it.
+priv fn Vm.where_is(mut vm: Vm, pc: u32) -> str {
+    for c in 0..vm.program.codes.len() {
+        let start = vm.program.codes[c].start
+        if start == LATER || start > pc || pc >= start + vm.program.codes[c].size { continue }
+        return vm.place(vm.program.codes[c].source, vm.source_offset(pc + 1, c))
+    }
+    "?"
 }
 
 fn Made.held_contexts(m: Made) -> u64 {

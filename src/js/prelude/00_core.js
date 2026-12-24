@@ -619,6 +619,7 @@ def(Object.prototype, {
   get __proto__() { return getPrototypeOf(this); },
   set __proto__(proto) { if (this === undefined || this === null) throw new TypeError("Object.prototype.__proto__ called on null or undefined"); if (isObject(this) && (isObject(proto) || proto === null)) setPrototypeOf(this, proto); },
 });
+host.setHook("setProto", getOwnPropertyDescriptor(Object.prototype, "__proto__").set); // machine code knows what it does
 def(Reflect, { getPrototypeOf(o) { if (!isObject(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object"); return getPrototypeOf(o); }, isExtensible(o) { if (!isObject(o)) throw new TypeError("Reflect.isExtensible called on non-object"); return Object.isExtensible(o); }, getOwnPropertyDescriptor(o, key) { if (!isObject(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object"); return getOwnPropertyDescriptor(o, key); } });
 tag(Reflect, "Reflect"); tag(Math, "Math"); tag(JSON, "JSON");
 

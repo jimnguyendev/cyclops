@@ -8,7 +8,7 @@
 // with a hole, functions that call each other, functions that are made anew, many variables at once. They run with `--eager`,
 // which makes machine code from the start. A program that differs is cut down to its smallest form.
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -150,6 +150,13 @@ for (const seed of wrong.slice(0, Number(process.env.SHOW ?? 3))) {
   const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 5000 }, (error, out) => done(error?.killed ? "took more than 5 s" : out.split("\n")[0])));
   const [here, node] = await Promise.all([run(engine, ["js", "--console", file]), run(process.execPath, [file])]);
   if (here !== node) { wrong.push("places"); console.log(`a function called from 600 places: here ${here.slice(0, 80)}, node ${node.slice(0, 80)}`); }
+}
+// Programs for what no chance would put together.
+for (const name of readdirSync(new URL("loops/", import.meta.url))) {
+  const file = new URL(`loops/${name}`, import.meta.url).pathname;
+  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : out.split("\n")[0])));
+  const [node, ...here] = await Promise.all([run(process.execPath, [file]), ...["--eager", "--interpret"].map((how) => run(engine, ["js", how, "--console", file]))]);
+  for (const out of here) if (out !== node) { wrong.push(name); console.log(`${name}: here ${out.slice(0, 200)}, node ${node.slice(0, 200)}`); }
 }
 rmSync(folder, { recursive: true });
 process.exit(wrong.length ? 1 : 0);

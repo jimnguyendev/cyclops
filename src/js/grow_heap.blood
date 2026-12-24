@@ -231,7 +231,10 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
             return .Some(item_of(.Int, .Int(r), .Number(len.to_f64())))
         }
     }
-    let place = vm.look_up(id, key) ?? return .None
+    // The names that functions answer for in their own way are plain properties once they are there.
+    let is_own_way = is_odd(key) && vm.objects[o].class is .Function { .. }
+    if is_own_way { vm.finish_function(id) }
+    let place = (if is_own_way { vm.spot(o, key) } else { vm.look_up(id, key) }) ?? return .None
     if place.flags & ACCESSOR != 0 { return .None }
     g.expect_shape(i, vm.objects[o].names.shape)
     let holder = item
@@ -260,6 +263,7 @@ fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     let .Object(id) = item.hint else { return false }
     let place = vm.look_up(id, key) ?? return false
     if place.holder != HERE {
+        if key == A_PROTO && vm.grow_parent(mut g, i, id, place) { return true }
         if place.holder != NONE && place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
         if vm.objects[id.to_u64()].names.dict != NONE || !vm.objects[id.to_u64()].is_extensible { return false }
         // Nobody behind it may have something to say about this name.
@@ -276,6 +280,24 @@ fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     g.put_value(T1, at, g.x.items[top], top)
     g.note(W_FIELD, id, place.slot, g.x.items[top].hint)
     true
+}
+
+/// `item.__proto__ =` the top value, if the setter is the one that every object has from the start.
+priv fn Vm.grow_parent(mut vm: Vm, mut g: Grow, i: u64, id: u32, place: Place) -> bool {
+    let setter = vm.one_of_pair(id, place, 1) ?? return false
+    let .Some(.Object(usual)) = vm.hooks.lookup("setProto") else { return false }
+    let top = g.height() - 1
+    if setter != usual || !g.look_at(top) || !(g.x.items[top].kind == Kind.Thing || g.x.items[top].kind == Kind.Null) { return false }
+    vm.expect_one_of_pair(mut g, i, place, 1)
+    g.ask(.Parent, i, top, .Slot)
+    g.forget_parents()
+    true
+}
+
+/// Some object has another parent now, and it can be any of those here.
+fn Grow.forget_parents(mut g: Grow) {
+    for k in 0..g.x.items.len() { g.x.items[k].proto = NONE }
+    g.x.is_current = false
 }
 
 /// Gives the object `i` one property more, with the top value.
@@ -521,19 +543,37 @@ fn Vm.grow_getter(mut vm: Vm, mut g: Grow, i: u64, key: u32, keeps: bool, next: 
     if !g.look_at(i) || g.x.items[i].kind != Kind.Thing || is_odd(key) { return .None }
     let .Object(id) = g.x.items[i].hint else { return .None }
     let place = vm.look_up(id, key) ?? return .None
-    if place.holder == NONE || place.flags & ACCESSOR == 0 { return .None }
-    let from = if place.holder == HERE { id } else { place.holder }
-    let .Object(pair) = vm.objects[from.to_u64()].slots[place.slot.to_u64()] else { return .None }
-    let .Object(getter) = vm.objects[pair.to_u64()].items[0] else { return .None }
+    let getter = vm.one_of_pair(id, place, 0) ?? return .None
     let .Function { code, .. } = vm.objects[getter.to_u64()].class else { return .None }
     if vm.program.codes[code.to_u64()].start == LATER {
         let done: Result<(), Throw> = try vm.finish_code(code.to_u64())
         if done is .Err(_) { return .None }
     }
     if !vm.program.codes[code.to_u64()].is_light { return .None }
+    vm.expect_one_of_pair(mut g, i, place, 0)
+    if keeps { g.push_copy(i) }
+    let this_at = g.height() - 1
+    g.x.items.push(known_object(getter))
+    g.x.pc = next
+    .Some(vm.grow_body(mut g, getter, this_at, 0, false))
+}
+
+/// The getter (0) or the setter (1) at `place`, for the object `id`.
+priv fn Vm.one_of_pair(vm: Vm, id: u32, place: Place, which: u64) -> Option<u32> {
+    if place.holder == NONE || place.flags & ACCESSOR == 0 { return .None }
+    let from = if place.holder == HERE { id } else { place.holder }
+    let .Object(pair) = vm.objects[from.to_u64()].slots[place.slot.to_u64()] else { return .None }
+    if vm.objects[pair.to_u64()].items[which] is .Object(f) { .Some(f) } else { .None }
+}
+
+/// Makes sure that this function is still the one that answers for the property of item `i`.
+priv fn Vm.expect_one_of_pair(mut vm: Vm, mut g: Grow, i: u64, place: Place, which: u64) {
+    let .Object(id) = g.x.items[i].hint else { return }
+    let f = vm.one_of_pair(id, place, which) ?? return
     g.load(i)
     g.expect_shape(i, vm.objects[id.to_u64()].names.shape)
     let holder = g.x.items[i]
+    let from = if place.holder == HERE { id } else { place.holder }
     if place.holder != HERE {
         vm.grow_epoch(mut g)
         g.expect_proto(i, vm.objects[id.to_u64()].proto)
@@ -546,16 +586,11 @@ fn Vm.grow_getter(mut vm: Vm, mut g: Grow, i: u64, key: u32, keeps: bool, next: 
     let at = g.reach(place.slot)
     let r = g.int()
     g.c.ldr_w(r, T1, at + 8)
-    g.address_of(item_of(.Thing, .Int(r), .Object(pair)))
+    g.address_of(item_of(.Thing, .Int(r), vm.objects[from.to_u64()].slots[place.slot.to_u64()]))
     g.c.ldr_x(T1, T1, g.m.map.items)
-    g.expect_word(0, Kind.Thing.tag())
-    g.expect_word(8, getter)
-    g.mentioned.push(getter)
-    if keeps { g.push_copy(i) }
-    let this_at = g.height() - 1
-    g.x.items.push(known_object(getter))
-    g.x.pc = next
-    .Some(vm.grow_body(mut g, getter, this_at, 0, false))
+    g.expect_word((which * 16).to_u32(), Kind.Thing.tag())
+    g.expect_word((which * 16).to_u32() + 8, f)
+    g.mentioned.push(f)
 }
 
 /// Goes on in the code of function `id`, which is item `at + 1`, and is known to be that one.
@@ -616,6 +651,7 @@ fn Vm.grow_new(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool needs { Cpu 
     if g.x.items[at].kind != Kind.Thing || g.x.items[at + 1].kind != Kind.Thing { return g.stop() }
     let .Object(target) = g.x.items[at].hint else { return g.pause() }
     let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    if vm.objects[id.to_u64()].class is .Native(native) && target == id { return vm.grow_new_native(mut g, native, at, argc) }
     let .Function { code, .. } = vm.objects[id.to_u64()].class else { return g.stop() }
     let c = code.to_u64()
     if target != id || vm.program.codes[c].is_arrow || vm.program.codes[c].is_method || vm.program.codes[c].kind != FunctionKind.Plain { return g.stop() }
@@ -721,7 +757,7 @@ fn Vm.grow_math(vm: Vm, mut g: Grow, f: MathFn, at: u64, argc: u64) -> bool {
             if a.hint is .Number(p) && g.x.items[first + 1].hint is .Number(q) { hint = .Number(if f == MathFn.Min { std.num.min(p, q) } else { std.num.max(p, q) }) }
             Item { bits: std.num.max(a.bits, g.x.items[first + 1].bits), ..item_of(.Int, .Int(d), hint) }
         },
-        _ => return g.stop(),
+        _ => return vm.grow_native(mut g, .Math(f), at, argc),
     }
     g.x.items.truncate(at)
     g.x.items.push(made)

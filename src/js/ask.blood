@@ -22,6 +22,8 @@ enum What {
     Cell,
     /// Adds property `key` with value `b` to the object `a`, which does not have it.
     Append(u32),
+    /// Makes `b` the prototype of the object `a`.
+    Parent,
     /// An operator on two values that are not objects.
     Binary(BinaryOp),
     /// The length of the string `a`.
@@ -40,6 +42,8 @@ enum What {
     Put(Item, u32),
     /// Calls a function of the machine, whose `this` lies at `a`. The answer goes there.
     Native(Native, u32),
+    /// The same for `new`, whose target lies at `a` and is the function itself.
+    New(Native, u32),
 }
 
 @derive(Copy)
@@ -86,6 +90,13 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             m.state[S_EPOCH] = vm.epoch.to_u64()
             return true
         },
+        .Parent => {
+            let .Object(id) = a else { return false }
+            if !(b is .Object(_) | .Null) || vm.objects[id.to_u64()].class is .Proxy { return false }
+            let done: Result<bool, Throw> = try vm.set_proto(id, b)
+            m.state[S_EPOCH] = vm.epoch.to_u64()
+            return done is .Ok(true)
+        },
         .Binary(kind) => {
             let done: Result<Value, Throw> = try vm.binary(kind, a, b)
             match done { .Ok(value) => value, .Err(_) => return false }
@@ -123,8 +134,18 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             // The arguments are in their slots.
             let at = low + ask.a_at
             if native is .Dom(f) && !vm.is_known_step(f, vm.stack.at[at + 2]) { return false }
+            if native is .Object(_) && !(vm.stack.at[at + 2] is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy)) { return false }
             vm.stack.top = at + 2 + argc.to_u64()
             let done: Result<Value, Throw> = try vm.native(native, a, Args { from: at + 2, len: argc.to_u64() }, NONE)
+            match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
+            m.state[S_EPOCH] = vm.epoch.to_u64()
+            return true
+        },
+        .New(native, argc) => {
+            let .Object(target) = a else { return false }
+            let at = low + ask.a_at
+            vm.stack.top = at + 2 + argc.to_u64()
+            let done: Result<Value, Throw> = try vm.native(native, .Undefined, Args { from: at + 2, len: argc.to_u64() }, target)
             match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
             return true
         },
@@ -227,6 +248,7 @@ priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
             .Slice | .Fill => are_plain,
             _ => false,
         },
+        .Object(f) => f == ObjectFn.SetPrototypeOf && items.len() == at + 4 && items[at + 2].kind == Kind.Thing && (items[at + 3].kind == Kind.Thing || items[at + 3].kind == Kind.Null),
         // Any value can be a key, and is not asked anything.
         .Data(f) => match f {
             .MapGet | .MapHas | .MapSet | .MapDelete | .MapSize | .SetAdd | .SetHas | .SetDelete | .SetSize => items[at].kind == Kind.Thing,
@@ -279,6 +301,26 @@ fn Vm.grow_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bo
     g.ask(.Native(native, argc.to_u32()), at, at, .Slot)
     // Only what an array has in it can be different now, and nothing but `wrote` remembers that.
     g.wrote.clear()
+    if native is .Object(_) { g.forget_parents() }
+    g.x.items.truncate(at)
+    g.x.items.push(NOWHERE)
+    true
+}
+
+/// `new F(a, b)` for a function of the machine that makes something simple.
+fn Vm.grow_new_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bool {
+    let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    for i in at..g.height() { if !g.look_at(i) { return g.pause() } }
+    let is_simple = match native {
+        .Data(.NewTyped(_)) => argc == 1 && g.x.items[at + 2].kind == Kind.Int,
+        .Data(.NewMap) | .Data(.NewSet) => argc == 0,
+        _ => false,
+    }
+    if !is_simple { return g.stop() }
+    g.know(at + 1, id)
+    g.know(at, id)
+    for i in at..g.height() { g.put_down(i) }
+    g.ask(.New(native, argc.to_u32()), at, at, .Slot)
     g.x.items.truncate(at)
     g.x.items.push(NOWHERE)
     true

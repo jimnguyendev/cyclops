@@ -1,0 +1,15 @@
+// Objects that get another parent while machine code runs, things that `new` makes without a script, and
+// calls that go deeper than one piece of machine code. `fuzz_loops.mjs` compares the answer with that of Node.
+class A { get kind() { return "a"; } hi() { return 1; } } class B { get kind() { return "b"; } hi() { return 2; } }
+function F() {} F.prototype.hi = () => 3; function G() {} const G0 = G.prototype; const out = [];
+function turn(o, i) { const before = o.hi(); o.__proto__ = i % 3 === 0 ? A.prototype : i % 3 === 1 ? B.prototype : F.prototype; const after = o.hi(); return before * 10 + after + (o.kind === "a" ? 100 : o.kind === "b" ? 200 : 0); }
+let s = 0; const o = { __proto__: A.prototype }, twin = o; for (let i = 0; i < 5000; i++) { s = (s * 31 + turn(i % 7 ? o : twin, i)) | 0; } out.push(s);
+function sub(n) { const a = new Uint8Array(n); a.__proto__ = F.prototype; return a; } let t = 0; for (let i = 0; i < 3000; i++) { const a = sub(i % 5); t += a.hi() + (a instanceof F ? 1 : 0) + (a.length === undefined ? 7 : 0) + Object.keys(a).length; } out.push(t);
+for (const T of [Int8Array, Uint8ClampedArray, Uint16Array, Int32Array, Float64Array]) { let u = 0; for (let i = 0; i < 2000; i++) { const a = new T(4); a[1] = 300 - i; a[2] = 1.5; u += a[1] + a[2] + a.length + a.byteLength; } out.push(u); }
+let e = 0; for (let i = 0; i < 2000; i++) { try { const a = new Uint8Array(i % 100 === 99 ? -1 : 2); e += a.length; } catch (x) { e += x instanceof RangeError ? 1000 : 0; } } out.push(e);
+const frozen = Object.freeze({}); let z = 0; for (let i = 0; i < 2000; i++) { const x = i % 50 === 49 ? frozen : {}; try { x.__proto__ = B.prototype; z += x.hi ? x.hi() : 0; } catch (y) { z += 100; } } out.push(z);
+let c = 0; const m = {}; for (let i = 0; i < 2000; i++) { const x = {}, y = { __proto__: x }; try { (i % 40 === 39 ? x : m).__proto__ = i % 40 === 39 ? y : null; c++; } catch (q) { c += q instanceof TypeError ? 50 : 0; } if (i === 1000) m.__proto__ = 5; } out.push(c, m.__proto__ === undefined, Object.getPrototypeOf(m) === null);
+let p = 0; for (let i = 0; i < 3000; i++) { if (i === 1500) G.prototype = { hi: () => 9 }; if (i === 2500) G.prototype = 7; p += (typeof G.prototype === "object" ? (new G() instanceof Object ? 1 : 0) + (G.prototype === G0 ? 2 : 0) : 5) + G.length + G.name.length; } out.push(p);
+let q = 0; const M = Math; for (let i = 0; i < 4000; i++) q += M.min(i * 0.5, 100) + M.max(i, 2000.5) + M.round(i / 3) + M.sign(-i) + M.hypot(3, 4) + M.pow(i % 5, 2) + M.min(i % 9 ? i : NaN || 1, 3); out.push(q);
+function deep(n) { return n < 1 ? 1 : d1(n) + 1; } const d1 = (n) => d2(n), d2 = (n) => d3(n), d3 = (n) => d4(n), d4 = (n) => d5(n), d5 = (n) => d6(n), d6 = (n) => d7(n), d7 = (n) => d8(n), d8 = (n) => d9(n), d9 = (n) => d10(n), d10 = (n) => d11(n), d11 = (n) => d12(n), d12 = (n) => d13(n), d13 = (n) => n * 2; let w = 0; for (let i = 0; i < 3000; i++) w += deep(i % 3); out.push(w);
+const ms = []; for (let i = 0; i < 2000; i++) { const a = new Map(), b = new Set(); a.set(i, 1); b.add(i).add(1); ms.push(a.size + b.size); } out.push(ms.reduce((x, y) => x + y)); console.log(JSON.stringify(out));
