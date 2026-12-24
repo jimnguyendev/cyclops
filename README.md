@@ -102,7 +102,7 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **PDF:** `page.pdf()` and `--pdf FILE`, with print styles, page breaks, links and text that can be searched and copied. The text lies unseen over a picture of the sheet, so letters are pixels when enlarged.
 - **Canvas:** two-dimensional, with real pixels: paths, text, gradients, patterns, shadows, all blend modes, `drawImage`, `getImageData`, `toBlob`, `createImageBitmap` and `OffscreenCanvas`. Pixels of other origins stay unreadable, as in any browser.
-- **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia, the BBC and Hacker News.
+- **Real sites:** on 18 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and Hacker News.
 
 ## What does not work
 

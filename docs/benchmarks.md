@@ -150,15 +150,17 @@ Each page was loaded once with `cyclops fetch URL --text` and compared with the 
 
 | Site | Words found | Time |
 |---|---:|---:|
-| react.dev, en.wikipedia.org, docs.python.org, developer.mozilla.org, news.ycombinator.com, lobste.rs, rust-lang.org, go.dev, quotes.toscrape.com/js, todomvc.com (React), vite.dev, preactjs.com, github.com (a repository), tailwindcss.com, svelte.dev | 100% | 0.7 to 4.2 s |
-| vuejs.org, nextjs.org/docs, bbc.com/news | 99% | 1.6 to 5.7 s |
-| excalidraw.com | 98% | 1.6 s |
-| blood-lang.org | 97% | 5.0 s |
-| angular.dev | 87% | 7.1 s |
-| vnexpress.net | 37% | 7.4 s |
+| react.dev, en.wikipedia.org, docs.python.org, developer.mozilla.org, news.ycombinator.com, lobste.rs, rust-lang.org, go.dev, quotes.toscrape.com/js, todomvc.com (React), vite.dev, github.com (a repository), tailwindcss.com, svelte.dev | 100% | 0.6 to 5.3 s |
+| vuejs.org, nextjs.org/docs | 99% | 1.1 to 3.5 s |
+| excalidraw.com | 98% | 4.5 s |
+| blood-lang.org | 97% | 8.7 s |
+| preactjs.com | 96% | 2.4 s |
+| angular.dev | 87% | 6.5 s |
+| bbc.com/news | 48% | 10.7 s |
 | npmjs.com | 30% | bot check |
 | stackoverflow.com | 0% | bot check |
+| vnexpress.net | 0% | over 30 s |
 
-bbc.com sometimes hangs up on the TLS greeting; then nothing comes.
+bbc.com sometimes hangs up on the TLS greeting; then nothing comes. vnexpress.net keeps the interpreter busy for about a minute, and the comparison gives up after 30 seconds.
 
 Words say nothing about looks or about whether every button works. Sites change, so the table will age.
