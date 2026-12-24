@@ -53,6 +53,8 @@ pub enum Class {
     Promise(u32),
     Generator(u32),
     Buffer(u32),
+    /// The pixels of a canvas. Never seen by a script.
+    Surface(u32),
     Typed { kind: TypedKind, buffer: u32, from: u32, len: u32 },
     /// `items` is the target and the handler.
     Proxy,
@@ -170,6 +172,11 @@ pub struct Vm {
     pub promises: Vec<PromiseData>
     pub coroutines: Vec<Coroutine>
     pub buffers: Vec<Vec<u8>>
+    surfaces: Vec<cyclops.paint.Canvas>
+    /// What canvases write with. Read before the scripts run that will need it.
+    pub fonts: cyclops.paint.Fonts
+    /// Whether some script of the page mentions canvases.
+    pub draws: bool
     wasm: Wasm
     pub regexes: Vec<cyclops.regex.Regex>
     regex_cache: Map<(u32, u32), u32>
@@ -177,6 +184,7 @@ pub struct Vm {
     free_promises: Vec<u32>
     free_coroutines: Vec<u32>
     free_buffers: Vec<u32>
+    free_surfaces: Vec<u32>
     pub jobs: std.VecDeque<Job>
     /// Values a native function holds while it calls a script.
     pub roots: Vec<Value>

@@ -154,6 +154,19 @@ pub fn Path.bounds(p: Path) -> Option<Rect> {
     if left <= right && top <= low { .Some(Rect { x: left, y: top, width: right - left, height: low - top }) } else { .None }
 }
 
+/// Whether a point is inside: how often the outlines go around it.
+pub fn Path.holds(p: Path, x: f64, y: f64, even_odd: bool) -> bool {
+    let turns: i64 = 0
+    for line in p.outlines {
+        for i in 0..line.len() {
+            let (a, b) = (line[i], line[if i + 1 < line.len() { i + 1 } else { 0 }])
+            if (a.1 <= y) == (b.1 <= y) { continue }
+            if a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) > x { turns += if b.1 > a.1 { 1 } else { -1 } }
+        }
+    }
+    if even_odd { turns % 2 != 0 } else { turns != 0 }
+}
+
 /// How two parts of a stroke meet, and how a stroke ends.
 @derive(Copy, Eq)
 pub enum Joint { Sharp, Round, Flat }
@@ -161,7 +174,13 @@ pub enum Joint { Sharp, Round, Flat }
 pub enum Tip { Cut, Round, Square }
 
 @derive(Copy)
-pub struct Pencil { pub width: f64, pub joint: Joint = .Sharp, pub tip: Tip = .Cut }
+pub struct Pencil {
+    pub width: f64
+    pub joint: Joint = .Sharp
+    pub tip: Tip = .Cut
+    /// How far a sharp point may stand out, in halves of the width. Beyond that it is cut off.
+    pub limit: f64 = 4.0
+}
 
 /// The outline of a stroke along the lines. `closes` says which of them are closed.
 pub fn Path.stroked(p: Path, pencil: Pencil, closes: Vec<bool>, near: f64) -> Path {
@@ -223,8 +242,8 @@ fn Path.join(mut out: Path, at: (f64, f64), one: (f64, f64), two: (f64, f64), r:
     let (from, to) = if bend > 0.0 { (one, two) } else { (two, one) }
     out.start(at.0, at.1)
     out.line(at.0 + from.0 * sign, at.1 + from.1 * sign)
-    // The square of how far the point stands out, in halves of the width. Beyond 4 it is cut off.
-    if pencil.joint == Joint.Sharp && 2.0 / (1.0 + along) <= 16.0 { out.line(at.0 + (one.0 + two.0) / (1.0 + along) * sign, at.1 + (one.1 + two.1) / (1.0 + along) * sign) }
+    // On the left is the square of how far the point stands out.
+    if pencil.joint == Joint.Sharp && 2.0 / (1.0 + along) <= pencil.limit * pencil.limit { out.line(at.0 + (one.0 + two.0) / (1.0 + along) * sign, at.1 + (one.1 + two.1) / (1.0 + along) * sign) }
     out.line(at.0 + to.0 * sign, at.1 + to.1 * sign)
 }
 
@@ -271,8 +290,19 @@ pub fn Path.dashed(p: Path, pattern: Vec<f64>, offset: f64, closes: Vec<bool>) -
 /// How much of each pixel a shape covers, from 0 to 1, in the rectangle that it takes.
 pub struct Cover { pub left: i64, pub top: i64, pub width: u64, pub height: u64, cells: Vec<f32> }
 
+/// No point of a shape may be further away than this. Beyond it, sums lose their fractions.
+const FAR: f64 = 10_000_000.0
+
+fn near_enough(n: f64) -> f64 { if n == n { std.f64.max(0.0 - FAR, std.f64.min(n, FAR)) } else { 0.0 } }
+
+fn Path.is_tame(p: Path) -> bool {
+    for line in p.outlines { for (x, y) in line { if !(std.f64.abs(x) <= FAR && std.f64.abs(y) <= FAR) { return false } } }
+    true
+}
+
 /// Works out the cover of a shape, of what lies within `clip`.
 pub fn cover_of(p: Path, clip: Rect, even_odd: bool) -> Option<Cover> {
+    if !p.is_tame() { return cover_of(Path { outlines: [[(near_enough(at.0), near_enough(at.1)) for at in line] for line in p.outlines] }, clip, even_odd) }
     let b = p.bounds()?
     let left = std.f64.max(std.f64.floor(b.x), clip.x)
     let top = std.f64.max(std.f64.floor(b.y), clip.y)

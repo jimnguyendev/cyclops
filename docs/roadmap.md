@@ -6,7 +6,7 @@ The browser is built like an operating system: first what isolates and schedules
 
 ## Next
 
-1. **The rest of painting.** Screenshots work. Missing are pixels of a `canvas` (`drawImage`, `getImageData`, `toBlob`), WebP, fonts that a page brings along, kerning, filters, iframes in the picture, and PDF.
+1. **The rest of painting.** Screenshots and canvases work. Missing are WebP, fonts that a page brings along, kerning, filters (`filter` in style sheets and of a canvas), iframes in the picture, and PDF.
 2. **A profile on disk.** Cookies, `localStorage` and IndexedDB are gone when the browser ends. A folder should keep them.
 3. **A wall around the private network.** A page can reach 127.0.0.1 and the machines next to this one. An option should forbid that.
 4. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.

@@ -153,8 +153,29 @@ const startScript = (s) => {
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
 const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, has(s, "src") ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (has(s, "src")) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
 const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), done = (text) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || head.status >= 400 ? null : host.decode(bytes))); };
-/** Pictures are not fetched. Pages that wait for one are told it is there. */
-const loadImage = (e, src) => { const token = {}; host.images.set(e, { done: false, token }); const url = host.resolve(src, e), known = host.localAnswer(url); later(() => { if (host.images.get(e)?.token !== token) return; const size = known?.bytes ? sizeOfImage(known.bytes) : null; if (known !== null && size === null) { host.images.set(e, { done: true, width: 0, height: 0 }); host.fire(e, "error", {}); return; } host.images.set(e, { done: true, width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) }); const own = host.images.get(e); host.setImage(e, own.width, own.height); host.fire(e, "load", {}); }); };
+/**
+ * Pictures are not fetched, and pages that wait for one are told it is there. It is different where
+ * scripts paint: they need the pixels of what they load, for the most part without showing it.
+ */
+const loadImage = (e, src) => {
+  const token = {}, url = host.resolve(src, e), known = host.localAnswer(url), isOver = () => host.images.get(e)?.token !== token;
+  const done = (own) => { host.images.set(e, { done: true, ...own }); host.setImage(e, own.width, own.height); host.fire(e, "load", {}); };
+  const broken = () => { host.images.set(e, { done: true, width: 0, height: 0 }); host.fire(e, "error", {}); };
+  const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) });
+  host.images.set(e, { done: false, token });
+  if (known !== null || !/^(https?|file):/.test(url) || !host.mayDraw() || !host.draws && host.isConnected(e)) { later(() => { if (isOver()) return; const size = known?.bytes ? sizeOfImage(known.bytes) : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
+  const cors = attr(e, "crossorigin"); let head;
+  pendingLoad(1);
+  host.send({ url, method: "GET", headers: [["Accept", "image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
+    if (what === "head") { head = about; return; }
+    if (what !== "end" && what !== "fail") return;
+    if (!isOver()) {
+      const size = what === "end" ? sizeOfImage(bytes) : null, isImage = head?.headers.some(([k, v]) => /^content-type$/i.test(k) && /^image\//i.test(v)), from = host.originOf(host.parseUrl(head?.url ?? url));
+      if (size === null && !(what === "end" && isImage)) broken(); else done({ ...guess(size), bytes: size === null ? undefined : bytes, tainted: cors === null && (from === "null" || from !== host.originOf(host.parseUrl(document.URL))) });
+    }
+    pendingLoad(-1);
+  });
+};
 const sizeOfImage = (b) => { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) return [v.getUint32(16), v.getUint32(20)]; if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49) return [v.getUint16(6, true), v.getUint16(8, true)]; if (b[0] === 0xff && b[1] === 0xd8) { let i = 2; while (i + 9 < b.length) { if (b[i] !== 0xff) { i++; continue; } if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc3) return [v.getUint16(i + 7), v.getUint16(i + 5)]; i += 2 + v.getUint16(i + 2); } return null; } const t = host.decode(b.subarray(0, 600)); if (/<svg/i.test(t)) return [+/width="([\d.]+)/.exec(t)?.[1] || 300, +/height="([\d.]+)/.exec(t)?.[1] || 150]; return b.length > 12 && /^RIFF....WEBP/s.test(host.binary(b.subarray(0, 12))) ? [1, 1] : null; };
 host.onSource = (e, name, value) => { if (name === "img") loadImage(e, value); else if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });

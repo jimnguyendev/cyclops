@@ -300,6 +300,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let source = page_source(mime, kind, arrival.body, arrival.url)
     tab.vm = machine(source, arrival.url)
     if tab.is_frame() { tab.vm.memory_limit = FRAME_MEMORY }
+    tab.look_for_canvas(arrival.body)
     tab.started = std.sys.Clock.now()
     tab.url = arrival.url.clone()
     tab.mime = mime.clone()
@@ -460,11 +461,34 @@ pub fn Tab.hear(mut tab: Tab, from: str, json: str, move body: Vec<u8>) {
     tab.vm.run_hook("message", args)
 }
 
+/// A canvas writes at once and cannot wait until a font was read. So the plain ones are read when
+/// a script comes that mentions canvases, and others that it names.
+pub fn Tab.look_for_canvas(mut tab: Tab, text: Vec<u8>) needs { std.sys.Fs } {
+    if tab.vm.draws || !mentions(text, "getContext") { return }
+    tab.vm.draws = true
+    for face in [0u64, 2] { tab.vm.fonts.load(face) }
+    if mentions(text, "monospace") || mentions(text, "Courier") { for face in [8u64, 10] { tab.vm.fonts.load(face) } }
+    if mentions(text, "Times") || mentions(text, "Georgia") || mentions(text, " serif") { for face in [4u64, 6, 16] { tab.vm.fonts.load(face) } }
+}
+
+priv fn mentions(text: Vec<u8>, word: str) -> bool {
+    let w: [u8] = word
+    if text.len() < w.len { return false }
+    for i in 0..text.len() - w.len + 1 {
+        if text[i] != w[0] || text[i + 1] != w[1] { continue }
+        let n: u64 = 2
+        while n < w.len && text[i + n] == w[n] { n += 1 }
+        if n == w.len { return true }
+    }
+    false
+}
+
 // What the page asks for
 
 /// Acts on everything the page has asked for since the last time.
 pub fn Tab.pump(mut tab: Tab, mut shared: Shared)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    tab.vm.fonts.load_wanted()
     if tab.is_watched {
         for call in move std.mem.take(mut tab.vm.binding_calls) { tab.notices.push(.Binding { name: call.0, payload: call.1 }) }
     }
@@ -799,6 +823,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 }
                 return
             }
+            tab.look_for_canvas(bytes)
             tab.answer(key, "end", "", .Some(bytes))
         },
         .Fail(why) => {

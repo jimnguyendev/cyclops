@@ -214,10 +214,14 @@ pub enum Way {
     Round(f64, f64, f64, f64),
     /// Around a point like a hand of a clock, from an angle.
     Turn(f64, f64, f64),
+    /// From one circle to another: x, y and radius of both.
+    Between(f64, f64, f64, f64, f64, f64),
 }
 
 /// Colours at places from 0 to 1 along the way. `back` leads from the canvas to where the way is.
-pub struct Gradient { pub way: Way, pub stops: Vec<(f64, cyclops.css.Color)>, pub repeats: bool, pub back: Matrix }
+/// Style sheets mix colours with their strength, so that a clear end has no grey in it. A canvas
+/// mixes them as they are.
+pub struct Gradient { pub way: Way, pub stops: Vec<(f64, cyclops.css.Color)>, pub repeats: bool, pub back: Matrix, pub mixes_plain: bool = false }
 
 fn Gradient.at(g: Gradient, px: f64, py: f64) -> cyclops.css.Color {
     let (x, y) = g.back.at(px, py)
@@ -235,6 +239,7 @@ fn Gradient.at(g: Gradient, px: f64, py: f64) -> cyclops.css.Color {
             let turn = std.f64.atan2(x - cx, cy - y) / 6.283185307179586 - from
             turn - std.f64.floor(turn)
         },
+        .Between(x0, y0, r0, x1, y1, r1) => between(x - x0, y - y0, r0, x1 - x0, y1 - y0, r1 - r0) ?? return cyclops.css.CLEAR,
     }
     let n = g.stops.len()
     if n == 0 { return cyclops.css.CLEAR }
@@ -249,12 +254,31 @@ fn Gradient.at(g: Gradient, px: f64, py: f64) -> cyclops.css.Color {
         let (from, a) = g.stops[i - 1]
         if to <= from { return b }
         let k = (t - from) / (to - from)
-        // Mixed with their strength, so that a clear end has no grey in it.
+        if g.mixes_plain { return cyclops.css.Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k } }
         let alpha = a.a + (b.a - a.a) * k
         if alpha <= 0.0 { return cyclops.css.CLEAR }
         return cyclops.css.Color { r: (a.r * a.a * (1.0 - k) + b.r * b.a * k) / alpha, g: (a.g * a.a * (1.0 - k) + b.g * b.a * k) / alpha, b: (a.b * a.a * (1.0 - k) + b.b * b.a * k) / alpha, a: alpha }
     }
     g.stops[n - 1].1
+}
+
+/// Of all circles on the way from one to another, how far along the last is that goes through a point.
+fn between(x: f64, y: f64, r: f64, dx: f64, dy: f64, dr: f64) -> Option<f64> {
+    // |(x, y) - t·(dx, dy)| = r + t·dr
+    let a = dx * dx + dy * dy - dr * dr
+    let b = x * dx + y * dy + r * dr
+    let c = x * x + y * y - r * r
+    if std.f64.abs(a) < 0.0000001 {
+        if b == 0.0 { return .None }
+        let t = c / (2.0 * b)
+        return if r + t * dr >= 0.0 { .Some(t) } else { .None }
+    }
+    let d = b * b - a * c
+    if d < 0.0 { return .None }
+    let root = std.f64.sqrt(d)
+    let (one, two) = ((b + root) / a, (b - root) / a)
+    let (far, near) = if one > two { (one, two) } else { (two, one) }
+    if r + far * dr >= 0.0 { .Some(far) } else if r + near * dr >= 0.0 { .Some(near) } else { .None }
 }
 
 // Pictures
@@ -264,7 +288,8 @@ pub struct Picture { pub width: u64, pub height: u64, pub pixels: Vec<u32> }
 
 /// A picture to fill with. `back` leads from the canvas to its pixels. Smaller copies of it, each
 /// half as large as the one before, keep it smooth when it is painted small.
-pub struct Pattern { pub picture: Picture, pub back: Matrix, pub repeats_x: bool, pub repeats_y: bool }
+/// With `is_sharp`, every pixel stays a square. With `is_endless`, its edge goes on around it.
+pub struct Pattern { pub picture: Picture, pub back: Matrix, pub repeats_x: bool, pub repeats_y: bool, pub is_sharp: bool = false, pub is_endless: bool = false }
 
 pub fn Picture.halved(p: Picture) -> Picture {
     let (width, height) = (std.num.max(p.width / 2, 1), std.num.max(p.height / 2, 1))
@@ -300,7 +325,8 @@ pub fn Picture.pattern(p: Picture, m: Matrix, repeats_x: bool, repeats_y: bool) 
 fn Pattern.at(p: Pattern, px: f64, py: f64) -> u32 {
     let (x, y) = p.back.at(px, py)
     let (w, h) = (p.picture.width.to_i64(), p.picture.height.to_i64())
-    if !p.repeats_x && (x < -0.01 || x > w.to_f64() + 0.01) || (!p.repeats_y && (y < -0.01 || y > h.to_f64() + 0.01)) { return 0 }
+    if !p.is_endless && (!p.repeats_x && (x < -0.01 || x > w.to_f64() + 0.01) || (!p.repeats_y && (y < -0.01 || y > h.to_f64() + 0.01))) { return 0 }
+    if p.is_sharp { return p.picture.pixels[fold(std.f64.floor(y).to_i64(), h, p.repeats_y) * p.picture.width + fold(std.f64.floor(x).to_i64(), w, p.repeats_x)] }
     let (fx, fy) = (x - 0.5, y - 0.5)
     let (i, j) = (std.f64.floor(fx), std.f64.floor(fy))
     let (kx, ky) = (((fx - i) * 256.0).to_u32(), ((fy - j) * 256.0).to_u32())

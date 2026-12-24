@@ -55,7 +55,7 @@ fn Layout.paint_replaced(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
         width: std.f64.max(0.0, r.width - look.border.left - look.border.right - p.left - p.right), height: std.f64.max(0.0, r.height - look.border.top - look.border.bottom - p.top - p.bottom)
     }
     match doc.nodes[node].name {
-        "img" => if l.shown_photos.lookup(node) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) },
+        "img" | "canvas" => if l.shown_photos.lookup(node) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) },
         "::before" | "::after" => {
             for one in cyclops.css.split(l.styles.words.text(l.styles.specified(doc, node, P_CONTENT)), ' ') { if url_of(one) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) } }
         },

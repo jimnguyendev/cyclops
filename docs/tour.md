@@ -67,6 +67,8 @@ The widths of letters are tables taken from the usual fonts, so words are as wid
 
 Painting comes last, and only if somebody wants a picture. `scene.blood` walks the boxes in the order of Appendix E of CSS 2.1: backgrounds, then floats, then text, and everything with a `z-index` in its turn. `src/paint` knows nothing of pages. It turns every shape, a letter as well as a rounded corner, into lines, works out how much of each pixel they cover, and lays colour over the canvas by that much. `path.blood` is the place to begin.
 
+A `canvas` uses the same painter. `57_canvas.js` keeps the state that a page sets, `native_canvas.blood` takes a path as one list of numbers, and `blend.blood` lays the paint. A canvas writes at once and cannot wait for a font to be read from disk, which only the browser around the page may do. So the browser looks into every script that arrives, and reads the plain fonts before it runs one that mentions `getContext`.
+
 This part was JavaScript at first, in the prelude. It took 80 to 90 % of the time on large pages. The old version was kept until both agreed on every box of 300 random pages.
 
 Try: switch the memory in `Layout.block` off and time a page with deeply nested flex boxes.

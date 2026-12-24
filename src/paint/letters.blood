@@ -10,11 +10,13 @@ const LAST_RESORT: u64 = 40
 pub struct Fonts {
     faces: Map<u64, Font>
     asked: std.Set<u64>
+    /// Faces that a canvas could have used, for the next time.
+    wanted: std.Set<u64>
     shapes: Map<u64, u64>
     covers: Vec<Cover>
 }
 
-pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), shapes: Map.new(), covers: [] } }
+pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), wanted: std.Set.new(), shapes: Map.new(), covers: [] } }
 
 /// Where a face may be: on a Mac, then in the folders of Linux distributions.
 fn files_of(face: u64) -> Vec<str> {
@@ -59,6 +61,48 @@ pub fn Fonts.load(mut f: Fonts, face: u64) needs { std.sys.Fs } {
             return
         }
     }
+}
+
+/// Reads what a canvas has missed since the last time.
+pub fn Fonts.load_wanted(mut f: Fonts) needs { std.sys.Fs } {
+    if f.wanted.is_empty() { return }
+    let faces: Vec<u64> = []
+    f.wanted.for_each({ face => faces.push(face) })
+    f.wanted = std.Set.new()
+    for face in faces { f.load(face) }
+}
+
+pub fn Fonts.is_empty(f: Fonts) -> bool { f.faces.len() == 0 }
+
+/// The shapes of a line of text on a canvas, which cannot wait for a file. Without the right font
+/// it is written with a plain one, and without any there is a bar where the text would be.
+pub fn Fonts.trace(mut f: Fonts, line: Line, m: Matrix) -> Path {
+    let p = Path.new()
+    if line.letters.is_empty() { return p }
+    if !f.asked.contains(line.face) { f.wanted.insert(line.face) }
+    if f.is_empty() {
+        p.rect(Rect { x: line.x, y: line.y - line.size * 0.5, width: line.width, height: line.size * 0.5 }, SHARP, false, 0.3)
+        return p.mapped(m)
+    }
+    let found: Vec<(u64, u64, f64)> = []
+    let natural: f64 = 0.0
+    for letter in line.letters {
+        let one = if letter < 32 || is_silent(letter) { (0u64, 0u64, 0.0f64) } else {
+            f.find(line.face, letter) ?? f.find(line.face % 4 / 2 * 2, letter) ?? {
+                if !f.asked.contains(LAST_RESORT) { f.wanted.insert(LAST_RESORT) }
+                (0u64, 0u64, 0.55f64)
+            }
+        }
+        natural += one.2 * line.size
+        found.push(one)
+    }
+    let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
+    let x = line.x
+    for (face, glyph, advance) in found {
+        if glyph != 0 && f.faces.get_view(face) is .Some(font) { font.outline(glyph, m.after(moved(x, line.y)).after(scaled(line.size, line.size)), mut p) }
+        x += advance * line.size + spread
+    }
+    p
 }
 
 pub fn Fonts.load_last_resort(mut f: Fonts) needs { std.sys.Fs } { f.load(LAST_RESORT) }

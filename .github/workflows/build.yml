@@ -78,4 +78,6 @@ jobs:
         run: |
           test -f cyclops-linux-x86_64.tar.gz && test -f cyclops-linux-arm64.tar.gz
           sha256sum cyclops-*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" cyclops-*.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY" --generate-notes
+          # A run that is started again, for a machine that came late, adds its files.
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" cyclops-*.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber

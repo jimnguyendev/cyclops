@@ -38,6 +38,17 @@ pub fn plain_type(family: str, bold: bool, size: f64) -> Type {
     Type { face: if bold { made_bold(face) } else { face }, size, spacing: 0.0, is_upper: false }
 }
 
+/// The number of a face for `cyclops.paint.Fonts`; the slanted one comes after it.
+pub fn Face.number(face: Face) -> u64 {
+    match face { .Sans => 0, .SansBold => 2, .Serif => 4, .SerifBold => 6, .Mono => 8, .MonoBold => 10, .Wide => 12, .WideBold => 14, .Book => 16, .BookBold => 18 }
+}
+
+/// How far the letters of a face with this number reach up and down, as parts of the size.
+pub fn reach_of(number: u64) -> (f64, f64) {
+    let (up, down, _) = reach(match number / 4 { 0 => .Sans, 1 => .Serif, 2 => .Mono, 3 => .Wide, _ => .Book })
+    (up, down)
+}
+
 /// Where the letters stand: how far they reach above the line they stand on, how far below, and
 /// what the font leaves between lines. As parts of the size.
 pub fn reach(face: Face) -> (f64, f64, f64) {

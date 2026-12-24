@@ -32,6 +32,8 @@ const PAGES = {
   "endless recursion in WebAssembly": js(`${EVIL} for (const f of [() => e.deep(), () => e.back(1)]) try { f(); } catch {}`),
   "WebAssembly without end": js(`${EVIL} e.forever();`),
   "WebAssembly that wants all memory": js(`${EVIL} for (const f of [() => e.grow(), () => e.wide(), () => { while (true) new WebAssembly.Memory({ initial: 1000 }); }]) try { f(); } catch {}`),
+  "canvases without end": js(`const all = []; for (;;) { const c = new OffscreenCanvas(8000, 8000).getContext("2d"); c.fillRect(0, 0, 1, 1); all.push(c); }`),
+  "a canvas with senseless numbers": js(`const e = document.createElement("canvas"); e.width = 1e9; const c = e.getContext("2d"); c.fillRect(0, 0, 9, 9); e.width = 50; for (const n of [1e308, -1e308, 1e-308, NaN, Infinity, 1e15]) { c.fillRect(n, n, n, n); c.lineWidth = n; c.setLineDash([Math.abs(n) || 1, 1e-9]); c.beginPath(); c.moveTo(-n, 3); c.lineTo(n, 5); c.arc(5, 5, Math.abs(n) || 1, 0, n); c.bezierCurveTo(n, 1, 2, n, 9, 9); c.stroke(); c.fill(); c.clip(); c.scale(n, 1 / n); c.shadowBlur = Math.abs(n); c.shadowColor = "red"; c.fillText("x", n, 1); c.getImageData(n, 1, 5, 5); c.drawImage(new OffscreenCanvas(5, 5), n, 1, 5, n); }`),
   "endless mutation": js(`new MutationObserver(() => { document.body.append("x"); }).observe(document.body, { childList: true }); document.body.append("x");`),
   "a frame of itself": `<!doctype html><title>x</title><body><iframe src="/"></iframe><iframe src="/"></iframe>`,
   "a redirect to itself": js(`location.reload();`),

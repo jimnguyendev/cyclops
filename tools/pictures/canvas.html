@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What scripts paint</title>
+<style>body { margin: 0; background: #fff } canvas { position: absolute; left: 0; top: 0 }</style>
+<canvas id="c" width="600" height="400"></canvas>
+<script>
+const c = document.getElementById("c").getContext("2d");
+/** A cell of the grid, with its corner at 0, 0. */
+const cell = (i, paint) => { c.save(); c.translate(10 + i % 7 * 85, 10 + Math.floor(i / 7) * 80); paint(); c.restore(); };
+const other = document.createElement("canvas"); other.width = other.height = 20;
+const o = other.getContext("2d"); o.fillStyle = "#e33"; o.fillRect(0, 0, 10, 10); o.fillStyle = "#36c"; o.fillRect(10, 10, 10, 10); o.fillStyle = "#fc0"; o.beginPath(); o.arc(15, 5, 5, 0, 7); o.fill();
+
+cell(0, () => { c.fillStyle = "#2a7"; c.fillRect(0, 0, 60, 40); c.clearRect(10, 10, 20, 20); c.strokeStyle = "#c22"; c.lineWidth = 4; c.strokeRect(20, 20, 50, 40); });
+cell(1, () => { c.fillStyle = "navy"; c.beginPath(); c.arc(35, 35, 30, 0.4, 5.2); c.lineTo(35, 35); c.fill(); });
+cell(2, () => { c.lineWidth = 8; c.lineJoin = "round"; c.lineCap = "round"; c.strokeStyle = "#07a"; c.beginPath(); c.moveTo(8, 60); c.lineTo(35, 10); c.lineTo(62, 60); c.stroke(); });
+cell(3, () => { c.lineWidth = 8; c.strokeStyle = "#a50"; c.beginPath(); c.moveTo(8, 60); c.lineTo(35, 20); c.lineTo(62, 60); c.stroke(); c.lineJoin = "bevel"; c.beginPath(); c.moveTo(8, 36); c.lineTo(35, 5); c.lineTo(62, 36); c.stroke(); });
+cell(4, () => { c.setLineDash([12, 6, 3]); c.lineDashOffset = 4; c.lineWidth = 3; c.beginPath(); c.ellipse(35, 35, 32, 20, 0.5, 0, 2 * Math.PI); c.stroke(); });
+cell(5, () => { const g = c.createLinearGradient(0, 0, 70, 0); g.addColorStop(0, "#f00"); g.addColorStop(0.5, "rgba(0,255,0,0.5)"); g.addColorStop(1, "#00f"); c.fillStyle = g; c.fillRect(0, 0, 70, 70); });
+cell(6, () => { const g = c.createRadialGradient(25, 25, 5, 35, 35, 35); g.addColorStop(0, "#fff"); g.addColorStop(1, "#603"); c.fillStyle = g; c.fillRect(0, 0, 70, 70); });
+
+cell(7, () => { const g = c.createConicGradient(1, 35, 35); g.addColorStop(0, "#f80"); g.addColorStop(0.5, "#08f"); g.addColorStop(1, "#f80"); c.fillStyle = g; c.beginPath(); c.roundRect(0, 0, 70, 70, [20, 5]); c.fill(); });
+cell(8, () => { c.fillStyle = c.createPattern(other, "repeat"); c.rotate(0.2); c.fillRect(10, 0, 55, 50); });
+cell(9, () => { c.shadowColor = "rgba(0,0,0,.6)"; c.shadowBlur = 8; c.shadowOffsetX = 6; c.shadowOffsetY = 6; c.fillStyle = "#fd5"; c.fillRect(8, 8, 45, 45); });
+cell(10, () => { c.drawImage(other, 0, 0, 60, 60); });
+cell(11, () => { c.imageSmoothingEnabled = false; c.drawImage(other, 5, 5, 10, 10, 0, 0, 70, 70); });
+cell(12, () => { c.translate(35, 35); c.rotate(Math.PI / 6); c.scale(1.5, 1); c.fillStyle = "#484"; c.fillRect(-20, -20, 40, 40); c.strokeStyle = "#fff"; c.lineWidth = 4; c.strokeRect(-12, -12, 24, 24); });
+cell(13, () => { c.beginPath(); c.arc(35, 35, 30, 0, 7); c.clip(); c.fillStyle = "#c39"; c.fillRect(0, 0, 70, 35); c.beginPath(); c.rect(20, 0, 30, 70); c.clip(); c.fillStyle = "#3c9"; c.fillRect(0, 35, 70, 35); });
+
+cell(14, () => { const p = new Path2D("M5 40 C5 10 65 10 65 40 S 5 70 5 40 Z M20 40 a15 10 0 1 0 30 0 a15 10 0 1 0 -30 0"); c.fillStyle = "#555"; c.fill(p, "evenodd"); });
+cell(15, () => { c.beginPath(); c.moveTo(5, 5); c.arcTo(65, 5, 65, 65, 30); c.lineTo(65, 65); c.quadraticCurveTo(10, 65, 5, 5); c.fillStyle = "#69c"; c.fill(); c.lineWidth = 2; c.stroke(); });
+cell(16, () => { c.globalAlpha = 0.5; c.fillStyle = "#f00"; c.fillRect(0, 0, 45, 45); c.fillStyle = "#00f"; c.fillRect(25, 25, 45, 45); });
+const modes = ["source-atop", "destination-over", "destination-out", "xor", "lighter", "multiply", "screen", "overlay", "darken", "color-dodge", "hard-light", "soft-light", "difference", "hue", "luminosity"];
+modes.forEach((mode, i) => {
+  const own = document.createElement("canvas"); own.width = own.height = 70; const p = own.getContext("2d");
+  p.fillStyle = "#e85"; p.fillRect(5, 5, 40, 40); p.globalCompositeOperation = mode; p.fillStyle = "rgba(40,120,200,.8)"; p.beginPath(); p.arc(42, 42, 24, 0, 7); p.fill();
+  cell(17 + i, () => c.drawImage(own, 0, 0));
+});
+cell(32, () => { const d = c.createImageData(40, 40); for (let i = 0; i < 1600; i++) d.data.set([i % 40 * 6, (i / 40 | 0) * 6, 128, 255], i * 4); c.putImageData(d, 10 + 32 % 7 * 85, 10 + 4 * 80); });
+cell(33, () => { const from = c.getImageData(10, 10, 70, 70); c.putImageData(from, 10 + 33 % 7 * 85, 10 + 4 * 80, 10, 10, 40, 40); });
+cell(34, () => { c.lineWidth = 6; c.miterLimit = 2; c.beginPath(); c.moveTo(5, 60); c.lineTo(20, 10); c.lineTo(35, 60); c.stroke(); c.miterLimit = 10; c.beginPath(); c.moveTo(38, 60); c.lineTo(53, 20); c.lineTo(68, 60); c.stroke(); });
+</script>

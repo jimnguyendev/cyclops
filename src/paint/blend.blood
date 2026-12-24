@@ -1,0 +1,299 @@
+/// The ways to lay paint on what is there already, as `globalCompositeOperation` names them.
+///
+/// The first dozen are after Porter and Duff: the result is some of the new paint and some of the
+/// old, by how solid each of them is. The others mix the colours where both are.
+namespace cyclops.paint
+
+@derive(Copy, Eq)
+pub enum Blend {
+    Over, In, Out, Atop, Under, Within, Without, Beneath, Lighter, Copy, Xor
+    Multiply, Screen, Overlay, Darken, Lighten, Dodge, Burn, HardLight, SoftLight, Difference, Exclusion, Hue, Saturation, Color, Luminosity
+}
+
+pub fn blend_named(name: str) -> Blend {
+    match name {
+        "source-in" => .In, "source-out" => .Out, "source-atop" => .Atop, "destination-over" => .Under, "destination-in" => .Within
+        "destination-out" => .Without, "destination-atop" => .Beneath, "lighter" => .Lighter, "copy" => .Copy, "xor" => .Xor
+        "multiply" => .Multiply, "screen" => .Screen, "overlay" => .Overlay, "darken" => .Darken, "lighten" => .Lighten
+        "color-dodge" => .Dodge, "color-burn" => .Burn, "hard-light" => .HardLight, "soft-light" => .SoftLight, "difference" => .Difference
+        "exclusion" => .Exclusion, "hue" => .Hue, "saturation" => .Saturation, "color" => .Color, "luminosity" => .Luminosity
+        _ => .Over,
+    }
+}
+
+/// Whether the canvas also changes where no paint falls.
+fn Blend.is_wide(how: Blend) -> bool { how is .In | .Out | .Within | .Beneath | .Copy }
+
+/// How solid a pixel is, from 0 to 256.
+@inline
+fn solid(p: u32) -> u32 { (p >> 24) + (p >> 31) }
+
+@overflow(wrap)
+fn Blend.mix(how: Blend, under: u32, over: u32) -> u32 {
+    match how {
+        .Over => laid(under, over),
+        .Under => laid(over, under),
+        .In => dimmed(over, solid(under)),
+        .Out => dimmed(over, 256 - solid(under)),
+        .Within => dimmed(under, solid(over)),
+        .Without => dimmed(under, 256 - solid(over)),
+        .Atop => dimmed(over, solid(under)) + dimmed(under, 256 - solid(over)),
+        .Beneath => dimmed(under, solid(over)) + dimmed(over, 256 - solid(under)),
+        .Xor => dimmed(over, 256 - solid(under)) + dimmed(under, 256 - solid(over)),
+        .Copy => over,
+        .Lighter => {
+            let out: u32 = 0
+            for shift in [0u32, 8, 16, 24] { out |= std.num.min((under >> shift & 255) + (over >> shift & 255), 255) << shift }
+            out
+        },
+        _ => if over == 0 { under } else if under == 0 { over } else { how.mix_colors(under, over) },
+    }
+}
+
+fn Blend.mix_colors(how: Blend, under: u32, over: u32) -> u32 {
+    let (ab, as_) = ((under >> 24).to_f64() / 255.0, (over >> 24).to_f64() / 255.0)
+    let below = parts_of(under, ab)
+    let above = parts_of(over, as_)
+    let mixed = match how {
+        .Hue => with_light(with_range(above, range_of(below)), light_of(below)),
+        .Saturation => with_light(with_range(below, range_of(above)), light_of(below)),
+        .Color => with_light(above, light_of(below)),
+        .Luminosity => with_light(below, light_of(above)),
+        _ => (how.mix_one(below.0, above.0), how.mix_one(below.1, above.1), how.mix_one(below.2, above.2)),
+    }
+    let whole = as_ + ab - as_ * ab
+    let only = (ab * (1.0 - as_), as_ * (1.0 - ab), as_ * ab)
+    byte(whole) * 0x1000000 + shared(only, below.0, above.0, mixed.0) * 0x10000 + shared(only, below.1, above.1, mixed.1) * 0x100 + shared(only, below.2, above.2, mixed.2)
+}
+
+/// Some of the old colour, of the new one, and of what they make together.
+fn shared(parts: (f64, f64, f64), old: f64, new: f64, both: f64) -> u32 { byte(parts.0 * old + parts.1 * new + parts.2 * both) }
+
+/// Red, green and blue without how solid they are.
+fn parts_of(p: u32, alpha: f64) -> (f64, f64, f64) {
+    let k = 1.0 / (255.0 * alpha)
+    (std.f64.min((p >> 16 & 255).to_f64() * k, 1.0), std.f64.min((p >> 8 & 255).to_f64() * k, 1.0), std.f64.min((p & 255).to_f64() * k, 1.0))
+}
+
+fn Blend.mix_one(how: Blend, b: f64, s: f64) -> f64 {
+    match how {
+        .Multiply => b * s,
+        .Screen => b + s - b * s,
+        .Overlay => Blend.HardLight.mix_one(s, b),
+        .Darken => std.f64.min(b, s),
+        .Lighten => std.f64.max(b, s),
+        .Dodge => if b == 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f64.min(1.0, b / (1.0 - s)) },
+        .Burn => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f64.min(1.0, (1.0 - b) / s) },
+        .HardLight => if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) },
+        .SoftLight => if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else {
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { std.f64.sqrt(b) }
+            b + (2.0 * s - 1.0) * (d - b)
+        },
+        .Difference => std.f64.abs(b - s),
+        .Exclusion => b + s - 2.0 * b * s,
+        _ => s,
+    }
+}
+
+fn light_of(c: (f64, f64, f64)) -> f64 { 0.3 * c.0 + 0.59 * c.1 + 0.11 * c.2 }
+
+fn range_of(c: (f64, f64, f64)) -> f64 { std.f64.max(c.0, std.f64.max(c.1, c.2)) - std.f64.min(c.0, std.f64.min(c.1, c.2)) }
+
+/// The same colour as light as asked, brought back to what can be shown.
+fn with_light(c: (f64, f64, f64), light: f64) -> (f64, f64, f64) {
+    let d = light - light_of(c)
+    let (r, g, b) = (c.0 + d, c.1 + d, c.2 + d)
+    let (low, high) = (std.f64.min(r, std.f64.min(g, b)), std.f64.max(r, std.f64.max(g, b)))
+    if low < 0.0 {
+        let k = light / (light - low)
+        r = light + (r - light) * k
+        g = light + (g - light) * k
+        b = light + (b - light) * k
+    }
+    if high > 1.0 {
+        let k = (1.0 - light) / (high - light)
+        r = light + (r - light) * k
+        g = light + (g - light) * k
+        b = light + (b - light) * k
+    }
+    (r, g, b)
+}
+
+fn with_range(c: (f64, f64, f64), range: f64) -> (f64, f64, f64) {
+    let own = range_of(c)
+    if own <= 0.0 { return (0.0, 0.0, 0.0) }
+    let low = std.f64.min(c.0, std.f64.min(c.1, c.2))
+    let k = range / own
+    ((c.0 - low) * k, (c.1 - low) * k, (c.2 - low) * k)
+}
+
+/// What a page has set for all that it paints: how solid, how it meets what is there, its shadow.
+@derive(Copy)
+pub struct Look { pub alpha: f64 = 1.0, pub how: Blend = .Over, pub shadow: cyclops.css.Color = cyclops.css.CLEAR, pub blur: f64 = 0.0, pub dx: f64 = 0.0, pub dy: f64 = 0.0 }
+
+/// Whether paint simply covers what is there.
+pub fn Look.is_plain(look: Look) -> bool { look.alpha >= 1.0 && look.how == Blend.Over && !look.has_shadow() }
+
+fn Look.has_shadow(look: Look) -> bool { look.shadow.a > 0.0 && (look.blur > 0.0 || look.dx != 0.0 || look.dy != 0.0) }
+
+/// Fills a shape, its shadow first.
+pub fn Canvas.draw(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Look) {
+    if look.has_shadow() { c.draw_shadow(p, ink, even_odd, look) }
+    match cover_of(p, c.area(), even_odd) {
+        .Some(cover) => c.lay(cover, ink, look.alpha, look.how),
+        // Nothing falls on the canvas, which may be an answer too.
+        .None => if look.how.is_wide() { c.lay(no_cover(), ink, 0.0, look.how) },
+    }
+}
+
+fn no_cover() -> Cover { Cover { left: 0, top: 0, width: 0, height: 0, cells: [] } }
+
+fn Canvas.draw_shadow(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Look) {
+    let area = c.area()
+    let by = std.f64.min(std.f64.floor(look.blur / 2.0 * 0.94 + 0.5), 200.0)
+    let margin = std.f64.ceil(by * 3.0) + 1.0
+    let around = Rect { x: std.f64.floor(area.x - look.dx - margin), y: std.f64.floor(area.y - look.dy - margin), width: area.width + margin * 2.0 + 1.0, height: area.height + margin * 2.0 + 1.0 }
+    let sharp = cover_of(p.mapped(moved(look.dx - std.f64.floor(look.dx), look.dy - std.f64.floor(look.dy))), around, even_odd) ?? return
+    if !(ink is .Plain(_)) {
+        for y in 0..sharp.height { for x in 0..sharp.width {
+            let k = ink.at((sharp.left + x.to_i64()).to_f64() + 0.5, (sharp.top + y.to_i64()).to_f64() + 0.5) >> 24
+            sharp.cells[y * (sharp.width + 2) + x] *= k.to_f32() / 255.0
+        } }
+    }
+    let soft = sharp.blurred(by.to_u64()) ?? return
+    soft.left += std.f64.floor(look.dx).to_i64()
+    soft.top += std.f64.floor(look.dy).to_i64()
+    let strength = if ink is .Plain(color) { color.a } else { 1.0 }
+    c.lay(soft, .Plain(look.shadow), look.alpha * strength, look.how)
+}
+
+/// Paints where a cover says, in one of these ways.
+pub fn Canvas.lay(mut c: Canvas, cover: Cover, ink: Ink, alpha: f64, how: Blend) {
+    let area = c.area()
+    if area.width <= 0.0 || area.height <= 0.0 { return }
+    let (left, top, right, low) = (area.x.to_i64(), area.y.to_i64(), (area.x + area.width).to_i64(), (area.y + area.height).to_i64())
+    if !how.is_wide() {
+        left = std.num.max(left, cover.left)
+        top = std.num.max(top, cover.top)
+        right = std.num.min(right, cover.left + cover.width.to_i64())
+        low = std.num.min(low, cover.top + cover.height.to_i64())
+    }
+    if right <= left || low <= top { return }
+    let last = c.clips.len() - 1
+    let is_shaped = c.clips[last].shape.is_some()
+    let is_plain = ink is .Plain(_)
+    let color = if is_plain { ink.at(0.0, 0.0) } else { 0 }
+    let strength = (alpha * 256.0).to_f32()
+    for y in top..low {
+        let row = y.to_u64() * c.width
+        for x in left..right {
+            let k = cover.on(x, y)
+            if k <= 0.002 {
+                if !how.is_wide() { continue }
+                k = 0.0
+            }
+            let one = if k == 0.0 { 0 } else if is_plain { color } else { ink.at(x.to_f64() + 0.5, y.to_f64() + 0.5) }
+            if k >= 0.998 { k = 1.0 }
+            let share = (k * strength + 0.5).to_u32()
+            if share < 256 { one = dimmed(one, share) }
+            let at = row + x.to_u64()
+            let under = c.pixels[at]
+            let mixed = how.mix(under, one)
+            if is_shaped && c.clips[last].shape is .Some(shape) {
+                let inside = (shape.on(x, y) * 256.0 + 0.5).to_u32()
+                mixed = if inside == 0 { under } else if inside >= 256 { mixed } else { blend(under, mixed, inside) }
+            }
+            c.pixels[at] = mixed
+        }
+    }
+}
+
+/// How many clips there are, and back to an earlier number of them.
+pub fn Canvas.depth(c: Canvas) -> u64 { c.clips.len() }
+pub fn Canvas.unclip_to(mut c: Canvas, depth: u64) { while c.clips.len() > std.num.max(depth, 1) { let _ = c.clips.try_pop() } }
+
+/// Whether nothing but the edge of the canvas holds paint back.
+pub fn Canvas.is_open(c: Canvas) -> bool { c.clips[c.clips.len() - 1].shape.is_none() }
+
+/// Makes a rectangle clear. Its sides lie between pixels.
+pub fn Canvas.erase(mut c: Canvas, r: Rect) {
+    let area = meet(c.area(), r)
+    for y in area.y.to_u64()..(area.y + area.height).to_u64() { for x in y * c.width + area.x.to_u64()..y * c.width + (area.x + area.width).to_u64() { c.pixels[x] = 0 } }
+}
+
+/// Lays a picture on whole pixels, each on one of them.
+pub fn Canvas.put(mut c: Canvas, p: Picture, x: i64, y: i64) {
+    let area = c.area()
+    let (left, right) = (std.num.max(x, area.x.to_i64()), std.num.min(x + p.width.to_i64(), (area.x + area.width).to_i64()))
+    let (top, low) = (std.num.max(y, area.y.to_i64()), std.num.min(y + p.height.to_i64(), (area.y + area.height).to_i64()))
+    if right <= left { return }
+    for j in top..low {
+        let from = (j - y).to_u64() * p.width + (left - x).to_u64()
+        let to = j.to_u64() * c.width + left.to_u64()
+        for i in 0..(right - left).to_u64() { c.pixels[to + i] = laid(c.pixels[to + i], p.pixels[from + i]) }
+    }
+}
+
+/// A part of a picture. What lies beyond its edges is clear.
+pub fn cut_out(pixels: Vec<u32>, width: u64, height: u64, x: i64, y: i64, w: u64, h: u64) -> Picture {
+    let out: Vec<u32> = std.Vec.filled(w * h, 0)
+    for j in 0..h {
+        let row = y + j.to_i64()
+        if row < 0 || row >= height.to_i64() { continue }
+        let (from, to) = (std.num.max(0i64, 0 - x), std.num.min(w.to_i64(), width.to_i64() - x))
+        for i in from..to { out[j * w + i.to_u64()] = pixels[row.to_u64() * width + (x + i).to_u64()] }
+    }
+    Picture { width: w, height: h, pixels: out }
+}
+
+/// Red, green, blue and how solid, a byte each, the way scripts see pixels.
+pub fn Picture.to_bytes(p: Picture) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(p.pixels.len() * 4)
+    for pixel in p.pixels {
+        let (r, g, b, a) = plain(pixel)
+        out.push(r)
+        out.push(g)
+        out.push(b)
+        out.push(a)
+    }
+    out
+}
+
+pub fn Picture.to_canvas(move p: Picture) -> Canvas {
+    let c = Canvas.new(p.width, p.height, cyclops.css.CLEAR)
+    c.pixels = p.pixels
+    c
+}
+
+/// Replaces pixels by bytes as scripts see them, which begin at `start` and are `width` pixels
+/// wide. The upper left one belongs `at`; only `part` counts: from x and y on, to x and y.
+pub fn Canvas.put_bytes(mut c: Canvas, bytes: Vec<u8>, start: u64, width: u64, at: (i64, i64), part: (u64, u64, u64, u64)) {
+    for y in part.1..part.3 {
+        let row = at.1 + y.to_i64()
+        if row < 0 || row >= c.height.to_i64() { continue }
+        for x in part.0..part.2 {
+            let column = at.0 + x.to_i64()
+            if column < 0 || column >= c.width.to_i64() { continue }
+            let i = start + (y * width + x) * 4
+            c.pixels[row.to_u64() * c.width + column.to_u64()] = multiplied(bytes[i].to_u32(), bytes[i + 1].to_u32(), bytes[i + 2].to_u32(), bytes[i + 3].to_u32())
+        }
+    }
+}
+
+fn tried(how: Blend, under: u32, over: u32) -> u32 { how.mix(under, over) }
+
+test "paint meets what is there" {
+    let (red, blue) = (0xffff0000u32, 0xff0000ffu32)
+    assert tried(.Over, red, blue) == blue
+    assert tried(.Under, red, blue) == red
+    assert tried(.In, 0, blue) == 0
+    assert tried(.Within, red, 0) == 0
+    assert tried(.Without, red, blue) == 0
+    assert tried(.Xor, red, 0) == red
+    assert tried(.Lighter, red, blue) == 0xffff00ff
+    assert tried(.Multiply, red, blue) == 0xff000000
+    assert tried(.Screen, red, blue) == 0xffff00ff
+    assert tried(.Difference, red, red) == 0xff000000
+    // Half of a paint and half of another never add up to more than there can be.
+    for how in [Blend.Atop, .Beneath, .Xor] { for a in [1u32, 64, 127, 128, 129, 200, 254, 255] { for b in [1u32, 64, 127, 128, 129, 200, 254, 255] { assert tried(how, a * 0x01010101, b * 0x01010101) >> 24 <= std.num.max(a, b) + 1 } } }
+}

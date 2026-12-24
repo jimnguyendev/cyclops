@@ -189,6 +189,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             match vm.objects[i].class {
                 .Map(k) | .Set(k) => memory += 160 + 80 * vm.maps[k.to_u64()].keys.len(),
                 .Buffer(k) => memory += vm.buffers[k.to_u64()].len(),
+                .Surface(k) => memory += vm.surfaces[k.to_u64()].pixels.len() * 4,
                 .Generator(k) => memory += 200 + VALUE_BYTES * vm.coroutines[k.to_u64()].values.len(),
                 .Promise(_) => memory += 80,
                 _ => {},
@@ -209,6 +210,10 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             .Buffer(k) => {
                 vm.buffers[k.to_u64()] = []
                 vm.free_buffers.push(k)
+            },
+            .Surface(k) => {
+                vm.surfaces[k.to_u64()] = cyclops.paint.Canvas.new(0, 0, cyclops.css.CLEAR)
+                vm.free_surfaces.push(k)
             },
             .Generator(k) => {
                 vm.coroutines[k.to_u64()].values = []

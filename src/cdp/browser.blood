@@ -181,6 +181,8 @@ pub fn Browser.command(mut b: Browser, client: u64, message: str)
     let session = cyclops.page.text(root, "sessionId")
     let empty = std.bytes.of_str("{}")
     let params = (try { root.opt_field("params")? } catch { std.json.Bad { .. } => .None }) ?? std.json.Cursor.new(empty)
+    // The debugger may be the one who paints.
+    if b.session(client, session) is .Some(at) && b.target(b.sessions[at].tab) is .Some(i) { b.targets[i].tab.look_for_canvas(bytes) }
     let result: Result<Option<str>, Refused> = match b.session(client, session) {
         .Some(at) => try b.run(at, id, method, params),
         .None => .Err(Refused { code: -32001, message: "Session with given id not found." }),

@@ -33,9 +33,10 @@ const gather = (area, then) => {
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
+  for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
   let left = wanted.size + 1, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
+  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { ...known, done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
   const timer = host.setTimer(finish, PATIENCE, false);
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }

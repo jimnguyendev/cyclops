@@ -51,8 +51,7 @@ pub fn Layout.load_fonts(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cy
 fn Layout.face_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> u64 {
     let face = l.look(doc, node).type.face
     let style = l.styles.specified(doc, node, P_FONT_STYLE)
-    let number: u64 = match face { .Sans => 0, .SansBold => 2, .Serif => 4, .SerifBold => 6, .Mono => 8, .MonoBold => 10, .Wide => 12, .WideBold => 14, .Book => 16, .BookBold => 18 }
-    if style == V_ITALIC || l.styles.is_word(style, "oblique") { number + 1 } else { number }
+    if style == V_ITALIC || l.styles.is_word(style, "oblique") { face.number() + 1 } else { face.number() }
 }
 
 /// How far the page reaches, with what hangs out of its boxes.

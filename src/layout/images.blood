@@ -2,7 +2,7 @@
 namespace cyclops.layout
 
 /// A picture that was loaded, and the size it is meant to have.
-struct Photo { picture: cyclops.paint.Picture, size: (f64, f64) }
+pub struct Photo { pub picture: cyclops.paint.Picture, pub size: (f64, f64) }
 
 /// How many pixels are kept for the next time.
 const KEPT_PIXELS: u64 = 8_000_000
@@ -39,14 +39,27 @@ pub fn Layout.photo_size(l: Layout, url: str) -> Option<(f64, f64)> { if l.photo
 /// Which picture an `img` shows.
 pub fn Layout.show_photo(mut l: Layout, node: u64, url: str) { l.shown_photos.insert(node, url.clone()) }
 
-/// Forgets the pictures if they take much memory.
+/// What a `canvas` shows in the picture that is about to be painted.
+pub fn Layout.show_canvas(mut l: Layout, node: u64, c: cyclops.paint.Canvas) {
+    let url = "canvas:${node}"
+    l.photos.insert(url.clone(), Photo { picture: cyclops.paint.Picture { width: c.width, height: c.height, pixels: c.pixels.clone() }, size: (c.width.to_f64(), c.height.to_f64()) })
+    l.shown_photos.insert(node, url)
+}
+
+/// Forgets what was on canvases, and the pictures if they take much memory.
 pub fn Layout.tidy_photos(mut l: Layout) {
+    let drawn: Vec<u64> = []
+    l.shown_photos.for_each({ node, url => if url.starts_with("canvas:") { drawn.push(node) } })
+    for node in drawn {
+        let _ = l.shown_photos.remove(node)
+        let _ = l.photos.remove("canvas:${node}")
+    }
     let sum: u64 = 0
     l.photos.for_each({ _, p => sum += p.picture.pixels.len() })
     if sum > KEPT_PIXELS { l.photos = Map.new() }
 }
 
-fn read_photo(d: Vec<u8>) -> Option<Photo> {
+pub fn read_photo(d: Vec<u8>) -> Option<Photo> {
     if d.len() < 8 { return .None }
     let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else { return read_drawing(d) }
     let size = (picture.width.to_f64(), picture.height.to_f64())
