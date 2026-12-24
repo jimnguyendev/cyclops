@@ -23,6 +23,9 @@ pub struct Hot {
     /// For tests: whether to begin at once.
     pub is_eager: bool = false
     pub is_off: bool = false
+    /// Bytes for the code. When they are used up everything is made anew, see `Vm.start_over`.
+    pub room: u64 = SPACE
+    renewals: u64 = 0
     look_at: u64 = 0
 }
 
@@ -37,6 +40,8 @@ struct Entry {
     /// Jumps back, and instructions otherwise.
     turns: u64
     done: u64
+    /// How often it is still passed by before code is made for it again.
+    rests: u32
 }
 
 /// Steps from one look to the next, and how often a place must be seen.
@@ -49,6 +54,8 @@ priv const LONG: u32 = 80
 /// costs as much as the interpreter takes for so many.
 priv const TRIAL: u64 = 100
 priv const WORTH: u64 = 12
+/// How often an entrance is passed by after everything was thrown away.
+priv const RESTS: u32 = 30
 
 /// Looks where the script is.
 fn Vm.feel(mut vm: Vm) {
@@ -96,7 +103,7 @@ priv fn Vm.find_loops(mut vm: Vm, code: u32) {
 priv fn Vm.open_entrance(mut vm: Vm, pc: u32) {
     let at = (pc - vm.program.first).to_u64()
     let was = vm.program.ops[at]
-    vm.hot.entries.push(Entry { pc, was, starts: [], runs: 0, turns: 0, done: 0 })
+    vm.hot.entries.push(Entry { pc, was, starts: [], runs: 0, turns: 0, done: 0, rests: 0 })
     vm.program.ops[at] = .Machine((vm.hot.entries.len() - 1).to_u32())
 }
 
@@ -114,6 +121,10 @@ priv const ROOM: u64 = MAX_ITEMS + 100
 fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     vm.hot.skip = vm.pc
     let rest = std.mem.take(mut vm.hot.rest)
+    if vm.hot.entries[k].rests > 0 {
+        vm.hot.entries[k].rests -= 1
+        return
+    }
     if vm.made is .None {
         vm.made = vm.new_made()
         if vm.made is .None {
@@ -188,6 +199,7 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     }
     vm.hot.skip = vm.pc
     if turns < budget { vm.come_back(mut m, id, low, last) }
+    if m.is_full { m = vm.start_over(move m) }
     vm.made = .Some(move m)
     vm.hot.entries[k].runs += 1
     vm.hot.entries[k].turns += turns
@@ -377,7 +389,7 @@ priv fn pairs(which: u32) -> Vec<(u32, u32)> {
 
 fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     let map = measure_heap() ?? return .None
-    let space = new_space(SPACE) ?? return .None
+    let space = new_space(vm.hot.room) ?? return .None
     let c = cyclops.machine.Code { words: [] }
     // Place 0 stands for code that is not there.
     c.ret()
@@ -406,10 +418,41 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     c.ret()
     space.write(0, c.words[..])
     space.used = c.words.len()
-    .Some(Made {
-        space: move space, map, enter, leave, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], versions: Map.new()
-        targets: std.Set.new(), known: std.Set.new(), failed: Map.new()
-    })
+    let first = space.used
+    .Some(no_code_yet(move space, map, enter, leave, first))
+}
+
+priv fn no_code_yet(move space: Space, map: HeapMap, enter: u64, leave: u64, first: u64) -> Made {
+    Made {
+        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], versions: Map.new()
+        targets: std.Set.new(), known: std.Set.new(), failed: Map.new(), is_full: false
+    }
+}
+
+/// Throws all machine code away, because there is no room for more.
+///
+/// To find the pieces that nobody needs any more, one would have to know who jumps to each. Vasanth
+/// Bala, Evelyn Duesterwald and Sanjeev Banerjia, "Dynamo: A Transparent Dynamic Optimization
+/// System" (2000), found that it is as good to empty the whole cache: when many new pieces are
+/// made, the program has begun something else, and the old ones are mostly of no use. What still
+/// is needed is back in a moment. An entrance has to be used some times again before that, so the
+/// code that a page needed once, for its start, does not come back.
+priv fn Vm.start_over(mut vm: Vm, move m: Made) -> Made {
+    let m = move m
+    for k in 0..vm.hot.entries.len() {
+        vm.hot.entries[k].starts = []
+        vm.hot.entries[k].runs = 0
+        vm.hot.entries[k].turns = 0
+        vm.hot.entries[k].done = 0
+        vm.hot.entries[k].rests = if vm.hot.is_eager { 0 } else { RESTS }
+    }
+    vm.hot.rest = .None
+    vm.hot.held = []
+    vm.hot.mentioned = std.Set.new()
+    vm.hot.renewals += 1
+    // No code counts on any variable to stay as it is.
+    for id in 0..vm.marks.len() { if vm.marks[id] == FIXED { vm.marks[id] = 0 } }
+    no_code_yet(move m.space, m.map, m.enter, m.leave, m.first)
 }
 
 /// Gives back the memory of the machine code, before the `Vm` goes.
@@ -434,7 +477,7 @@ pub fn Vm.machine_report(mut vm: Vm) -> str {
     out.push("${vm.steps} steps, ${vm.collections} collections\n")
     out.push(vm.wasm_report())
     if vm.made is .Some(m) {
-        out.push("${m.space.used} instructions, ${m.exits.len()} exits, ${m.held_contexts()} contexts\n")
+        out.push("${m.space.used} instructions, ${m.exits.len()} exits, ${m.held_contexts()} contexts, ${m.space.used * 100 / m.space.len}% of the room, thrown away ${vm.hot.renewals} times\n")
         let stops: Vec<(u64, u32, u32)> = []
         for e in 0..m.exits.len() {
             if m.exits[e].taken == 0 { continue }

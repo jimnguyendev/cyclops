@@ -71,6 +71,10 @@ pub struct Made {
     known: std.Set<u32>
     /// How often the code for an instruction was made again because a check had failed.
     failed: Map<u32, u32>
+    /// Where the pieces begin.
+    first: u64
+    /// Whether there was no room for a piece.
+    is_full: bool
 }
 
 /// A store that machine code will do: what is in memory now is not what comes next.
@@ -530,7 +534,10 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         if count > MAX_FAILED { m.exits[e].way = .Leave }
     }
     let origin = m.space.used
-    if origin + 4 * MAX_PIECE > m.space.len { m.exits[e].way = .Leave }
+    if origin + 4 * MAX_PIECE > m.space.len {
+        m.exits[e].way = .Leave
+        m.is_full = true
+    }
     if m.exits[e].way == Way.Leave {
         m.saved[m.exits[e].context.to_u64()] = .Some(move saved)
         return move m

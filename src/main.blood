@@ -16,7 +16,7 @@ cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [URL]
 
 --profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
 --block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
-cyclops js [--records] [--console] [--interpret | --eager] [--machine] FILE...
+cyclops js [--records] [--console] [--interpret | --eager [--cramped]] [--machine] FILE...
     run scripts, each in a page of its own (A.js+B.js share one); without machine code, or with
     machine code from the start; --machine tells what became machine code
 cyclops page --html=FILE STEPS
@@ -164,6 +164,8 @@ priv fn run_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, cyclo
         let vm = cyclops.js.Vm.new(cyclops.html.parse("<!doctype html><p>x"), "about:blank", [1, 2, 3], 1766534400000.0)
         vm.hot.is_eager = args.contains("--eager")
         vm.hot.is_off = args.contains("--interpret")
+        // So little room for machine code that it is thrown away all the time.
+        if args.contains("--cramped") { vm.hot.room = cyclops.js.least_room() }
         if has_records { vm.limit_steps(30_000_000) }
         let shown = outcome(mut vm, read(path[0..plus].clone()), path[0..plus].clone())
         if plus < path.len() && !shown.starts_with("Uncaught ") { shown = outcome(mut vm, read(path[plus + 1..path.len()].clone()), "test.js") }

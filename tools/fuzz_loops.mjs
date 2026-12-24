@@ -161,7 +161,7 @@ for (const seed of wrong.slice(0, Number(process.env.SHOW ?? 3))) {
 for (const name of readdirSync(new URL("loops/", import.meta.url))) {
   const file = new URL(`loops/${name}`, import.meta.url).pathname;
   const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : error?.signal ? `crash: ${error.signal}` : out.split("\n")[0])));
-  const [node, ...here] = await Promise.all([run(process.execPath, [file]), ...["--eager", "--interpret"].map((how) => run(engine, ["js", how, "--console", file]))]);
+  const [node, ...here] = await Promise.all([run(process.execPath, [file]), ...[["--eager"], ["--eager", "--cramped"], ["--interpret"]].map((how) => run(engine, ["js", ...how, "--console", file]))]);
   for (const out of here) if (out !== node) { wrong.push(name); console.log(`${name}: here ${out.slice(0, 200)}, node ${node.slice(0, 200)}`); }
 }
 rmSync(folder, { recursive: true });

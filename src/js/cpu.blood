@@ -55,6 +55,9 @@ priv const PAGE: u64 = 65536
 priv const WRITES: i32 = 3
 priv const RUNS: i32 = 5
 
+/// Hardly more than one piece needs, for tests.
+pub fn least_room() -> u64 { PAGE * if std.os.target_os() == 1 { 3 } else { 4 } }
+
 /// `None` where there is no machine code: it is only written for ARM processors yet.
 fn new_space(size: u64) -> Option<Space> needs { Cpu } {
     if !(std.os.host_arch_raw() is .Some(.Aarch64)) { return .None }
