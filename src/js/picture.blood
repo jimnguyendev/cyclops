@@ -9,3 +9,45 @@ pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout
     fonts.tidy()
     canvas
 }
+
+/// How a page goes on paper, in CSS pixels of a sheet: its size, and where on it the page goes.
+/// `scale` is how large the page gets there.
+pub struct Paper { pub width: f64, pub height: f64, pub place: cyclops.layout.Rect, pub scale: f64, pub is_bare: bool, pub ranges: Vec<(u64, u64)>, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
+
+/// How many pixels a CSS pixel gets on paper.
+const FINENESS: f64 = 2.0
+/// And how many a sheet has at most.
+const SHEET_PIXELS: f64 = 24000000.0
+/// CSS pixels to points.
+const POINTS: f64 = 0.75
+
+/// The page as a PDF. It must have been laid out as wide as the paper has room.
+pub fn Vm.print(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper) -> Vec<u8> needs { std.sys.Fs } {
+    vm.layout.load_fonts(vm.document, mut fonts)
+    let width = paper.place.width / paper.scale
+    let cuts = vm.layout.sheets(vm.document, paper.place.height / paper.scale)
+    let density = std.f64.min(FINENESS, std.f64.sqrt(SHEET_PIXELS / (paper.place.width * paper.place.height))) * paper.scale
+    let file = cyclops.paint.Pdf.new()
+    vm.layout.begin_print(paper.is_bare)
+    for i in 0..cuts.len() - 1 {
+        if !paper.ranges.is_empty() && !paper.ranges.any({ r => i + 1 >= r.0 && i + 1 <= r.1 }) { continue }
+        let (top, height) = (cuts[i], cuts[i + 1] - cuts[i])
+        let canvas = vm.layout.paint(vm.document, mut fonts, cyclops.layout.Rect { x: 0.0, y: top, width, height }, density, cyclops.css.WHITE)
+        // From pixels of the picture, and from the page, to points on the sheet.
+        let (small, k) = (paper.scale / density * POINTS, paper.scale * POINTS)
+        let (x, y) = (paper.place.x * POINTS, paper.place.y * POINTS)
+        let words = [cyclops.paint.Words { letters: s.letters.clone(), x: x + s.x * small, y: y + s.y * small, width: s.width * small, size: s.size * small } for s in vm.layout.take_said()]
+        let links: Vec<cyclops.paint.Link> = []
+        for link in paper.links {
+            let r = link.1
+            if r.y + r.height * 0.5 < top || r.y + r.height * 0.5 >= top + height { continue }
+            links.push(cyclops.paint.Link { url: link.0.clone(), place: cyclops.paint.Rect { x: x + r.x * k, y: y + (r.y - top) * k, width: r.width * k, height: r.height * k } })
+        }
+        let place = cyclops.paint.Rect { x, y, width: canvas.width.to_f64() * small, height: canvas.height.to_f64() * small }
+        file.add((paper.width * POINTS, paper.height * POINTS), canvas, place, words, links)
+    }
+    vm.layout.end_print()
+    vm.layout.tidy_photos()
+    fonts.tidy()
+    file.finish(paper.title)
+}

@@ -99,12 +99,13 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
+- **PDF:** `page.pdf()` and `--pdf FILE`, with print styles, page breaks, links and text that can be searched and copied. The text lies unseen over a picture of the sheet, so letters are pixels when enlarged.
 - **Canvas:** two-dimensional, with real pixels: paths, text, gradients, patterns, shadows, all blend modes, `drawImage`, `getImageData`, `toBlob`, `createImageBitmap` and `OffscreenCanvas`. Pixels of other origins stay unreadable, as in any browser.
 - **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia, the BBC and Hacker News.
 
 ## What does not work
 
-- PDF.
+- Headers and footers of a PDF, and `@page` rules.
 - In screenshots: AVIF images and filters. A frame of the same origin stays empty once the page around it has reached into it.
 - Text in the usual fonts needs them on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
@@ -157,7 +158,7 @@ BIN=./cyclops node tools/houses.mjs                # tabs on threads that must l
 BIN=./cyclops node tools/profiles.mjs              # what must still be there after a restart
 BIN=./cyclops node tools/images.mjs                # every image format, whole and damaged
 BIN=./cyclops node tools/fonts.mjs                 # the same for fonts
-BIN=./cyclops node tools/shots.mjs                 # pictures of pages with frames
+BIN=./cyclops node tools/shots.mjs                 # pictures of pages with frames, and PDFs
 BIN=./cyclops node tools/leaks.mjs                 # memory that must come back
 CYCLOPS=./cyclops node tools/html_spec.mjs PATH_TO_WPT
 node tools/bench.mjs --ours PATH_TO_BINARY

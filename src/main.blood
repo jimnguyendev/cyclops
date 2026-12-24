@@ -8,7 +8,7 @@ pub const USER_AGENT: str = "Mozilla/5.0 (compatible; Cyclops/0.3)"
 
 priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
-               | --screenshot FILE [--full]] [--console]
+               | --screenshot FILE [--full] | --pdf FILE] [--console]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
     load a page, run its scripts, print it
 cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [URL]
@@ -83,11 +83,10 @@ priv fn fetch(args: Vec<str>) -> u8
     } else if option(args, "--screenshot") is .Some(path) {
         let is_jpeg = path.ends_with(".jpg") || path.ends_with(".jpeg")
         browser.targets[0].tab.want_picture("{\"format\":\"${if is_jpeg { "jpeg" } else { "png" }}\",\"captureBeyondViewport\":${args.contains("--full")}}")
-        let picture = picture_of(mut browser)
-        if picture is .Some(file) && (try std.sys.Fs.write(path, file)).is_ok() {} else {
-            std.sys.Stdio.eprintln("cyclops: cannot write ${path}")
-            code = 1
-        }
+        code = write_picture(mut browser, path)
+    } else if option(args, "--pdf") is .Some(path) {
+        browser.targets[0].tab.want_pdf("{\"printBackground\":true}")
+        code = write_picture(mut browser, path)
     } else if option(args, "--eval") is .Some(script) {
         let result: Result<cyclops.js.Value, cyclops.js.Throw> = try browser.targets[0].tab.vm.run(script, "eval")
         match result {
@@ -109,6 +108,14 @@ priv fn fetch(args: Vec<str>) -> u8
     }
     browser.close()
     code
+}
+
+/// Writes the picture or the PDF that the page was asked for.
+priv fn write_picture(mut browser: cyclops.cdp.Browser, path: str) -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
+    if picture_of(mut browser) is .Some(file) && (try std.sys.Fs.write(path, file)).is_ok() { return 0 }
+    std.sys.Stdio.eprintln("cyclops: cannot write ${path}")
+    1
 }
 
 priv fn serve(args: Vec<str>) -> u8

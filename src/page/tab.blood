@@ -114,6 +114,9 @@ pub struct Tab {
     priv own_visits_since: u64 = 0
     /// The picture that the command line has asked for.
     pub picture: Option<Vec<u8>> = .None
+    /// PDFs that a client reads piece by piece.
+    pub files: Vec<(u64, Vec<u8>)> = []
+    priv files_made: u64 = 0
 }
 
 pub enum Notice {
@@ -438,6 +441,39 @@ priv fn Tab.paint(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.
     if ticket == 0 { tab.picture = .Some(file) } else { tab.tell(.Reply { ticket, text: "{\"result\":{\"data\":\"${std.enc.base64_str(file, .Standard)}\"}}" }) }
 }
 
+/// Asks the page to be printed. The PDF comes to `picture` like a picture does.
+pub fn Tab.want_pdf(mut tab: Tab, how: str) {
+    tab.vm.load_tools(cyclops.js.PICTURE_TOOLS)
+    tab.hook("pdf", [how.clone()])
+}
+
+priv fn Tab.print(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.Cursor) needs { std.sys.Fs } {
+    let paper = cyclops.js.Paper {
+        width: real(about, "width"), height: real(about, "height"), place: rect_of(about), scale: real(about, "scale"), is_bare: flag(about, "isBare"), ranges: [], links: [], title: text(about, "title")
+    }
+    try {
+        if about.opt_field("ranges")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(item) { paper.ranges.push((number(item, "from"), number(item, "to"))) }
+        }
+        if about.opt_field("links")? is .Some(found) {
+            let list = found
+            while list.next_elem()? is .Some(item) { paper.links.push((text(item, "url"), cyclops.layout.Rect { x: real(item, "x"), y: real(item, "y"), width: real(item, "width"), height: real(item, "height") })) }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    let file = tab.vm.print(mut fonts, paper)
+    let ticket = number(about, "ticket")
+    if ticket == 0 { return tab.picture = .Some(file) }
+    if !flag(about, "isStream") { return tab.tell(.Reply { ticket, text: "{\"result\":{\"data\":\"${std.enc.base64_str(file, .Standard)}\"}}" }) }
+    tab.files_made += 1
+    tab.files.push((tab.files_made, file))
+    tab.tell(.Reply { ticket, text: "{\"result\":{\"data\":\"\",\"stream\":\"${tab.files_made}\"}}" })
+}
+
+priv fn rect_of(about: std.json.Cursor) -> cyclops.layout.Rect {
+    cyclops.layout.Rect { x: real(about, "left"), y: real(about, "top"), width: real(about, "innerWidth"), height: real(about, "innerHeight") }
+}
+
 priv fn real(about: std.json.Cursor, name: str) -> f64 { try { about.f64_or(name, 0.0)? } catch { std.json.Bad { .. } => 0.0 } }
 
 /// Answers a question of the page. Only the page that has asked gets it.
@@ -601,6 +637,10 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
         "event" => tab.tell(.Event(r.text.clone())),
         "reply" => tab.tell(.Reply { ticket: number(about, "ticket"), text: text(about, "text") }),
         "paint" => tab.paint(mut shared.fonts, about),
+        "print" => {
+            tab.print(mut shared.fonts, about)
+            tab.answer(tab.number * 1_000_000 + r.id, "end", "{}", .None)
+        },
         "ready" => {
             tab.is_ready = true
             tab.tell(.Ready)

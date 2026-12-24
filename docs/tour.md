@@ -75,6 +75,8 @@ A font is a small program. `font.blood` reads the usual kind, whose outlines are
 
 The page in a frame of another origin is a tab of its own. For a picture, the page around it asks that tab to paint itself and lays the answer where the frame is.
 
+A PDF needs two more things. `sheets.blood` cuts the page where no line of text is hurt, and `src/paint/pdf.blood` writes the file: numbered objects, and a table that says where each begins. A sheet is a picture under text that is not shown, the way scanned books are made searchable.
+
 A `canvas` uses the same painter. `57_canvas.js` keeps the state that a page sets, `native_canvas.blood` takes a path as one list of numbers, and `blend.blood` lays the paint. A canvas writes at once and cannot wait for a font to be read from disk, which only the browser around the page may do. So the browser looks into every script that arrives, and reads the plain fonts before it runs one that mentions `getContext`.
 
 This part was JavaScript at first, in the prelude. It took 80 to 90 % of the time on large pages. The old version was kept until both agreed on every box of 300 random pages.

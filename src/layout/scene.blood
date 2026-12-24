@@ -140,10 +140,11 @@ fn Layout.paint_ground(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, r
     }
     let r = l.placed[root].rect
     let all = Rect { x: 0.0, y: 0.0, width: std.f64.max(r.width, l.styles.view.0), height: std.f64.max(r.y + r.height, l.styles.view.1) }
+    s.ground = holder
+    if l.is_plain(doc, holder) { return }
     let color = l.color_of(doc, mut s, holder, P_BACKGROUND_COLOR)
     if color.a > 0.0 { s.canvas.fill_rect(s.canvas.area(), .Plain(color)) }
     l.paint_images(doc, mut s, holder, all, SHARP)
-    s.ground = holder
 }
 
 /// Whether an element is painted apart from the flow, and whether it keeps what is in it together.
@@ -349,6 +350,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
     if above == NIL || !l.is_seen(doc, above) { return }
     let look = l.look(doc, above)
     let color = l.color_of(doc, mut s, above, P_COLOR)
+    if l.is_plain(doc, above) { color = on_paper(color) }
     let face = l.face_of(doc, above)
     let lines = l.lines_of(doc, mut s, above)
     let way = l.styles.words.text(l.styles.specified(doc, above, P_TEXT_TRANSFORM))
@@ -386,6 +388,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
         }
         let base = y + rounded(look.type.reach.0 * look.size)
         for line in lines { if line.0 != 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
+        l.say(s, letters, spot.x, base, width, look.size)
         s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
         for line in lines { if line.0 == 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
     }

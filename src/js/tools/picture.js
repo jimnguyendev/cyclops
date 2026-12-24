@@ -71,5 +71,38 @@ host.takePicture = (want, ticket) => {
     ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? want.ground ?? "white", ticket, asker, key });
   });
 };
+
+/** "1-3, 5, 8-" as first and last sheet. Nothing if it makes no sense. */
+const rangesOf = (text) => {
+  const out = [];
+  for (const part of text.split(",").map((t) => t.trim()).filter(Boolean)) {
+    const m = /^(\d*)\s*(-?)\s*(\d*)$/.exec(part); if (m === null || m[1] + m[3] === "") return;
+    const from = +(m[1] || 1), to = m[2] === "" ? from : +(m[3] || 1e6); if (from < 1 || to < from) return;
+    out.push({ from, to });
+  }
+  return out;
+};
+
+/** `want` is what `Page.printToPDF` takes: lengths in inches. Answers what is wrong with it. */
+host.printPage = (want, ticket) => {
+  const inches = (v, usual) => (typeof v === "number" ? v : usual) * 96, ranges = rangesOf(want.pageRanges ?? "");
+  let width = inches(want.paperWidth, 8.5), height = inches(want.paperHeight, 11); if (want.landscape) [width, height] = [height, width];
+  const top = inches(want.marginTop, 0.4), left = inches(want.marginLeft, 0.4), innerWidth = width - left - inches(want.marginRight, 0.4), innerHeight = height - top - inches(want.marginBottom, 0.4);
+  if (!(top >= 0 && left >= 0 && innerWidth >= 1 && innerHeight >= 1 && width <= 20000 && height <= 20000)) return "invalid print parameters: content area is empty";
+  if (ranges === undefined) return "Page range syntax error";
+  const { width: oldWidth, height: oldHeight, print } = host.view; let scale = want.scale ?? 1;
+  const fit = () => { host.setView({ width: innerWidth / scale, height: innerHeight / scale, print: true }); return host.pageSize().width * scale / innerWidth; };
+  host.fire(window, "beforeprint", {});
+  // What is too wide for the paper gets smaller, within reason.
+  const over = fit(); if (over > 1.001) { scale /= Math.min(over, 2); fit(); }
+  gather({ x: 0, y: 0, width: innerWidth / scale, height: host.pageSize().height }, scale * 2, PATIENCE, () => {
+    host.pageSize(); host.askStyle(host.wantedImages);
+    const links = []; for (const e of host.query(document, "a[href]", true)) { const b = host.boxAt(e), url = e.href; if (b !== undefined && b[2] > 0 && b[3] > 0 && /^(https?|mailto|tel):/.test(url)) links.push({ url, x: b[0], y: b[1], width: b[2], height: b[3] }); }
+    ask("print", { width, height, left, top, innerWidth, innerHeight, scale, isBare: !want.printBackground, ranges, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => {
+      host.setView({ width: oldWidth, height: oldHeight, print }); host.fire(window, "afterprint", {});
+    });
+  });
+};
+host.setHook("pdf", (json) => { host.printPage(JSON.parse(json), 0); });
 host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
 })

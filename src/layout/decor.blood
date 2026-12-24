@@ -22,7 +22,7 @@ fn Layout.color_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node:
 }
 
 fn Layout.has_background(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) -> bool {
-    l.color_of(doc, mut s, node, P_BACKGROUND_COLOR).a > 0.0 || l.styles.specified(doc, node, P_BACKGROUND_IMAGE) != V_NONE
+    !l.is_plain(doc, node) && (l.color_of(doc, mut s, node, P_BACKGROUND_COLOR).a > 0.0 || l.styles.specified(doc, node, P_BACKGROUND_IMAGE) != V_NONE)
 }
 
 fn Layout.corners_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, r: Rect) -> cyclops.paint.Corners {
@@ -83,7 +83,7 @@ fn Layout.paint_frame(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     if is_native && l.paint_native(doc, mut s, node, r) { return }
     let shadows = l.styles.specified(doc, node, P_BOX_SHADOW)
     if shadows != V_NONE { l.paint_shadows(doc, mut s, node, l.styles.words.text(shadows), r, corners, false) }
-    if node != s.ground {
+    if node != s.ground && !l.is_plain(doc, node) {
         let is_text_only = l.styles.specified(doc, node, P_BACKGROUND_IMAGE) != V_NONE && l.is_for_text(doc, node)
         if !is_text_only {
             let color = l.color_of(doc, mut s, node, P_BACKGROUND_COLOR)

@@ -225,6 +225,10 @@ const dom = {
     if (p.clip && !(p.clip.width > 0 && p.clip.height > 0)) refuse("Unable to capture screenshot");
     host.takePicture(p, ticket);
   },
+  "Page.printToPDF"(p, ticket) {
+    if (p.scale !== undefined && !(p.scale >= 0.1 && p.scale <= 2)) refuse("Scale is outside [0.1 - 2] range");
+    const trouble = host.printPage(p, ticket); if (trouble !== undefined) refuse(trouble);
+  },
   "Emulation.setDefaultBackgroundColorOverride"({ color: c }) { host.ground = c === undefined ? undefined : `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})`; return {}; },
   "Page.getLayoutMetrics"() {
     const view = host.view, s = host.pageSize(), box = { x: 0, y: 0, width: s.width, height: s.height }, layout = { pageX: host.scroll.x, pageY: host.scroll.y, clientWidth: view.width, clientHeight: view.height }, visual = { offsetX: 0, offsetY: 0, ...layout, scale: 1, zoom: 1 };

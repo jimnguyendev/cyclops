@@ -33,7 +33,8 @@ fn put_chunk(mut out: Vec<u8>, table: Vec<u32>, name: str, body: Vec<u8>) {
 }
 
 /// A canvas as a PNG file. Three bytes for a pixel, or four if some of it is clear.
-pub fn write_png(c: Canvas) -> Vec<u8> {
+/// The pixels packed as PNG and PDF have them, and whether some are clear.
+fn packed_rows(c: Canvas) -> (Vec<u8>, bool) {
     let is_clear = false
     for p in c.pixels { if p < 0xff000000 { is_clear = true } }
     let depth: u64 = if is_clear { 4 } else { 3 }
@@ -62,6 +63,11 @@ pub fn write_png(c: Canvas) -> Vec<u8> {
         let old = std.mem.replace(mut above, now.clone())
         now = move old
     }
+    (std.compress.deflate.deflate_zlib_level(raw, 4), is_clear)
+}
+
+pub fn write_png(c: Canvas) -> Vec<u8> {
+    let (packed, is_clear) = packed_rows(c)
     let table = crc_table()
     let out: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
     let head: Vec<u8> = []
@@ -69,7 +75,7 @@ pub fn write_png(c: Canvas) -> Vec<u8> {
     put_full(mut head, c.height.to_u32())
     for n in [8u8, if is_clear { 6u8 } else { 2u8 }, 0u8, 0u8, 0u8] { head.push(n) }
     put_chunk(mut out, table, "IHDR", head)
-    put_chunk(mut out, table, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 4))
+    put_chunk(mut out, table, "IDAT", packed)
     put_chunk(mut out, table, "IEND", [])
     out
 }

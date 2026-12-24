@@ -1,0 +1,95 @@
+/// Cutting a page into sheets of paper, for a PDF.
+namespace cyclops.layout
+
+/// Text that was painted, and where on the canvas its line stands.
+pub struct Said { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64 }
+
+/// No more sheets than this come out of one page.
+const MOST_SHEETS: u64 = 2000
+
+/// Where each sheet begins, from the top of the page, and at last where the page ends. A cut goes
+/// between lines and not through them, and neither through pictures nor rows of a table.
+pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, height: f64) -> Vec<f64> {
+    let end = l.extent(doc).1
+    let whole: Vec<(f64, f64)> = []
+    let forced: Vec<f64> = []
+    for node in 0..l.placed.len() {
+        if node < l.texts.len() && l.texts[node].0 == l.runs { for spot in l.spots[l.texts[node].1] { whole.push((spot.y, spot.y + spot.height)) } }
+        if l.placed[node].run != l.runs || !doc.is_element(node) { continue }
+        let r = l.placed[node].rect
+        let look = l.look(doc, node)
+        if look.outer == Outer.None || look.position == V_FIXED { continue }
+        if is_cut_word(l.word(doc, node, "break-before")) { forced.push(r.y) }
+        if is_cut_word(l.word(doc, node, "break-after")) { forced.push(r.y + r.height) }
+        let name = doc.nodes[node].name
+        // What a heading stands over begins on the same sheet.
+        if name is "h1" | "h2" | "h3" | "h4" | "h5" | "h6" { whole.push((r.y, r.y + r.height + 48.0)) } else if look.natural.is_some() || name == "tr" || l.word(doc, node, "break-inside").starts_with("avoid") {
+            whole.push((r.y, r.y + r.height))
+        }
+    }
+    let cuts: Vec<f64> = [0.0]
+    let top = 0.0
+    while cuts.len() < MOST_SHEETS {
+        let next = top + height
+        for f in forced { if f > top + 0.5 && f < next { next = f } }
+        if next >= end - 0.5 { break }
+        // Where things lie over each other nothing may be free of all of them. Then only lines count.
+        next = clean_cut(whole, top, next, height) ?? clean_cut(whole, top, next, height * 0.1) ?? next
+        cuts.push(next)
+        top = next
+    }
+    cuts.push(std.f64.max(end, top + 1.0))
+    cuts
+}
+
+/// The lowest place down to `limit` that goes through none of the parts which are at most `most` high.
+fn clean_cut(parts: Vec<(f64, f64)>, top: f64, limit: f64, most: f64) -> Option<f64> {
+    let at = limit
+    loop {
+        let was = at
+        for part in parts { if part.0 < at - 0.5 && part.1 > at + 0.5 && part.1 - part.0 <= most { at = part.0 } }
+        if at <= top + 0.5 { return .None }
+        if at == was { return .Some(at) }
+    }
+}
+
+fn is_cut_word(word: str) -> bool { word is "always" | "page" | "left" | "right" | "recto" | "verso" }
+
+/// What the page paints from now on is for paper: the text is written down too, and there are no
+/// backgrounds if `is_bare`.
+pub fn Layout.begin_print(mut l: Layout, is_bare: bool) {
+    l.is_bare = is_bare
+    l.is_heard = true
+}
+
+pub fn Layout.end_print(mut l: Layout) {
+    l.is_bare = false
+    l.is_heard = false
+    l.said = []
+}
+
+/// The text since the last time.
+pub fn Layout.take_said(mut l: Layout) -> Vec<Said> { std.mem.take(mut l.said) }
+
+/// Writes down a line for the PDF, if it stands upright on this sheet.
+fn Layout.say(mut l: Layout, s: Scene, letters: Vec<u32>, x: f64, base: f64, width: f64, size: f64) {
+    if !l.is_heard || !s.m.is_upright() || letters.is_empty() { return }
+    let (left, y) = s.m.at(x, base)
+    let area = s.canvas.area()
+    if y < 0.0 || y > area.height || left > area.width { return }
+    l.said.push(Said { letters: letters.clone(), x: left, y, width: width * s.m.a, size: size * s.m.d })
+}
+
+/// Whether the backgrounds of an element are left out.
+fn Layout.is_plain(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> bool {
+    l.is_bare && l.word(doc, node, "print-color-adjust") != "exact"
+}
+
+/// Light text gets darker when nothing dark is left behind it.
+fn on_paper(c: cyclops.css.Color) -> cyclops.css.Color {
+    let far = (1.0 - c.r) * (1.0 - c.r) + (1.0 - c.g) * (1.0 - c.g) + (1.0 - c.b) * (1.0 - c.b)
+    let top = std.f64.max(c.r, std.f64.max(c.g, c.b))
+    if far > 1.0 || top <= 0.0 { return c }
+    let k = std.f64.max(0.0, (top - 0.33) / top)
+    cyclops.css.Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a }
+}

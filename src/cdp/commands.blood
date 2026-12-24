@@ -71,6 +71,7 @@ pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.jso
 priv enum Answer { Yes(str), Later, Unknown }
 
 priv const DONE: str = "{}"
+priv const LARGEST_PIECE: u64 = 4_000_000
 
 priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.json.Cursor) -> str
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
@@ -315,10 +316,23 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Page.setDocumentContent" => b.targets[i].tab.run("document.open(); document.write(${q(cyclops.page.text(params, "html"))}); document.close()", ""),
         // Nothing of this exists here, so there is nothing to change.
         "Page.bringToFront" | "Page.setBypassCSP" | "Page.setInterceptFileChooserDialog" | "Page.setWebLifecycleState" | "Page.setAdBlockingEnabled" | "Page.setFontFamilies" => {},
-        "Page.printToPDF" | "Page.startScreencast" | "Page.captureSnapshot" => fail Refused { code: SERVER, message: "Cyclops does not have this yet. `Page.captureScreenshot` works." },
+        "Page.startScreencast" | "Page.captureSnapshot" => fail Refused { code: SERVER, message: "Cyclops does not have this yet. `Page.captureScreenshot` works." },
         _ => return .Unknown,
     }
     .Yes(DONE)
+}
+
+/// `IO.read`: a piece of a file at `offset`. A client asks for one after the other.
+priv fn read_file(files: Vec<(u64, Vec<u8>)>, params: std.json.Cursor) -> str fails { Refused } {
+    let handle = std.num.parse_u64(cyclops.page.text(params, "handle")) ?? 0
+    for file in files {
+        if file.0 != handle { continue }
+        let from = std.num.min(cyclops.page.number(params, "offset"), file.1.len())
+        let size = cyclops.page.number(params, "size")
+        let to = std.num.min(from + (if size == 0 { LARGEST_PIECE } else { std.num.min(size, LARGEST_PIECE) }), file.1.len())
+        return "{\"base64Encoded\":true,\"data\":\"${std.enc.base64_str(file.1.slice(from, to), .Standard)}\",\"eof\":${to == file.1.len()}}"
+    }
+    fail Refused { code: BAD_PARAMS, message: "Invalid stream handle" }
 }
 
 /// Another name for the page's world: there are no separate ones.
@@ -341,6 +355,11 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             for at in 0..b.targets[i].worlds.len() { b.event(s, "Runtime.executionContextCreated", b.world(i, at)) }
         },
         "Runtime.disable" => b.sessions[s].has_runtime = false,
+        "IO.read" => return .Yes(read_file(b.targets[i].tab.files, params)?),
+        "IO.close" => {
+            let handle = std.num.parse_u64(cyclops.page.text(params, "handle")) ?? 0
+            b.targets[i].tab.files.retain { f => f.0 != handle }
+        },
         "Runtime.runIfWaitingForDebugger" => b.release(b.sessions[s].tab),
         "Runtime.addBinding" => {
             let name = need(params, "name")?

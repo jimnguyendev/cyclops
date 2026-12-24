@@ -1,0 +1,190 @@
+/// Writes PDF files.
+///
+/// A PDF is a list of numbered objects and a table at the end that says where each begins. Every
+/// sheet here is a picture, painted like any other, under text that is not shown: a reader can
+/// search, select and copy it. The letters of that text have no shapes, so the file needs no font.
+namespace cyclops.paint
+
+pub struct Pdf {
+    out: Vec<u8>
+    /// Where each object begins, by its number.
+    places: Vec<u64>
+    sheets: Vec<u64>
+    /// Characters that need more than two bytes. They take turns at the codes from `RARE` on.
+    rare: Vec<u32>
+}
+
+/// Text on a sheet. Everything here is in points, from the top left corner.
+pub struct Words { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64 }
+
+pub struct Link { pub url: str, pub place: Rect }
+
+const CATALOG: u64 = 1
+const SHEETS: u64 = 2
+const FONT: u64 = 3
+const LETTERS: u64 = 4
+const MEANING: u64 = 5
+const SHAPE: u64 = 6
+const ABOUT: u64 = 7
+
+const RARE: u32 = 0xd800
+const MOST_RARE: u64 = 2048
+
+/// A code of the font is the character itself.
+const MEANINGS: str = """
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Adobe-Identity-UCS def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+1 beginbfrange <0000> <D7FF> <0000> endbfrange
+1 beginbfrange <E000> <FFFF> <E000> endbfrange
+"""
+const MEANINGS_END: str = "endcmap CMapName currentdict /CMap defineresource pop end end\n"
+
+pub fn Pdf.new() -> Pdf {
+    let p = Pdf { out: [], places: std.Vec.filled(ABOUT + 1, 0), sheets: [], rare: [] }
+    // The second line tells programs that this is no plain text.
+    p.put("%PDF-1.7\n%")
+    for b in [0xe2u8, 0xe3u8, 0xcfu8, 0xd3u8, 10u8] { p.out.push(b) }
+    p.begin(CATALOG)
+    p.put("<< /Type /Catalog /Pages ${SHEETS} 0 R >>\nendobj\n")
+    p.begin(FONT)
+    p.put("<< /Type /Font /Subtype /Type0 /BaseFont /Unseen /Encoding /Identity-H /DescendantFonts [${LETTERS} 0 R] /ToUnicode ${MEANING} 0 R >>\nendobj\n")
+    p.begin(LETTERS)
+    p.put("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Unseen /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 500 /FontDescriptor ${SHAPE} 0 R >>\nendobj\n")
+    p.begin(SHAPE)
+    p.put("<< /Type /FontDescriptor /FontName /Unseen /Flags 32 /FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>\nendobj\n")
+    p
+}
+
+fn Pdf.put(mut p: Pdf, text: str) {
+    let bytes: [u8] = text
+    p.out.append_copy(bytes.to_vec())
+}
+
+fn Pdf.begin(mut p: Pdf, number: u64) {
+    p.places[number] = p.out.len()
+    p.put("${number} 0 obj\n")
+}
+
+fn Pdf.fresh(mut p: Pdf) -> u64 {
+    p.places.push(0)
+    let number = p.places.len() - 1
+    p.begin(number)
+    number
+}
+
+fn Pdf.put_stream(mut p: Pdf, about: str, text: str) {
+    let bytes: [u8] = text
+    p.put_packed("${about} /Filter /FlateDecode", std.compress.deflate.deflate_zlib_level(bytes, 6))
+}
+
+fn Pdf.put_packed(mut p: Pdf, about: str, move bytes: Vec<u8>) {
+    p.put("<< ${about} /Length ${bytes.len()} >>\nstream\n")
+    p.out.append_move(move bytes)
+    p.put("\nendstream\nendobj\n")
+}
+
+/// Adds a sheet of `size` with `picture` in `place`.
+pub fn Pdf.add(mut p: Pdf, size: (f64, f64), picture: Canvas, place: Rect, words: Vec<Words>, links: Vec<Link>) {
+    let image = p.fresh()
+    let (packed, _) = packed_rows(picture)
+    let about = "/Type /XObject /Subtype /Image /Width ${picture.width} /Height ${picture.height} /ColorSpace /DeviceRGB /BitsPerComponent 8"
+    // Photographs take less room as a JPEG.
+    let photo: Vec<u8> = if packed.len() > 500_000 { write_jpeg(picture, 88) } else { [] }
+    if photo.is_empty() || photo.len() > packed.len() / 2 {
+        p.put_packed("${about} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${picture.width} >>", move packed)
+    } else { p.put_packed("${about} /Filter /DCTDecode", move photo) }
+    let marks: Vec<str> = []
+    marks.push("q ${points(place.width)} 0 0 ${points(place.height)} ${points(place.x)} ${points(size.1 - place.y - place.height)} cm /I Do Q\nBT 3 Tr\n")
+    for w in words {
+        let codes: Vec<u32> = []
+        for c in w.letters { codes.push(p.code_of(c)) }
+        if w.size <= 0.0 || w.width <= 0.0 || codes.is_empty() { continue }
+        // Every letter is half as wide as high, and stretched until the line fits.
+        let stretch = w.width / (codes.len().to_f64() * 0.5 * w.size) * 100.0
+        marks.push("/F ${points(w.size)} Tf ${points(stretch)} Tz 1 0 0 1 ${points(w.x)} ${points(size.1 - w.y)} Tm <${in_hex(codes)}> Tj\n")
+    }
+    marks.push("ET")
+    let content = p.fresh()
+    p.put_stream("", std.text.join(marks, ""))
+    let sheet = p.fresh()
+    p.put("<< /Type /Page /Parent ${SHEETS} 0 R /MediaBox [0 0 ${points(size.0)} ${points(size.1)}] /Contents ${content} 0 R /Resources << /XObject << /I ${image} 0 R >> /Font << /F ${FONT} 0 R >> >> /Annots [")
+    for link in links {
+        let r = link.place
+        let url: [u8] = link.url
+        let codes: Vec<u32> = [b.to_u32() for b in url]
+        p.put("<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [${points(r.x)} ${points(size.1 - r.y - r.height)} ${points(r.x + r.width)} ${points(size.1 - r.y)}] /A << /S /URI /URI <${in_bytes(codes)}> >> >>\n")
+    }
+    p.put("] >>\nendobj\n")
+    p.sheets.push(sheet)
+}
+
+/// Ends the file.
+pub fn Pdf.finish(move p: Pdf, title: str) -> Vec<u8> {
+    let p = move p
+    p.begin(SHEETS)
+    p.put("<< /Type /Pages /Count ${p.sheets.len()} /Kids [${std.text.join(["${n} 0 R" for n in p.sheets], " ")}] >>\nendobj\n")
+    let codes: Vec<u32> = [0xfeff]
+    for c: u32 in title.chars() { put_units(mut codes, c) }
+    let meanings: Vec<str> = [MEANINGS]
+    for i in 0..p.rare.len() {
+        let units: Vec<u32> = []
+        put_units(mut units, p.rare[i])
+        meanings.push("1 beginbfchar <${in_hex([RARE + i.to_u32()])}> <${in_hex(units)}> endbfchar")
+    }
+    meanings.push(MEANINGS_END.clone())
+    p.begin(MEANING)
+    p.put_stream("", std.text.join(meanings, "\n"))
+    p.begin(ABOUT)
+    p.put("<< /Title <${in_hex(codes)}> /Producer (Cyclops) >>\nendobj\n")
+    let table = p.out.len()
+    p.put("xref\n0 ${p.places.len()}\n0000000000 65535 f \n")
+    for n in 1..p.places.len() {
+        let digits = "${p.places[n]}"
+        p.put("${"0".repeat(10 - digits.len())}${digits} 00000 n \n")
+    }
+    p.put("trailer\n<< /Size ${p.places.len()} /Root ${CATALOG} 0 R /Info ${ABOUT} 0 R >>\nstartxref\n${table}\n%%EOF\n")
+    p.out
+}
+
+fn Pdf.code_of(mut p: Pdf, c: u32) -> u32 {
+    if c < 0x10000 { return c }
+    for i in 0..p.rare.len() { if p.rare[i] == c { return RARE + i.to_u32() } }
+    if p.rare.len() == MOST_RARE { return 0xfffd }
+    p.rare.push(c)
+    RARE + p.rare.len().to_u32() - 1
+}
+
+/// A number with two digits behind the point. A PDF knows no exponents.
+fn points(n: f64) -> str {
+    let hundredths = std.f64.round_ties_even(std.f64.min(std.f64.abs(n), 1000000.0) * 100.0).to_u64()
+    let rest = hundredths % 100
+    "${if n < 0.0 { "-" } else { "" }}${hundredths / 100}.${if rest < 10 { "0" } else { "" }}${rest}"
+}
+
+fn put_units(mut out: Vec<u32>, c: u32) {
+    if c < 0x10000 { out.push(c) } else {
+        out.push(0xd800 + ((c - 0x10000) >> 10))
+        out.push(0xdc00 + (c & 0x3ff))
+    }
+}
+
+const DIGITS: [u8; 16] = b"0123456789abcdef"
+
+fn in_hex(units: Vec<u32>) -> str {
+    let codes: Vec<u32> = []
+    for u in units {
+        codes.push(u >> 8)
+        codes.push(u & 255)
+    }
+    in_bytes(codes)
+}
+
+fn in_bytes(codes: Vec<u32>) -> str {
+    let out: Vec<u8> = Vec.with_capacity(codes.len() * 2)
+    for c in codes {
+        out.push(DIGITS[(c >> 4 & 15).to_u64()])
+        out.push(DIGITS[(c & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out)
+}
