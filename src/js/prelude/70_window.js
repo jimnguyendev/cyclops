@@ -38,7 +38,9 @@ class Location {
   get href() { return info.url; } set href(v) { navigate(v); } assign(v) { navigate(v); } replace(v) { navigate(v, { replace: true }); } reload() { ask("navigate", { url: info.url, reload: true, replace: true }); } toString() { return info.url; }
   get origin() { return host.originOf(here()); } get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
 }
-for (const k of ["protocol", "host", "hostname", "port", "pathname", "search", "hash"]) { const d = Object.getOwnPropertyDescriptor({ get [k]() { return new window.URL(info.url)[k]; }, set [k](v) { const u = new window.URL(info.url); u[k] = v; navigate(u.href); } }, k); defineProperty(Location.prototype, k, { ...d, enumerable: true, configurable: true }); }
+for (const k of ["protocol", "host", "hostname", "port", "pathname", "search"]) { const d = Object.getOwnPropertyDescriptor({ get [k]() { return new window.URL(info.url)[k]; }, set [k](v) { const u = new window.URL(info.url); u[k] = v; navigate(u.href); } }, k); defineProperty(Location.prototype, k, { ...d, enumerable: true, configurable: true }); }
+// Setting the same hash does nothing, and an empty one leaves the `#`, so that the page stays.
+defineProperty(Location.prototype, "hash", { get() { return new window.URL(info.url).hash; }, set(v) { const u = new window.URL(info.url), had = u.hash; u.hash = v; if (u.hash !== had) navigate(u.hash === "" ? `${u.href.split("#")[0]}#` : u.href); }, enumerable: true, configurable: true });
 platform(Location);
 const location = host.create(Location.prototype);
 defineProperty(window, "location", { get() { return location; }, set(v) { navigate(v); }, enumerable: true, configurable: false });

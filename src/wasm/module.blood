@@ -1,0 +1,437 @@
+/// WebAssembly: reading a module.
+///
+/// A module is a list of sections: types, imports, functions and so on, then the code. This file
+/// reads all of them but the code, checks what can be checked, and hands the bodies of the
+/// functions to `translate.blood`. Running one is in `run.blood`. Nothing here knows JavaScript.
+///
+/// Left out: threads, garbage-collected types, exceptions, more than one memory and 64-bit memories.
+namespace cyclops.wasm
+
+// The types of values. A vector takes two places of the stack, everything else one.
+pub const I32: u8 = 0
+pub const I64: u8 = 1
+pub const F32: u8 = 2
+pub const F64: u8 = 3
+pub const V128: u8 = 4
+pub const FUNCREF: u8 = 5
+pub const EXTERNREF: u8 = 6
+/// What code that is never reached has on its stack: it fits everywhere.
+const ANY: u8 = 7
+
+// What can be imported and exported.
+pub const FUNC: u8 = 0
+pub const TABLE: u8 = 1
+pub const MEMORY: u8 = 2
+pub const GLOBAL: u8 = 3
+
+pub const PAGE: u64 = 65536
+pub const MAX_PAGES: u64 = 65536
+const MAX_LOCALS: u64 = 50_000
+const MAX_TABLE: u64 = 10_000_000
+
+/// Why bytes are not a module, and where.
+pub struct Bad { pub text: str, pub at: u64 }
+
+@derive(Eq)
+pub struct FuncType { pub params: Vec<u8>, pub results: Vec<u8> }
+
+@derive(Copy, Eq)
+pub struct Limits { pub min: u64, pub max: Option<u64> }
+
+@derive(Copy, Eq)
+pub struct TableType { pub kind: u8, pub limits: Limits }
+
+@derive(Copy, Eq)
+pub struct GlobalType { pub kind: u8, pub is_mutable: bool }
+
+pub enum Shape { Func(u32), Table(TableType), Memory(Limits), Global(GlobalType) }
+pub struct Import { pub module: str, pub name: str, pub shape: Shape }
+pub struct Export { pub name: str, pub kind: u8, pub index: u32 }
+
+/// A step of the little programs that make the first value of a global or say where data goes.
+@derive(Copy)
+enum Step { Const(u64), Vector(u64, u64), Global(u32), Func(u32), Null, Add32, Sub32, Mul32, Add64, Sub64, Mul64 }
+
+/// `Active` is copied when the module starts, `Passive` when the code says so, `Declared` never.
+enum Mode { Active { index: u32, at: Vec<Step> }, Passive, Declared }
+struct Elem { kind: u8, mode: Mode, items: Vec<Vec<Step>> }
+struct Data { mode: Mode, bytes: Vec<u8> }
+
+pub struct Module {
+    pub types: Vec<FuncType> = []
+    pub imports: Vec<Import> = []
+    pub exports: Vec<Export> = []
+    /// The type of each function, the imported ones first. The same goes for the next three.
+    pub funcs: Vec<u32> = []
+    pub tables: Vec<TableType> = []
+    pub memories: Vec<Limits> = []
+    pub globals: Vec<GlobalType> = []
+    imported: [u32; 4] = [0, 0, 0, 0]
+    /// The first values of the globals and tables that are not imported.
+    first_values: Vec<Vec<Step>> = []
+    table_values: Vec<Vec<Step>> = []
+    start: Option<u32> = .None
+    elems: Vec<Elem> = []
+    datas: Vec<Data> = []
+    data_count: Option<u64> = .None
+    /// Functions that `ref.func` may name.
+    named: Set<u32> = Set.new()
+    pub customs: Vec<(str, Vec<u8>)> = []
+    /// The numbers all modules of a store agree on for the types, see `Store.add`.
+    shared_types: Vec<u32> = []
+    /// The translated code of all functions, and where each one begins.
+    ops: Vec<Op> = []
+    starts: Vec<u32> = []
+    /// Type and table of each indirect call.
+    sites: Vec<(u32, u32)> = []
+}
+
+pub fn width(kind: u8) -> u64 { if kind == V128 { 2 } else { 1 } }
+pub fn width_of(kinds: [u8]) -> u64 {
+    let n: u64 = 0
+    for k in kinds { n += width(k) }
+    n
+}
+
+pub fn kind_name(kind: u8) -> str {
+    match kind { I32 => "i32", I64 => "i64", F32 => "f32", F64 => "f64", V128 => "v128", FUNCREF => "funcref", EXTERNREF => "externref", _ => "any" }
+}
+
+// The bytes
+
+struct Reader { bytes: Vec<u8>, at: u64 = 0, end: u64 }
+
+fn Reader.bad<T>(r: Reader, text: view str) -> T fails { Bad } { fail Bad { text: text.to_owned(), at: r.at } }
+
+@inline
+fn Reader.byte(mut r: Reader) -> u8 fails { Bad } {
+    if r.at >= r.end { fail Bad { text: "unexpected end", at: r.at } }
+    let b = r.bytes[r.at]
+    r.at += 1
+    b
+}
+
+/// An unsigned number, seven bits to a byte.
+@inline
+fn Reader.u32_(mut r: Reader) -> u32 fails { Bad } {
+    if r.at < r.end && r.bytes[r.at] < 128 {
+        r.at += 1
+        return r.bytes[r.at - 1].to_u32()
+    }
+    r.long_u32()?
+}
+
+fn Reader.long_u32(mut r: Reader) -> u32 fails { Bad } {
+    let n: u64 = 0
+    for i in 0..5u64 {
+        let b = r.byte()?.to_u64()
+        n = n | (b & 127) << (7 * i)
+        if b < 128 {
+            if n > 0xffff_ffff { return r.bad("integer too large")? }
+            return n.to_u32()
+        }
+    }
+    r.bad("integer representation too long")?
+}
+
+@overflow(wrap)
+fn Reader.signed(mut r: Reader, bits: u64) -> i64 fails { Bad } {
+    let n: i64 = 0
+    let shift: i64 = 0
+    let most = (bits + 6) / 7
+    for i in 0..most {
+        let b = r.byte()?.to_i64()
+        n = n | (b & 127) << shift
+        shift += 7
+        if b < 128 {
+            if shift < 64 && b & 64 != 0 { n = n | (-1i64) << shift }
+            if i + 1 == most {
+                // The bits that do not fit must repeat the sign.
+                let used = (bits - 7 * i).to_i64()
+                let top = (b << 57) >> 57
+                let rest = top >> (used - 1)
+                if rest != 0 && rest != -1 { return r.bad("integer too large")? }
+            }
+            return n
+        }
+    }
+    r.bad("integer representation too long")?
+}
+
+fn Reader.fixed(mut r: Reader, size: u64) -> u64 fails { Bad } {
+    let n: u64 = 0
+    for i in 0..size { n = n | r.byte()?.to_u64() << (8 * i) }
+    n
+}
+
+fn Reader.take(mut r: Reader, count: u64) -> Vec<u8> fails { Bad } {
+    if count > r.end - r.at { return r.bad("length out of bounds")? }
+    r.at += count
+    r.bytes.slice(r.at - count, r.at)
+}
+
+fn Reader.name(mut r: Reader) -> str fails { Bad } {
+    let count = r.u32_()?.to_u64()
+    let bytes = r.take(count)?
+    std.text.from_utf8_slice(bytes.view_of()) ?? r.bad("malformed UTF-8 encoding")?
+}
+
+fn Reader.kind(mut r: Reader) -> u8 fails { Bad } {
+    match r.byte()? {
+        0x7f => I32, 0x7e => I64, 0x7d => F32, 0x7c => F64, 0x7b => V128, 0x70 => FUNCREF, 0x6f => EXTERNREF
+        0x63 | 0x64 => r.ref_kind()?,
+        _ => r.bad("malformed value type")?,
+    }
+}
+
+/// Newer modules write `(ref null func)` with a byte before it. That a reference cannot be null is
+/// not kept: whoever uses one looks anyway.
+fn Reader.ref_kind(mut r: Reader) -> u8 fails { Bad } {
+    match r.byte()? { 0x70 => FUNCREF, 0x6f => EXTERNREF, 0x63 | 0x64 => r.ref_kind()?, _ => r.bad("malformed reference type")? }
+}
+
+fn Reader.limits(mut r: Reader, most: u64) -> Limits fails { Bad } {
+    let flag = r.byte()?
+    if flag > 1 { return r.bad(if flag < 8 { "malformed limits flags: shared and 64-bit memories are not supported" } else { "malformed limits flags" })? }
+    let min = r.u32_()?.to_u64()
+    let max: Option<u64> = if flag == 1 { .Some(r.u32_()?.to_u64()) } else { .None }
+    if min > most || (max ?? 0) > most { return r.bad("memory size must be at most 65536 pages (4GiB)")? }
+    if max is .Some(m) { if m < min { return r.bad("size minimum must not be greater than maximum")? } }
+    Limits { min, max }
+}
+
+fn Reader.table_type(mut r: Reader) -> TableType fails { Bad } {
+    let kind = r.ref_kind()?
+    TableType { kind, limits: r.limits(0xffff_ffff)? }
+}
+
+fn Reader.global_type(mut r: Reader) -> GlobalType fails { Bad } {
+    let kind = r.kind()?
+    let flag = r.byte()?
+    if flag > 1 { return r.bad("malformed mutability")? }
+    GlobalType { kind, is_mutable: flag == 1 }
+}
+
+// The sections
+
+pub fn is_module(bytes: [u8]) -> bool { bytes.len >= 8 && bytes[0..8].to_vec() == [0u8, 0x61, 0x73, 0x6d, 1, 0, 0, 0] }
+
+/// Reads, checks and translates a whole module.
+pub fn read(move bytes: Vec<u8>) -> Module fails { Bad } {
+    let size = bytes.len()
+    if size < 4 || bytes.slice(0, 4) != [0u8, 0x61, 0x73, 0x6d] { fail Bad { text: "expected magic word 00 61 73 6d", at: 0 } }
+    if size < 8 || bytes.slice(4, 8) != [1u8, 0, 0, 0] { fail Bad { text: "expected version 01 00 00 00", at: 4 } }
+    let r = Reader { bytes: move bytes, at: 8, end: size }
+    let m = Module {}
+    let last: u64 = 0
+    let bodies: u64 = 0
+    let declared: u64 = 0
+    while r.at < size {
+        let id = r.byte()?
+        let length = r.u32_()?.to_u64()
+        if length > size - r.at { return r.bad("length out of bounds")? }
+        let end = r.at + length
+        r.end = end
+        if id == 0 {
+            let name = r.name()?
+            m.customs.push((name, r.take(end - r.at)?))
+        } else {
+            // Their order is fixed, and it is not that of their numbers.
+            let rank: u64 = match id { 12 => 10, 10 => 11, 11 => 12, n if n < 10 => n.to_u64(), _ => r.bad("malformed section id")? }
+            if rank <= last { return r.bad("unexpected content after last section")? }
+            last = rank
+            // How many functions there are must be known before anything names one.
+            if id == 10 {
+                bodies = r.u32_()?.to_u64()
+                if bodies != declared { return r.bad("function and code section have inconsistent lengths")? }
+                m.check_data_count(r)?
+                m.translate_all(mut r)?
+            } else {
+                if id == 12 { m.data_count = .Some(r.u32_()?.to_u64()) } else {
+                    let count = r.u32_()?.to_u64()
+                    if id == 8 { m.set_start(r, count)? } else { for _ in 0..count { m.item(mut r, id)? } }
+                    if id == 3 { declared = count }
+                }
+            }
+            if r.at != end { return r.bad("section size mismatch")? }
+        }
+        r.end = size
+    }
+    if bodies != declared { return r.bad("function and code section have inconsistent lengths")? }
+    if m.data_count is .Some(n) { if n != m.datas.len() { return r.bad("data count and data section have inconsistent lengths")? } }
+    m
+}
+
+fn Module.check_data_count(m: Module, r: Reader) fails { Bad } { if m.memories.len() > 1 { r.bad("multiple memories are not supported")? } }
+
+fn Module.set_start(mut m: Module, r: Reader, index: u64) fails { Bad } {
+    if index >= m.funcs.len() { return r.bad("unknown function")? }
+    let type_ = m.funcs[index].to_u64()
+    if !m.types[type_].params.is_empty() || !m.types[type_].results.is_empty() { return r.bad("start function")? }
+    m.start = .Some(index.to_u32())
+}
+
+/// One entry of a section.
+fn Module.item(mut m: Module, mut r: Reader, id: u8) fails { Bad } {
+    match id {
+        1 => {
+            if r.byte()? != 0x60 { return r.bad("malformed type: only functions are supported")? }
+            let params: Vec<u8> = []
+            for _ in 0..r.u32_()? { params.push(r.kind()?) }
+            let results: Vec<u8> = []
+            for _ in 0..r.u32_()? { results.push(r.kind()?) }
+            m.types.push(FuncType { params, results })
+        },
+        2 => {
+            let module = r.name()?
+            let name = r.name()?
+            let kind = r.byte()?
+            let shape: Shape = match kind {
+                FUNC => {
+                    let type_ = r.u32_()?
+                    m.check_type(r, type_)?
+                    m.funcs.push(type_)
+                    .Func(type_)
+                },
+                TABLE => {
+                    let t = r.table_type()?
+                    m.tables.push(t)
+                    .Table(t)
+                },
+                MEMORY => {
+                    let limits = r.limits(MAX_PAGES)?
+                    m.memories.push(limits)
+                    .Memory(limits)
+                },
+                GLOBAL => {
+                    let g = r.global_type()?
+                    m.globals.push(g)
+                    .Global(g)
+                },
+                _ => r.bad("malformed import kind")?,
+            }
+            m.imported[kind.to_u64()] += 1
+            m.imports.push(Import { module, name, shape })
+        },
+        3 => {
+            let type_ = r.u32_()?
+            m.check_type(r, type_)?
+            m.funcs.push(type_)
+        },
+        4 => {
+            // 0x40 0x00 says that a first value follows.
+            let has_value = r.at < r.end && r.bytes[r.at] == 0x40
+            if has_value {
+                let _ = r.byte()?
+                if r.byte()? != 0 { return r.bad("malformed table")? }
+            }
+            let t = r.table_type()?
+            m.table_values.push(if has_value { m.steps(mut r, t.kind)? } else { [.Null] })
+            m.tables.push(t)
+        },
+        5 => m.memories.push(r.limits(MAX_PAGES)?),
+        6 => {
+            let g = r.global_type()?
+            m.first_values.push(m.steps(mut r, g.kind)?)
+            m.globals.push(g)
+        },
+        7 => {
+            let name = r.name()?
+            let kind = r.byte()?
+            let index = r.u32_()?
+            let count = match kind { FUNC => m.funcs.len(), TABLE => m.tables.len(), MEMORY => m.memories.len(), GLOBAL => m.globals.len(), _ => r.bad("malformed export kind")? }
+            if index.to_u64() >= count { return r.bad("unknown ${shape_name(kind)} ${index}")? }
+            for e in m.exports { if e.name == name { return r.bad("Duplicate export name '${name}'")? } }
+            if kind == FUNC { m.named.insert(index) }
+            m.exports.push(Export { name, kind, index })
+        },
+        9 => m.elem(mut r)?,
+        11 => {
+            let flag = r.u32_()?
+            if flag > 2 { return r.bad("malformed data segment kind")? }
+            let mode: Mode = if flag == 1 { .Passive } else {
+                let index = if flag == 2 { r.u32_()? } else { 0 }
+                if index.to_u64() >= m.memories.len() { return r.bad("unknown memory ${index}")? }
+                .Active { index, at: m.steps(mut r, I32)? }
+            }
+            let count = r.u32_()?.to_u64()
+            m.datas.push(Data { mode, bytes: r.take(count)? })
+        },
+        _ => {},
+    }
+}
+
+pub fn shape_name(kind: u8) -> str { match kind { FUNC => "function", TABLE => "table", MEMORY => "memory", _ => "global" } }
+
+fn Module.check_type(m: Module, r: Reader, type_: u32) fails { Bad } { if type_.to_u64() >= m.types.len() { r.bad("unknown type ${type_}")? } }
+
+/// A list of functions for a table. The flag says which of its parts are written down.
+fn Module.elem(mut m: Module, mut r: Reader) fails { Bad } {
+    let flag = r.u32_()?
+    if flag > 7 { return r.bad("malformed elements segment kind")? }
+    let has_steps = flag & 4 != 0
+    let kind = FUNCREF
+    let mode: Mode = .Passive
+    if flag & 1 == 0 {
+        let index = if flag & 2 != 0 { r.u32_()? } else { 0 }
+        if index.to_u64() >= m.tables.len() { return r.bad("unknown table ${index}")? }
+        mode = .Active { index, at: m.steps(mut r, I32)? }
+    } else if flag & 2 != 0 { mode = .Declared }
+    if flag & 3 != 0 {
+        if has_steps { kind = r.ref_kind()? } else if r.byte()? != 0 { return r.bad("malformed element kind")? }
+    }
+    if mode is .Active { index, .. } { if m.tables[index.to_u64()].kind != kind { return r.bad("type mismatch")? } }
+    let items: Vec<Vec<Step>> = []
+    for _ in 0..r.u32_()? {
+        if has_steps { items.push(m.steps(mut r, kind)?) } else {
+            let f = r.u32_()?
+            if f.to_u64() >= m.funcs.len() { return r.bad("unknown function ${f}")? }
+            m.named.insert(f)
+            items.push([.Func(f)])
+        }
+    }
+    m.elems.push(Elem { kind, mode, items })
+}
+
+/// A constant expression that comes to a value of `kind`.
+fn Module.steps(mut m: Module, mut r: Reader, kind: u8) -> Vec<Step> fails { Bad } {
+    let steps: Vec<Step> = []
+    let types: Vec<u8> = []
+    loop {
+        let (step, type_): (Step, u8) = match r.byte()? {
+            0x0b => break,
+            0x41 => (.Const(r.signed(32)?.to_u64() & 0xffff_ffff), I32),
+            0x42 => (.Const(r.signed(64)?.to_u64()), I64),
+            0x43 => (.Const(r.fixed(4)?), F32),
+            0x44 => (.Const(r.fixed(8)?), F64),
+            0xfd => {
+                if r.u32_()? != 12 { return r.bad("constant expression required")? }
+                let low = r.fixed(8)?
+                (.Vector(low, r.fixed(8)?), V128)
+            },
+            0x23 => {
+                let g = r.u32_()?
+                if g.to_u64() >= m.globals.len() { return r.bad("unknown global ${g}")? }
+                if m.globals[g.to_u64()].is_mutable { return r.bad("constant expression required")? }
+                (.Global(g), m.globals[g.to_u64()].kind)
+            },
+            0xd0 => (.Null, r.ref_kind()?),
+            0xd2 => {
+                let f = r.u32_()?
+                if f.to_u64() >= m.funcs.len() { return r.bad("unknown function ${f}")? }
+                m.named.insert(f)
+                (.Func(f), FUNCREF)
+            },
+            0x6a => (.Add32, I32), 0x6b => (.Sub32, I32), 0x6c => (.Mul32, I32)
+            0x7c => (.Add64, I64), 0x7d => (.Sub64, I64), 0x7e => (.Mul64, I64)
+            _ => r.bad("constant expression required")?,
+        }
+        if step is .Add32 | .Sub32 | .Mul32 | .Add64 | .Sub64 | .Mul64 {
+            for _ in 0..2u64 { if types.try_pop() != .Some(type_) { return r.bad("type mismatch")? } }
+        }
+        types.push(type_)
+        steps.push(step)
+    }
+    if types != [kind] { return r.bad("type mismatch in constant expression, expected ${kind_name(kind)}")? }
+    steps
+}

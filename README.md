@@ -76,13 +76,14 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 
 - **JavaScript:** 96.0% of the [test262](https://github.com/tc39/test262) tests that were run (37,099 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, two-dimensional canvas.
+- **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
 - **Real sites:** on 15 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and Hacker News.
 
 ## What does not work
 
 - Screenshots and PDF. Cyclops knows where boxes are but never paints them.
-- WebAssembly, WebGL, audio and video.
+- WebGL, audio and video.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - An iframe has no JavaScript world of its own.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
@@ -110,6 +111,7 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | `src/layout` | The cascade and the boxes | 2,120 |
 | `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 13,421 |
 | `src/js/prelude` | Web APIs, written in JavaScript | 5,404 |
+| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 2,825 |
 | `src/regex` | Regular expressions | 1,003 |
 | `src/unicode` | Character tables, mostly generated | 3,788 |
 | `src/page` | Loading, history, timers | 961 |
@@ -122,6 +124,8 @@ tools/dev.sh test                                  # unit tests
 node tools/compare_js.mjs                          # the same scripts in Cyclops and in Node
 node tools/fuzz_js.mjs                             # random programs, compared with Node
 node tools/test262.mjs PATH_TO_TEST262             # the official JavaScript suite
+CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known answer
+node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser
 node tools/bench.mjs --ours PATH_TO_BINARY
 ```

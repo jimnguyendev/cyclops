@@ -1,0 +1,227 @@
+/// WebAssembly: what lives while modules run.
+///
+/// All instances of a page share one `Store`. A function, table, memory or global is a number
+/// here, so handing one from an instance to another is handing over its number.
+namespace cyclops.wasm
+
+@derive(Copy)
+pub enum Func {
+    /// `code` counts the functions of the module that are not imported.
+    Own { instance: u32, code: u32, type_: u32 }
+    /// A function of whoever runs the store, who knows it by `host`.
+    Host { host: u32, type_: u32 }
+}
+
+pub struct Table { pub type_: TableType, pub items: Vec<u64> }
+/// `type_.min` grows with the memory. The bytes may be lent out between two runs.
+pub struct Memory { pub limits: Limits, pub bytes: Vec<u8> }
+pub struct Global { pub type_: GlobalType, pub value: [u64; 2] }
+
+pub struct Instance {
+    pub module: u32
+    pub funcs: Vec<u32>
+    pub tables: Vec<u32>
+    pub memories: Vec<u32>
+    pub globals: Vec<u32>
+    /// Segments are used up when they are copied or dropped.
+    elems: Vec<Vec<u64>>
+    datas: Vec<Vec<u8>>
+}
+
+/// What an import is given: numbers in the store.
+@derive(Copy)
+pub enum Given { Func(u32), Table(u32), Memory(u32), Global(u32) }
+
+pub struct Store {
+    pub modules: Vec<Module> = []
+    pub instances: Vec<Instance> = []
+    pub funcs: Vec<Func> = []
+    pub tables: Vec<Table> = []
+    pub memories: Vec<Memory> = []
+    pub globals: Vec<Global> = []
+    /// Every type once, so that two functions have the same type if the numbers are the same.
+    pub types: Vec<FuncType> = []
+    /// The frames of all running functions. The first free place is `top`.
+    pub stack: Vec<u64> = []
+    pub top: u64 = 0
+    /// Calls that led into another instance.
+    away: Vec<Away> = []
+}
+
+const STACK: u64 = 1 << 19
+
+/// Why an instance could not be made, or a program stopped.
+pub enum Stop { Link(str), Trap(str) }
+
+pub fn Store.type_number(mut s: Store, wanted: FuncType) -> u32 {
+    for i in 0..s.types.len() { if s.types[i] == wanted { return i.to_u32() } }
+    s.types.push(wanted.clone())
+    (s.types.len() - 1).to_u32()
+}
+
+pub fn Store.add(mut s: Store, move m: Module) -> u32 {
+    for i in 0..m.types.len() { m.shared_types.push(s.type_number(m.types[i])) }
+    s.modules.push(move m)
+    (s.modules.len() - 1).to_u32()
+}
+
+pub fn Store.type_of(s: Store, f: u32) -> u32 { match s.funcs[f.to_u64()] { .Own { type_, .. } => type_, .Host { type_, .. } => type_ } }
+
+pub fn Store.add_host(mut s: Store, host: u32, type_: u32) -> u32 {
+    s.funcs.push(.Host { host, type_ })
+    (s.funcs.len() - 1).to_u32()
+}
+
+pub fn Store.add_memory(mut s: Store, limits: Limits) -> u32 {
+    s.memories.push(Memory { limits, bytes: Vec.filled(limits.min * PAGE, 0u8) })
+    (s.memories.len() - 1).to_u32()
+}
+
+pub fn Store.add_table(mut s: Store, type_: TableType, value: u64) -> u32 {
+    s.tables.push(Table { type_, items: Vec.filled(type_.limits.min, value) })
+    (s.tables.len() - 1).to_u32()
+}
+
+pub fn Store.add_global(mut s: Store, type_: GlobalType, value: [u64; 2]) -> u32 {
+    s.globals.push(Global { type_, value })
+    (s.globals.len() - 1).to_u32()
+}
+
+pub fn Store.grow_table(mut s: Store, table: u64, by: u64, value: u64) -> Option<u64> {
+    let had = s.tables[table].items.len()
+    if had + by > std.num.min(s.tables[table].type_.limits.max ?? MAX_TABLE, MAX_TABLE) { return .None }
+    for _ in 0..by { s.tables[table].items.push(value) }
+    .Some(had)
+}
+
+/// How many pages there were. `None` if there cannot be as many as wanted.
+pub fn Store.grow_memory(mut s: Store, memory: u64, by: u64, most: u64) -> Option<u64> {
+    let had = s.memories[memory].bytes.len() / PAGE
+    if had + by > std.num.min(s.memories[memory].limits.max ?? MAX_PAGES, most) { return .None }
+    s.memories[memory].bytes.append_move(Vec.filled(by * PAGE, 0u8))
+    s.memories[memory].limits.min = had + by
+    .Some(had)
+}
+
+fn Limits.allows(wanted: Limits, there: Limits, size: u64) -> bool {
+    if size < wanted.min { return false }
+    let .Some(most) = wanted.max else { return true }
+    if there.max is .Some(max) { max <= most } else { false }
+}
+
+/// Makes an instance. Tables and memories are filled, but `start` was not called yet: that is up
+/// to the caller, who gets the number of the function.
+pub fn Store.instantiate(mut s: Store, module: u32, given: Vec<Given>) -> (u32, Option<u32>) fails { Stop } {
+    let m = module.to_u64()
+    if s.stack.is_empty() { s.stack = Vec.filled(STACK, 0u64) }
+    let it = Instance { module, funcs: [], tables: [], memories: [], globals: [], elems: [], datas: [] }
+    for i in 0..s.modules[m].imports.len() {
+        let is_good = match given[i] {
+            .Func(f) => {
+                it.funcs.push(f)
+                if s.modules[m].imports[i].shape is .Func(type_) { s.modules[m].shared_types[type_.to_u64()] == s.type_of(f) } else { false }
+            },
+            .Table(t) => {
+                it.tables.push(t)
+                let there = s.tables[t.to_u64()].type_
+                if s.modules[m].imports[i].shape is .Table(wanted) { wanted.kind == there.kind && wanted.limits.allows(there.limits, s.tables[t.to_u64()].items.len()) } else { false }
+            },
+            .Memory(k) => {
+                it.memories.push(k)
+                let there = s.memories[k.to_u64()].limits
+                if s.modules[m].imports[i].shape is .Memory(wanted) { wanted.allows(there, there.min) } else { false }
+            },
+            .Global(g) => {
+                it.globals.push(g)
+                if s.modules[m].imports[i].shape is .Global(wanted) { wanted == s.globals[g.to_u64()].type_ } else { false }
+            },
+        }
+        if !is_good { fail Stop.Link("Import #${i} \"${s.modules[m].imports[i].module}\" \"${s.modules[m].imports[i].name}\": incompatible import type") }
+    }
+    let instance = s.instances.len().to_u32()
+    for code in 0..s.modules[m].starts.len() {
+        let type_ = s.modules[m].funcs[s.modules[m].imported[0].to_u64() + code].to_u64()
+        it.funcs.push(s.funcs.len().to_u32())
+        s.funcs.push(.Own { instance, code: code.to_u32(), type_: s.modules[m].shared_types[type_] })
+    }
+    for i in s.modules[m].imported[2].to_u64()..s.modules[m].memories.len() { it.memories.push(s.add_memory(s.modules[m].memories[i])) }
+    for i in 0..s.modules[m].first_values.len() {
+        let value = s.value_of(it, s.modules[m].first_values[i])
+        it.globals.push(s.add_global(s.modules[m].globals[s.modules[m].imported[3].to_u64() + i], value))
+    }
+    for i in 0..s.modules[m].table_values.len() {
+        let type_ = s.modules[m].tables[s.modules[m].imported[1].to_u64() + i]
+        if type_.limits.min > MAX_TABLE { fail Stop.Trap("Out of memory: Cannot allocate Wasm memory for new instance") }
+        let value = s.value_of(it, s.modules[m].table_values[i])
+        it.tables.push(s.add_table(type_, value[0]))
+    }
+    for i in 0..s.modules[m].elems.len() {
+        let items: Vec<u64> = []
+        for k in 0..s.modules[m].elems[i].items.len() { items.push(s.value_of(it, s.modules[m].elems[i].items[k])[0]) }
+        it.elems.push(items)
+    }
+    for i in 0..s.modules[m].datas.len() { it.datas.push(if s.modules[m].datas[i].mode is .Passive { s.modules[m].datas[i].bytes.clone() } else { [] }) }
+    s.instances.push(move it)
+    let at = instance.to_u64()
+    for i in 0..s.modules[m].elems.len() {
+        if s.modules[m].elems[i].mode is .Active { index, at: steps } {
+            let to = s.value_of(s.instances[at], steps)[0]
+            let table = s.instances[at].tables[index.to_u64()].to_u64()
+            let count = s.instances[at].elems[i].len()
+            if to + count > s.tables[table].items.len() { fail Stop.Trap("table index is out of bounds") }
+            for k in 0..count { s.tables[table].items[to + k] = s.instances[at].elems[i][k] }
+        }
+        if !(s.modules[m].elems[i].mode is .Passive) { s.instances[at].elems[i] = [] }
+    }
+    for i in 0..s.modules[m].datas.len() {
+        if s.modules[m].datas[i].mode is .Active { at: steps, .. } {
+            let to = s.value_of(s.instances[at], steps)[0]
+            let memory = s.instances[at].memories[0].to_u64()
+            let count = s.modules[m].datas[i].bytes.len()
+            if to + count > s.memories[memory].bytes.len() { fail Stop.Trap("data segment ${i} is out of bounds (offset ${to} + size ${count} > memory_size ${s.memories[memory].bytes.len()})") }
+            for k in 0..count { s.memories[memory].bytes[to + k] = s.modules[m].datas[i].bytes[k] }
+        }
+    }
+    let start: Option<u32> = if s.modules[m].start is .Some(f) { .Some(s.instances[at].funcs[f.to_u64()]) } else { .None }
+    (instance, start)
+}
+
+/// The value of a constant expression, which was checked when the module was read.
+@overflow(wrap)
+fn Store.value_of(s: Store, it: Instance, steps: Vec<Step>) -> [u64; 2] {
+    let stack: Vec<[u64; 2]> = []
+    for step in steps {
+        match step {
+            .Const(n) => stack.push([n, 0]),
+            .Vector(low, high) => stack.push([low, high]),
+            .Global(g) => stack.push(s.globals[it.globals[g.to_u64()].to_u64()].value),
+            .Func(f) => stack.push([it.funcs[f.to_u64()].to_u64() + 1, 0]),
+            .Null => stack.push([0, 0]),
+            _ => {
+                let y = (stack.try_pop() ?? [0, 0])[0]
+                let x = (stack.try_pop() ?? [0, 0])[0]
+                stack.push([match step {
+                    .Add32 => x + y & 0xffff_ffff, .Sub32 => x - y & 0xffff_ffff, .Mul32 => x * y & 0xffff_ffff
+                    .Add64 => x + y, .Sub64 => x - y, _ => x * y
+                }, 0])
+            },
+        }
+    }
+    stack.try_pop() ?? [0, 0]
+}
+
+/// The number of what an instance exports under `index`.
+pub fn Store.exported(s: Store, instance: u32, kind: u8, index: u32) -> u32 {
+    let i = instance.to_u64()
+    match kind {
+        FUNC => s.instances[i].funcs[index.to_u64()], TABLE => s.instances[i].tables[index.to_u64()]
+        MEMORY => s.instances[i].memories[index.to_u64()], _ => s.instances[i].globals[index.to_u64()]
+    }
+}
+
+/// The number a function has in its module.
+pub fn Store.function_number(s: Store, instance: u32, code: u32) -> u32 { s.modules[s.instances[instance.to_u64()].module.to_u64()].imported[0] + code }
+
+pub fn Store.shared_type(s: Store, module: u64, type_: u32) -> u32 { s.modules[module].shared_types[type_.to_u64()] }
+
+pub fn Store.open_stack(mut s: Store) { if s.stack.is_empty() { s.stack = Vec.filled(STACK, 0u64) } }

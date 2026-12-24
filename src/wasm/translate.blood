@@ -1,0 +1,852 @@
+/// WebAssembly: from the code of a module to the code the machine runs, see `ops.blood`.
+///
+/// One pass checks the types and writes the new code. It keeps the stack the program would have,
+/// but only as a list of where each value is: in its own place in the frame, in a local variable
+/// that was not changed since, or nowhere yet because it is a constant. So `local.get` and `const`
+/// write nothing, and the step that uses the value takes it from where it is.
+///
+/// Where paths meet, every value must be in its own place (`settle`), since each path could have
+/// left it somewhere else.
+namespace cyclops.wasm
+
+const NOWHERE: u32 = 0xffff_ffff
+
+@derive(Copy)
+enum Place { Own, Local(u32), Number(u64) }
+
+/// A value on the stack. `at` is its own place.
+@derive(Copy)
+struct Entry { kind: u8, at: u32, place: Place }
+
+@derive(Copy, Eq)
+enum BlockKind { Function, Block, Loop, If, Else }
+
+struct Block {
+    kind: BlockKind
+    params: Vec<u8>
+    results: Vec<u8>
+    /// How many values were there before it, and where the next one goes.
+    height: u64
+    at: u32
+    /// Nothing gets here any more, so any value may be asked for.
+    is_over: bool = false
+    /// The code before it was dead already.
+    was_dead: bool
+    start: u32
+    /// Jumps to its end, which is not known yet.
+    ends: Vec<u32> = []
+    /// The jump of an `if` to its `else`.
+    skip: u32 = NOWHERE
+}
+
+struct Translator {
+    ops: Vec<Op>
+    stack: Vec<Entry> = []
+    blocks: Vec<Block> = []
+    locals: Vec<u8> = []
+    local_at: Vec<u32> = []
+    /// Where the way back is kept.
+    link: u32 = 0
+    top: u32 = 0
+    most: u32 = 0
+    is_dead: bool = false
+    /// The step that made the value on top, if it was the last one and nothing jumps behind it.
+    made_by: u32 = NOWHERE
+    /// No value below this one is a local or a constant.
+    settled: u64 = 0
+}
+
+/// Translates the code section.
+fn Module.translate_all(mut m: Module, mut r: Reader) fails { Bad } {
+    let first = m.imported[0].to_u64()
+    let t = Translator { ops: std.mem.take(mut m.ops) }
+    t.ops.reserve(r.end - r.at)
+    let locals: u64 = 0
+    for f in first..m.funcs.len() {
+        let size = r.u32_()?.to_u64()
+        if size > r.end - r.at { return r.bad("length out of bounds")? }
+        let end = r.end
+        r.end = r.at + size
+        m.starts.push(t.ops.len().to_u32())
+        m.function(mut t, mut r, m.funcs[f].to_u64())?
+        locals += t.locals.len()
+        if locals > 100_000_000 { return r.bad("too many locals")? }
+        if r.at != r.end { return r.bad("section size mismatch")? }
+        r.end = end
+    }
+    for i in 0..t.ops.len() { if t.ops[i].code == .Call { t.ops[i].d = m.starts[t.ops[i].d.to_u64() - first] } }
+    m.ops = std.mem.take(mut t.ops)
+}
+
+fn Module.function(mut m: Module, mut t: Translator, mut r: Reader, type_: u64) fails { Bad } {
+    t.locals = m.types[type_].params.clone()
+    for _ in 0..r.u32_()? {
+        let count = r.u32_()?.to_u64()
+        let kind = r.kind()?
+        if t.locals.len() + count > MAX_LOCALS { return r.bad("too many locals")? }
+        for _ in 0..count { t.locals.push(kind) }
+    }
+    t.local_at.clear()
+    let at: u32 = 0
+    for kind in t.locals {
+        t.local_at.push(at)
+        at += width(kind).to_u32()
+    }
+    let results = m.types[type_].results.clone()
+    t.link = std.num.max(at, width_of(results).to_u32())
+    t.top = t.link + 1
+    t.most = t.top
+    t.is_dead = false
+    t.made_by = NOWHERE
+    t.settled = 0
+    t.stack.clear()
+    t.blocks.clear()
+    let enter = t.ops.len()
+    t.emit(.Enter, 0, width_of(m.types[type_].params).to_u32(), t.link)
+    t.blocks.push(Block { kind: .Function, params: [], results, height: 0, at: t.top, was_dead: false, start: 0 })
+    while !t.blocks.is_empty() { m.step(mut t, mut r)? }
+    t.ops[enter].d = t.most
+}
+
+// The stack
+
+fn Translator.emit(mut t: Translator, code: Code, d: u32, a: u32, b: u32) { if !t.is_dead { t.ops.push(Op { code, d, a, b }) } }
+
+fn Translator.push(mut t: Translator, kind: u8, place: Place) {
+    if !(place is .Own) && t.settled > t.stack.len() { t.settled = t.stack.len() }
+    t.stack.push(Entry { kind, at: t.top, place })
+    t.top += width(kind).to_u32()
+    if t.top > t.most { t.most = t.top }
+}
+
+/// Emits a step whose result is the new value on top.
+fn Translator.make(mut t: Translator, kind: u8, code: Code, a: u32, b: u32) {
+    t.emit(code, t.top, a, b)
+    t.made_by = (t.ops.len() - 1).to_u32()
+    t.push(kind, .Own)
+}
+
+fn Translator.pop(mut t: Translator, r: Reader, kind: u8) -> Entry fails { Bad } {
+    let block = t.blocks.len() - 1
+    if t.stack.len() == t.blocks[block].height {
+        if !t.blocks[block].is_over { return r.bad("type mismatch: not enough arguments on the stack")? }
+        return Entry { kind: if kind == ANY { ANY } else { kind }, at: t.top, place: .Own }
+    }
+    let last = t.stack.len() - 1
+    let e = t.stack[last]
+    if e.kind != kind && e.kind != ANY && kind != ANY { return r.bad("type mismatch: expected type ${kind_name(kind)}, found ${kind_name(e.kind)}")? }
+    t.stack.truncate(last)
+    t.top = e.at
+    if t.settled > last { t.settled = last }
+    e
+}
+
+/// The place to read a value from. A constant is written to its own place first.
+fn Translator.place(mut t: Translator, e: Entry) -> u32 {
+    match e.place {
+        .Own => e.at,
+        .Local(at) => at,
+        .Number(n) => {
+            t.emit(.Const, e.at, (n & 0xffff_ffff).to_u32(), (n >> 32).to_u32())
+            e.at
+        },
+    }
+}
+
+fn Translator.move_to(mut t: Translator, d: u32, e: Entry) {
+    if e.place is .Number(n) { return t.emit(.Const, d, (n & 0xffff_ffff).to_u32(), (n >> 32).to_u32()) }
+    let from = t.place(e)
+    if from == d { return }
+    t.emit(.Copy, d, from, 0)
+    if e.kind == V128 { t.emit(.Copy, d + 1, from + 1, 0) }
+}
+
+/// Brings the values from number `from` on to their own places.
+fn Translator.settle(mut t: Translator, from: u64) {
+    for i in std.num.max(from, t.settled)..t.stack.len() {
+        let e = t.stack[i]
+        if e.place is .Own { continue }
+        t.move_to(e.at, e)
+        t.stack[i].place = .Own
+    }
+    if from <= t.settled { t.settled = t.stack.len() }
+}
+
+/// The local at `at` is about to change: values that were still to be read from it are read now.
+fn Translator.save(mut t: Translator, at: u32) {
+    if t.stack.len() - std.num.min(t.settled, t.stack.len()) > 64 { return t.settle(0) }
+    for i in t.settled..t.stack.len() {
+        let e = t.stack[i]
+        let .Local(from) = e.place else { continue }
+        if from != at { continue }
+        t.move_to(e.at, e)
+        t.stack[i].place = .Own
+    }
+}
+
+fn Translator.set_local(mut t: Translator, at: u32, e: Entry) {
+    t.save(at)
+    let last = t.ops.len() - 1
+    if !t.is_dead && e.place is .Own && t.made_by.to_u64() == last && t.ops[last].d == e.at && e.kind != V128 {
+        t.ops[last].d = at
+        t.made_by = NOWHERE
+        return
+    }
+    t.move_to(at, e)
+}
+
+/// Paths meet here.
+fn Translator.label(mut t: Translator) -> u32 {
+    t.made_by = NOWHERE
+    t.ops.len().to_u32()
+}
+
+// Blocks
+
+fn Translator.open(mut t: Translator, r: Reader, kind: BlockKind, params: Vec<u8>, results: Vec<u8>) fails { Bad } {
+    let i = params.len()
+    let entries: Vec<Entry> = []
+    while i > 0 {
+        i -= 1
+        entries.push(t.pop(r, params[i])?)
+    }
+    let block = Block { kind, params: params.clone(), results: results.clone(), height: t.stack.len(), at: t.top, was_dead: t.is_dead, start: 0 }
+    while entries.try_pop() is .Some(e) { t.push(params[t.stack.len() - block.height], e.place) }
+    t.settle(0)
+    block.start = t.label()
+    t.blocks.push(move block)
+}
+
+/// Code after this is never reached.
+fn Translator.finish(mut t: Translator) {
+    let b = t.blocks.len() - 1
+    t.stack.truncate(t.blocks[b].height)
+    t.settled = std.num.min(t.settled, t.stack.len())
+    t.top = t.blocks[b].at
+    t.blocks[b].is_over = true
+    t.is_dead = true
+}
+
+/// Checks that the block ends with its results on the stack, and nothing else.
+fn Translator.check_end(mut t: Translator, r: Reader) fails { Bad } {
+    let b = t.blocks.len() - 1
+    t.settle(t.blocks[b].height)
+    let i = t.blocks[b].results.len()
+    while i > 0 {
+        i -= 1
+        let _ = t.pop(r, t.blocks[b].results[i])?
+    }
+    if t.stack.len() != t.blocks[b].height { return r.bad("type mismatch: values remaining on stack at end of block")? }
+}
+
+fn Translator.block_at(t: Translator, r: Reader, depth: u32) -> u64 fails { Bad } {
+    if depth.to_u64() >= t.blocks.len() { return r.bad("unknown label ${depth}: invalid branch depth")? }
+    t.blocks.len() - 1 - depth.to_u64()
+}
+
+fn Translator.label_kinds(t: Translator, b: u64) -> Vec<u8> { if t.blocks[b].kind == .Loop { t.blocks[b].params.clone() } else { t.blocks[b].results.clone() } }
+
+/// Takes values of these types off the stack, checks them, and puts them back.
+fn Translator.check_top(mut t: Translator, r: Reader, kinds: Vec<u8>) fails { Bad } {
+    let entries: Vec<Entry> = []
+    let i = kinds.len()
+    while i > 0 {
+        i -= 1
+        entries.push(t.pop(r, kinds[i])?)
+    }
+    for k in kinds { if entries.try_pop() is .Some(e) { t.push(if e.kind == ANY { ANY } else { k }, e.place) } }
+}
+
+/// Whether the values a jump to block `b` takes along have to be moved for it.
+fn Translator.has_moves(t: Translator, b: u64, count: u64) -> bool {
+    if count == 0 || t.is_dead { return false }
+    if t.blocks[b].kind == .Function { return true }
+    t.stack[t.stack.len() - count].at != t.blocks[b].at
+}
+
+/// Moves them and jumps.
+fn Translator.leave(mut t: Translator, b: u64, count: u64) {
+    if t.is_dead { return }
+    let is_return = t.blocks[b].kind == .Function
+    let first = t.stack.len() - count
+    if count > 1 { t.settle(first) }
+    let d = if is_return { 0u32 } else { t.blocks[b].at }
+    // The values go down, so none is written over before it was read.
+    for i in first..t.stack.len() {
+        t.move_to(d, t.stack[i])
+        d += width(t.stack[i].kind).to_u32()
+    }
+    if is_return { t.emit(.Return, 0, t.link, 0) } else { t.jump(.Jump, b, 0, 0) }
+}
+
+fn Translator.jump(mut t: Translator, code: Code, b: u64, a: u32, other: u32) {
+    if t.is_dead { return }
+    if t.blocks[b].kind != .Loop { t.blocks[b].ends.push(t.ops.len().to_u32()) }
+    t.emit(code, t.blocks[b].start, a, other)
+}
+
+/// The jump that is taken if the condition holds, or if it does not. A comparison just before it
+/// becomes part of it.
+fn Translator.condition(mut t: Translator, e: Entry, wanted: bool) -> Op {
+    let last = t.ops.len() - 1
+    if !t.is_dead && e.place is .Own && t.made_by.to_u64() == last && t.ops[last].d == e.at && t.ops[last].code.jumps() is .Some(pair) {
+        let op = t.ops[last]
+        t.ops.truncate(last)
+        t.made_by = NOWHERE
+        return Op { code: if wanted { pair.0 } else { pair.1 }, d: 0, a: op.a, b: op.b }
+    }
+    Op { code: if wanted { .JumpIf } else { .JumpIfNot }, d: 0, a: t.place(e), b: 0 }
+}
+
+// One instruction
+
+fn Module.block_type(m: Module, mut r: Reader) -> (Vec<u8>, Vec<u8>) fails { Bad } {
+    if r.at < r.end && r.bytes[r.at] == 0x40 {
+        r.at += 1
+        return ([], [])
+    }
+    if r.at < r.end && r.bytes[r.at] >= 0x40 && r.bytes[r.at] < 0x80 { return ([], [r.kind()?]) }
+    let i = r.signed(33)?
+    if i < 0 || i.to_u64() >= m.types.len() { return r.bad("unknown type")? }
+    (m.types[i.to_u64()].params.clone(), m.types[i.to_u64()].results.clone())
+}
+
+fn Module.memarg(m: Module, mut r: Reader, size: u32) -> u32 fails { Bad } {
+    if m.memories.is_empty() { return r.bad("unknown memory 0")? }
+    let align = r.u32_()?
+    if align >= 32 { return r.bad("malformed memop flags")? }
+    if 1u32 << align > size { return r.bad("alignment must not be larger than natural")? }
+    r.u32_()?
+}
+
+fn Module.load(m: Module, mut t: Translator, mut r: Reader, kind: u8, code: Code, size: u32) fails { Bad } {
+    let offset = m.memarg(mut r, size)?
+    let address = t.pop(r, I32)?
+    let a = t.place(address)
+    t.make(kind, code, a, offset)
+}
+
+fn Module.store(m: Module, mut t: Translator, mut r: Reader, kind: u8, code: Code, size: u32) fails { Bad } {
+    let offset = m.memarg(mut r, size)?
+    let value = t.pop(r, kind)?
+    let address = t.pop(r, I32)?
+    let a = t.place(address)
+    let d = t.place(value)
+    t.emit(code, d, a, offset)
+}
+
+fn Translator.unary(mut t: Translator, r: Reader, from: u8, to: u8, code: Code) fails { Bad } {
+    let e = t.pop(r, from)?
+    let a = t.place(e)
+    t.make(to, code, a, 0)
+}
+
+/// Two operands of one type. A whole number that is known goes into the step itself.
+fn Translator.binary(mut t: Translator, r: Reader, from: u8, to: u8, code: Code) fails { Bad } {
+    let y = t.pop(r, from)?
+    let x = t.pop(r, from)?
+    if y.place is .Number(n) && fits(from, n) && code.with_number() is .Some(short) {
+        let a = t.place(x)
+        return t.make(to, short, a, (n & 0xffff_ffff).to_u32())
+    }
+    let a = t.place(x)
+    let b = t.place(y)
+    t.make(to, code, a, b)
+}
+
+/// The same with the operands the other way round: `a > b` for `b < a`.
+fn Translator.reversed(mut t: Translator, r: Reader, from: u8, code: Code) fails { Bad } {
+    let y = t.pop(r, from)?
+    let x = t.pop(r, from)?
+    let a = t.place(x)
+    let b = t.place(y)
+    t.make(I32, code, b, a)
+}
+
+/// `x > n` is `x >= n + 1`, and `x <= n` is `x < n + 1`, unless `n` is the greatest number.
+@overflow(wrap)
+fn Translator.above(mut t: Translator, r: Reader, from: u8, code: Code, short: Code, greatest: u64) fails { Bad } {
+    if !t.stack.is_empty() && t.stack[t.stack.len() - 1].place is .Number(n) && n != greatest && fits(from, n + 1) {
+        let _ = t.pop(r, from)?
+        let x = t.pop(r, from)?
+        let a = t.place(x)
+        return t.make(I32, short, a, (n + 1 & 0xffff_ffff).to_u32())
+    }
+    t.reversed(r, from, code)?
+}
+
+fn fits(kind: u8, n: u64) -> bool { kind == I32 || (kind == I64 && (n < 0x8000_0000 || n >= 0xffff_ffff_8000_0000)) }
+
+fn Module.call(mut m: Module, mut t: Translator, r: Reader, type_: u64) -> u32 fails { Bad } {
+    let count = m.types[type_].params.len()
+    let height = t.blocks[t.blocks.len() - 1].height
+    t.settle(std.num.max(height, t.stack.len() - std.num.min(count, t.stack.len())))
+    while count > 0 {
+        count -= 1
+        let _ = t.pop(r, m.types[type_].params[count])?
+    }
+    t.made_by = NOWHERE
+    t.top
+}
+
+fn Module.push_results(m: Module, mut t: Translator, type_: u64) {
+    for kind in m.types[type_].results { t.push(kind, .Own) }
+}
+
+fn Module.direct_call(mut m: Module, mut t: Translator, mut r: Reader) -> u64 fails { Bad } {
+    let f = r.u32_()?
+    if f.to_u64() >= m.funcs.len() { return r.bad("unknown function ${f}")? }
+    let type_ = m.funcs[f.to_u64()].to_u64()
+    let at = m.call(mut t, r, type_)?
+    if f < m.imported[0] { t.emit(.CallImport, 0, at, f) } else { t.emit(.Call, f, at, 0) }
+    m.push_results(mut t, type_)
+    type_
+}
+
+fn Module.indirect_call(mut m: Module, mut t: Translator, mut r: Reader) -> u64 fails { Bad } {
+    let type_ = r.u32_()?
+    let table = r.u32_()?
+    m.check_type(r, type_)?
+    if table.to_u64() >= m.tables.len() { return r.bad("unknown table ${table}")? }
+    if m.tables[table.to_u64()].kind != FUNCREF { return r.bad("type mismatch: call_indirect needs a table of functions")? }
+    let which = t.pop(r, I32)?
+    let index = t.place(which)
+    let at = m.call(mut t, r, type_.to_u64())?
+    m.sites.push((type_, table))
+    t.emit(.CallIndirect, (m.sites.len() - 1).to_u32(), at, index)
+    m.push_results(mut t, type_.to_u64())
+    type_.to_u64()
+}
+
+fn Translator.go_back(mut t: Translator, r: Reader) fails { Bad } {
+    let kinds = t.blocks[0].results.clone()
+    t.check_top(r, kinds)?
+    t.leave(0, kinds.len())
+    t.finish()
+}
+
+/// `return_call`: here a call and a return, so a chain of them does use up the stack.
+fn Translator.end_with_call(mut t: Translator, r: Reader, results: Vec<u8>) fails { Bad } {
+    if results != t.blocks[0].results { return r.bad("type mismatch: tail call type error")? }
+    t.go_back(r)?
+}
+
+fn Module.step(mut m: Module, mut t: Translator, mut r: Reader) fails { Bad } {
+    let code = r.byte()?
+    match code {
+        0x00 => {
+            t.emit(.Unreachable, 0, 0, 0)
+            t.finish()
+        },
+        0x01 => {},
+        0x02 | 0x03 => {
+            let (params, results) = m.block_type(mut r)?
+            t.open(r, if code == 2 { .Block } else { .Loop }, params, results)?
+        },
+        0x04 => {
+            let (params, results) = m.block_type(mut r)?
+            let e = t.pop(r, I32)?
+            // Values that are not in their places yet go there before the comparison is drawn in.
+            let skip = if t.settled < t.stack.len() {
+                let a = t.place(e)
+                t.settle(0)
+                Op { code: .JumpIfNot, d: 0, a, b: 0 }
+            } else { t.condition(e, false) }
+            let at = t.ops.len().to_u32()
+            t.emit(skip.code, 0, skip.a, skip.b)
+            t.open(r, .If, params, results)?
+            t.blocks[t.blocks.len() - 1].skip = at
+        },
+        0x05 => {
+            let b = t.blocks.len() - 1
+            if t.blocks[b].kind != .If { return r.bad("else does not match an if")? }
+            t.check_end(r)?
+            t.jump(.Jump, b, 0, 0)
+            t.is_dead = t.blocks[b].was_dead
+            let here = t.label()
+            if !t.is_dead { t.ops[t.blocks[b].skip.to_u64()].d = here }
+            t.blocks[b].kind = .Else
+            t.blocks[b].is_over = false
+            for kind in t.blocks[b].params.clone() { t.push(kind, .Own) }
+        },
+        0x0b => {
+            let b = t.blocks.len() - 1
+            if t.blocks[b].kind == .Function {
+                let kinds = t.blocks[b].results.clone()
+                t.check_top(r, kinds)?
+                if t.stack.len() != kinds.len() { return r.bad("type mismatch: values remaining on stack at end of block")? }
+                t.leave(0, kinds.len())
+                t.blocks.truncate(0)
+                return
+            }
+            if t.blocks[b].kind == .If && t.blocks[b].params != t.blocks[b].results { return r.bad("type mismatch: if without else")? }
+            t.check_end(r)?
+            t.is_dead = t.blocks[b].was_dead
+            let here = t.label()
+            for at in t.blocks[b].ends { t.ops[at.to_u64()].d = here }
+            if t.blocks[b].kind == .If && !t.is_dead { t.ops[t.blocks[b].skip.to_u64()].d = here }
+            for kind in t.blocks[b].results.clone() { t.push(kind, .Own) }
+            t.blocks.truncate(b)
+        },
+        0x0c => {
+            let b = t.block_at(r, r.u32_()?)?
+            let kinds = t.label_kinds(b)
+            t.check_top(r, kinds)?
+            t.leave(b, kinds.len())
+            t.finish()
+        },
+        0x0d => {
+            let b = t.block_at(r, r.u32_()?)?
+            let e = t.pop(r, I32)?
+            let kinds = t.label_kinds(b)
+            t.check_top(r, kinds)?
+            let first = t.stack.len() - std.num.min(kinds.len(), t.stack.len())
+            let has_moves = t.has_moves(b, kinds.len())
+            if has_moves || (kinds.is_empty() && t.blocks[b].kind == .Function) {
+                let op = t.condition(e, false)
+                let at = t.ops.len()
+                t.emit(op.code, 0, op.a, op.b)
+                let places = t.stack.slice(first, t.stack.len())
+                t.leave(b, kinds.len())
+                // What was brought to its place on the way out is not there on the way on.
+                for i in 0..places.len() { t.stack[first + i] = places[i] }
+                if first < t.settled { t.settled = first }
+                let here = t.label()
+                if !t.is_dead { t.ops[at].d = here }
+            } else {
+                if !kinds.is_empty() && t.settled < t.stack.len() {
+                    let a = t.place(e)
+                    t.settle(first)
+                    t.jump(.JumpIf, b, a, 0)
+                } else {
+                    let op = t.condition(e, true)
+                    t.jump(op.code, b, op.a, op.b)
+                }
+            }
+        },
+        0x0e => m.switch(mut t, mut r)?,
+        0x0f => t.go_back(r)?,
+        0x10 => { let _ = m.direct_call(mut t, mut r)? },
+        0x11 => { let _ = m.indirect_call(mut t, mut r)? },
+        0x12 => {
+            let type_ = m.direct_call(mut t, mut r)?
+            t.end_with_call(r, m.types[type_].results)?
+        },
+        0x13 => {
+            let type_ = m.indirect_call(mut t, mut r)?
+            t.end_with_call(r, m.types[type_].results)?
+        },
+        0x1a => { let _ = t.pop(r, ANY)? },
+        0x1b | 0x1c => {
+            let wanted = ANY
+            if code == 0x1c {
+                if r.u32_()? != 1 { return r.bad("invalid result arity")? }
+                wanted = r.kind()?
+            }
+            let which = t.pop(r, I32)?
+            let y = t.pop(r, wanted)?
+            let x = t.pop(r, if wanted == ANY { y.kind } else { wanted })?
+            let kind = if y.kind == ANY { x.kind } else { y.kind }
+            if code == 0x1b && (kind is FUNCREF | EXTERNREF) { return r.bad("type mismatch: select without type is only for numbers")? }
+            let c = t.place(which)
+            let b = t.place(y)
+            t.move_to(x.at, x)
+            t.emit(.Select, x.at, c, b)
+            if kind == V128 { t.emit(.Select, x.at + 1, c, b + 1) }
+            t.made_by = NOWHERE
+            t.push(kind, .Own)
+        },
+        0x20 => {
+            let i = m.local(t, mut r)?
+            t.push(t.locals[i], .Local(t.local_at[i]))
+        },
+        0x21 | 0x22 => {
+            let i = m.local(t, mut r)?
+            let e = t.pop(r, t.locals[i])?
+            t.set_local(t.local_at[i], e)
+            if code == 0x22 { t.push(t.locals[i], .Local(t.local_at[i])) }
+        },
+        0x23 => {
+            let g = m.global(mut r)?
+            let kind = m.globals[g.to_u64()].kind
+            if kind == V128 {
+                t.emit(.GetGlobal, t.top, g, 0)
+                t.emit(.GetGlobal, t.top + 1, g, 1)
+                t.push(kind, .Own)
+            } else { t.make(kind, .GetGlobal, g, 0) }
+        },
+        0x24 => {
+            let g = m.global(mut r)?
+            if !m.globals[g.to_u64()].is_mutable { return r.bad("immutable global #${g} cannot be assigned")? }
+            let kind = m.globals[g.to_u64()].kind
+            let e = t.pop(r, kind)?
+            let from = t.place(e)
+            t.emit(.SetGlobal, from, g, 0)
+            if kind == V128 { t.emit(.SetGlobal, from + 1, g, 1) }
+        },
+        0x25 => {
+            let table = m.table(mut r)?
+            let e = t.pop(r, I32)?
+            let a = t.place(e)
+            t.make(m.tables[table.to_u64()].kind, .TableGet, a, table)
+        },
+        0x26 => {
+            let table = m.table(mut r)?
+            let value = t.pop(r, m.tables[table.to_u64()].kind)?
+            let index = t.pop(r, I32)?
+            let a = t.place(index)
+            let d = t.place(value)
+            t.emit(.TableSet, d, a, table)
+        },
+        0x28 => m.load(mut t, mut r, I32, .Load32, 4)?, 0x29 => m.load(mut t, mut r, I64, .Load64, 8)?
+        0x2a => m.load(mut t, mut r, F32, .Load32, 4)?, 0x2b => m.load(mut t, mut r, F64, .Load64, 8)?
+        0x2c => m.load(mut t, mut r, I32, .Load8S32, 1)?, 0x2d => m.load(mut t, mut r, I32, .Load8U, 1)?
+        0x2e => m.load(mut t, mut r, I32, .Load16S32, 2)?, 0x2f => m.load(mut t, mut r, I32, .Load16U, 2)?
+        0x30 => m.load(mut t, mut r, I64, .Load8S64, 1)?, 0x31 => m.load(mut t, mut r, I64, .Load8U, 1)?
+        0x32 => m.load(mut t, mut r, I64, .Load16S64, 2)?, 0x33 => m.load(mut t, mut r, I64, .Load16U, 2)?
+        0x34 => m.load(mut t, mut r, I64, .Load32S64, 4)?, 0x35 => m.load(mut t, mut r, I64, .Load32, 4)?
+        0x36 => m.store(mut t, mut r, I32, .Store32, 4)?, 0x37 => m.store(mut t, mut r, I64, .Store64, 8)?
+        0x38 => m.store(mut t, mut r, F32, .Store32, 4)?, 0x39 => m.store(mut t, mut r, F64, .Store64, 8)?
+        0x3a => m.store(mut t, mut r, I32, .Store8, 1)?, 0x3b => m.store(mut t, mut r, I32, .Store16, 2)?
+        0x3c => m.store(mut t, mut r, I64, .Store8, 1)?, 0x3d => m.store(mut t, mut r, I64, .Store16, 2)?
+        0x3e => m.store(mut t, mut r, I64, .Store32, 4)?
+        0x3f | 0x40 => {
+            if r.byte()? != 0 { return r.bad("malformed memory index: multiple memories are not supported")? }
+            if m.memories.is_empty() { return r.bad("unknown memory 0")? }
+            if code == 0x3f { t.make(I32, .MemorySize, 0, 0) } else { t.unary(r, I32, I32, .MemoryGrow)? }
+        },
+        0x41 => t.push(I32, .Number(r.signed(32)?.to_u64() & 0xffff_ffff)), 0x42 => t.push(I64, .Number(r.signed(64)?.to_u64()))
+        0x43 => t.push(F32, .Number(r.fixed(4)?)), 0x44 => t.push(F64, .Number(r.fixed(8)?))
+
+        0x45 | 0x50 => {
+            let e = t.pop(r, if code == 0x45 { I32 } else { I64 })?
+            let a = t.place(e)
+            t.make(I32, if code == 0x45 { .Eq32I } else { .Eq64I }, a, 0)
+        },
+        0x46 => t.binary(r, I32, I32, .Eq32)?, 0x47 => t.binary(r, I32, I32, .Ne32)?
+        0x48 => t.binary(r, I32, I32, .LtS32)?, 0x49 => t.binary(r, I32, I32, .LtU32)?
+        0x4a => t.above(r, I32, .LtS32, .GeS32I, 0x7fff_ffff)?, 0x4b => t.above(r, I32, .LtU32, .GeU32I, 0xffff_ffff)?
+        0x4c => t.above(r, I32, .GeS32, .LtS32I, 0x7fff_ffff)?, 0x4d => t.above(r, I32, .GeU32, .LtU32I, 0xffff_ffff)?
+        0x4e => t.binary(r, I32, I32, .GeS32)?, 0x4f => t.binary(r, I32, I32, .GeU32)?
+        0x51 => t.binary(r, I64, I32, .Eq64)?, 0x52 => t.binary(r, I64, I32, .Ne64)?
+        0x53 => t.binary(r, I64, I32, .LtS64)?, 0x54 => t.binary(r, I64, I32, .LtU64)?
+        0x55 => t.above(r, I64, .LtS64, .GeS64I, 0x7fff_ffff_ffff_ffff)?, 0x56 => t.above(r, I64, .LtU64, .GeU64I, 0xffff_ffff_ffff_ffff)?
+        0x57 => t.above(r, I64, .GeS64, .LtS64I, 0x7fff_ffff_ffff_ffff)?, 0x58 => t.above(r, I64, .GeU64, .LtU64I, 0xffff_ffff_ffff_ffff)?
+        0x59 => t.binary(r, I64, I32, .GeS64)?, 0x5a => t.binary(r, I64, I32, .GeU64)?
+        0x5b => t.binary(r, F32, I32, .FEq32)?, 0x5c => t.binary(r, F32, I32, .FNe32)?, 0x5d => t.binary(r, F32, I32, .FLt32)?
+        0x5e => t.reversed(r, F32, .FLt32)?, 0x5f => t.binary(r, F32, I32, .FLe32)?, 0x60 => t.reversed(r, F32, .FLe32)?
+        0x61 => t.binary(r, F64, I32, .FEq64)?, 0x62 => t.binary(r, F64, I32, .FNe64)?, 0x63 => t.binary(r, F64, I32, .FLt64)?
+        0x64 => t.reversed(r, F64, .FLt64)?, 0x65 => t.binary(r, F64, I32, .FLe64)?, 0x66 => t.reversed(r, F64, .FLe64)?
+
+        0x67 => t.unary(r, I32, I32, .Clz32)?, 0x68 => t.unary(r, I32, I32, .Ctz32)?, 0x69 => t.unary(r, I32, I32, .Popcnt32)?
+        0x6a => t.binary(r, I32, I32, .Add32)?, 0x6b => t.subtract(r, I32, .Sub32, .Add32I)?, 0x6c => t.binary(r, I32, I32, .Mul32)?
+        0x6d => t.binary(r, I32, I32, .DivS32)?, 0x6e => t.binary(r, I32, I32, .DivU32)?, 0x6f => t.binary(r, I32, I32, .RemS32)?
+        0x70 => t.binary(r, I32, I32, .RemU32)?, 0x71 => t.binary(r, I32, I32, .And32)?, 0x72 => t.binary(r, I32, I32, .Or32)?
+        0x73 => t.binary(r, I32, I32, .Xor32)?, 0x74 => t.binary(r, I32, I32, .Shl32)?, 0x75 => t.binary(r, I32, I32, .ShrS32)?
+        0x76 => t.binary(r, I32, I32, .ShrU32)?, 0x77 => t.binary(r, I32, I32, .Rotl32)?, 0x78 => t.binary(r, I32, I32, .Rotr32)?
+        0x79 => t.unary(r, I64, I64, .Clz64)?, 0x7a => t.unary(r, I64, I64, .Ctz64)?, 0x7b => t.unary(r, I64, I64, .Popcnt64)?
+        0x7c => t.binary(r, I64, I64, .Add64)?, 0x7d => t.subtract(r, I64, .Sub64, .Add64I)?, 0x7e => t.binary(r, I64, I64, .Mul64)?
+        0x7f => t.binary(r, I64, I64, .DivS64)?, 0x80 => t.binary(r, I64, I64, .DivU64)?, 0x81 => t.binary(r, I64, I64, .RemS64)?
+        0x82 => t.binary(r, I64, I64, .RemU64)?, 0x83 => t.binary(r, I64, I64, .And64)?, 0x84 => t.binary(r, I64, I64, .Or64)?
+        0x85 => t.binary(r, I64, I64, .Xor64)?, 0x86 => t.binary(r, I64, I64, .Shl64)?, 0x87 => t.binary(r, I64, I64, .ShrS64)?
+        0x88 => t.binary(r, I64, I64, .ShrU64)?, 0x89 => t.binary(r, I64, I64, .Rotl64)?, 0x8a => t.binary(r, I64, I64, .Rotr64)?
+
+        0x8b => t.unary(r, F32, F32, .FAbs32)?, 0x8c => t.unary(r, F32, F32, .FNeg32)?, 0x8d => t.unary(r, F32, F32, .FCeil32)?
+        0x8e => t.unary(r, F32, F32, .FFloor32)?, 0x8f => t.unary(r, F32, F32, .FTrunc32)?, 0x90 => t.unary(r, F32, F32, .FNearest32)?
+        0x91 => t.unary(r, F32, F32, .FSqrt32)?, 0x92 => t.binary(r, F32, F32, .FAdd32)?, 0x93 => t.binary(r, F32, F32, .FSub32)?
+        0x94 => t.binary(r, F32, F32, .FMul32)?, 0x95 => t.binary(r, F32, F32, .FDiv32)?, 0x96 => t.binary(r, F32, F32, .FMin32)?
+        0x97 => t.binary(r, F32, F32, .FMax32)?, 0x98 => t.binary(r, F32, F32, .FCopysign32)?
+        0x99 => t.unary(r, F64, F64, .FAbs64)?, 0x9a => t.unary(r, F64, F64, .FNeg64)?, 0x9b => t.unary(r, F64, F64, .FCeil64)?
+        0x9c => t.unary(r, F64, F64, .FFloor64)?, 0x9d => t.unary(r, F64, F64, .FTrunc64)?, 0x9e => t.unary(r, F64, F64, .FNearest64)?
+        0x9f => t.unary(r, F64, F64, .FSqrt64)?, 0xa0 => t.binary(r, F64, F64, .FAdd64)?, 0xa1 => t.binary(r, F64, F64, .FSub64)?
+        0xa2 => t.binary(r, F64, F64, .FMul64)?, 0xa3 => t.binary(r, F64, F64, .FDiv64)?, 0xa4 => t.binary(r, F64, F64, .FMin64)?
+        0xa5 => t.binary(r, F64, F64, .FMax64)?, 0xa6 => t.binary(r, F64, F64, .FCopysign64)?
+
+        0xa7 => t.unary(r, I64, I32, .Wrap)?, 0xa8 => t.unary(r, F32, I32, .TruncS32F32)?, 0xa9 => t.unary(r, F32, I32, .TruncU32F32)?
+        0xaa => t.unary(r, F64, I32, .TruncS32F64)?, 0xab => t.unary(r, F64, I32, .TruncU32F64)?, 0xac => t.unary(r, I32, I64, .Extend32S64)?
+        0xad => t.rename(r, I32, I64)?, 0xae => t.unary(r, F32, I64, .TruncS64F32)?, 0xaf => t.unary(r, F32, I64, .TruncU64F32)?
+        0xb0 => t.unary(r, F64, I64, .TruncS64F64)?, 0xb1 => t.unary(r, F64, I64, .TruncU64F64)?
+        0xb2 => t.unary(r, I32, F32, .ConvertS32F32)?, 0xb3 => t.unary(r, I32, F32, .ConvertU32F32)?
+        0xb4 => t.unary(r, I64, F32, .ConvertS64F32)?, 0xb5 => t.unary(r, I64, F32, .ConvertU64F32)?, 0xb6 => t.unary(r, F64, F32, .Demote)?
+        0xb7 => t.unary(r, I32, F64, .ConvertS32F64)?, 0xb8 => t.unary(r, I32, F64, .ConvertU32F64)?
+        0xb9 => t.unary(r, I64, F64, .ConvertS64F64)?, 0xba => t.unary(r, I64, F64, .ConvertU64F64)?, 0xbb => t.unary(r, F32, F64, .Promote)?
+        0xbc => t.rename(r, F32, I32)?, 0xbd => t.rename(r, F64, I64)?, 0xbe => t.rename(r, I32, F32)?, 0xbf => t.rename(r, I64, F64)?
+        0xc0 => t.unary(r, I32, I32, .Extend8S32)?, 0xc1 => t.unary(r, I32, I32, .Extend16S32)?
+        0xc2 => t.unary(r, I64, I64, .Extend8S64)?, 0xc3 => t.unary(r, I64, I64, .Extend16S64)?, 0xc4 => t.unary(r, I64, I64, .Extend32S64)?
+
+        0xd0 => t.push(r.ref_kind()?, .Number(0)),
+        0xd1 => {
+            let e = t.pop(r, ANY)?
+            if !(e.kind is FUNCREF | EXTERNREF | ANY) { return r.bad("type mismatch: ref.is_null needs a reference")? }
+            let a = t.place(e)
+            t.make(I32, .Eq64I, a, 0)
+        },
+        0xd2 => {
+            let f = r.u32_()?
+            if f.to_u64() >= m.funcs.len() { return r.bad("unknown function ${f}")? }
+            if !m.named.contains(f) { return r.bad("undeclared function reference")? }
+            t.make(FUNCREF, .RefFunc, f, 0)
+        },
+        0xfc => m.more(mut t, mut r)?,
+        0xfd => m.vector(mut t, mut r)?,
+        _ => return r.bad("invalid opcode ${code}")?,
+    }
+}
+
+/// A value that stays as it is and only counts as another type.
+fn Translator.rename(mut t: Translator, r: Reader, from: u8, to: u8) fails { Bad } {
+    let e = t.pop(r, from)?
+    t.push(to, e.place)
+}
+
+@overflow(wrap)
+fn Translator.subtract(mut t: Translator, r: Reader, kind: u8, code: Code, short: Code) fails { Bad } {
+    let last = t.stack.len()
+    if last > 0 && t.stack[last - 1].place is .Number(n) && n != 0 && fits(kind, 0 - n) {
+        let _ = t.pop(r, kind)?
+        let x = t.pop(r, kind)?
+        let a = t.place(x)
+        return t.make(kind, short, a, ((0 - n) & 0xffff_ffff).to_u32())
+    }
+    t.binary(r, kind, kind, code)?
+}
+
+fn Module.local(m: Module, t: Translator, mut r: Reader) -> u64 fails { Bad } {
+    let i = r.u32_()?
+    if i.to_u64() >= t.locals.len() { return r.bad("unknown local ${i}")? }
+    i.to_u64()
+}
+
+fn Module.global(m: Module, mut r: Reader) -> u32 fails { Bad } {
+    let g = r.u32_()?
+    if g.to_u64() >= m.globals.len() { return r.bad("unknown global ${g}")? }
+    g
+}
+
+fn Module.table(m: Module, mut r: Reader) -> u32 fails { Bad } {
+    let i = r.u32_()?
+    if i.to_u64() >= m.tables.len() { return r.bad("unknown table ${i}")? }
+    i
+}
+
+/// `br_table`: a row of jumps, and a step that picks one of them.
+fn Module.switch(m: Module, mut t: Translator, mut r: Reader) fails { Bad } {
+    let count = r.u32_()?.to_u64()
+    if count > r.end - r.at { return r.bad("length out of bounds")? }
+    let depths: Vec<u32> = []
+    for _ in 0..=count { depths.push(r.u32_()?) }
+    let e = t.pop(r, I32)?
+    let a = t.place(e)
+    let last = t.block_at(r, depths[count])?
+    let arity = t.label_kinds(last).len()
+    for depth in depths {
+        let kinds = t.label_kinds(t.block_at(r, depth)?)
+        if kinds.len() != arity { return r.bad("type mismatch: br_table targets have different arities")? }
+        t.check_top(r, kinds)?
+    }
+    if !t.is_dead {
+        t.settle(t.stack.len() - arity)
+        t.emit(.Switch, 0, a, count.to_u32())
+        // Where values have to be moved, the jump leads to the steps that do it.
+        let first = t.ops.len()
+        let detours: Map<u32, u32> = Map.new()
+        for depth in depths {
+            let b = t.block_at(r, depth)?
+            if t.blocks[b].kind == .Function || t.has_moves(b, arity) { t.emit(.Jump, depth, 0, 0) } else { t.jump(.Jump, b, 0, 0) }
+        }
+        for i in 0..depths.len() {
+            let b = t.block_at(r, depths[i])?
+            if t.blocks[b].kind != .Function && !t.has_moves(b, arity) { continue }
+            let at = detours.lookup(depths[i]) ?? NOWHERE
+            if at == NOWHERE {
+                at = t.ops.len().to_u32()
+                detours.insert(depths[i], at)
+                t.leave(b, arity)
+            }
+            t.ops[first + i].d = at
+        }
+    }
+    t.finish()
+}
+
+/// Three numbers, or two and a reference, in a row in their own places.
+fn Translator.three(mut t: Translator, r: Reader, first: u8, second: u8) -> u32 fails { Bad } {
+    let height = t.blocks[t.blocks.len() - 1].height
+    t.settle(std.num.max(height, t.stack.len() - std.num.min(3, t.stack.len())))
+    let _ = t.pop(r, I32)?
+    let _ = t.pop(r, second)?
+    let _ = t.pop(r, first)?
+    if t.top + 3 > t.most { t.most = t.top + 3 }
+    t.top
+}
+
+/// The instructions that begin with 0xfc.
+fn Module.more(mut m: Module, mut t: Translator, mut r: Reader) fails { Bad } {
+    let code = r.u32_()?
+    match code {
+        0 => t.unary(r, F32, I32, .SatS32F32)?, 1 => t.unary(r, F32, I32, .SatU32F32)?, 2 => t.unary(r, F64, I32, .SatS32F64)?, 3 => t.unary(r, F64, I32, .SatU32F64)?
+        4 => t.unary(r, F32, I64, .SatS64F32)?, 5 => t.unary(r, F32, I64, .SatU64F32)?, 6 => t.unary(r, F64, I64, .SatS64F64)?, 7 => t.unary(r, F64, I64, .SatU64F64)?
+        8 | 9 => {
+            let i = r.u32_()?
+            let .Some(count) = m.data_count else { return r.bad("data count section required")? }
+            if i.to_u64() >= count { return r.bad("unknown data segment ${i}")? }
+            if code == 9 { return t.emit(.DataDrop, 0, i, 0) }
+            m.only_memory(mut r)?
+            let d = t.three(r, I32, I32)?
+            t.emit(.MemoryInit, d, i, 0)
+        },
+        10 => {
+            m.only_memory(mut r)?
+            m.only_memory(mut r)?
+            let d = t.three(r, I32, I32)?
+            t.emit(.MemoryCopy, d, 0, 0)
+        },
+        11 => {
+            m.only_memory(mut r)?
+            let d = t.three(r, I32, I32)?
+            t.emit(.MemoryFill, d, 0, 0)
+        },
+        12 => {
+            let i = r.u32_()?
+            let table = m.table(mut r)?
+            if i.to_u64() >= m.elems.len() { return r.bad("unknown elem segment ${i}")? }
+            if m.elems[i.to_u64()].kind != m.tables[table.to_u64()].kind { return r.bad("type mismatch")? }
+            let d = t.three(r, I32, I32)?
+            t.emit(.TableInit, d, table, i)
+        },
+        13 => {
+            let i = r.u32_()?
+            if i.to_u64() >= m.elems.len() { return r.bad("unknown elem segment ${i}")? }
+            t.emit(.ElemDrop, 0, i, 0)
+        },
+        14 => {
+            let to = m.table(mut r)?
+            let from = m.table(mut r)?
+            if m.tables[to.to_u64()].kind != m.tables[from.to_u64()].kind { return r.bad("type mismatch")? }
+            let d = t.three(r, I32, I32)?
+            t.emit(.TableCopy, d, to, from)
+        },
+        15 => {
+            let table = m.table(mut r)?
+            let count = t.pop(r, I32)?
+            let value = t.pop(r, m.tables[table.to_u64()].kind)?
+            let a = t.place(count)
+            t.move_to(value.at, value)
+            t.make(I32, .TableGrow, a, table)
+            // It reads the value from where its result goes, so that place must stay.
+            t.made_by = NOWHERE
+        },
+        16 => t.make(I32, .TableSize, 0, m.table(mut r)?),
+        17 => {
+            let table = m.table(mut r)?
+            let d = t.three(r, I32, m.tables[table.to_u64()].kind)?
+            t.emit(.TableFill, d, 0, table)
+        },
+        _ => return r.bad("invalid numeric opcode ${code}")?,
+    }
+}
+
+fn Module.only_memory(m: Module, mut r: Reader) fails { Bad } {
+    if r.byte()? != 0 { return r.bad("malformed memory index: multiple memories are not supported")? }
+    if m.memories.is_empty() { return r.bad("unknown memory 0")? }
+}

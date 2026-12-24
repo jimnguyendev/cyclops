@@ -97,6 +97,7 @@ fn Vm.mark_roots(vm: Vm, mut m: Marks) {
     for id in vm.chars { m.add(.String(id)) }
     for found in vm.lets.values_view() { m.add(.Cell(found.0)) }
     for value in vm.hooks.values_view() { m.add(value) }
+    vm.mark_wasm(mut m)
     for id in vm.wrappers.values_view() { m.add_object(id) }
     for timer in vm.timers {
         m.add(timer.handler)

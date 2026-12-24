@@ -5,6 +5,8 @@ import { createServer } from "node:http";
 
 const DEEP = 200_000;
 const js = (code) => `<!doctype html><title>x</title><body><p id=p>text</p><script>${code}</script>`;
+/** Functions that recurse, loop and ask for memory until something stops them. */
+const EVIL = `const e = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob("AGFzbQEAAAABDQNgAW8Bb2AAAGAAAX8CBwEBZQFmAAADBgUBAAECAgQEAW8AAQUDAQABBy8HAW0CAAF0AQAEZGVlcAABBGJhY2sAAgdmb3JldmVyAAMEZ3JvdwAEBHdpZGUABQo+BQQAEAELBgAgABAACwcAA0AMAAsLEQADQEHoB0AAQX9HDQALPwALFgADQNBvQcCEPfwPAEF/Rw0AC/wQAAs="), (c) => c.charCodeAt(0))), { e: { f: (x) => e.back(x) } }).exports;`;
 const PAGES = {
   "prototype through a proxy to itself": js(`const o = {}, p = new Proxy(o, {}); Object.setPrototypeOf(o, p); for (const f of [() => o.x, () => { o.x = 1; }, () => "x" in o, () => { for (const k in o); }]) try { f(); } catch {}`),
   "proxies in proxies": js(`let p = () => 1; for (let i = 0; i < ${DEEP}; i++) p = new Proxy(p, {}); for (const f of [() => typeof p, () => p.x, () => p(), () => new p, () => Array.isArray(p), () => Object.keys(p), () => ({}) instanceof p, () => Object.freeze(p), () => delete p.x]) try { f(); } catch {}`),
@@ -24,6 +26,9 @@ const PAGES = {
   "endless promises": js(`(async () => { while (true) await 0; })();`),
   "endless timers": js(`const f = () => setTimeout(f, 0); f(); setInterval(() => {}, 0);`),
   "a loop without end": js(`while (true) {}`),
+  "endless recursion in WebAssembly": js(`${EVIL} for (const f of [() => e.deep(), () => e.back(1)]) try { f(); } catch {}`),
+  "WebAssembly without end": js(`${EVIL} e.forever();`),
+  "WebAssembly that wants all memory": js(`${EVIL} for (const f of [() => e.grow(), () => e.wide(), () => { while (true) new WebAssembly.Memory({ initial: 1000 }); }]) try { f(); } catch {}`),
   "endless mutation": js(`new MutationObserver(() => { document.body.append("x"); }).observe(document.body, { childList: true }); document.body.append("x");`),
   "a frame of itself": `<!doctype html><title>x</title><body><iframe src="/"></iframe><iframe src="/"></iframe>`,
   "a redirect to itself": js(`location.reload();`),

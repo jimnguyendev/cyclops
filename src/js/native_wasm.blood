@@ -1,0 +1,436 @@
+/// The way from scripts to `cyclops.wasm`: how values change on the way, and whose turn it is.
+///
+/// The objects of `WebAssembly` are made in `prelude/58_wasm.js`; here modules, instances,
+/// functions, tables, memories and globals are the numbers they have in the store.
+///
+/// A memory is an `ArrayBuffer` to scripts. While WebAssembly runs, the bytes are in its store, and
+/// whenever a script runs they are in `vm.buffers`. Handing them over moves a pointer.
+namespace cyclops.js
+
+@derive(Copy, Eq)
+pub enum WasmFn {
+    Read, About, Custom, Link, Exported, Function, HostFunction, IsFunction, NewMemory, MemoryBuffer, GrowMemory
+    NewTable, TableGet, TableSet, TableSize, GrowTable, NewGlobal, GlobalGet, GlobalSet, Call
+}
+
+fn wasm_table() -> Vec<(str, WasmFn)> {
+    [
+        ("wasmRead", .Read), ("wasmAbout", .About), ("wasmCustom", .Custom), ("wasmLink", .Link), ("wasmExported", .Exported), ("wasmFunction", .Function)
+        ("wasmHostFunction", .HostFunction), ("wasmIsFunction", .IsFunction), ("wasmNewMemory", .NewMemory), ("wasmBuffer", .MemoryBuffer), ("wasmGrowMemory", .GrowMemory)
+        ("wasmNewTable", .NewTable), ("wasmTableGet", .TableGet), ("wasmTableSet", .TableSet), ("wasmTableSize", .TableSize), ("wasmGrowTable", .GrowTable)
+        ("wasmNewGlobal", .NewGlobal), ("wasmGlobalGet", .GlobalGet), ("wasmGlobalSet", .GlobalSet)
+    ]
+}
+
+/// What belongs to the store on this side.
+struct Wasm {
+    store: cyclops.wasm.Store = cyclops.wasm.Store {}
+    /// For each memory: its `ArrayBuffer`, the place of the bytes in `vm.buffers`, and their number.
+    lent: Vec<(u32, u32, u64)> = []
+    /// Functions of scripts that modules import.
+    hosts: Vec<Value> = []
+    /// The function object of each function that a script has seen.
+    objects: Vec<u32> = []
+}
+
+/// WebAssembly does this many jumps in the time a script needs for one.
+const JUMPS_PER_STEP: u64 = 4
+
+// Values. A reference is one number: 0 is `null`, a function is its number plus one, and anything
+// else of a script says in its highest byte what it is.
+
+const REF_ODD: u64 = 0xe0
+const REF_OBJECT: u64 = 0xe1
+const REF_STRING: u64 = 0xe2
+const REF_SYMBOL: u64 = 0xe3
+const REF_BIG: u64 = 0xe4
+const REF_CELL: u64 = 0xe5
+
+fn Vm.to_ref(mut vm: Vm, value: Value) -> u64 {
+    let (tag, id): (u64, u32) = match value {
+        .Null => return 0,
+        .Undefined | .Unset => (REF_ODD, 0), .Bool(b) => (REF_ODD, if b { 2 } else { 1 })
+        .Object(id) => (REF_OBJECT, id), .String(id) => (REF_STRING, id), .Symbol(id) => (REF_SYMBOL, id), .Big(id) => (REF_BIG, id)
+        .Number(_) => {
+            // A number needs all 64 bits for itself, so it goes into a cell.
+            let .Cell(id) = vm.new_cell(value) else { return 0 }
+            (REF_CELL, id)
+        },
+        .Cell(id) => (REF_CELL, id),
+    }
+    tag << 56 | id.to_u64()
+}
+
+fn Vm.from_ref(vm: Vm, bits: u64) -> Value {
+    let id = (bits & 0xffff_ffff).to_u32()
+    match bits >> 56 {
+        REF_ODD => if id == 0 { .Undefined } else { .Bool(id == 2) },
+        REF_OBJECT => .Object(id), REF_STRING => .String(id), REF_SYMBOL => .Symbol(id), REF_BIG => .Big(id)
+        REF_CELL => vm.cells[id.to_u64()],
+        _ => .Null,
+    }
+}
+
+/// Marks what such a number refers to. The stack of the machine does not say which of its numbers
+/// are references, so any that looks like one counts. At worst something is kept for too long.
+fn Vm.mark_ref(vm: Vm, mut m: Marks, bits: u64) {
+    if bits >> 56 < REF_OBJECT || bits >> 56 > REF_CELL || (bits >> 32) & 0xff_ffff != 0 { return }
+    let id = bits & 0xffff_ffff
+    let size = match bits >> 56 { REF_OBJECT => m.objects.len(), REF_STRING => m.strings.len(), REF_BIG => m.bigs.len(), REF_CELL => m.cells.len(), _ => 0 }
+    if id < size { m.add(if bits >> 56 == REF_CELL { .Cell(id.to_u32()) } else { vm.from_ref(bits) }) }
+}
+
+fn Vm.mark_wasm(vm: Vm, mut m: Marks) {
+    m.add_all(vm.wasm.hosts)
+    for id in vm.wasm.objects { m.add_object(id) }
+    for lent in vm.wasm.lent { m.add_object(lent.0) }
+    for i in 0..vm.wasm.store.top { vm.mark_ref(mut m, vm.wasm.store.stack[i]) }
+    for g in vm.wasm.store.globals { if g.type_.kind == cyclops.wasm.EXTERNREF { vm.mark_ref(mut m, g.value[0]) } }
+    for t in vm.wasm.store.tables { if t.type_.kind == cyclops.wasm.EXTERNREF { for bits in t.items { vm.mark_ref(mut m, bits) } } }
+}
+
+/// A value of a script as one of WebAssembly.
+fn Vm.to_wasm(mut vm: Vm, value: Value, kind: u8) -> u64 fails { Throw } {
+    match kind {
+        cyclops.wasm.I32 => to_int32(vm.to_number(value)?).to_u32().to_u64(),
+        cyclops.wasm.I64 => vm.to_big(value)?.to_bits(),
+        cyclops.wasm.F32 => std.f32.to_bits(vm.to_number(value)?.to_f32()).to_u64(),
+        cyclops.wasm.F64 => std.f64.to_bits(vm.to_number(value)?),
+        cyclops.wasm.EXTERNREF => vm.to_ref(value),
+        cyclops.wasm.FUNCREF => {
+            if value is .Null { return 0 }
+            let .Some(f) = vm.wasm_function(value) else { fail vm.type_error("WebAssembly objects are opaque: function-typed object expected") }
+            f.to_u64() + 1
+        },
+        _ => fail vm.type_error("type incompatibility when transforming from/to JS"),
+    }
+}
+
+fn Vm.from_wasm(mut vm: Vm, bits: u64, kind: u8) -> Value fails { Throw } {
+    match kind {
+        cyclops.wasm.I32 => .Number(bits.to_u32().to_i32().to_f64()),
+        cyclops.wasm.I64 => vm.put_big(if bits >> 63 == 1 { Big.of_u64((bits ^ 0xffff_ffff_ffff_ffff) + 1).negated() } else { Big.of_u64(bits) }),
+        cyclops.wasm.F32 => .Number(std.f32.from_bits(bits.to_u32()).to_f64()),
+        cyclops.wasm.F64 => .Number(std.f64.from_bits(bits)),
+        cyclops.wasm.EXTERNREF => vm.from_ref(bits),
+        cyclops.wasm.FUNCREF => if bits == 0 { .Null } else { vm.function_object((bits - 1).to_u32()) },
+        _ => fail vm.type_error("type incompatibility when transforming from/to JS"),
+    }
+}
+
+/// The number of a function that came out of a module.
+fn Vm.wasm_function(vm: Vm, value: Value) -> Option<u32> {
+    let .Object(id) = value else { return .None }
+    if !(vm.objects[id.to_u64()].class is .Native(.Wasm(.Call))) { return .None }
+    let .Number(f) = vm.objects[id.to_u64()].items[0] else { return .None }
+    .Some(f.to_u32())
+}
+
+/// The same function is the same object every time.
+fn Vm.function_object(mut vm: Vm, f: u32) -> Value {
+    let i = f.to_u64()
+    while vm.wasm.objects.len() <= i { vm.wasm.objects.push(NONE) }
+    if vm.wasm.objects[i] == NONE {
+        let name = match vm.wasm.store.funcs[i] { .Own { instance, code, .. } => vm.wasm.store.function_number(instance, code), .Host { .. } => 0 }
+        let type_ = vm.wasm.store.type_of(f).to_u64()
+        let id = vm.new_native(.Wasm(.Call), "${name}", vm.wasm.store.types[type_].params.len().to_u32())
+        vm.objects[id.to_u64()].items = [.Number(f.to_f64())]
+        vm.wasm.objects[i] = id
+    }
+    .Object(vm.wasm.objects[i])
+}
+
+// Handing the memories over
+
+fn Vm.lend(mut vm: Vm) {
+    for i in 0..vm.wasm.lent.len() { vm.wasm.store.memories[i].bytes = std.mem.take(mut vm.buffers[vm.wasm.lent[i].1.to_u64()]) }
+}
+
+/// Takes them back. A memory that has grown gets a new `ArrayBuffer`, and the old one is empty.
+fn Vm.take_back(mut vm: Vm) {
+    for i in 0..vm.wasm.store.memories.len() {
+        let bytes = std.mem.take(mut vm.wasm.store.memories[i].bytes)
+        let size = bytes.len()
+        if i < vm.wasm.lent.len() && vm.wasm.lent[i].2 == size {
+            vm.buffers[vm.wasm.lent[i].1.to_u64()] = move bytes
+            continue
+        }
+        let id = vm.new_buffer(move bytes)
+        let .Buffer(place) = vm.objects[id.to_u64()].class else { continue }
+        if i < vm.wasm.lent.len() {
+            vm.detach(vm.wasm.lent[i].1)
+            vm.wasm.lent[i] = (id, place, size)
+        } else { vm.wasm.lent.push((id, place, size)) }
+    }
+}
+
+/// The arrays that look into a buffer which is gone have no elements any more.
+fn Vm.detach(mut vm: Vm, place: u32) {
+    vm.buffers[place.to_u64()] = []
+    for i in 0..vm.objects.len() {
+        if vm.objects[i].class is .Typed { kind, buffer, .. } && buffer == place { vm.objects[i].class = .Typed { kind, buffer, from: 0, len: 0 } }
+    }
+}
+
+// Calls
+
+/// The error for a program that stopped, made by the prelude.
+fn Vm.wasm_error(mut vm: Vm, text: str) -> Throw {
+    if text == cyclops.wasm.DEEP { return vm.error(.RangeError, text) }
+    let message = vm.str_(text)
+    let made: Result<Value, Throw> = try vm.call_hook("wasmError", .Undefined, [message])
+    match made { .Ok(value) => Throw { value }, .Err(e) => e }
+}
+
+fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value fails { Throw } {
+    let type_ = vm.wasm.store.type_of(f).to_u64()
+    let params = vm.wasm.store.types[type_].params.clone()
+    let results = vm.wasm.store.types[type_].results.clone()
+    if (params.contains(cyclops.wasm.V128)) || results.contains(cyclops.wasm.V128) { fail vm.type_error("type incompatibility when transforming from/to JS") }
+    let given: Vec<u64> = []
+    for i in 0..params.len() { given.push(vm.to_wasm(vm.arg(args, i), params[i])?) }
+    let top = vm.wasm.store.top
+    if top + given.len() + results.len() + 1024 > vm.wasm.store.stack.len() {
+        if !vm.wasm.store.stack.is_empty() { fail vm.error(.RangeError, cyclops.wasm.DEEP) }
+        vm.wasm.store.open_stack()
+    }
+    for i in 0..given.len() { vm.wasm.store.stack[top + i] = given[i] }
+    let run = vm.wasm.store.start(f)
+    if vm.wasm.store.funcs[f.to_u64()] is .Host { host, type_: t } { vm.wasm_host_turn(host, t.to_u64(), top)? } else {
+        let ended: Result<(), Throw> = try vm.run_wasm(mut run)
+        vm.wasm.store.abandon(run, top)
+        if ended is .Err(e) { fail e }
+    }
+    match results.len() {
+        0 => .Undefined,
+        1 => vm.from_wasm(vm.wasm.store.stack[top], results[0])?,
+        n => {
+            let out: Vec<Value> = []
+            for i in 0..n { out.push(vm.from_wasm(vm.wasm.store.stack[top + i], results[i])?) }
+            vm.array(move out)
+        },
+    }
+}
+
+fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) fails { Throw } {
+    loop {
+        let fuel = if vm.steps < vm.step_limit { (vm.step_limit - vm.steps) * JUMPS_PER_STEP } else { 0 }
+        let had = fuel
+        vm.lend()
+        let outcome = vm.wasm.store.go_on(mut run, mut fuel, vm.memory_limit / cyclops.wasm.PAGE)
+        vm.take_back()
+        vm.steps += (had - fuel) / JUMPS_PER_STEP
+        match outcome {
+            .Done => return,
+            .Trap(text) => fail vm.wasm_error(text),
+            .Tired => {
+                vm.steps = vm.step_limit + 1
+                fail vm.error(.RangeError, "Script ran for too long")
+            },
+            .Host { host, type_, at } => vm.wasm_host_turn(host, type_.to_u64(), at)?,
+        }
+    }
+}
+
+/// Calls a function of a script for a module. Everything it needs is on one of the two stacks, so
+/// garbage may be collected meanwhile.
+fn Vm.wasm_host_turn(mut vm: Vm, host: u32, type_: u64, at: u64) fails { Throw } {
+    let params = vm.wasm.store.types[type_].params.clone()
+    let results = vm.wasm.store.types[type_].results.clone()
+    let args: Vec<Value> = []
+    for i in 0..params.len() { args.push(vm.from_wasm(vm.wasm.store.stack[at + i], params[i])?) }
+    let answer = vm.call_open(vm.wasm.hosts[host.to_u64()], .Undefined, args)?
+    if results.is_empty() { return }
+    if results.len() == 1 {
+        vm.roots.push(answer)
+        let bits: Result<u64, Throw> = try vm.to_wasm(answer, results[0])
+        let _ = vm.roots.try_pop()
+        match bits { .Ok(n) => vm.wasm.store.stack[at] = n, .Err(e) => fail e }
+        return
+    }
+    vm.no_gc += 1
+    let done: Result<(), Throw> = try vm.put_results(answer, results, at)
+    vm.no_gc -= 1
+    if done is .Err(e) { fail e }
+}
+
+fn Vm.put_results(mut vm: Vm, answer: Value, results: Vec<u8>, at: u64) fails { Throw } {
+    let list = vm.list_from(answer)?
+    if list.len() != results.len() { fail vm.type_error("multi-return length mismatch") }
+    for i in 0..list.len() { vm.wasm.store.stack[at + i] = vm.to_wasm(list[i], results[i])? }
+}
+
+// What the prelude asks for
+
+fn wasm_kind(name: str) -> u8 {
+    match name { "i32" => cyclops.wasm.I32, "i64" => cyclops.wasm.I64, "f32" => cyclops.wasm.F32, "f64" => cyclops.wasm.F64, "v128" => cyclops.wasm.V128, "anyfunc" | "funcref" => cyclops.wasm.FUNCREF, _ => cyclops.wasm.EXTERNREF }
+}
+
+fn Vm.need_index(mut vm: Vm, value: Value) -> u64 fails { Throw } { vm.to_number(value)?.to_u64() }
+
+fn Vm.need_limits(mut vm: Vm, min: Value, max: Value) -> cyclops.wasm.Limits fails { Throw } {
+    let most: Option<u64> = if max is .Undefined { .None } else { .Some(vm.need_index(max)?) }
+    cyclops.wasm.Limits { min: vm.need_index(min)?, max: most }
+}
+
+fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value fails { Throw } {
+    let a = vm.arg(args, 0)
+    let b = vm.arg(args, 1)
+    let c = vm.arg(args, 2)
+    match f {
+        .Call => {
+            let .Some(which) = vm.wasm_function(vm.stack.at[args.from - 1]) else { return .Undefined }
+            vm.call_wasm(which, args)?
+        },
+        // The bytes of a module. Answers its number, or what is wrong with it.
+        .Read => {
+            let bytes = vm.buffers[vm.this_buffer(a)?].clone()
+            let read: Result<cyclops.wasm.Module, cyclops.wasm.Bad> = try cyclops.wasm.read(move bytes)
+            match move read {
+                .Ok(module) => {
+                    // Without a second argument only the answer counts.
+                    if !vm.truthy(b) { return .Number(0.0) }
+                    .Number(vm.wasm.store.add(move module).to_f64())
+                },
+                .Err(e) => vm.str_("${e.text} @+${e.at}"),
+            }
+        },
+        // The imports or the exports: module, name, kind, and for a function its type.
+        .About => {
+            let i = vm.need_index(a)?
+            let out: Vec<Value> = []
+            vm.no_gc += 1
+            if vm.truthy(b) {
+                for k in 0..vm.wasm.store.modules[i].exports.len() {
+                    let name = vm.str_(vm.wasm.store.modules[i].exports[k].name)
+                    let kind = vm.str_(cyclops.wasm.shape_name(vm.wasm.store.modules[i].exports[k].kind))
+                    out.push(vm.array([name, kind, .Number(vm.wasm.store.modules[i].exports[k].index.to_f64())]))
+                }
+            } else {
+                for k in 0..vm.wasm.store.modules[i].imports.len() {
+                    let module = vm.str_(vm.wasm.store.modules[i].imports[k].module)
+                    let name = vm.str_(vm.wasm.store.modules[i].imports[k].name)
+                    let (word, about): (str, Value) = match vm.wasm.store.modules[i].imports[k].shape {
+                        .Func(t) => ("function", .Number(vm.wasm.store.shared_type(i, t).to_f64())), .Table(_) => ("table", .Null), .Memory(_) => ("memory", .Null)
+                        .Global(g) => ("global", if g.is_mutable { .Undefined } else { vm.str_(cyclops.wasm.kind_name(g.kind)) })
+                    }
+                    let kind = vm.str_(word)
+                    out.push(vm.array([module, name, kind, about]))
+                }
+            }
+            vm.no_gc -= 1
+            vm.array(move out)
+        },
+        .Custom => {
+            let i = vm.need_index(a)?
+            let name = vm.to_utf8(b)?
+            let out: Vec<Value> = []
+            vm.no_gc += 1
+            for k in 0..vm.wasm.store.modules[i].customs.len() {
+                if vm.wasm.store.modules[i].customs[k].0 == name { out.push(.Object(vm.new_buffer(vm.wasm.store.modules[i].customs[k].1.clone()))) }
+            }
+            vm.no_gc -= 1
+            vm.array(move out)
+        },
+        // The number of a module and those of its imports, in their order. Answers the number of the
+        // instance and that of the function to start it with.
+        .Link => {
+            let module = vm.need_index(a)?
+            let numbers = vm.list_of(b)?
+            let given: Vec<cyclops.wasm.Given> = []
+            for k in 0..numbers.len() {
+                let n = vm.to_number(numbers[k])?.to_u32()
+                given.push(match vm.wasm.store.modules[module].imports[k].shape { .Func(_) => .Func(n), .Table(_) => .Table(n), .Memory(_) => .Memory(n), .Global(_) => .Global(n) })
+            }
+            for limits in vm.wasm.store.modules[module].memories { if limits.min * cyclops.wasm.PAGE > vm.memory_limit { fail vm.error(.RangeError, "WebAssembly.Instance(): Out of memory: Cannot allocate Wasm memory for new instance") } }
+            vm.lend()
+            let made: Result<(u32, Option<u32>), cyclops.wasm.Stop> = try vm.wasm.store.instantiate(module.to_u32(), given)
+            vm.take_back()
+            match made {
+                .Ok(pair) => vm.array([.Number(pair.0.to_f64()), if pair.1 is .Some(start) { vm.function_object(start) } else { .Null }]),
+                .Err(.Link(text)) => vm.str_(text),
+                .Err(.Trap(text)) => fail vm.wasm_error(text),
+            }
+        },
+        .Exported => {
+            let kind: u8 = match vm.to_utf8(b)? { "function" => cyclops.wasm.FUNC, "table" => cyclops.wasm.TABLE, "memory" => cyclops.wasm.MEMORY, _ => cyclops.wasm.GLOBAL }
+            .Number(vm.wasm.store.exported(vm.need_index(a)?.to_u32(), kind, vm.need_index(c)?.to_u32()).to_f64())
+        },
+        .Function => vm.function_object(vm.need_index(a)?.to_u32()),
+        // A function that came out of a module goes into the next one as it is.
+        .HostFunction => {
+            if vm.wasm_function(a) is .Some(known) { return .Number(known.to_f64()) }
+            vm.wasm.hosts.push(a)
+            .Number(vm.wasm.store.add_host((vm.wasm.hosts.len() - 1).to_u32(), vm.need_index(b)?.to_u32()).to_f64())
+        },
+        .IsFunction => .Bool(vm.wasm_function(a).is_some()),
+        .NewMemory => {
+            let limits = vm.need_limits(a, b)?
+            if limits.min * cyclops.wasm.PAGE > vm.memory_limit { fail vm.error(.RangeError, "WebAssembly.Memory(): could not allocate memory") }
+            let made = vm.wasm.store.add_memory(limits)
+            // Only the new one is in the store now.
+            vm.lend_new(made.to_u64())
+            .Number(made.to_f64())
+        },
+        .MemoryBuffer => .Object(vm.wasm.lent[vm.need_index(a)?].0),
+        .GrowMemory => {
+            let i = vm.need_index(a)?
+            let by = vm.need_index(b)?
+            vm.lend()
+            let had = vm.wasm.store.grow_memory(i, by, vm.memory_limit / cyclops.wasm.PAGE)
+            // Even growing by nothing makes a new buffer.
+            if had.is_some() { vm.wasm.lent[i].2 = std.num.max(1, vm.wasm.lent[i].2 + 1) }
+            vm.take_back()
+            if had is .Some(n) { .Number(n.to_f64()) } else { .Null }
+        },
+        .NewTable => {
+            let kind = wasm_kind(vm.to_utf8(a)?)
+            let value = vm.to_wasm(vm.arg(args, 3), kind)?
+            let limits = vm.need_limits(b, c)?
+            if limits.min > 10_000_000 { fail vm.error(.RangeError, "WebAssembly.Table(): could not allocate the table") }
+            .Number(vm.wasm.store.add_table(cyclops.wasm.TableType { kind, limits }, value).to_f64())
+        },
+        .TableSize => .Number(vm.wasm.store.tables[vm.need_index(a)?].items.len().to_f64()),
+        .TableGet => {
+            let t = vm.need_index(a)?
+            vm.from_wasm(vm.wasm.store.tables[t].items[vm.need_index(b)?], vm.wasm.store.tables[t].type_.kind)?
+        },
+        .TableSet => {
+            let t = vm.need_index(a)?
+            let at = vm.need_index(b)?
+            let bits = vm.to_wasm(c, vm.wasm.store.tables[t].type_.kind)?
+            vm.wasm.store.tables[t].items[at] = bits
+            .Undefined
+        },
+        .GrowTable => {
+            let t = vm.need_index(a)?
+            let bits = vm.to_wasm(c, vm.wasm.store.tables[t].type_.kind)?
+            if vm.wasm.store.grow_table(t, vm.need_index(b)?, bits) is .Some(n) { .Number(n.to_f64()) } else { .Null }
+        },
+        .NewGlobal => {
+            let kind = wasm_kind(vm.to_utf8(a)?)
+            let bits = vm.to_wasm(c, kind)?
+            .Number(vm.wasm.store.add_global(cyclops.wasm.GlobalType { kind, is_mutable: vm.truthy(b) }, [bits, 0]).to_f64())
+        },
+        .GlobalGet => {
+            let g = vm.need_index(a)?
+            // With a second argument: whether it can be changed.
+            if vm.truthy(b) { return .Bool(vm.wasm.store.globals[g].type_.is_mutable) }
+            vm.from_wasm(vm.wasm.store.globals[g].value[0], vm.wasm.store.globals[g].type_.kind)?
+        },
+        .GlobalSet => {
+            let g = vm.need_index(a)?
+            let bits = vm.to_wasm(b, vm.wasm.store.globals[g].type_.kind)?
+            vm.wasm.store.globals[g].value[0] = bits
+            .Undefined
+        },
+    }
+}
+
+/// Gives the script a memory that was just made, while the others are where they were.
+fn Vm.lend_new(mut vm: Vm, i: u64) {
+    let bytes = std.mem.take(mut vm.wasm.store.memories[i].bytes)
+    let size = bytes.len()
+    let id = vm.new_buffer(move bytes)
+    if vm.objects[id.to_u64()].class is .Buffer(place) { vm.wasm.lent.push((id, place, size)) }
+}
