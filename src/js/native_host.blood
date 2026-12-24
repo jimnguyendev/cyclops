@@ -6,7 +6,7 @@ namespace cyclops.js
 @derive(Copy, Eq, bind.Pack)
 pub enum HostFn {
     SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Park, Unpark, BytesHave, Defer
-    SetUrl, FunctionInfo, Report, IsClass, Digest, RunJobs, Pack, Unpack, SplitCss, CssRules
+    SetUrl, FunctionInfo, Report, IsClass, Digest, Cipher, Derive, RunJobs, Pack, Unpack, SplitCss, CssRules
     BytesOf, TextOf, FromBase64, ToBase64
 }
 
@@ -14,7 +14,7 @@ fn host_table() -> Vec<(str, HostFn)> {
     [
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
-        ("load", .Load), ("loadModule", .LoadModule), ("park", .Park), ("unpark", .Unpark), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
+        ("load", .Load), ("loadModule", .LoadModule), ("park", .Park), ("unpark", .Unpark), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
         ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
     ]
@@ -121,15 +121,11 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
             // The name of the hash and a buffer.
             let name = vm.to_utf8(a)?
             let data = vm.buffers[vm.this_buffer(b)?].clone()
-            let out: Vec<u8> = match name {
-                "SHA-1" => std.crypto.sha1(data).to_vec(),
-                "SHA-256" => std.crypto.sha256(data).to_vec(),
-                "SHA-384" => std.crypto.sha384(data).to_vec(),
-                "SHA-512" => std.crypto.sha512(data).to_vec(),
-                _ => return .Undefined,
-            }
+            let out = digest_of(name, data) ?? return .Undefined
             return .Object(vm.new_buffer(move out))
         },
+        .Cipher => return vm.cipher(args)?,
+        .Derive => return vm.derive(args)?,
         // Characters below 256 are bytes, and the other way round.
         .BytesOf => {
             let text = vm.strings[vm.to_string(a)?.to_u64()].text.clone()

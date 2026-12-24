@@ -149,24 +149,28 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 ## Tests
 
 ```sh
-tools/dev.sh test                                  # unit tests
-node tools/compare_js.mjs                          # the same scripts in Cyclops and in Node
-node tools/fuzz_js.mjs                             # random programs, compared with Node
-node tools/test262.mjs PATH_TO_TEST262             # the official JavaScript suite
-CYCLOPS=./cyclops node tools/boxes.mjs              # where everything is, against the boxes Chrome has
-CYCLOPS=./cyclops node tools/pictures.mjs           # pictures of shapes, against those Chrome takes
-CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known answer
-node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
-BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser
-BIN=./cyclops node tools/houses.mjs                # tabs on threads that must look like one browser
-BIN=./cyclops node tools/profiles.mjs              # what must still be there after a restart
-BIN=./cyclops node tools/images.mjs                # every image format, whole and damaged
-BIN=./cyclops node tools/fonts.mjs                 # the same for fonts
-BIN=./cyclops node tools/shots.mjs                 # pictures of pages with frames, and PDFs
-BIN=./cyclops node tools/leaks.mjs                 # memory that must come back
-CYCLOPS=./cyclops node tools/html_spec.mjs PATH_TO_WPT
-node tools/bench.mjs --ours PATH_TO_BINARY
+tools/dev.sh test                          # unit tests
+node tools/check.mjs --bin ./cyclops       # the groups below, several at a time, in about a minute
+node tools/check.mjs full --bin ./cyclops  # and the large public suites, see docs/tour.md
 ```
+
+Each group is a program of its own, for example `node tools/pages.mjs`. They test `./cyclops`, or what `CYCLOPS` names. Most take a part of a name as well, to run only some cases.
+
+| `tools/` | |
+| --- | --- |
+| `pages.mjs` | Small pages with a known answer |
+| `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
+| `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
+| `boxes.mjs`, `pictures.mjs` | Where everything is and what it looks like, against Chrome |
+| `hostile.mjs` | Pages that try to crash the browser |
+| `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
+| `houses.mjs` | Tabs on threads that must look like one browser |
+| `profiles.mjs` | What must still be there after a restart |
+| `shots.mjs` | Pictures of pages with frames, and PDFs |
+| `leaks.mjs` | Memory that must come back |
+| `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
+| `bench.mjs`, `measure.mjs` | How fast it is, and what a page costs while it is open |
+
 
 ## License
 

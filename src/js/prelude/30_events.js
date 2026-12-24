@@ -351,7 +351,7 @@ const clone = (value, seen) => {
   if (host.isClass(value, "Set")) { const out = keep(new Set()); for (const v of [...value]) out.add(clone(v, seen)); return out; }
   if (host.isClass(value, "Error")) { const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error, out = keep(new C(value.message)); defineProperty(out, "stack", { value: value.stack, writable: true, configurable: true }); if ("cause" in value) defineProperty(out, "cause", { value: clone(value.cause, seen), writable: true, configurable: true }); return out; }
   if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
-  if (host.isBlob?.(value)) return value;
+  if (host.isBlob?.(value) || host.isKey(value)) return value;
   const made = host.cloneKnown?.(value);
   if (made !== undefined) return keep(made);
   const out = keep(isArray(value) ? new Array(value.length) : {});
@@ -404,36 +404,6 @@ def(window, {
   btoa(text) { const buffer = host.latinBytes(String(text)); if (buffer === undefined) throw fault("InvalidCharacterError", "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); return host.base64Of(buffer, 0, buffer.byteLength); },
   atob(text) { const buffer = host.bytesOfBase64(String(text)); if (buffer === undefined) throw fault("InvalidCharacterError", "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); return host.latinText(buffer, 0, buffer.byteLength); },
 });
-
-// Random numbers and hashes
-
-const hex = (b) => (b < 16 ? "0" : "") + b.toString(16);
-class SubtleCrypto {
-  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); }
-  async digest(algorithm, data) {
-    const name = String(isObject(algorithm) ? algorithm.name : algorithm).toUpperCase(), bytes = bytesOf(data);
-    if (bytes === undefined) throw new TypeError("The data is not a buffer");
-    const out = host.digest(name, bytes.slice().buffer);
-    if (out === undefined) throw fault("NotSupportedError", "Algorithm: Unrecognized name");
-    return out;
-  }
-}
-platform(SubtleCrypto);
-class Crypto {
-  #subtle = new SubtleCrypto(STATE);
-  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); }
-  get subtle() { return this.#subtle; }
-  getRandomValues(array) {
-    const info = host.typedInfo(array);
-    if (info === undefined || info[4].startsWith("Float")) throw fault("TypeMismatchError", "The provided value is not an integer typed array");
-    if (array.byteLength > 65536) throw fault("QuotaExceededError", `The ArrayBufferView's byte length (${array.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`);
-    new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(new Uint8Array(host.randomBytes(array.byteLength)));
-    return array;
-  }
-  randomUUID() { const b = new Uint8Array(host.randomBytes(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; const s = Array.from(b, hex).join(""); return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`; }
-}
-platform(Crypto);
-expose({ crypto: new Crypto(STATE) });
 
 // performance
 

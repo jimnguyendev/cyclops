@@ -1,0 +1,96 @@
+/// What `crypto.subtle` is made of. The rules around it are in `35_crypto.js`.
+namespace cyclops.js
+
+fn digest_of(name: str, data: [u8]) -> Option<Vec<u8>> {
+    .Some(match name {
+        "SHA-1" => std.crypto.sha1(data).to_vec(),
+        "SHA-256" => std.crypto.sha256(data).to_vec(),
+        "SHA-384" => std.crypto.sha384(data).to_vec(),
+        "SHA-512" => std.crypto.sha512(data).to_vec(),
+        _ => return .None,
+    })
+}
+
+/// A hash that only somebody with the key can make.
+fn keyed_hash(name: str, key: [u8], data: [u8]) -> Option<Vec<u8>> {
+    .Some(match name {
+        "SHA-1" => std.crypto.hmac_sha1(key, data).to_vec(),
+        "SHA-256" => std.crypto.hmac_sha256(key, data).to_vec(),
+        "SHA-384" => std.crypto.hmac_sha384(key, data).to_vec(),
+        "SHA-512" => std.crypto.hmac_sha512(key, data).to_vec(),
+        _ => return .None,
+    })
+}
+
+/// PBKDF2: hashes a password so many times that guessing gets expensive.
+fn stretched(name: str, password: [u8], salt: [u8], times: u32, length: u64) -> Option<Vec<u8>> {
+    match name {
+        "SHA-1" => return (try std.crypto.pbkdf2_hmac_sha1(password, salt, times, length)).ok(),
+        "SHA-256" => return (try std.crypto.pbkdf2_hmac_sha256(password, salt, times, length)).ok(),
+        "SHA-512" => return (try std.crypto.pbkdf2_hmac_sha512(password, salt, times, length)).ok(),
+        _ => {},
+    }
+    let out: Vec<u8> = []
+    let block: u32 = 1
+    while out.len() < length {
+        let first = salt.to_vec()
+        for i in 0..4u32 { first.push((block >> (24 - 8 * i) & 255).to_u8()) }
+        let u = keyed_hash(name, password, first) ?? return .None
+        let sum = u.clone()
+        for _ in 1..times {
+            u = keyed_hash(name, password, u) ?? return .None
+            for i in 0..u.len() { sum[i] = sum[i] ^ u[i] }
+        }
+        out.append_copy(sum)
+        block += 1
+    }
+    out.truncate(length)
+    .Some(out)
+}
+
+/// The bytes of a buffer among the arguments, or none if it is missing.
+fn Vm.given_bytes(mut vm: Vm, args: Args, i: u64) -> Vec<u8> fails { Throw } {
+    let value = vm.arg(args, i)
+    if value is .Undefined { return [] }
+    vm.buffers[vm.this_buffer(value)?].clone()
+}
+
+fn Vm.answer_bytes(mut vm: Vm, move bytes: Option<Vec<u8>>) -> Value {
+    match move bytes { .Some(b) => .Object(vm.new_buffer(move b)), .None => .Undefined }
+}
+
+/// `host.cipher(what, key, data, iv, more, number)`. Answers `undefined` if the key does not fit or
+/// the data was changed.
+fn Vm.cipher(mut vm: Vm, args: Args) -> Value fails { Throw } {
+    let what = vm.to_utf8(vm.arg(args, 0))?
+    let key = vm.given_bytes(args, 1)?
+    let data = vm.given_bytes(args, 2)?
+    let iv = vm.given_bytes(args, 3)?
+    let more = vm.given_bytes(args, 4)?
+    let number = vm.to_integer(vm.arg(args, 5))?.to_u64()
+    match what {
+        "seal" => return vm.answer_bytes(cyclops.crypto.gcm_seal(key, iv, more, data, number)),
+        "open" => return vm.answer_bytes(cyclops.crypto.gcm_open(key, iv, more, data, number)),
+        _ => {},
+    }
+    let aes = cyclops.crypto.Aes.new(key) ?? return .Undefined
+    vm.answer_bytes(match what {
+        "cbc" => .Some(aes.cbc_encrypt(iv, data)),
+        "cbc back" => aes.cbc_decrypt(iv, data),
+        "ctr" => .Some(aes.ctr(iv, number, data)),
+        "wrap" => aes.wrap(data),
+        "unwrap" => aes.unwrap(data),
+        _ => .None,
+    })
+}
+
+/// `host.derive(hash, key, data)` is a keyed hash, and `host.derive(hash, password, salt, times, length)` PBKDF2.
+fn Vm.derive(mut vm: Vm, args: Args) -> Value fails { Throw } {
+    let name = vm.to_utf8(vm.arg(args, 0))?
+    let key = vm.given_bytes(args, 1)?
+    let data = vm.given_bytes(args, 2)?
+    if vm.arg(args, 3) is .Undefined { return vm.answer_bytes(keyed_hash(name, key, data)) }
+    let times = vm.to_integer(vm.arg(args, 3))?.to_u32()
+    let length = vm.to_integer(vm.arg(args, 4))?.to_u64()
+    vm.answer_bytes(stretched(name, key, data, times, length))
+}

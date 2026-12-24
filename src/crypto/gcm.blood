@@ -1,0 +1,136 @@
+/// GCM: encrypts like CTR and adds a tag, which shows whether anybody changed something.
+///
+/// The tag is a sum over all blocks in a field with 2^128 elements. Multiplying there by a fixed
+/// number goes four bits at a time, with the 16 multiples of that number in a table.
+namespace cyclops.crypto
+
+struct Hash { high: [u64; 16], low: [u64; 16], sum_high: u64, sum_low: u64 }
+
+/// What the four bits that fall off at the end add at the front.
+const FOLD: [u64; 16] = [0x0000, 0x1c20, 0x3840, 0x2460, 0x7080, 0x6ca0, 0x48c0, 0x54e0, 0xe100, 0xfd20, 0xd940, 0xc560, 0x9180, 0x8da0, 0xa9c0, 0xb5e0]
+
+fn read_long(bytes: [u8], at: u64) -> u64 { read_word(bytes, at).to_u64() << 32 | read_word(bytes, at + 4).to_u64() }
+
+fn Hash.new(a: Aes) -> Hash {
+    let zero: [u8; 16] = [0; 16]
+    a.encrypt(mut zero[..], 0)
+    let h = Hash { high: [0; 16], low: [0; 16], sum_high: 0, sum_low: 0 }
+    let high = read_long(zero, 0)
+    let low = read_long(zero, 8)
+    h.high[8] = high
+    h.low[8] = low
+    for i in [4u64, 2, 1] {
+        let fold = if low & 1 == 1 { 0xe100_0000_0000_0000u64 } else { 0 }
+        low = high << 63 | low >> 1
+        high = high >> 1 ^ fold
+        h.high[i] = high
+        h.low[i] = low
+    }
+    for i in [2u64, 4, 8] {
+        for j in 1..i {
+            h.high[i + j] = h.high[i] ^ h.high[j]
+            h.low[i + j] = h.low[i] ^ h.low[j]
+        }
+    }
+    h
+}
+
+fn Hash.block(mut h: Hash, high: u64, low: u64) {
+    let x_high = h.sum_high ^ high
+    let x_low = h.sum_low ^ low
+    let out_high: u64 = 0
+    let out_low: u64 = 0
+    for i in 0..32u64 {
+        let bits = if i < 16 { x_low >> (4 * i) & 15 } else { x_high >> (4 * (i - 16)) & 15 }
+        let off = out_low & 15
+        out_low = (out_high << 60 | out_low >> 4) ^ h.low[bits]
+        out_high = out_high >> 4 ^ FOLD[off] << 48 ^ h.high[bits]
+    }
+    h.sum_high = out_high
+    h.sum_low = out_low
+}
+
+/// Adds bytes, with zeros up to a whole block.
+fn Hash.add(mut h: Hash, bytes: [u8]) {
+    let at: u64 = 0
+    while at + 16 <= bytes.len {
+        h.block(read_long(bytes, at), read_long(bytes, at + 8))
+        at += 16
+    }
+    if at < bytes.len {
+        let last: [u8; 16] = [0; 16]
+        for i in 0..bytes.len - at { last[i] = bytes[at + i] }
+        h.block(read_long(last, 0), read_long(last, 8))
+    }
+}
+
+/// The first block of the counter.
+fn first_count(a: Aes, nonce: [u8]) -> Vec<u8> {
+    if nonce.len == 12 {
+        let out = nonce.to_vec()
+        for b in [0u8, 0, 0, 1] { out.push(b) }
+        return out
+    }
+    let h = Hash.new(a)
+    h.add(nonce)
+    h.block(0, nonce.len * 8)
+    let out: Vec<u8> = std.Vec.filled(16, 0)
+    for i in 0..8u64 {
+        out[i] = (h.sum_high >> (56 - 8 * i) & 255).to_u8()
+        out[8 + i] = (h.sum_low >> (56 - 8 * i) & 255).to_u8()
+    }
+    out
+}
+
+fn tag_of(a: Aes, start: Vec<u8>, more: [u8], sealed: [u8]) -> Vec<u8> {
+    let h = Hash.new(a)
+    h.add(more)
+    h.add(sealed)
+    h.block(more.len * 8, sealed.len * 8)
+    let out = start.clone()
+    a.encrypt(mut out[..], 0)
+    for i in 0..8u64 {
+        out[i] = out[i] ^ (h.sum_high >> (56 - 8 * i) & 255).to_u8()
+        out[8 + i] = out[8 + i] ^ (h.sum_low >> (56 - 8 * i) & 255).to_u8()
+    }
+    out
+}
+
+/// The encrypted text with `tag` bytes of the tag behind it. `more` is covered by the tag only.
+pub fn gcm_seal(key: [u8], nonce: [u8], more: [u8], plain: [u8], tag: u64) -> Option<Vec<u8>> {
+    if nonce.len == 12 && key.len != 24 {
+        let out = std.bytes.Bytes.new()
+        if (try std.crypto.aes_gcm_seal(key, nonce, more, plain, mut out)).is_err() { return .None }
+        let all = out.view_of().to_vec()
+        all.truncate(plain.len + tag)
+        return .Some(all)
+    }
+    let a = Aes.new(key) ?? return .None
+    let start = first_count(a, nonce)
+    let counter = start.clone()
+    count_up(mut counter, 32)
+    let out = a.ctr(counter, 32, plain)
+    let whole = tag_of(a, start, more, out)
+    for i in 0..tag { out.push(whole[i]) }
+    .Some(out)
+}
+
+/// The text, or `None` if anything was changed.
+pub fn gcm_open(key: [u8], nonce: [u8], more: [u8], sealed: [u8], tag: u64) -> Option<Vec<u8>> {
+    if sealed.len < tag { return .None }
+    if nonce.len == 12 && key.len != 24 && tag == 16 {
+        let out = std.bytes.Bytes.new()
+        if (try std.crypto.aes_gcm_open(key, nonce, more, sealed, mut out)).is_err() { return .None }
+        return .Some(out.view_of().to_vec())
+    }
+    let a = Aes.new(key) ?? return .None
+    let end = sealed.len - tag
+    let start = first_count(a, nonce)
+    let whole = tag_of(a, start, more, sealed[0..end])
+    let wrong: u8 = 0
+    for i in 0..tag { wrong = wrong | whole[i] ^ sealed[end + i] }
+    if wrong != 0 { return .None }
+    let counter = start.clone()
+    count_up(mut counter, 32)
+    .Some(a.ctr(counter, 32, sealed[0..end]))
+}

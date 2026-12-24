@@ -32,6 +32,7 @@ const freeze = host.freeze = (value, ports = []) => {
     if (host.isClass(v, "Map")) return ["map", [...v].map(([k, x]) => [put(k), put(x)])];
     if (host.isClass(v, "Set")) return ["set", [...v].map(put)];
     if (host.isClass(v, "Error")) return ["error", v.name, v.message, v.stack, Object.hasOwn(v, "cause") ? put(v.cause) : null];
+    if (host.isKey(v)) return ["key", ...host.keyParts(v)];
     const known = host.knownParts?.(v); if (known !== undefined) return ["known", ...known];
     return [Array.isArray(v) ? "array" : "object", v.length ?? 0, Object.keys(v).map((k) => [k, put(v[k])])];
   };
@@ -49,6 +50,7 @@ const thaw = host.thaw = ({ root, items }, bytes, ports = []) => {
       case "view": return keep(new window[a](get(b), c, d));
       case "blob": return keep(d === null ? new window.Blob([cut(b, c)], { type: a }) : new window.File([cut(b, c)], d, { type: a, lastModified: e }));
       case "known": return keep(new window[a](...b));
+      case "key": return keep(host.keyFrom([a, b, c, d, e]));
       case "buffer": return keep(cut(a, b).buffer);
       case "date": return keep(new Date(get(a)));
       case "regexp": return keep(new RegExp(a, b));

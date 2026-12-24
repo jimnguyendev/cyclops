@@ -1,0 +1,236 @@
+/// AES, the block cipher, and the ways to use it on more than one block.
+///
+/// Blood's own library has AES-GCM with a nonce of 12 bytes, which nearly everybody uses, and does
+/// it with the instructions the processor has for that. `gcm_seal` and `gcm_open` pass such calls
+/// on. The rest is here: the block itself, CBC, CTR, key wrapping, and GCM with any other nonce.
+///
+/// A round of AES replaces each byte by another, moves the rows of the 4 x 4 square, mixes each
+/// column and adds a part of the key. For one byte of input the first and third step together have
+/// 256 outcomes of four bytes each. With those in a table, a round is 16 look-ups.
+namespace cyclops.crypto
+
+pub struct Aes {
+    rounds: u64
+    /// The key, spread out: four words for each round, and for the way back.
+    keys: Vec<u32>
+    back_keys: Vec<u32>
+    boxes: Vec<u8>
+    back_boxes: Vec<u8>
+    mixed: Vec<u32>
+    back_mixed: Vec<u32>
+}
+
+pub const BLOCK: u64 = 16
+
+/// Times x in the field of 256 elements that AES counts in.
+fn twice(a: u8) -> u8 { ((a.to_u32() << 1) ^ (if a >= 128 { 0x11b } else { 0 })).to_u8() }
+
+fn times(a: u8, b: u8) -> u8 {
+    let out: u8 = 0
+    let a = a
+    let b = b
+    while b != 0 {
+        if b & 1 == 1 { out = out ^ a }
+        a = twice(a)
+        b = b >> 1
+    }
+    out
+}
+
+fn word(a: u8, b: u8, c: u8, d: u8) -> u32 { a.to_u32() << 24 | b.to_u32() << 16 | c.to_u32() << 8 | d.to_u32() }
+
+fn turned(w: u32, by: u32) -> u32 { w >> by | w << (32 - by) }
+
+/// Byte `i` of a word, from the left.
+@inline
+fn part(w: u32, i: u32) -> u64 { (w >> (24 - 8 * i) & 255).to_u64() }
+
+fn read_word(bytes: [u8], at: u64) -> u32 { word(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]) }
+
+fn write_word(mut bytes: [u8], at: u64, w: u32) { for i in 0..4u32 { bytes[at + i.to_u64()] = part(w, i).to_u8() } }
+
+/// `None` unless the key has 16, 24 or 32 bytes.
+pub fn Aes.new(key: [u8]) -> Option<Aes> {
+    if key.len != 16 && key.len != 24 && key.len != 32 { return .None }
+    let boxes: Vec<u8> = std.Vec.filled(256, 0)
+    let back_boxes: Vec<u8> = std.Vec.filled(256, 0)
+    // `p` runs through all elements but 0, and `q` through what each has to be multiplied with for 1.
+    let p: u8 = 1
+    let q: u8 = 1
+    while true {
+        p = p ^ twice(p)
+        q = q ^ (q.to_u32() << 1 & 255).to_u8()
+        q = q ^ (q.to_u32() << 2 & 255).to_u8()
+        q = q ^ (q.to_u32() << 4 & 255).to_u8()
+        if q >= 128 { q = q ^ 9 }
+        let w = q.to_u32() * 0x101
+        boxes[p.to_u64()] = ((w ^ w >> 7 ^ w >> 6 ^ w >> 5 ^ w >> 4) & 255).to_u8() ^ 0x63
+        if p == 1 { break }
+    }
+    boxes[0] = 0x63
+    let mixed: Vec<u32> = []
+    let back_mixed: Vec<u32> = []
+    for i in 0..256u64 { back_boxes[boxes[i].to_u64()] = i.to_u8() }
+    for i in 0..256u64 {
+        let s = boxes[i]
+        mixed.push(word(twice(s), s, s, twice(s) ^ s))
+        let t = back_boxes[i]
+        back_mixed.push(word(times(t, 14), times(t, 9), times(t, 13), times(t, 11)))
+    }
+    let size = key.len / 4
+    let rounds = size + 6
+    let keys: Vec<u32> = [read_word(key, i * 4) for i in 0..size]
+    let round_word: u8 = 1
+    for i in size..4 * (rounds + 1) {
+        let w = keys[i - 1]
+        if i % size == 0 {
+            w = replaced(boxes, turned(w, 24)) ^ round_word.to_u32() << 24
+            round_word = twice(round_word)
+        } else if size > 6 && i % size == 4 { w = replaced(boxes, w) }
+        keys.push(keys[i - size] ^ w)
+    }
+    // On the way back the rounds come in the other order, and the parts of the key get mixed too.
+    let back_keys: Vec<u32> = []
+    for round in 0..rounds + 1 {
+        for i in 0..4u64 {
+            let w = keys[(rounds - round) * 4 + i]
+            back_keys.push(if round == 0 || round == rounds { w } else {
+                back_mixed[boxes[part(w, 0)].to_u64()] ^ turned(back_mixed[boxes[part(w, 1)].to_u64()], 8) ^ turned(back_mixed[boxes[part(w, 2)].to_u64()], 16) ^ turned(back_mixed[boxes[part(w, 3)].to_u64()], 24)
+            })
+        }
+    }
+    .Some(Aes { rounds, keys, back_keys, boxes, back_boxes, mixed, back_mixed })
+}
+
+fn replaced(boxes: Vec<u8>, w: u32) -> u32 { word(boxes[part(w, 0)], boxes[part(w, 1)], boxes[part(w, 2)], boxes[part(w, 3)]) }
+
+/// Encrypts the block at `at`.
+pub fn Aes.encrypt(a: Aes, mut bytes: [u8], at: u64) { run(a.rounds, a.keys, a.mixed, a.boxes, 1, mut bytes, at) }
+
+/// Decrypts the block at `at`.
+pub fn Aes.decrypt(a: Aes, mut bytes: [u8], at: u64) { run(a.rounds, a.back_keys, a.back_mixed, a.back_boxes, 3, mut bytes, at) }
+
+/// Both ways are the same but for the tables, and for the direction in which the rows move: the
+/// second byte of a column comes from `step` columns further on.
+fn run(rounds: u64, keys: [u32], mixed: [u32], boxes: [u8], step: u64, mut bytes: [u8], at: u64) {
+    let s: [u32; 4] = [0; 4]
+    for i in 0..4u64 { s[i] = read_word(bytes, at + i * 4) ^ keys[i] }
+    let t: [u32; 4] = [0; 4]
+    for round in 1..rounds {
+        for i in 0..4u64 {
+            t[i] = mixed[part(s[i], 0)] ^ turned(mixed[part(s[(i + step) & 3], 1)], 8) ^ turned(mixed[part(s[(i + 2) & 3], 2)], 16) ^ turned(mixed[part(s[(i + 3 * step) & 3], 3)], 24) ^ keys[round * 4 + i]
+        }
+        s = t
+    }
+    for i in 0..4u64 {
+        let w = word(boxes[part(s[i], 0)], boxes[part(s[(i + step) & 3], 1)], boxes[part(s[(i + 2) & 3], 2)], boxes[part(s[(i + 3 * step) & 3], 3)])
+        write_word(mut bytes, at + i * 4, w ^ keys[rounds * 4 + i])
+    }
+}
+
+// CBC: each block is mixed with the encrypted one before it.
+
+pub fn Aes.cbc_encrypt(a: Aes, iv: [u8], plain: [u8]) -> Vec<u8> {
+    // Between 1 and 16 bytes fill up the last block, and each says how many there are.
+    let fill = BLOCK - plain.len % BLOCK
+    let out = plain.to_vec()
+    for _ in 0..fill { out.push(fill.to_u8()) }
+    for block in 0..out.len() / BLOCK {
+        let at = block * BLOCK
+        for i in 0..BLOCK { out[at + i] = out[at + i] ^ if at == 0 { iv[i] } else { out[at + i - BLOCK] } }
+        a.encrypt(mut out[..], at)
+    }
+    out
+}
+
+pub fn Aes.cbc_decrypt(a: Aes, iv: [u8], sealed: [u8]) -> Option<Vec<u8>> {
+    if sealed.len == 0 || sealed.len % BLOCK != 0 { return .None }
+    let out = sealed.to_vec()
+    for block in 0..out.len() / BLOCK {
+        let at = block * BLOCK
+        a.decrypt(mut out[..], at)
+        for i in 0..BLOCK { out[at + i] = out[at + i] ^ if at == 0 { iv[i] } else { sealed[at + i - BLOCK] } }
+    }
+    let fill = out[out.len() - 1].to_u64()
+    if fill == 0 || fill > BLOCK { return .None }
+    for i in out.len() - fill..out.len() { if out[i].to_u64() != fill { return .None } }
+    out.truncate(out.len() - fill)
+    .Some(out)
+}
+
+/// CTR: encrypts a counter, and mixes that with the text. The last `bits` bits of `start` count.
+pub fn Aes.ctr(a: Aes, start: [u8], bits: u64, text: [u8]) -> Vec<u8> {
+    let out = text.to_vec()
+    let counter = start.to_vec()
+    let at: u64 = 0
+    while at < out.len() {
+        let mask = counter.clone()
+        a.encrypt(mut mask[..], 0)
+        for i in 0..std.num.min(BLOCK, out.len() - at) { out[at + i] = out[at + i] ^ mask[i] }
+        at += BLOCK
+        count_up(mut counter, bits)
+    }
+    out
+}
+
+fn count_up(mut counter: Vec<u8>, bits: u64) {
+    let left = bits
+    let i = BLOCK
+    while left > 0 && i > 0 {
+        i -= 1
+        let here = std.num.min(left, 8)
+        let mask = (1u32 << here.to_u32()) - 1
+        let old = counter[i].to_u32()
+        counter[i] = ((old & (255 ^ mask)) | (old + 1 & mask)).to_u8()
+        if counter[i].to_u32() & mask != 0 { return }
+        left -= here
+    }
+}
+
+// Key wrapping, RFC 3394
+
+const WRAP_START: u8 = 0xa6
+
+/// `None` unless there are at least two blocks of 8 bytes.
+pub fn Aes.wrap(a: Aes, key: [u8]) -> Option<Vec<u8>> {
+    if key.len < 16 || key.len % 8 != 0 { return .None }
+    let out: Vec<u8> = std.Vec.filled(8, WRAP_START)
+    out.append_copy(key.to_vec())
+    let n = key.len / 8
+    for round in 0..6u64 {
+        for i in 1..n + 1 {
+            let block = out[0..8].to_vec()
+            block.append_copy(out[i * 8..i * 8 + 8].to_vec())
+            a.encrypt(mut block[..], 0)
+            number_in(mut block, n * round + i)
+            for k in 0..8u64 {
+                out[k] = block[k]
+                out[i * 8 + k] = block[8 + k]
+            }
+        }
+    }
+    .Some(out)
+}
+
+pub fn Aes.unwrap(a: Aes, wrapped: [u8]) -> Option<Vec<u8>> {
+    if wrapped.len < 24 || wrapped.len % 8 != 0 { return .None }
+    let out = wrapped.to_vec()
+    let n = wrapped.len / 8 - 1
+    for back in 0..6u64 {
+        for down in 0..n {
+            let i = n - down
+            let block = out[0..8].to_vec()
+            block.append_copy(out[i * 8..i * 8 + 8].to_vec())
+            number_in(mut block, n * (5 - back) + i)
+            a.decrypt(mut block[..], 0)
+            for k in 0..8u64 {
+                out[k] = block[k]
+                out[i * 8 + k] = block[8 + k]
+            }
+        }
+    }
+    for k in 0..8u64 { if out[k] != WRAP_START { return .None } }
+    .Some(out[8..].to_vec())
+}
+
+fn number_in(mut block: Vec<u8>, n: u64) { for k in 0..8u64 { block[k] = block[k] ^ (n >> (56 - 8 * k) & 255).to_u8() } }
