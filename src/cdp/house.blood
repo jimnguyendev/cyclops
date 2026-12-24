@@ -54,7 +54,7 @@ pub fn alone(move setup: cyclops.net.Setup) -> Browser needs { std.sys.Poll, std
 
 /// The thread of a house: waits for a lease and lives until it is told to stop.
 pub fn move_in(leases: std.sync.Channel<Lease>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     let got: Result<Lease, std.sync.ChannelClosed> = try leases.recv()
     match move got {
         .Ok(lease) => live(move lease),
@@ -63,7 +63,7 @@ pub fn move_in(leases: std.sync.Channel<Lease>)
 }
 
 priv fn live(move lease: Lease)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     let Lease { house, poller, inbox, up, bell, commons, sessions } = move lease
     let b = Browser.new(house, move poller, move commons)
     b.sessions = sessions
@@ -113,7 +113,7 @@ priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, ope
 }
 
 priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     match move message {
         .Command { client, text, ticket, .. } => {
             b.command(client, text)

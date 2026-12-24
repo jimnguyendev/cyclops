@@ -4,7 +4,7 @@
 /// functions, tables, memories and globals are the numbers they have in the store.
 ///
 /// A memory is an `ArrayBuffer` to scripts. While WebAssembly runs, the bytes are in its store, and
-/// whenever a script runs they are in `vm.buffers`. Handing them over moves a pointer.
+/// whenever a script runs they are in `vm.buffers.at`. Handing them over moves a pointer.
 namespace cyclops.js
 
 @derive(Copy, Eq, bind.Pack)
@@ -25,7 +25,7 @@ fn wasm_table() -> Vec<(str, WasmFn)> {
 /// What belongs to the store on this side.
 struct Wasm {
     store: cyclops.wasm.Store = cyclops.wasm.Store {}
-    /// For each memory: its `ArrayBuffer`, the place of the bytes in `vm.buffers`, and their number.
+    /// For each memory: its `ArrayBuffer`, the place of the bytes in `vm.buffers.at`, and their number.
     lent: Vec<(u32, u32, u64)> = []
     /// Functions of scripts that modules import.
     hosts: Vec<Value> = []
@@ -90,7 +90,7 @@ fn Vm.mark_wasm(vm: Vm, mut m: Marks) {
 }
 
 /// A value of a script as one of WebAssembly.
-fn Vm.to_wasm(mut vm: Vm, value: Value, kind: u8) -> u64 fails { Throw } {
+fn Vm.to_wasm(mut vm: Vm, value: Value, kind: u8) -> u64 needs { Cpu } fails { Throw } {
     match kind {
         cyclops.wasm.I32 => to_int32(vm.to_number(value)?).to_u32().to_u64(),
         cyclops.wasm.I64 => vm.to_big(value)?.to_bits(),
@@ -143,7 +143,7 @@ fn Vm.function_object(mut vm: Vm, f: u32) -> Value {
 // Handing the memories over
 
 fn Vm.lend(mut vm: Vm) {
-    for i in 0..vm.wasm.lent.len() { vm.wasm.store.memories[i].bytes = std.mem.take(mut vm.buffers[vm.wasm.lent[i].1.to_u64()]) }
+    for i in 0..vm.wasm.lent.len() { vm.wasm.store.memories[i].bytes = std.mem.take(mut vm.buffers.at[vm.wasm.lent[i].1.to_u64()]) }
 }
 
 /// Takes them back. A memory that has grown gets a new `ArrayBuffer`, and the old one is empty.
@@ -152,7 +152,7 @@ fn Vm.take_back(mut vm: Vm) {
         let bytes = std.mem.take(mut vm.wasm.store.memories[i].bytes)
         let size = bytes.len()
         if i < vm.wasm.lent.len() && vm.wasm.lent[i].2 == size {
-            vm.buffers[vm.wasm.lent[i].1.to_u64()] = move bytes
+            vm.buffers.at[vm.wasm.lent[i].1.to_u64()] = move bytes
             continue
         }
         let id = vm.new_buffer(move bytes)
@@ -166,7 +166,7 @@ fn Vm.take_back(mut vm: Vm) {
 
 /// The arrays that look into a buffer which is gone have no elements any more.
 fn Vm.detach(mut vm: Vm, place: u32) {
-    vm.buffers[place.to_u64()] = []
+    vm.buffers.at[place.to_u64()] = []
     for i in 0..vm.objects.len() {
         if vm.objects[i].class is .Typed { kind, buffer, .. } && buffer == place { vm.objects[i].class = .Typed { kind, buffer, from: 0, len: 0 } }
     }
@@ -175,14 +175,14 @@ fn Vm.detach(mut vm: Vm, place: u32) {
 // Calls
 
 /// The error for a program that stopped, made by the prelude.
-fn Vm.wasm_error(mut vm: Vm, text: str) -> Throw {
+fn Vm.wasm_error(mut vm: Vm, text: str) -> Throw needs { Cpu } {
     if text == cyclops.wasm.DEEP { return vm.error(.RangeError, text) }
     let message = vm.str_(text)
     let made: Result<Value, Throw> = try vm.call_hook("wasmError", .Undefined, [message])
     match made { .Ok(value) => Throw { value }, .Err(e) => e }
 }
 
-fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value fails { Throw } {
+fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value needs { Cpu } fails { Throw } {
     let type_ = vm.wasm.store.type_of(f).to_u64()
     let params = vm.wasm.store.types[type_].params.clone()
     let results = vm.wasm.store.types[type_].results.clone()
@@ -212,7 +212,7 @@ fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value fails { Throw } {
     }
 }
 
-fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) fails { Throw } {
+fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) needs { Cpu } fails { Throw } {
     loop {
         let fuel = if vm.steps < vm.step_limit { (vm.step_limit - vm.steps) * JUMPS_PER_STEP } else { 0 }
         let had = fuel
@@ -234,7 +234,7 @@ fn Vm.run_wasm(mut vm: Vm, mut run: cyclops.wasm.Run) fails { Throw } {
 
 /// Calls a function of a script for a module. Everything it needs is on one of the two stacks, so
 /// garbage may be collected meanwhile.
-fn Vm.wasm_host_turn(mut vm: Vm, host: u32, type_: u64, at: u64) fails { Throw } {
+fn Vm.wasm_host_turn(mut vm: Vm, host: u32, type_: u64, at: u64) needs { Cpu } fails { Throw } {
     let params = vm.wasm.store.types[type_].params.clone()
     let results = vm.wasm.store.types[type_].results.clone()
     let args: Vec<Value> = []
@@ -254,7 +254,7 @@ fn Vm.wasm_host_turn(mut vm: Vm, host: u32, type_: u64, at: u64) fails { Throw }
     if done is .Err(e) { fail e }
 }
 
-fn Vm.put_results(mut vm: Vm, answer: Value, results: Vec<u8>, at: u64) fails { Throw } {
+fn Vm.put_results(mut vm: Vm, answer: Value, results: Vec<u8>, at: u64) needs { Cpu } fails { Throw } {
     let list = vm.list_from(answer)?
     if list.len() != results.len() { fail vm.type_error("multi-return length mismatch") }
     for i in 0..list.len() { vm.wasm.store.stack[at + i] = vm.to_wasm(list[i], results[i])? }
@@ -266,14 +266,14 @@ fn wasm_kind(name: str) -> u8 {
     match name { "i32" => cyclops.wasm.I32, "i64" => cyclops.wasm.I64, "f32" => cyclops.wasm.F32, "f64" => cyclops.wasm.F64, "v128" => cyclops.wasm.V128, "anyfunc" | "funcref" => cyclops.wasm.FUNCREF, _ => cyclops.wasm.EXTERNREF }
 }
 
-fn Vm.need_index(mut vm: Vm, value: Value) -> u64 fails { Throw } { vm.to_number(value)?.to_u64() }
+fn Vm.need_index(mut vm: Vm, value: Value) -> u64 needs { Cpu } fails { Throw } { vm.to_number(value)?.to_u64() }
 
-fn Vm.need_limits(mut vm: Vm, min: Value, max: Value) -> cyclops.wasm.Limits fails { Throw } {
+fn Vm.need_limits(mut vm: Vm, min: Value, max: Value) -> cyclops.wasm.Limits needs { Cpu } fails { Throw } {
     let most: Option<u64> = if max is .Undefined { .None } else { .Some(vm.need_index(max)?) }
     cyclops.wasm.Limits { min: vm.need_index(min)?, max: most }
 }
 
-fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value fails { Throw } {
+fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     let c = vm.arg(args, 2)
@@ -284,7 +284,7 @@ fn Vm.wasm_native(mut vm: Vm, f: WasmFn, args: Args) -> Value fails { Throw } {
         },
         // The bytes of a module. Answers its number, or what is wrong with it.
         .Read => {
-            let bytes = vm.buffers[vm.this_buffer(a)?].clone()
+            let bytes = vm.buffers.at[vm.this_buffer(a)?].clone()
             let read: Result<cyclops.wasm.Module, cyclops.wasm.Bad> = try cyclops.wasm.read(move bytes)
             match move read {
                 .Ok(module) => {

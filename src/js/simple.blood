@@ -154,7 +154,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
 
             .GetGlobal(name) => {
                 let seen = vm.seen[seen_at(SHAPE_BARE, name)]
-                if seen.shape != SHAPE_BARE || seen.key != name || seen.proto != vm.objects[vm.global.to_u64()].shape { break }
+                if seen.shape != SHAPE_BARE || seen.key != name || seen.proto != vm.objects[vm.global.to_u64()].names.shape { break }
                 let value = if seen.place.holder == HERE { vm.objects[vm.global.to_u64()].slots[seen.place.slot.to_u64()] } else { vm.cells[seen.place.slot.to_u64()] }
                 if value is .Unset { break }
                 stack[top] = value
@@ -554,7 +554,7 @@ fn calculate_other(kind: BinaryOp, x: f64, y: f64) -> Value {
 
 /// Whether `length` of this typed array is the getter that all of them come with, as far as is known.
 fn Vm.has_usual_length(vm: Vm, o: u64) -> bool {
-    let shape = vm.objects[o].shape
+    let shape = vm.objects[o].names.shape
     let seen = vm.seen[seen_at(shape, A_LENGTH)]
     if seen.shape != shape || seen.key != A_LENGTH || seen.proto != vm.objects[o].proto || seen.epoch != vm.epoch { return false }
     if seen.place.flags & ACCESSOR == 0 || seen.place.holder >= HERE { return false }
@@ -583,7 +583,7 @@ fn Vm.put_known(mut vm: Vm, target: Value, key: u32, value: Value) -> bool {
     let .Object(id) = target else { return false }
     if is_odd(key) { return false }
     let o = id.to_u64()
-    let shape = vm.objects[o].shape
+    let shape = vm.objects[o].names.shape
     let seen = vm.seen[seen_at(shape, key)]
     if seen.shape != shape || seen.key != key || seen.proto != vm.objects[o].proto || seen.epoch != vm.epoch { return false }
     if seen.place.holder == NONE { return vm.objects[o].is_extensible && vm.add_known(o, key, value) }
@@ -595,11 +595,11 @@ fn Vm.put_known(mut vm: Vm, target: Value, key: u32, value: Value) -> bool {
 /// Adds a property if the last object with these names went on with the same one.
 @inline
 fn Vm.add_known(mut vm: Vm, o: u64, key: u32, value: Value) -> bool {
-    if vm.objects[o].dict != NONE || vm.objects[o].is_parent { return false }
-    let next = vm.shapes[vm.objects[o].shape.to_u64()].next
+    if vm.objects[o].names.dict != NONE || vm.objects[o].is_parent { return false }
+    let next = vm.shapes[vm.objects[o].names.shape.to_u64()].next
     if next == NONE || vm.shapes[next.to_u64()].key != key || vm.shapes[next.to_u64()].flags != OPEN { return false }
     vm.memory += VALUE_BYTES
-    vm.objects[o].shape = next
+    vm.objects[o].names.shape = next
     vm.objects[o].slots.push(value)
     true
 }

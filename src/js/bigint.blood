@@ -368,7 +368,7 @@ fn Vm.big_in_text(mut vm: Vm, id: u32) -> Option<Big> {
 }
 
 /// What a BigInt is expected to be made of; a number is not good enough.
-pub fn Vm.to_big(mut vm: Vm, value: Value) -> Big fails { Throw } {
+pub fn Vm.to_big(mut vm: Vm, value: Value) -> Big needs { Cpu } fails { Throw } {
     let plain = vm.to_primitive(value, false)?
     match plain {
         .Big(id) => vm.big(id),
@@ -379,7 +379,7 @@ pub fn Vm.to_big(mut vm: Vm, value: Value) -> Big fails { Throw } {
 }
 
 /// A number or a BigInt, for operators that take both.
-pub fn Vm.to_numeric(mut vm: Vm, value: Value) -> Value fails { Throw } {
+pub fn Vm.to_numeric(mut vm: Vm, value: Value) -> Value needs { Cpu } fails { Throw } {
     let plain = vm.to_primitive(value, false)?
     if plain is .Big(_) { plain } else { .Number(vm.to_number(plain)?) }
 }
@@ -396,7 +396,7 @@ fn compare_with(a: Big, n: f64) -> Option<i32> {
 }
 
 /// How two plain values compare when at least one is a BigInt.
-fn Vm.compare_bigs(mut vm: Vm, a: Value, b: Value) -> Option<i32> fails { Throw } {
+fn Vm.compare_bigs(mut vm: Vm, a: Value, b: Value) -> Option<i32> needs { Cpu } fails { Throw } {
     match a {
         .Big(x) => match b {
             .Big(y) => .Some(compare_big(vm.big(x), vm.big(y))),
@@ -471,7 +471,7 @@ fn big_table() -> Vec<(str, BigFn, u32)> {
     [("BigInt.prototype.toString", .ToString, 0), ("BigInt.prototype.valueOf", .ValueOf, 0), ("BigInt.asIntN", .AsInt, 2), ("BigInt.asUintN", .AsUint, 2)]
 }
 
-fn Vm.big_native(mut vm: Vm, f: BigFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.big_native(mut vm: Vm, f: BigFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     match f {
         .New => {

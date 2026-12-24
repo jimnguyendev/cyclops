@@ -23,7 +23,7 @@ fn canvas_table() -> Vec<(str, CanvasFn)> {
     ]
 }
 
-fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value fails { Throw } {
+fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     let c = vm.arg(args, 2)
@@ -139,7 +139,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value fails { Throw 
             let .Some((buffer, start, len)) = vm.view_of(b) else { return .Undefined }
             let (width, height) = (n[0].to_u64(), n[1].to_u64())
             if len < width * height * 4 { return .Undefined }
-            vm.surfaces[s].put_bytes(vm.buffers[buffer], start, width, (n[2].to_i64(), n[3].to_i64()), (n[4].to_u64(), n[5].to_u64(), n[6].to_u64(), n[7].to_u64()))
+            vm.surfaces[s].put_bytes(vm.buffers.at[buffer], start, width, (n[2].to_i64(), n[3].to_i64()), (n[4].to_u64(), n[5].to_u64(), n[6].to_u64(), n[7].to_u64()))
             .Undefined
         },
         // surface, whether JPEG, quality
@@ -151,7 +151,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value fails { Throw 
         // bytes; answers a surface and the natural size
         .ReadPicture => {
             let .Some((buffer, start, len)) = vm.view_of(a) else { return .Undefined }
-            let data = vm.buffers[buffer].slice(start, start + len)
+            let data = vm.buffers.at[buffer].slice(start, start + len)
             let read = cyclops.layout.read_photo(data)
             let .Some(photo) = move read else { return .Undefined }
             let (width, height) = photo.size
@@ -239,7 +239,7 @@ fn Vm.item(vm: Vm, list: Value, i: u64) -> Value {
 
 /// The settings of a context: how solid, how it meets what is there, blur, offsets and colour of
 /// the shadow, whether pictures are smoothed.
-fn Vm.look(mut vm: Vm, list: Value) -> cyclops.paint.Look fails { Throw } {
+fn Vm.look(mut vm: Vm, list: Value) -> cyclops.paint.Look needs { Cpu } fails { Throw } {
     cyclops.paint.Look {
         alpha: vm.to_number(vm.item(list, 0))?, how: cyclops.paint.blend_named(vm.to_utf8(vm.item(list, 1))?), blur: sane(vm.to_number(vm.item(list, 2))?)
         dx: sane(vm.to_number(vm.item(list, 3))?), dy: sane(vm.to_number(vm.item(list, 4))?), shadow: cyclops.css.color(vm.to_utf8(vm.item(list, 5))?) ?? cyclops.css.CLEAR
@@ -250,7 +250,7 @@ fn Vm.is_smooth(vm: Vm, list: Value) -> bool { vm.truthy(vm.item(list, 6)) }
 
 /// A colour as text, or a list for a gradient or a pattern: its kind, its numbers, and so on.
 /// Nothing if it cannot paint.
-fn Vm.ink(mut vm: Vm, value: Value, m: cyclops.paint.Matrix, is_smooth: bool) -> Option<cyclops.paint.Ink> fails { Throw } {
+fn Vm.ink(mut vm: Vm, value: Value, m: cyclops.paint.Matrix, is_smooth: bool) -> Option<cyclops.paint.Ink> needs { Cpu } fails { Throw } {
     let .Object(id) = value else { return .Some(.Plain(cyclops.css.color(vm.to_utf8(value)?) ?? cyclops.css.BLACK)) }
     let kind = vm.to_utf8(vm.item(value, 0))?
     let n = vm.floats(value)?
@@ -283,7 +283,7 @@ fn made_pattern(move picture: cyclops.paint.Picture, m: cyclops.paint.Matrix, ac
 }
 
 /// What a `font` like `italic 600 16px Inter, sans-serif` asks for.
-fn Vm.type_of_font(mut vm: Vm, font: Value) -> (cyclops.layout.Type, u64) fails { Throw } {
+fn Vm.type_of_font(mut vm: Vm, font: Value) -> (cyclops.layout.Type, u64) needs { Cpu } fails { Throw } {
     let text = vm.to_utf8(font)?
     let (families, weight, size, is_slanted) = ("", "400", 10.0f64, false)
     let is_past_size = false

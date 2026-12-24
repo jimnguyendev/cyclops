@@ -26,12 +26,12 @@ fn string_table() -> Vec<(str, StringFn, u32)> {
 }
 
 /// The text a method works on.
-fn Vm.this_text(mut vm: Vm, this_: Value) -> u32 fails { Throw } {
+fn Vm.this_text(mut vm: Vm, this_: Value) -> u32 needs { Cpu } fails { Throw } {
     if this_ is .Undefined | .Null { fail vm.type_error("String method called on null or undefined") }
     vm.to_string(this_)?
 }
 
-fn Vm.string_native(mut vm: Vm, f: StringFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.string_native(mut vm: Vm, f: StringFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
@@ -272,7 +272,7 @@ fn compare_numbers(a: Vec<u32>, b: Vec<u32>) -> i64 {
     if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
 }
 
-fn Vm.split(mut vm: Vm, s: u32, separator: Value, limit: Value) -> Value fails { Throw } {
+fn Vm.split(mut vm: Vm, s: u32, separator: Value, limit: Value) -> Value needs { Cpu } fails { Throw } {
     let most = if limit is .Undefined { 0xffff_ffff } else { to_int32(vm.to_number(limit)?).to_u32().to_u64() }
     if separator is .Undefined { return vm.array(if most == 0 { [] } else { [.String(s)] }) }
     let by = vm.to_string(separator)?
@@ -294,7 +294,7 @@ fn Vm.split(mut vm: Vm, s: u32, separator: Value, limit: Value) -> Value fails {
 }
 
 /// `replace` and `replaceAll` for a plain text to look for.
-fn Vm.replace_text(mut vm: Vm, s: u32, part: u32, by: Value, all: bool) -> Value fails { Throw } {
+fn Vm.replace_text(mut vm: Vm, s: u32, part: u32, by: Value, all: bool) -> Value needs { Cpu } fails { Throw } {
     let is_call = vm.is_function(by)
     let template = if is_call { NONE } else { vm.to_string(by)? }
     let out = Units.new()
@@ -322,7 +322,7 @@ fn Vm.replace_text(mut vm: Vm, s: u32, part: u32, by: Value, all: bool) -> Value
 fn digit_at(t: Text, k: u64) -> u32 { if k < t.len() && t.at(k) >= '0' && t.at(k) <= '9' { t.at(k) - '0' } else { 99 } }
 
 /// Writes a replacement: `$&` stands for the match, `$1` for a group, `$<name>` for a named one.
-fn Vm.fill_in(mut vm: Vm, template: u32, s: u32, found: Vec<u64>, groups: Value, mut out: Units) fails { Throw } {
+fn Vm.fill_in(mut vm: Vm, template: u32, s: u32, found: Vec<u64>, groups: Value, mut out: Units) needs { Cpu } fails { Throw } {
     let t = vm.text(template).to_owned()
     if t.find(Text.of_str("$$"), 0).is_none() {
         out.push_text(t)

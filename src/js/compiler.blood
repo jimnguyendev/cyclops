@@ -531,7 +531,7 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     let is_light = !c.ast.functions[i].is_generator && !is_async && !c.ast.functions[i].is_constructor && !has_rest && !waits
     for special in done.specials { if special.0 == A_ARGUMENTS { is_light = false } }
     let code = Code {
-        is_light
+        is_light, size: done.ops.len().to_u32()
         name: c.ast.functions[i].name, start, slots: done.most_slots, params: params.len, length, has_rest
         kind: if c.ast.functions[i].is_generator { if is_async { .AsyncGenerator } else { .Generator } } else if is_async { .Async } else { .Plain }
         is_arrow, is_strict: c.ast.functions[i].is_strict, is_method: c.ast.functions[i].is_method

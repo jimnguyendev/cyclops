@@ -68,7 +68,7 @@ struct Image {
 // Without an image
 
 /// Compiles and runs the prelude.
-fn Vm.load_prelude(mut vm: Vm) {
+fn Vm.load_prelude(mut vm: Vm) needs { Cpu } {
     let parts = vm.compile_parts(PRELUDE)
     vm.no_gc += 1
     let had: u64 = 0
@@ -85,7 +85,7 @@ fn Vm.load_prelude(mut vm: Vm) {
     vm.collect()
 }
 
-fn Vm.compile_parts(mut vm: Vm, files: [(str, str)]) -> Vec<u32> {
+fn Vm.compile_parts(mut vm: Vm, files: [(str, str)]) -> Vec<u32> needs { Cpu } {
     let parts: Vec<u32> = []
     for (name, source) in files {
         let made: Result<u32, Throw> = try vm.load(source, "cyclops:${name}")
@@ -138,7 +138,7 @@ fn Vm.thaw(mut vm: Vm) -> bool {
         vm.dicts.push(Dict { keys: std.mem.take(mut image.dicts[i].0), flags: std.mem.take(mut image.dicts[i].1), index: Map.new(), is_indexed: false })
         if image.dicts[i].2 { vm.reindex(i) }
     }
-    vm.buffers = std.mem.take(mut image.buffers)
+    vm.buffers.at = std.mem.take(mut image.buffers)
     vm.regexes = std.mem.take(mut image.regexes)
     for i in 0..image.regex_texts.len() { vm.regex_cache.insert(image.regex_texts[i], i.to_u32()) }
     vm.regex_texts = std.mem.take(mut image.regex_texts)
@@ -229,7 +229,7 @@ fn Vm.freeze(mut vm: Vm) -> Image {
         names: [text.clone() for text in vm.atoms.texts], kinds: vm.atoms.kinds.clone(), name_places: vm.atoms.places.clone(), names_taken: vm.atoms.taken, codes: std.mem.take(mut vm.program.codes)
         numbers: vm.program.numbers.clone(), tagged: std.mem.take(mut vm.program.tagged), patterns: vm.program.regexes.clone(), tools: []
         strings: [], string_atoms: [], objects: std.mem.take(mut vm.objects), cells: vm.cells.clone(), shapes: std.mem.take(mut vm.shapes)
-        steps: [], dicts: [], maps: [], buffers: std.mem.take(mut vm.buffers), regexes: std.mem.take(mut vm.regexes), regex_texts: vm.regex_texts.clone()
+        steps: [], dicts: [], maps: [], buffers: std.mem.take(mut vm.buffers.at), regexes: std.mem.take(mut vm.regexes), regex_texts: vm.regex_texts.clone()
         atom_strings: vm.atom_strings.clone(), chars: vm.chars.clone(), protos: vm.protos.clone(), hooks: [], nameless: [], shared_symbols: []
         free_strings: vm.free_strings.clone(), free_objects: vm.free_objects.clone(), free_cells: vm.free_cells.clone(), free_dicts: vm.free_dicts.clone()
         global: vm.global, host: vm.host, root: vm.wrappers.lookup(cyclops.dom.ROOT.to_u32()) ?? NONE, private_key: vm.private_key
@@ -255,7 +255,7 @@ fn Vm.freeze(mut vm: Vm) -> Image {
 }
 
 /// The text of `prelude_image.blood`.
-pub fn write_image() -> str {
+pub fn write_image() -> str needs { Cpu } {
     let vm = Vm.empty(cyclops.html.parse("<!doctype html>"), "about:blank", [], 0.0)
     vm.program.is_chunked = true
     vm.setup()
@@ -357,21 +357,25 @@ test "numbers of any size survive" {
 }
 
 test "the prelude compiles and starts without a word" {
-    let vm = Vm.new(cyclops.html.parse("<!doctype html>"), "about:blank", [], 0.0)
-    vm.load_tools(DEBUG_TOOLS)
-    for line in vm.console { assert line.text == "" }
+    provide { std.Unsafe } { provide { Cpu } {
+        let vm = Vm.new(cyclops.html.parse("<!doctype html>"), "about:blank", [], 0.0)
+        vm.load_tools(DEBUG_TOOLS)
+        for line in vm.console { assert line.text == "" }
+    } }
 }
 
 /// If this fails, the prelude has looked at its page while it was starting. An image made from one
 /// page would then be wrong for all others: read such things later, in a function.
 test "what the prelude leaves behind is the same for every page" {
-    let images: Vec<Vec<u8>> = []
-    for (html, url, seed, time) in [("<!doctype html>", "about:blank", 0u8, 0.0f64), ("<title>x</title><p id=a>y", "https://example.com/a?b#c", 7u8, 1766534400000.0f64)] {
-        let vm = Vm.empty(cyclops.html.parse(html), url, [seed], time)
-        vm.setup()
-        let bytes: Vec<u8> = []
-        bind.Pack.pack(vm.freeze(), mut bytes.items)
-        images.push(move bytes)
-    }
-    assert images[0] == images[1]
+    provide { std.Unsafe } { provide { Cpu } {
+        let images: Vec<Vec<u8>> = []
+        for (html, url, seed, time) in [("<!doctype html>", "about:blank", 0u8, 0.0f64), ("<title>x</title><p id=a>y", "https://example.com/a?b#c", 7u8, 1766534400000.0f64)] {
+            let vm = Vm.empty(cyclops.html.parse(html), url, [seed], time)
+            vm.setup()
+            let bytes: Vec<u8> = []
+            bind.Pack.pack(vm.freeze(), mut bytes.items)
+            images.push(move bytes)
+        }
+        assert images[0] == images[1]
+    } }
 }

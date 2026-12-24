@@ -70,7 +70,7 @@ fn Vm.holds(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) -> bool
 }
 
 /// Puts back what was laid aside if its answer is there, and then runs what was held meanwhile.
-fn Vm.go_on(mut vm: Vm) {
+fn Vm.go_on(mut vm: Vm) needs { Cpu } {
     let answer = if vm.parked is .Some(p) { p.answer ?? return } else { return }
     let p = std.mem.take(mut vm.parked) ?? return
     vm.begin_task()

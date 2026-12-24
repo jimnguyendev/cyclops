@@ -32,7 +32,7 @@ fn Native.is_constructor(native: Native) -> bool {
     }
 }
 
-fn Vm.native(mut vm: Vm, native: Native, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.native(mut vm: Vm, native: Native, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     match native {
         .FunctionCall | .FunctionApply | .CallWith => .Undefined,
         .HasInstance => .Bool(vm.inherits(vm.arg(args, 0), this_)?),
@@ -103,7 +103,7 @@ fn Vm.args_from(vm: Vm, args: Args, first: u64) -> Vec<Value> {
 /// A function of the prelude that the engine calls.
 pub fn Vm.hook(vm: Vm, name: str) -> Value { if vm.hooks.get_view(name) is .Some(f) { f.to_owned() } else { .Undefined } }
 
-fn Vm.call_hook(mut vm: Vm, name: str, this_: Value, args: Vec<Value>) -> Value fails { Throw } { vm.call(vm.hook(name), this_, args)? }
+fn Vm.call_hook(mut vm: Vm, name: str, this_: Value, args: Vec<Value>) -> Value needs { Cpu } fails { Throw } { vm.call(vm.hook(name), this_, args)? }
 
 pub fn Vm.new_native(mut vm: Vm, native: Native, name: str, length: u32) -> u32 {
     let id = vm.new_object(.Native(native), vm.protos[PROTO_FUNCTION])
@@ -150,7 +150,7 @@ fn Vm.install_class(mut vm: Vm, name: str, native: Native, length: u32, proto: u
     vm.define(vm.protos[proto], A_CONSTRUCTOR, .Object(f), HIDDEN)
 }
 
-fn Vm.generator_step(mut vm: Vm, this_: Value, mode: Resume, value: Value) -> Value fails { Throw } {
+fn Vm.generator_step(mut vm: Vm, this_: Value, mode: Resume, value: Value) -> Value needs { Cpu } fails { Throw } {
     let .Object(id) = this_ else { fail vm.type_error("next method called on incompatible receiver ${vm.describe(this_)}") }
     let .Generator(co) = vm.objects[id.to_u64()].class else { fail vm.type_error("next method called on incompatible receiver ${vm.describe(this_)}") }
     if vm.is_async_generator(co) { return vm.ask_async_generator(id, mode, value) }

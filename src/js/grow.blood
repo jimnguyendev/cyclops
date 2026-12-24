@@ -1,0 +1,533 @@
+/// Makes machine code while the program runs, a piece at a time.
+///
+/// This is lazy basic block versioning, after Maxime Chevalier-Boisvert and Marc Feeley, "Simple and
+/// Effective Type Check Removal through Lazy Basic Block Versioning" (2015). Code is made for what
+/// happens now: the values are at hand, so it is known that `x` is a whole number, and one
+/// comparison makes sure of it each time. Where that fails, and where a branch goes the other way,
+/// there is an exit. The first time an exit is taken the program is again at a halt with all its
+/// values at hand, so the code goes on from there and the exit becomes a jump to it. What never
+/// happens never costs anything.
+///
+/// A place that is reached with different kinds of values gets a version for each, see `join.blood`.
+/// So what was checked before a loop is not checked again inside of it.
+///
+/// Here is what the instructions in `grow_ops.blood` are made with: registers, checks, and values
+/// on their way between registers and memory.
+namespace cyclops.js
+
+@derive(Copy, Eq)
+enum Way {
+    /// Goes on somewhere, once somebody gets there.
+    Branch,
+    /// Goes on with the same instruction, now that its values are there. Not by way of a version of
+    /// this place: it was in the middle of making one that it stopped.
+    Pause,
+    /// Something was not as it was seen before. The same instruction is made again.
+    Guard,
+    /// Like `Branch`, but the item with this number has become too large for 32 bits.
+    Widen(u32),
+    /// Back to the interpreter.
+    Leave,
+}
+
+@derive(Copy)
+struct Exit {
+    way: Way
+    /// Which of `Made.saved` describes the state at this exit.
+    context: u32
+    /// Where its code is, in instructions.
+    at: u64
+}
+
+struct Version { at: u64, context: Context }
+
+/// All machine code of one `Vm`, and what is needed to run it.
+pub struct Made {
+    space: Space
+    map: HeapMap
+    /// Where the code begins that all others are entered and left through.
+    enter: u64
+    leave: u64
+    state: Vec<u64>
+    exits: Vec<Exit>
+    saved: Vec<Option<Context>>
+    versions: Map<u32, Vec<Version>>
+    /// The targets of all jumps in the functions in `known`.
+    targets: std.Set<u32>
+    known: std.Set<u32>
+    /// How often the code for an instruction was made again because a check had failed.
+    failed: Map<u32, u32>
+}
+
+/// A store that machine code will do: what is in memory now is not what comes next.
+struct Wrote { kind: u32, id: u32, at: u32, value: Value }
+
+struct Grow {
+    m: Made
+    c: cyclops.machine.Code
+    /// Where the first instruction of this piece will be.
+    origin: u64
+    x: Context
+    /// The state before the instruction that is being made. Its checks lead back there.
+    before: Context
+    /// The numbers of the exits to there, or `NONE`.
+    guard: u32
+    leave: u32
+    /// Jumps to exits: the place of the jump and the number of the exit.
+    cuts: Vec<(u64, u32)>
+    /// Exits whose code is still to be written.
+    open: Vec<u32>
+    /// Whether nothing was made yet, so that every guess is the truth.
+    is_first: bool
+    /// Registers that this instruction uses besides those in `x`.
+    ints: u32
+    reals: u32
+    /// When each register was used last.
+    used: Vec<u64>
+    clock: u64
+    wrote: Vec<Wrote>
+    /// Objects that the code mentions, for the collector.
+    held: Vec<Value>
+}
+
+// Exits
+
+fn Grow.new_exit(mut g: Grow, way: Way, move context: Context) -> u32 {
+    let room = g.m.saved.len()
+    g.m.saved.push(.Some(move context))
+    g.m.exits.push(Exit { way, context: room.to_u32(), at: 0 })
+    let id = (g.m.exits.len() - 1).to_u32()
+    g.open.push(id)
+    id
+}
+
+/// Goes to exit `id` if the last comparison came out like that.
+fn Grow.cut(mut g: Grow, when: u32, id: u32) {
+    let at = g.c.b_when(when)
+    g.cuts.push((at, id))
+}
+
+fn Grow.guard_exit(mut g: Grow) -> u32 {
+    if g.guard == NONE { g.guard = g.new_exit(.Guard, g.before.twin()) }
+    g.guard
+}
+
+/// The value is not as expected if the last comparison came out like that.
+fn Grow.check(mut g: Grow, fails: u32) {
+    let id = g.guard_exit()
+    g.cut(fails, id)
+}
+
+fn Grow.leave_exit(mut g: Grow) -> u32 {
+    if g.leave == NONE { g.leave = g.new_exit(.Leave, g.before.twin()) }
+    g.leave
+}
+
+/// Ends the piece in front of this instruction, which only the interpreter can do.
+fn Grow.stop(mut g: Grow) -> bool {
+    let id = g.leave_exit()
+    let at = g.c.b()
+    g.cuts.push((at, id))
+    false
+}
+
+/// Ends the piece because nobody knows what the values will be. When they are there it goes on.
+fn Grow.pause(mut g: Grow) -> bool {
+    if g.is_first { return g.stop() }
+    let id = g.new_exit(.Pause, g.before.twin())
+    let at = g.c.b()
+    g.cuts.push((at, id))
+    false
+}
+
+/// Ends the piece at `pc`, to go on when somebody gets there.
+fn Grow.go_later(mut g: Grow, when: Option<u32>, pc: u32, height: u64) {
+    let context = g.x.twin()
+    context.pc = pc
+    context.items.truncate(height)
+    let id = g.new_exit(.Branch, move context)
+    let at = if when is .Some(w) { g.c.b_when(w) } else { g.c.b() }
+    g.cuts.push((at, id))
+}
+
+/// Jumps to code that is there already.
+fn Grow.go_to(mut g: Grow, place: u64) {
+    let from = g.origin + g.c.here()
+    g.c.words.push(cyclops.machine.aimed(0x14000000, place.to_i64() - from.to_i64()))
+}
+
+// Registers
+
+fn lowest(set: u32) -> u32 { set.trailing_zeros() }
+
+/// A register that nobody uses. `make_room` has seen to it that there is one.
+fn Grow.int(mut g: Grow) -> u32 {
+    let (a, _) = g.x.taken()
+    let (b, _) = g.before.taken()
+    let r = lowest(INTS & ~(a | b | g.ints))
+    g.ints |= 1 << r
+    g.used[r.to_u64()] = g.clock
+    r
+}
+
+fn Grow.real(mut g: Grow) -> u32 {
+    let (_, a) = g.x.taken()
+    let (_, b) = g.before.taken()
+    let r = lowest(REALS & ~(a | b | g.reals))
+    g.reals |= 1 << r
+    g.used[32 + r.to_u64()] = g.clock
+    r
+}
+
+/// Sees to it that some registers are free before an instruction begins, by writing what was not
+/// used for longest to its slot.
+fn Grow.make_room(mut g: Grow) {
+    while true {
+        let (ints, reals) = g.x.taken()
+        let few_ints = (INTS & ~ints).popcount() < 8
+        if !few_ints && (REALS & ~reals).popcount() >= 5 { return }
+        let oldest: u32 = 0
+        let since = std.u64.MAX
+        for r in 0..32u32 {
+            if if few_ints { ints } else { reals } >> r & 1 == 0 { continue }
+            let at = g.used[if few_ints { r.to_u64() } else { 32 + r.to_u64() }]
+            if at < since {
+                since = at
+                oldest = r
+            }
+        }
+        for i in 0..g.x.items.len() {
+            let is_it = match g.x.items[i].home { .Int(r) => few_ints && r == oldest, .Real(r) => !few_ints && r == oldest, _ => false }
+            if is_it { g.spill(i) }
+        }
+    }
+}
+
+/// Writes an item to its slot. Its kind stays known.
+fn Grow.spill(mut g: Grow, i: u64) {
+    if g.x.items[i].home is .Slot { return }
+    let item = g.x.items[i]
+    g.put_value(STACK, slot_of(i), item, i)
+    g.x.items[i].home = .Slot
+}
+
+@inline fn slot_of(i: u64) -> u32 { (i * 16).to_u32() }
+
+// Values in memory
+
+/// Writes item `i`, which is `item`, to `base + at`. Uses the registers T0 and T2 and d0.
+fn Grow.put_value(mut g: Grow, base: u32, at: u32, item: Item, i: u64) {
+    if item.home is .Slot {
+        g.c.ldr_x(T0, STACK, slot_of(i))
+        g.c.ldr_x(T2, STACK, slot_of(i) + 8)
+        g.c.str_x(T0, base, at)
+        g.c.str_x(T2, base, at + 8)
+        return
+    }
+    let tag = item.kind.tag()
+    if tag == 0 { g.c.str_w(cyclops.machine.ZERO, base, at) } else {
+        g.c.constant(T0, tag.to_u64())
+        g.c.str_w(T0, base, at)
+    }
+    match item.home {
+        .Whole(n) => {
+            if item.kind == Kind.Undefined || item.kind == Kind.Null || item.kind == Kind.Unset { return }
+            g.c.constant(T0, if item.kind == Kind.Int { std.f64.to_bits(n.to_f64()) } else { n.to_u64() })
+            g.c.str_x(T0, base, at + 8)
+        },
+        .Fraction(x) => {
+            g.c.constant(T0, std.f64.to_bits(x))
+            g.c.str_x(T0, base, at + 8)
+        },
+        .Real(r) => {
+            g.used[32 + r.to_u64()] = g.clock
+            g.c.str_d(r, base, at + 8)
+        },
+        .Int(r) => if item.kind == Kind.Int {
+            if item.bits == 31 { g.c.scvtf_w(0, r) } else { g.c.scvtf_x(0, r) }
+            g.c.str_d(0, base, at + 8)
+        } else { g.c.str_w(r, base, at + 8) },
+        .Slot => {},
+    }
+}
+
+/// Reads the value at `base + at`, which is expected to be like `hint`, and checks that it is.
+/// `None` if there is no guess, or it is of a kind that has no place in machine code.
+fn Grow.take_value(mut g: Grow, base: u32, at: u32, hint: Value) -> Option<Item> {
+    let kind = seen_kind(hint)
+    if kind == Kind.Any { return .None }
+    g.c.ldr_w(T0, base, at)
+    g.c.cmp_wi(T0, kind.tag())
+    g.check(cyclops.machine.NE)
+    let home: Home = match kind {
+        .Undefined | .Null => .Whole(0),
+        .Int => {
+            // Whether converting it and back gives the same bits.
+            let r = g.int()
+            g.c.ldr_x(T0, base, at + 8)
+            g.c.fmov_dx(0, T0)
+            g.c.fcvtzs_w(r, 0)
+            g.c.scvtf_w(1, r)
+            g.c.fmov_xd(T2, 1)
+            g.c.cmp_x(T0, T2)
+            g.check(cyclops.machine.NE)
+            .Int(r)
+        },
+        .Double => {
+            let r = g.real()
+            g.c.ldr_d(r, base, at + 8)
+            .Real(r)
+        },
+        .Bool => {
+            let r = g.int()
+            g.c.ldrb(r, base, at + 8)
+            .Int(r)
+        },
+        _ => {
+            let r = g.int()
+            g.c.ldr_w(r, base, at + 8)
+            .Int(r)
+        },
+    }
+    .Some(item_of(kind, home, hint))
+}
+
+/// Finds out of what kind an item is. Answers `false` if there is no saying.
+fn Grow.look_at(mut g: Grow, i: u64) -> bool {
+    if g.x.items[i].kind != Kind.Any { return true }
+    let item = g.take_value(STACK, slot_of(i), g.x.items[i].hint) ?? return false
+    g.x.items[i] = item
+    true
+}
+
+/// The register with a whole number, a truth value, or the number of an object or string.
+fn Grow.int_of(mut g: Grow, i: u64) -> u32 {
+    let item = g.x.items[i]
+    match item.home {
+        .Int(r) => {
+            g.used[r.to_u64()] = g.clock
+            r
+        },
+        .Slot => {
+            let r = g.int()
+            if item.kind == Kind.Int {
+                g.c.ldr_d(0, STACK, slot_of(i) + 8)
+                g.c.fcvtzs_x(r, 0)
+            } else if item.kind == Kind.Bool { g.c.ldrb(r, STACK, slot_of(i) + 8) } else { g.c.ldr_w(r, STACK, slot_of(i) + 8) }
+            g.x.items[i].home = .Int(r)
+            r
+        },
+        .Whole(n) => {
+            let r = g.int()
+            g.c.constant(r, n.to_u64())
+            r
+        },
+        _ => 0,
+    }
+}
+
+/// The same, with all 64 bits of the register meaning something.
+fn Grow.wide_of(mut g: Grow, i: u64) -> u32 {
+    let item = g.x.items[i]
+    let r = g.int_of(i)
+    if item.home is .Whole(_) || item.bits > 31 { return r }
+    let d = g.int()
+    g.c.sxtw(d, r)
+    d
+}
+
+/// The register with a number as a floating-point number.
+fn Grow.real_of(mut g: Grow, i: u64) -> u32 {
+    let item = g.x.items[i]
+    let r = match item.home {
+        .Real(r) => {
+            g.used[32 + r.to_u64()] = g.clock
+            return r
+        },
+        .Whole(n) => return g.real_constant(n.to_f64()),
+        .Fraction(x) => return g.real_constant(x),
+        _ => g.real(),
+    }
+    if item.home is .Int(from) {
+        g.used[from.to_u64()] = g.clock
+        if item.bits == 31 { g.c.scvtf_w(r, from) } else { g.c.scvtf_x(r, from) }
+        return r
+    }
+    g.c.ldr_d(r, STACK, slot_of(i) + 8)
+    if item.kind == Kind.Double { g.x.items[i].home = .Real(r) }
+    r
+}
+
+fn Grow.real_constant(mut g: Grow, x: f64) -> u32 {
+    let r = g.real()
+    g.c.constant(T0, std.f64.to_bits(x))
+    g.c.fmov_dx(r, T0)
+    r
+}
+
+/// The low 32 bits of a number as the bit operators see it.
+fn Grow.bits_in(mut g: Grow, i: u64) -> u32 {
+    if g.x.items[i].kind == Kind.Int { return g.int_of(i) }
+    if g.x.items[i].home is .Fraction(x) {
+        let r = g.int()
+        g.c.constant(r, to_int32(x).to_u32().to_u64())
+        return r
+    }
+    let from = g.real_of(i)
+    let r = g.int()
+    g.c.fcvtzs_x(r, from)
+    // Beyond 64 bits the processor answers the largest number there is, or the smallest.
+    g.c.cls_x(T0, r)
+    g.c.cmp_xi(T0, 0)
+    g.check(cyclops.machine.EQ)
+    r
+}
+
+// The stack
+
+@inline fn Grow.height(g: Grow) -> u64 { g.x.items.len() }
+
+/// Puts on top a value that is also elsewhere on the stack.
+fn Grow.push_copy(mut g: Grow, i: u64) {
+    if g.x.items[i].kind == Kind.Any && seen_kind(g.x.items[i].hint) != Kind.Any { let _ = g.look_at(i) }
+    if g.x.items[i].home is .Slot && g.x.items[i].kind != Kind.Any { g.load(i) }
+    let item = g.x.items[i]
+    if item.home is .Slot { g.put_value(STACK, slot_of(g.height()), item, i) }
+    g.x.items.push(item)
+}
+
+/// Brings an item whose kind is known into a register.
+fn Grow.load(mut g: Grow, i: u64) {
+    if !(g.x.items[i].home is .Slot) { return }
+    match g.x.items[i].kind {
+        .Undefined | .Null | .Unset => g.x.items[i].home = .Whole(0),
+        .Double => { let _ = g.real_of(i) },
+        .Any => {},
+        _ => { let _ = g.int_of(i) },
+    }
+}
+
+/// Moves an item to another place on the stack. The checks of the instruction must be done.
+fn Grow.move_item(mut g: Grow, from: u64, to: u64) {
+    if from == to { return }
+    g.load(from)
+    let item = g.x.items[from]
+    if item.home is .Slot { g.put_value(STACK, slot_of(to), item, from) }
+    g.x.items[to] = item
+}
+
+// What memory holds, for guesses
+
+const W_CELL: u32 = 0
+const W_FIELD: u32 = 1
+const W_ELEMENT: u32 = 2
+
+fn Grow.note(mut g: Grow, kind: u32, id: u32, at: u32, value: Value) {
+    if g.wrote.len() >= 256 { g.wrote.clear() }
+    g.wrote.push(Wrote { kind, id, at, value })
+}
+
+fn Grow.noted(g: Grow, kind: u32, id: u32, at: u32, otherwise: Value) -> Value {
+    let i = g.wrote.len()
+    while i > 0 {
+        i -= 1
+        if g.wrote[i].kind == kind && g.wrote[i].id == id && g.wrote[i].at == at { return g.wrote[i].value }
+    }
+    otherwise
+}
+
+// Pieces
+
+/// Before each instruction.
+fn Grow.begin(mut g: Grow) {
+    g.clock += 1
+    g.make_room()
+    g.before = g.x.twin()
+    g.guard = NONE
+    g.leave = NONE
+    g.ints = 0
+    g.reals = 0
+}
+
+/// Notes the targets of the jumps in a function. There, ways can meet.
+fn Vm.know_targets(vm: Vm, mut m: Made, code: u32) {
+    if !m.known.insert(code) { return }
+    let start = vm.program.codes[code.to_u64()].start.to_u64()
+    for pc in start..start + vm.program.codes[code.to_u64()].size.to_u64() {
+        if vm.first_op(pc).target() is .Some(to) { let _ = m.targets.insert(to) }
+    }
+}
+
+fn Op.target(op: Op) -> Option<u32> {
+    match op {
+        .Jump(t) | .JumpIfFalse(t) | .JumpIfTrue(t) | .JumpIfFalseKeep(t) | .JumpIfTrueKeep(t) | .JumpIfPresentKeep(t) | .JumpIfDefinedKeep(t)
+        | .JumpIfMissing(t) | .JumpIfMissing2(t) | .JumpIfObjectKeep(t) | .StepJump(_, _, t) => .Some(t),
+        _ => .None,
+    }
+}
+
+const MAX_FAILED: u32 = 8
+/// Enough for any piece, with its exits.
+priv const MAX_PIECE: u64 = 8000
+
+/// Makes the code behind exit `id`. The registers in `m.state` are those at the exit. If there is
+/// nothing to be made, the exit leads to the interpreter from now on.
+fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
+    let e = id.to_u64()
+    let m = move m
+    let way = m.exits[e].way
+    let context = std.mem.take(mut m.saved[m.exits[e].context.to_u64()]) ?? return move m
+    let pc = context.pc
+    if way == Way.Guard {
+        let count = (m.failed.lookup(pc) ?? 0) + 1
+        m.failed.insert(pc, count)
+        if count > MAX_FAILED { m.exits[e].way = .Leave }
+    }
+    let origin = m.space.used
+    if origin + 4 * MAX_PIECE > m.space.len { m.exits[e].way = .Leave }
+    if m.exits[e].way == Way.Leave {
+        m.saved[m.exits[e].context.to_u64()] = .Some(move context)
+        return move m
+    }
+    let low = vm.base - context.levels[0].base.to_u64()
+    for i in 0..context.items.len() {
+        let hint = vm.read_item(context.items[i], low + i, m.state)
+        context.items[i].hint = hint
+    }
+    let before = context.twin()
+    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, wrote: [], held: [] }
+    if way is .Widen(i) {
+        g.begin()
+        let r = g.real_of(i.to_u64())
+        g.x.items[i.to_u64()] = item_of(.Double, .Real(r), g.x.items[i.to_u64()].hint)
+    }
+    let can_meet = way != Way.Guard && way != Way.Pause
+    while true {
+        g.begin()
+        if can_meet && g.m.targets.contains(g.x.pc) {
+            if g.join() { break }
+            g.begin()
+        }
+        can_meet = true
+        if g.c.here() > MAX_PIECE {
+            g.go_later(.None, g.x.pc, g.height())
+            break
+        }
+        if !vm.grow_op(mut g) { break }
+        g.is_first = false
+    }
+    vm.hot.held.append_copy(g.held)
+    for k in g.open {
+        g.m.exits[k.to_u64()].at = origin + g.c.here()
+        g.c.constant(T1, k.to_u64())
+        g.go_to(g.m.leave)
+    }
+    for (from, k) in g.cuts { g.c.aim(from, g.m.exits[k.to_u64()].at - origin) }
+    let m = move g.m
+    m.space.write(origin, g.c.words[..])
+    m.space.used = origin + g.c.words.len()
+    let stub = m.exits[e].at
+    if stub != 0 { m.space.write(stub, [cyclops.machine.aimed(0x14000000, origin.to_i64() - stub.to_i64())]) }
+    m.exits[e].at = origin
+    move m
+}

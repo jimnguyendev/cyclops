@@ -1,0 +1,158 @@
+/// Where the parts of an object are in memory, for machine code that reads them.
+///
+/// Blood does not promise in which order it lays out a struct, so this is measured: some objects
+/// with telling contents are made, and then their bytes are searched for them. If something is not
+/// found at exactly one place there is no map, and without a map no machine code.
+namespace cyclops.js
+
+/// Numbers of bytes. An object is known by the address of its `names`, less `stride`, so that
+/// nothing in it is below zero.
+@derive(Copy)
+pub struct HeapMap {
+    /// From one object in the table to the next.
+    stride: u32
+    shape: u32
+    proto: u32
+    class: u32
+    /// Of a typed array.
+    kind: u32
+    buffer: u32
+    from: u32
+    len: u32
+    item_flags: u32
+    /// The addresses of the two lists. How many are in one comes 8 bytes later.
+    slots: u32
+    items: u32
+    /// From the anchor of `Buffers` to the address of its list.
+    buffers: i64
+    /// The numbers that stand for these classes.
+    array: u32
+    typed: u32
+}
+
+/// What a `Vec` looks like: address, length, room.
+priv const VEC_BYTES: u64 = 24
+
+priv const BUFFER: u32 = 0x5a01_0203
+priv const FROM: u32 = 0x5a04_0506
+priv const LEN: u32 = 0x5a07_0809
+priv const PROTO: u32 = 0x5a0a_0b0c
+priv const OTHER: u32 = 0x5a0a_0b0d
+priv const SHAPE: u32 = 0x5a0d_0e0f
+
+priv fn sample(class: Class, item_flags: u8, proto: u32) -> Object {
+    let slots: Vec<Value> = Vec.with_capacity(9)
+    let items: Vec<Value> = Vec.with_capacity(8)
+    for _ in 0..5 { slots.push(.Null) }
+    for _ in 0..3 { items.push(.Null) }
+    Object { class, proto, is_extensible: true, item_flags, is_finished: false, is_parent: false, names: Names { shape: SHAPE, dict: NONE }, slots: move slots, items: move items }
+}
+
+priv fn bytes_at(at: u64, n: u64) -> Vec<u8> needs { Cpu } {
+    let bytes: Vec<u8> = std.Vec.filled(n, 0)
+    let _ = Cpu.read(mut bytes[..], at, n)
+    bytes
+}
+
+/// The one place where `size` bytes have this value.
+priv fn find(bytes: Vec<u8>, size: u64, value: u64) -> Option<u32> {
+    let found: Option<u32> = .None
+    let at: u64 = 0
+    while at + size <= bytes.len() {
+        if number_at(bytes, at, size) == value {
+            if found.is_some() { return .None }
+            found = .Some(at.to_u32())
+        }
+        at += size
+    }
+    found
+}
+
+priv fn number_at(bytes: Vec<u8>, at: u64, size: u64) -> u64 {
+    let value: u64 = 0
+    for k in 0..size { value = value << 8 | bytes[at + size - 1 - k].to_u64() }
+    value
+}
+
+/// In a list, so that it is in memory like that of a `Vm` and not in registers. And in a function of
+/// its own, or else the compiler sees that nobody reads the bytes, and leaves them out.
+@inline(never)
+priv fn some_buffers() -> Vec<Buffers> { [Buffers { anchor: Anchor { mark: 0 }, at: [[1u8, 2, 3], [4u8], [5u8], [6u8], [7u8]] }] }
+
+fn measure_heap() -> Option<HeapMap> needs { Cpu } {
+    // Values are laid out as written, see `Value`. Look whether that is so.
+    let values: [Value; 10] = [.Undefined, .Null, .Bool(true), .Number(1.5), .String(7), .Symbol(7), .Object(7), .Big(7), .Cell(7), .Unset]
+    let bytes = bytes_at(Cpu.of_values(values[..], 0, 0), 160)
+    for i in 0..10u64 { if number_at(bytes, i * 16, 4) != i { return .None } }
+    if number_at(bytes, 2 * 16 + 8, 1) != 1 || number_at(bytes, 3 * 16 + 8, 8) != std.f64.to_bits(1.5) || number_at(bytes, 6 * 16 + 8, 4) != 7 { return .None }
+
+    let words = TypedKind.Int16
+    let small = TypedKind.Uint8
+    // The ones between are all alike, so whatever stands out belongs to the one that is looked at.
+    let objects: Vec<Object> = [
+        sample(.Plain, OPEN, OTHER), sample(.Typed { kind: words, buffer: BUFFER, from: FROM, len: LEN }, OPEN, PROTO)
+        sample(.Plain, OPEN, OTHER), sample(.Typed { kind: small, buffer: BUFFER, from: FROM, len: LEN }, OPEN, OTHER)
+        sample(.Plain, OPEN, OTHER), sample(.Array, OPEN, OTHER), sample(.Plain, OPEN, OTHER), sample(.Plain, 0, OTHER), sample(.Plain, OPEN, OTHER)
+    ]
+    let first = Cpu.of_names(objects[0].names, 0, 0)
+    let stride = Cpu.of_names(objects[1].names, 0, 0) - first
+    if stride > 256 || Cpu.of_names(objects[8].names, 0, 0) != first + 8 * stride { return .None }
+    // The bytes on both sides of `names`, from the first that can belong to the object.
+    let typed = bytes_at(first, 2 * stride)
+    let other = bytes_at(first + 2 * stride, 2 * stride)
+    let array = bytes_at(first + 4 * stride, 2 * stride)
+    let closed = bytes_at(first + 6 * stride, 2 * stride)
+    let plain = bytes_at(first + 5 * stride, 2 * stride)
+    let buffer = find(typed, 4, BUFFER.to_u64()) ?? return .None
+    let from = find(typed, 4, FROM.to_u64()) ?? return .None
+    let len = find(typed, 4, LEN.to_u64()) ?? return .None
+    let proto = find(typed, 4, PROTO.to_u64()) ?? return .None
+    let slots = find(typed, 8, Cpu.of_values(objects[1].slots[..], 0, 0)) ?? return .None
+    let items = find(typed, 8, Cpu.of_values(objects[1].items[..], 0, 0)) ?? return .None
+    for (at, n) in [(slots, 5u64), (items, 3)] { if number_at(typed, at.to_u64() + 8, 8) != n { return .None } }
+    if number_at(typed, stride, 4) != SHAPE.to_u64() { return .None }
+    let kind: Option<u32> = .None
+    let class: Option<u32> = .None
+    let flags: Option<u32> = .None
+    // The object lies around these, so nothing further away can belong to it.
+    let known = [buffer, from, len, proto, slots + 20, items + 20, stride.to_u32()]
+    let low = std.num.min(slots, items)
+    let high: u32 = 0
+    for at in known {
+        low = std.num.min(low, at)
+        high = std.num.max(high, at + 4)
+    }
+    for i in std.u64.saturating_sub(high.to_u64(), stride)..std.num.min(low.to_u64() + stride, 2 * stride) {
+        let at = i.to_u32()
+        let is_address = (at >= slots && at < slots + 24) || (at >= items && at < items + 24)
+        if is_address { continue }
+        if typed[i] == 3 && other[i] == 1 && kind.is_none() { kind = .Some(at) }
+        if typed[i] == other[i] && typed[i] != array[i] && typed[i] != plain[i] && array[i] != plain[i] && typed[i] > array[i] && at % 4 == 0 && class.is_none() && !(at >= buffer && at < buffer + 4) && !(at >= from && at < from + 4) && !(at >= len && at < len + 4) { class = .Some(at) }
+        if closed[i] == 0 && array[i] == OPEN && typed[i] == OPEN && flags.is_none() { flags = .Some(at) }
+    }
+    let class_at = class ?? return .None
+
+    let lists = some_buffers()
+    let anchor = Cpu.of_anchor(lists[0].anchor, 0, 0)
+    let around = bytes_at(anchor - VEC_BYTES, VEC_BYTES + 8 + VEC_BYTES)
+    let to_list: Option<i64> = .None
+    for at in [0u64, 32] {
+        if number_at(around, at + 8, 8) != 5 || number_at(around, at + 16, 8) < 5 || number_at(around, at + 16, 8) > 64 { continue }
+        let list = bytes_at(number_at(around, at, 8), VEC_BYTES)
+        if number_at(list, 8, 8) == 3 && number_at(bytes_at(number_at(list, 0, 8), 3), 0, 3) == 0x030201 { to_list = .Some(at.to_i64() - VEC_BYTES.to_i64()) }
+    }
+    if lists[0].at.len() != 5 || lists[0].at[0].len() != 3 { return .None }
+    .Some(HeapMap {
+        stride: stride.to_u32(), shape: stride.to_u32(), proto, class: class_at, kind: kind ?? return .None, buffer, from, len
+        item_flags: flags ?? return .None, slots, items, buffers: to_list ?? return .None
+        array: array[class_at.to_u64()].to_u32(), typed: typed[class_at.to_u64()].to_u32()
+    })
+}
+
+fn read_word(at: u64) -> u64 needs { Cpu } { number_at(bytes_at(at, 8), 0, 8) }
+
+test "the parts of an object are found" {
+    provide { std.Unsafe } { provide { Cpu } {
+        if std.os.target_os() == 1 { assert measure_heap() is .Some(_) }
+    } }
+}

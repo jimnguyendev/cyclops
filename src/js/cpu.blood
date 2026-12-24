@@ -1,0 +1,62 @@
+/// The right to run machine code, and the memory it is in.
+///
+/// Blood is a safe language: nothing in it can jump to an address. What can is in the service `Cpu`,
+/// and like the network it is handed out by `main` and passed down to those who say they need it. So
+/// a function without `needs { Cpu }` never ends up in code that was made while running.
+namespace cyclops.js
+
+pub shareable extern service Cpu {
+    fn map(at: u64, len: u64, rights: i32, kind: i32, file: i32, from: i64) -> u64 = "mmap";
+    fn unmap(at: u64, len: u64) -> i32 = "munmap";
+    fn symbol(library: i64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn write(to: u64, @ptr words: [u32], len: u64) -> u64 = "memmove";
+    fn read(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memmove";
+    /// The address of something. `memmove` answers its first argument, and moves nothing here.
+    fn of_values(@ptr at: [Value], from: u64, n: u64) -> u64 = "memmove";
+    fn of_names(at: Names, from: u64, n: u64) -> u64 = "memmove";
+    fn of_anchor(at: Anchor, from: u64, n: u64) -> u64 = "memmove";
+    /// Calls the function at `code`.
+    @indirect fn call(code: u64, a: u64, b: u64) -> u64;
+    /// Runs machine code from `target` on, with its registers from `state`.
+    @indirect fn enter(code: u64, @ptr mut state: [u64], target: u64) -> u64;
+}
+
+/// Memory that can be written and run. Only one of the two at a time: macOS wants it so, thread by
+/// thread, and it is a good idea anyway.
+pub struct Space {
+    at: u64
+    /// Both in instructions.
+    len: u64
+    used: u64
+    protect: u64
+    flush: u64
+}
+
+priv const SPACE: u64 = 8 * 1024 * 1024
+/// The library of `dlsym` that means all of them, on macOS.
+priv const ANYWHERE: i64 = -2
+
+/// `None` where there is no machine code: it is only written for ARM processors under macOS yet.
+fn new_space() -> Option<Space> needs { Cpu } {
+    if std.os.target_os() != 1 || !(std.os.host_arch_raw() is .Some(.Aarch64)) { return .None }
+    let protect = Cpu.symbol(ANYWHERE, c"pthread_jit_write_protect_np")
+    let flush = Cpu.symbol(ANYWHERE, c"sys_icache_invalidate")
+    if protect == 0 || flush == 0 { return .None }
+    // Readable, writable and executable; private, of no file, and for code that is made.
+    let at = Cpu.map(0, SPACE, 7, 0x1802, -1, 0)
+    if at == 0 || at == std.u64.MAX { return .None }
+    let _ = Cpu.call(protect, 1, 0)
+    .Some(Space { at, len: SPACE / 4, used: 0, protect, flush })
+}
+
+/// Writes instructions to place `to`.
+fn Space.write(s: Space, to: u64, words: [u32]) needs { Cpu } {
+    if to + words.len > s.len { return }
+    let address = s.at + to * 4
+    let _ = Cpu.call(s.protect, 0, 0)
+    let _ = Cpu.write(address, words, words.len * 4)
+    let _ = Cpu.call(s.protect, 1, 0)
+    let _ = Cpu.call(s.flush, address, words.len * 4)
+}
+
+fn Space.free(s: Space) needs { Cpu } { let _ = Cpu.unmap(s.at, SPACE) }

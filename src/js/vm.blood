@@ -3,7 +3,7 @@ namespace cyclops.js
 
 /// `seed` should come from the operating system: `crypto.getRandomValues` is derived from it.
 /// A bare machine has no prelude. It stands in until there is a page.
-pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false) -> Vm {
+pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false) -> Vm needs { Cpu } {
     let vm = Vm.empty(move document, url, move seed, epoch_ms)
     if !is_bare {
         if !vm.thaw() { vm.setup() }
@@ -18,9 +18,9 @@ pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>,
 /// A machine with nothing in it, not even the language's own objects.
 fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64) -> Vm {
     Vm {
-        atoms: Atoms.new(), program: Program {}, strings: [], objects: [], shapes: first_shapes(), steps_taken: Map.new(), dicts: [], free_dicts: [], next_own: SHAPE_OWN, seen: no_seen(), epoch: 1, cells: [], free_strings: [], bigs: [], free_bigs: [], private_key: NONE, free_objects: [], free_cells: []
+        atoms: Atoms.new(), program: Program {}, strings: [], objects: [], shapes: first_shapes(), steps_taken: Map.new(), dicts: [], free_dicts: [], next_own: SHAPE_OWN, seen: no_seen(), epoch: 1, hot: Hot {}, made: .None, cells: [], free_strings: [], bigs: [], free_bigs: [], private_key: NONE, free_objects: [], free_cells: []
         atom_strings: [], chars: [], stack: Stack.new(), frames: [], handlers: [], pc: 0, base: 0, global: 0, lets: Map.new(), evals: Map.new(), protos: []
-        maps: [], promises: [], coroutines: [], buffers: [], surfaces: [], fonts: cyclops.paint.Fonts.new(), draws: false, wasm: Wasm {}, regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
+        maps: [], promises: [], coroutines: [], buffers: Buffers { anchor: Anchor { mark: 0 }, at: [] }, surfaces: [], fonts: cyclops.paint.Fonts.new(), draws: false, wasm: Wasm {}, regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
         free_coroutines: [], free_buffers: [], free_surfaces: [], jobs: std.VecDeque.new(), roots: [], document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), wrappers: Map.new()
         timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
         hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
@@ -30,7 +30,7 @@ fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, e
 }
 
 /// The objects of the language, and what the prelude makes of them.
-fn Vm.setup(mut vm: Vm) {
+fn Vm.setup(mut vm: Vm) needs { Cpu } {
     for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), left: NONE, right: NONE, len: 1, atom: NONE })) }
     let object_proto = vm.new_object(.Plain, NONE)
     let function_proto = vm.new_object(.Plain, object_proto)
@@ -97,16 +97,15 @@ const STEPS_PER_MS: f64 = 50000.0
 /// A new task begins: the last one took its time.
 fn Vm.begin_task(mut vm: Vm) {
     vm.now_ms = vm.clock()
-    if vm.profile is .Some(_) {
-        vm.sample_at -= std.num.min(vm.steps, vm.sample_at)
-        vm.plan_pause()
-    }
+    vm.sample_at -= std.num.min(vm.steps, vm.sample_at)
+    vm.hot.look_at -= std.num.min(vm.steps, vm.hot.look_at)
+    vm.plan_pause()
     vm.steps = 0
     vm.jobs_done = 0
 }
 
 /// Runs a script and everything it leaves to do right after it.
-pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value fails { Throw } {
+pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value needs { Cpu } fails { Throw } {
     vm.begin_task()
     let result: Result<Value, Throw> = try vm.run_script(source, url)
     // Keeps the answer alive while promises run.
@@ -118,7 +117,7 @@ pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value fails { Throw } {
 }
 
 /// Calls a function as a task of its own, such as a timer.
-pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) {
+pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) needs { Cpu } {
     if vm.holds(function, this_, args) { return }
     vm.begin_task()
     let height = vm.roots.len()
@@ -133,7 +132,7 @@ pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) 
 }
 
 /// Rejected promises that nobody has looked at by the end of the task.
-fn Vm.report_unhandled(mut vm: Vm) {
+fn Vm.report_unhandled(mut vm: Vm) needs { Cpu } {
     if vm.parked is .Some(_) { return }
     while !vm.unhandled.is_empty() {
         for promise in std.mem.take(mut vm.unhandled) {
@@ -151,10 +150,10 @@ fn Vm.report_unhandled(mut vm: Vm) {
 }
 
 /// Calls a function of the prelude by name.
-pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) { vm.run_task(vm.hook(name), .Undefined, args) }
+pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) needs { Cpu } { vm.run_task(vm.hook(name), .Undefined, args) }
 
 /// Calls a function of the prelude and answers what it said, as text; `None` for `null`.
-pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> {
+pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { Cpu } {
     vm.begin_task()
     let result: Result<Value, Throw> = try vm.call_open(vm.hook(name), .Undefined, args)
     let text: Option<str> = match result {
@@ -174,7 +173,7 @@ pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> {
 }
 
 /// Runs parts of the prelude that not every page needs.
-pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) {
+pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) needs { Cpu } {
     vm.no_gc += 1
     for (name, source) in tools {
         let known: Option<u32> = .None
@@ -191,21 +190,21 @@ pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) {
 }
 
 /// Each part of the prelude is a script whose value is a function that gets `host` and `window`.
-fn Vm.start_part(mut vm: Vm, code: u32) {
+fn Vm.start_part(mut vm: Vm, code: u32) needs { Cpu } {
     let made: Result<Value, Throw> = try vm.run_code(code)
     let done: Result<Value, Throw> = match made { .Ok(f) => try vm.call(f, .Undefined, [.Object(vm.host), .Object(vm.global)]), .Err(e) => .Err(e) }
     if done is .Err(e) { vm.report(e.value) }
 }
 
 /// Tells the page, and then the console, about an error nobody caught.
-pub fn Vm.report(mut vm: Vm, error: Value) {
+pub fn Vm.report(mut vm: Vm, error: Value) needs { Cpu } {
     let handled: Result<Value, Throw> = try vm.call_hook("report", .Undefined, [error])
     if handled is .Ok(.Bool(true)) { return }
     vm.console.push(ConsoleLine { kind: "error", text: "Uncaught ${vm.error_text(error)}", at_ms: vm.epoch_ms + vm.clock() })
 }
 
 /// An error with its stack; anything else as text.
-pub fn Vm.error_text(mut vm: Vm, error: Value) -> str {
+pub fn Vm.error_text(mut vm: Vm, error: Value) -> str needs { Cpu } {
     if error is .Object(id) {
         if vm.own_value(id.to_u64(), A_STACK) is .Some(.String(s)) {
             vm.flatten(s)
@@ -217,7 +216,7 @@ pub fn Vm.error_text(mut vm: Vm, error: Value) -> str {
 }
 
 /// How the console shows a value.
-pub fn Vm.inspect(mut vm: Vm, value: Value) -> str {
+pub fn Vm.inspect(mut vm: Vm, value: Value) -> str needs { Cpu } {
     let shown: Result<Value, Throw> = try vm.call_hook("inspect", .Undefined, [value])
     if shown is .Ok(.String(s)) {
         vm.flatten(s)
@@ -227,7 +226,7 @@ pub fn Vm.inspect(mut vm: Vm, value: Value) -> str {
 }
 
 /// Makes `window[name](text)` call the debugger.
-pub fn Vm.add_binding(mut vm: Vm, name: str) {
+pub fn Vm.add_binding(mut vm: Vm, name: str) needs { Cpu } {
     let text = vm.str_(name)
     let _ = try vm.call_hook("addBinding", .Undefined, [text])
 }
@@ -245,7 +244,7 @@ pub fn Vm.secret_bytes(mut vm: Vm, count: u64) -> Vec<u8> {
 }
 
 /// Jumps ahead to the next timer and runs it. Answers `false` when none is left.
-pub fn Vm.next_timer_now(mut vm: Vm) -> bool {
+pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Cpu } {
     if vm.timers.is_empty() { return false }
     let at: u64 = 0
     for i in 1..vm.timers.len() { if vm.timers[i].due_ms < vm.timers[at].due_ms { at = i } }
@@ -254,7 +253,7 @@ pub fn Vm.next_timer_now(mut vm: Vm) -> bool {
 }
 
 /// Runs timer number `at` and moves the clock to when it was due.
-pub fn Vm.run_timer(mut vm: Vm, at: u64) {
+pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Cpu } {
     if vm.timers[at].due_ms > vm.now_ms { vm.now_ms = vm.timers[at].due_ms }
     let handler = vm.timers[at].handler
     let args = vm.timers[at].args.clone()

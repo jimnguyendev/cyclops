@@ -17,7 +17,7 @@ const STEPS_PER_MS: u64 = 25_000
 /// timer, so nobody waits for one. Gives up after `limit_ms` of real time and keeps what is there.
 /// Says what went wrong if there is no page.
 fn load(mut b: cyclops.cdp.Browser, url: str, settle_ms: f64, limit_ms: u64) -> str
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     let end = std.sys.Clock.now() + limit_ms * 1_000_000
     let first = b.new_tab(0, .None)
     b.open(move first, cyclops.page.Visit { url: url.clone() })
@@ -89,7 +89,7 @@ fn load(mut b: cyclops.cdp.Browser, url: str, settle_ms: f64, limit_ms: u64) -> 
 
 /// Lets time pass in all pages, and runs the timers that are due then.
 priv fn pass(mut b: cyclops.cdp.Browser, ms: f64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     for i in 0..b.targets.len() {
         b.targets[i].tab.vm.now_ms += ms
         b.targets[i].tab.run_timers(mut b.shared)
@@ -98,7 +98,7 @@ priv fn pass(mut b: cyclops.cdp.Browser, ms: f64)
 
 /// The picture that the page was asked for, once its images are there.
 fn picture_of(mut b: cyclops.cdp.Browser) -> Option<Vec<u8>>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     let until = std.sys.Clock.now() + 10_000_000_000
     let others: Vec<u64> = []
     while std.sys.Clock.now() < until {

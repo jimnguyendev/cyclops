@@ -40,7 +40,7 @@ fn base64_bytes(text: Vec<u8>) -> Option<Vec<u8>> {
     .Some(out)
 }
 
-fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
+fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
@@ -80,7 +80,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
             let id = vm.next_request
             vm.next_request += 1
             let body: Vec<u8> = []
-            if vm.arg(args, 2) is .Object(o) && vm.objects[o.to_u64()].class is .Buffer(i) { body = vm.buffers[i.to_u64()].clone() }
+            if vm.arg(args, 2) is .Object(o) && vm.objects[o.to_u64()].class is .Buffer(i) { body = vm.buffers.at[i.to_u64()].clone() }
             vm.requests.push(Request { id, kind, text, body })
             return .Number(id.to_f64())
         },
@@ -108,7 +108,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
         .BytesHave => {
             let word = vm.to_utf8(b)?
             let v = vm.view_of(a) ?? return .Bool(false)
-            return .Bool(std.bytes.find(vm.buffers[v.0].view_of(), v.1, v.1 + v.2, word) < v.1 + v.2)
+            return .Bool(std.bytes.find(vm.buffers.at[v.0].view_of(), v.1, v.1 + v.2, word) < v.1 + v.2)
         },
         .Defer => vm.jobs.push_back(.Call(a)),
         .SetUrl => vm.url = vm.to_utf8(a)?,
@@ -120,7 +120,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
         .Digest => {
             // The name of the hash and a buffer.
             let name = vm.to_utf8(a)?
-            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
             let out = digest_of(name, data) ?? return .Undefined
             return .Object(vm.new_buffer(move out))
         },
@@ -141,8 +141,8 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
         .TextOf | .ToBase64 => {
             let buffer = vm.this_buffer(a)?
             let (from, count) = (vm.to_number(b)?.to_u64(), vm.to_number(vm.arg(args, 2))?.to_u64())
-            let end = std.num.min(from + count, vm.buffers[buffer].len())
-            let part = vm.buffers[buffer][std.num.min(from, end)..end].to_vec()
+            let end = std.num.min(from + count, vm.buffers.at[buffer].len())
+            let part = vm.buffers.at[buffer][std.num.min(from, end)..end].to_vec()
             return if f == HostFn.TextOf { vm.string(.Narrow(move part)) } else { vm.str_(std.enc.base64_str(part, .Standard)) }
         },
         .SplitCss => {
@@ -172,13 +172,13 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
         },
         .Pack => {
             let format = vm.to_utf8(a)?
-            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
             return .Object(vm.new_buffer(pack(format, data)))
         },
         .Unpack => {
             // `undefined` if the data is not what it says it is.
             let format = vm.to_utf8(a)?
-            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
             return match unpack(format, data) { .Some(plain) => .Object(vm.new_buffer(move plain)), .None => .Undefined }
         },
         .IsClass => {
@@ -249,7 +249,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
 }
 
 /// The object for a node, always the same one for the same node. `null` for none.
-pub fn Vm.node(mut vm: Vm, id: u64) -> Value {
+pub fn Vm.node(mut vm: Vm, id: u64) -> Value needs { Cpu } {
     if id == cyclops.dom.NIL { return .Null }
     let key = id.to_u32()
     if vm.wrappers.get_view(key) is .Some(object) { return .Object(object.to_owned()) }
@@ -269,7 +269,7 @@ pub fn Vm.node_of(vm: Vm, value: Value) -> Option<u64> {
 
 fn Vm.need_node(mut vm: Vm, value: Value) -> u64 fails { Throw } { vm.node_of(value) ?? fail vm.type_error("Illegal invocation: this is not a node") }
 
-fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value fails { Throw } {
+fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
@@ -462,7 +462,7 @@ fn Vm.path_to(vm: Vm, node: u64) -> Vec<u64> {
     out
 }
 
-pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value {
+pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value needs { Cpu } {
     let items: Vec<Value> = []
     // The wrappers of the first ones must survive while the others are made; `wrappers` holds them.
     for id in ids { items.push(vm.node(id)) }
@@ -470,7 +470,7 @@ pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value {
 }
 
 /// Pages ask for the same few selectors again and again, so parsed ones are kept.
-fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 fails { Throw } {
+fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 needs { Cpu } fails { Throw } {
     let text = vm.to_utf8(value)?
     if vm.selector_cache.get_view(text) is .Some(i) { return i.to_owned() }
     let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(text)
@@ -491,8 +491,8 @@ fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 fails { Throw } {
 }
 
 /// Compiles the script that `host.load` was given, by its text or by the bytes that came for it, and its address.
-fn Vm.load_given(mut vm: Vm, args: Args) -> u32 fails { Throw } {
-    let source = if vm.view_of(vm.arg(args, 0)) is .Some(v) { script_text(vm.buffers[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(vm.arg(args, 0))? }
+fn Vm.load_given(mut vm: Vm, args: Args) -> u32 needs { Cpu } fails { Throw } {
+    let source = if vm.view_of(vm.arg(args, 0)) is .Some(v) { script_text(vm.buffers.at[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(vm.arg(args, 0))? }
     let url = vm.to_utf8(vm.arg(args, 1))?
     vm.load(source, url)?
 }

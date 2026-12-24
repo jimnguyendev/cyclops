@@ -55,11 +55,11 @@ struct JsonWriter {
 }
 
 /// `None` for what JSON has no word for: `undefined` and functions.
-pub fn Vm.to_json(mut vm: Vm, value: Value) -> Option<str> fails { Throw } {
+pub fn Vm.to_json(mut vm: Vm, value: Value) -> Option<str> needs { Cpu } fails { Throw } {
     if vm.json_text(value, .Undefined, .Undefined)? is .Some(text) { .Some(text.to_utf8()) } else { .None }
 }
 
-fn Vm.json_text(mut vm: Vm, value: Value, replacer: Value, space: Value) -> Option<Text> fails { Throw } {
+fn Vm.json_text(mut vm: Vm, value: Value, replacer: Value, space: Value) -> Option<Text> needs { Cpu } fails { Throw } {
     let w = JsonWriter { out: Units.new(), gap: .Narrow([]), open: [], replacer: .Undefined, allowed: .None }
     if vm.is_function(replacer) { w.replacer = replacer } else if vm.is_array(replacer)? {
         let keys: Vec<u32> = []
@@ -93,7 +93,7 @@ fn JsonWriter.new_line(mut w: JsonWriter) {
 }
 
 /// Answers `false` if the value was left out.
-fn Vm.write_json(mut vm: Vm, holder: Value, key: u32, given: Value, mut w: JsonWriter) -> bool fails { Throw } {
+fn Vm.write_json(mut vm: Vm, holder: Value, key: u32, given: Value, mut w: JsonWriter) -> bool needs { Cpu } fails { Throw } {
     let value = given
     if value is .Object(_) {
         let convert = vm.get(value, A_TO_JSON)?
@@ -146,7 +146,7 @@ fn Vm.write_json(mut vm: Vm, holder: Value, key: u32, given: Value, mut w: JsonW
     }
 }
 
-fn Vm.write_json_array(mut vm: Vm, value: Value, mut w: JsonWriter) fails { Throw } {
+fn Vm.write_json_array(mut vm: Vm, value: Value, mut w: JsonWriter) needs { Cpu } fails { Throw } {
     w.out.push('[')
     let length = vm.get(value, A_LENGTH)?
     let count = vm.to_integer(length)?.to_u32()
@@ -161,7 +161,7 @@ fn Vm.write_json_array(mut vm: Vm, value: Value, mut w: JsonWriter) fails { Thro
     w.out.push(']')
 }
 
-fn Vm.write_json_object(mut vm: Vm, id: u32, mut w: JsonWriter) fails { Throw } {
+fn Vm.write_json_object(mut vm: Vm, id: u32, mut w: JsonWriter) needs { Cpu } fails { Throw } {
     w.out.push('{')
     let first = true
     let keys = if w.allowed is .Some(list) { list.clone() } else { vm.visible_keys(id, false)? }

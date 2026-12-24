@@ -1,0 +1,200 @@
+/// The assembler, against what clang makes of the same lines.
+namespace cyclops.machine
+
+test "instructions are encoded as clang does" {
+    let c = Code { words: [] }
+    let wanted: Vec<u32> = []
+    c.mov_x(3, 25) // mov x3, x25
+    wanted.push(0xaa1903e3u32)
+    c.fmov_d(20, 7) // fmov d20, d7
+    wanted.push(0x1e6040f4u32)
+    c.fmov_dx(5, 16) // fmov d5, x16
+    wanted.push(0x9e670205u32)
+    c.fmov_xd(17, 31) // fmov x17, d31
+    wanted.push(0x9e6603f1u32)
+    c.constant(9, 0) // mov x9, #0
+    wanted.push(0xd2800009u32)
+    c.constant(9, 0x12345678) // movz x9, #0x5678; movk x9, #0x1234, lsl #16
+    wanted.append_copy([0xd28acf09u32, 0xf2a24689])
+    c.constant(27, 0xffffffffffffff85) // mov x27, #-123
+    wanted.push(0x92800f5bu32)
+    c.constant(6, 0xffffffff80000000) // movn x6, #0xffff; movk x6, #0x8000, lsl #16
+    wanted.append_copy([0x929fffe6u32, 0xf2b00006])
+    c.constant(8, 0x7ff8000000000000) // movz x8, #0x7ff8, lsl #48
+    wanted.push(0xd2efff08u32)
+    c.add_x(1, 2, 3) // add x1, x2, x3
+    wanted.push(0x8b030041u32)
+    c.add_shifted(16, 2, 9, 4) // add x16, x2, x9, lsl #4
+    wanted.push(0x8b091050u32)
+    c.add_sxtw(6, 7, 8) // add x6, x7, w8, sxtw
+    wanted.push(0x8b28c0e6u32)
+    c.sub_sxtw(6, 7, 8) // sub x6, x7, w8, sxtw
+    wanted.push(0xcb28c0e6u32)
+    c.add_uxtw(15, 15, 9, 4) // add x15, x15, w9, uxtw #4
+    wanted.push(0x8b2951efu32)
+    c.mov_w(6, 6) // mov w6, w6
+    wanted.push(0x2a0603e6u32)
+    c.sub_x(28, 6, 7) // sub x28, x6, x7
+    wanted.push(0xcb0700dcu32)
+    c.add_i(0, 31, 160) // add x0, sp, #160
+    wanted.push(0x910283e0u32)
+    c.sub_i(31, 31, 4095) // sub sp, sp, #4095
+    wanted.push(0xd13fffffu32)
+    c.subs_i(4, 4, 12) // subs x4, x4, #12
+    wanted.push(0xf1003084u32)
+    c.mul_x(6, 7, 8) // mul x6, x7, x8
+    wanted.push(0x9b087ce6u32)
+    c.madd_x(16, 9, 17, 3) // madd x16, x9, x17, x3
+    wanted.push(0x9b110d30u32)
+    c.sdiv_w(6, 7, 8) // sdiv w6, w7, w8
+    wanted.push(0x1ac80ce6u32)
+    c.msub_w(6, 7, 8, 9) // msub w6, w7, w8, w9
+    wanted.push(0x1b08a4e6u32)
+    c.and_w(6, 7, 8) // and w6, w7, w8
+    wanted.push(0x0a0800e6u32)
+    c.orr_w(6, 7, 8) // orr w6, w7, w8
+    wanted.push(0x2a0800e6u32)
+    c.orr_x(6, 7, 8) // orr x6, x7, x8
+    wanted.push(0xaa0800e6u32)
+    c.eor_w(6, 7, 8) // eor w6, w7, w8
+    wanted.push(0x4a0800e6u32)
+    c.mvn_w(6, 8) // mvn w6, w8
+    wanted.push(0x2a2803e6u32)
+    c.lslv_w(6, 7, 8) // lsl w6, w7, w8
+    wanted.push(0x1ac820e6u32)
+    c.lsrv_w(6, 7, 8) // lsr w6, w7, w8
+    wanted.push(0x1ac824e6u32)
+    c.asrv_w(6, 7, 8) // asr w6, w7, w8
+    wanted.push(0x1ac828e6u32)
+    c.lsl_w(6, 7, 24) // lsl w6, w7, #24
+    wanted.push(0x53081ce6u32)
+    c.lsl_w(6, 7, 0) // lsl w6, w7, #0
+    wanted.push(0x53007ce6u32)
+    c.lsr_w(6, 7, 13) // lsr w6, w7, #13
+    wanted.push(0x530d7ce6u32)
+    c.asr_w(6, 7, 31) // asr w6, w7, #31
+    wanted.push(0x131f7ce6u32)
+    c.sxtw(6, 7) // sxtw x6, w7
+    wanted.push(0x93407ce6u32)
+    c.cls_x(16, 7) // cls x16, x7
+    wanted.push(0xdac014f0u32)
+    c.cmp_x(6, 7) // cmp x6, x7
+    wanted.push(0xeb0700dfu32)
+    c.cmp_w(6, 7) // cmp w6, w7
+    wanted.push(0x6b0700dfu32)
+    c.cmp_wi(17, 3) // cmp w17, #3
+    wanted.push(0x71000e3fu32)
+    c.cmp_xi(17, 3) // cmp x17, #3
+    wanted.push(0xf1000e3fu32)
+    c.cmp_sxtw(17, 17) // cmp x17, w17, sxtw
+    wanted.push(0xeb31c23fu32)
+    c.cset(6, LT) // cset x6, lt
+    wanted.push(0x9a9fa7e6u32)
+    c.cset(6, EQ) // cset x6, eq
+    wanted.push(0x9a9f17e6u32)
+    c.fadd(4, 20, 31) // fadd d4, d20, d31
+    wanted.push(0x1e7f2a84u32)
+    c.fsub(4, 5, 6) // fsub d4, d5, d6
+    wanted.push(0x1e6638a4u32)
+    c.fmul(4, 5, 6) // fmul d4, d5, d6
+    wanted.push(0x1e6608a4u32)
+    c.fdiv(4, 5, 6) // fdiv d4, d5, d6
+    wanted.push(0x1e6618a4u32)
+    c.fneg(4, 5) // fneg d4, d5
+    wanted.push(0x1e6140a4u32)
+    c.fcmp(4, 5) // fcmp d4, d5
+    wanted.push(0x1e652080u32)
+    c.fcmp_zero(4) // fcmp d4, #0.0
+    wanted.push(0x1e602088u32)
+    c.scvtf_x(4, 5) // scvtf d4, x5
+    wanted.push(0x9e6200a4u32)
+    c.scvtf_w(4, 5) // scvtf d4, w5
+    wanted.push(0x1e6200a4u32)
+    c.fcvtzs_x(4, 5) // fcvtzs x4, d5
+    wanted.push(0x9e7800a4u32)
+    c.fcvtzs_w(4, 5) // fcvtzs w4, d5
+    wanted.push(0x1e7800a4u32)
+    c.fcvt_ds(4, 5) // fcvt d4, s5
+    wanted.push(0x1e22c0a4u32)
+    c.fcvt_sd(4, 5) // fcvt s4, d5
+    wanted.push(0x1e6240a4u32)
+    c.ldr_x(6, 0, 40) // ldr x6, [x0, #40]
+    wanted.push(0xf9401406u32)
+    c.str_x(6, 0, 40) // str x6, [x0, #40]
+    wanted.push(0xf9001406u32)
+    c.ldr_w(6, 1, 1020) // ldr w6, [x1, #1020]
+    wanted.push(0xb943fc26u32)
+    c.str_w(6, 1, 4) // str w6, [x1, #4]
+    wanted.push(0xb9000426u32)
+    c.ldrb(6, 16, 13) // ldrb w6, [x16, #13]
+    wanted.push(0x39403606u32)
+    c.strb(6, 16, 13) // strb w6, [x16, #13]
+    wanted.push(0x39003606u32)
+    c.ldr_d(20, 0, 208) // ldr d20, [x0, #208]
+    wanted.push(0xfd406814u32)
+    c.str_d(20, 0, 208) // str d20, [x0, #208]
+    wanted.push(0xfd006814u32)
+    c.ldp_x(19, 20, 31, 16) // ldp x19, x20, [sp, #16]
+    wanted.push(0xa94153f3u32)
+    c.stp_x(19, 20, 31, 16) // stp x19, x20, [sp, #16]
+    wanted.push(0xa90153f3u32)
+    c.load(.I8, 6, 7, 8) // ldrsb w6, [x7, x8]
+    wanted.push(0x38e868e6u32)
+    c.load(.U8, 6, 7, 8) // ldrb w6, [x7, x8]
+    wanted.push(0x386868e6u32)
+    c.load(.I16, 6, 7, 8) // ldrsh w6, [x7, x8]
+    wanted.push(0x78e868e6u32)
+    c.load(.U16, 6, 7, 8) // ldrh w6, [x7, x8]
+    wanted.push(0x786868e6u32)
+    c.load(.W32, 6, 7, 8) // ldr w6, [x7, x8]
+    wanted.push(0xb86868e6u32)
+    c.load(.F32, 6, 7, 8) // ldr s6, [x7, x8]
+    wanted.push(0xbc6868e6u32)
+    c.load(.F64, 6, 7, 8) // ldr d6, [x7, x8]
+    wanted.push(0xfc6868e6u32)
+    c.store(.U8, 6, 7, 8) // strb w6, [x7, x8]
+    wanted.push(0x382868e6u32)
+    c.store(.I16, 6, 7, 8) // strh w6, [x7, x8]
+    wanted.push(0x782868e6u32)
+    c.store(.W32, 6, 7, 8) // str w6, [x7, x8]
+    wanted.push(0xb82868e6u32)
+    c.store(.F32, 6, 7, 8) // str s6, [x7, x8]
+    wanted.push(0xbc2868e6u32)
+    c.store(.F64, 6, 7, 8) // str d6, [x7, x8]
+    wanted.push(0xfc2868e6u32)
+    c.sdiv_x(6, 7, 8) // sdiv x6, x7, x8
+    wanted.push(0x9ac80ce6u32)
+    c.msub_x(6, 7, 8, 9) // msub x6, x7, x8, x9
+    wanted.push(0x9b08a4e6u32)
+    c.clz_w(6, 7) // clz w6, w7
+    wanted.push(0x5ac010e6u32)
+    c.csel_x(6, 7, 8, LT) // csel x6, x7, x8, lt
+    wanted.push(0x9a88b0e6u32)
+    c.fcsel(4, 5, 6, LT) // fcsel d4, d5, d6, lt
+    wanted.push(0x1e66bca4u32)
+    c.fabs(4, 5) // fabs d4, d5
+    wanted.push(0x1e60c0a4u32)
+    c.fsqrt(4, 5) // fsqrt d4, d5
+    wanted.push(0x1e61c0a4u32)
+    c.frintm(4, 5) // frintm d4, d5
+    wanted.push(0x1e6540a4u32)
+    c.frintp(4, 5) // frintp d4, d5
+    wanted.push(0x1e64c0a4u32)
+    c.frintz(4, 5) // frintz d4, d5
+    wanted.push(0x1e65c0a4u32)
+    c.br(17) // br x17
+    wanted.push(0xd61f0220u32)
+    c.ret() // ret
+    wanted.push(0xd65f03c0u32)
+    assert c.words.len() == wanted.len()
+    for i in 0..wanted.len() { assert c.words[i] == wanted[i] }
+}
+
+test "jumps reach their targets" {
+    let c = Code { words: [] }
+    let places = [c.b(), c.b_when(LT), c.cbz_x(9), c.cbnz_x(9)]
+    let targets: [u64; 4] = [10, 0, 102, 1]
+    for i in 0..4u64 { c.aim(places[i], targets[i]) }
+    let wanted: [u32; 4] = [0x1400000a, 0x54ffffeb, 0xb4000c89, 0xb5ffffc9]
+    for i in 0..4u64 { assert c.words[i] == wanted[i] }
+}

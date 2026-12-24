@@ -1,0 +1,650 @@
+/// What each instruction becomes in machine code, see `grow.blood`.
+///
+/// All of these work alike: look of what kind the values are, check what has to be checked, then
+/// change `g.x`, the picture of the stack. The checks come first because each leads back to the
+/// state before the instruction. The answer is `false` if the piece ends here. What is missing here
+/// is left to the interpreter: everything that makes an object, runs a getter or joins strings.
+namespace cyclops.js
+
+/// Functions inside functions, as far as they are put into one piece.
+priv const MAX_LEVELS: u64 = 8
+const MAX_ITEMS: u64 = 500
+
+/// The instruction at `pc` as it was before it became the entrance to machine code.
+fn Vm.first_op(vm: Vm, pc: u64) -> Op {
+    let op = vm.op_at(pc)
+    if op is .Machine(k) { vm.hot.entries[k.to_u64()].was } else { op }
+}
+
+fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool {
+    let pc = g.x.pc
+    let base = g.x.level().base.to_u64()
+    let h = g.height()
+    if h > MAX_ITEMS { return g.stop() }
+    g.x.pc = pc + 1
+    match vm.first_op(pc.to_u64()) {
+        .Nop | .Renew(_) => {},
+        .Int(i) => g.x.items.push(whole_item(i.to_i64())),
+        .Num(i) => g.x.items.push(number_item(vm.program.numbers[i.to_u64()])),
+        .Str(atom) => {
+            let value = vm.atom_value(atom)
+            let .String(id) = value else { return g.stop() }
+            g.held.push(value)
+            g.x.items.push(item_of(.Text, .Whole(id.to_i64()), value))
+        },
+        .Undef => g.x.items.push(missing_item()),
+        .Null => g.x.items.push(item_of(.Null, .Whole(0), .Null)),
+        .Bool(b) => g.x.items.push(truth_item(b)),
+        .This => g.push_copy(base - 2),
+        .Pop => g.x.items.truncate(h - 1),
+        .Dup => g.push_copy(h - 1),
+        .Dup2 => {
+            g.push_copy(h - 2)
+            g.push_copy(h - 1)
+        },
+        .Swap => {
+            if !g.settle(h - 1) || !g.settle(h - 2) { return g.pause() }
+            let a = g.x.items[h - 1]
+            g.x.items[h - 1] = g.x.items[h - 2]
+            g.x.items[h - 2] = a
+        },
+        .Rot3 => return g.rotate(3),
+        .Rot4 => return g.rotate(4),
+
+        .GetLocal(s) => g.push_copy(base + s.to_u64()),
+        .GetLocals(x, y) => {
+            g.push_copy(base + x.to_u64())
+            g.push_copy(base + y.to_u64())
+            g.x.pc = pc + 2
+        },
+        .GetLocalCheck(s) => {
+            if !g.settle(base + s.to_u64()) { return g.pause() }
+            if g.x.items[base + s.to_u64()].kind == Kind.Unset { return g.stop() }
+            g.push_copy(base + s.to_u64())
+        },
+        .SetLocal(s) => {
+            g.move_item(h - 1, base + s.to_u64())
+            g.x.items.truncate(h - 1)
+        },
+        .SetLocalCheck(s) => {
+            if !g.settle(base + s.to_u64()) { return g.pause() }
+            if g.x.items[base + s.to_u64()].kind == Kind.Unset { return g.stop() }
+            g.move_item(h - 1, base + s.to_u64())
+            g.x.items.truncate(h - 1)
+        },
+        .ClearLocal(s) => g.x.items[base + s.to_u64()] = item_of(.Unset, .Whole(0), .Unset),
+        .GetCell(s) | .GetCellCheck(s) => {
+            if !g.settle(base + s.to_u64()) { return g.pause() }
+            let cell = g.x.items[base + s.to_u64()]
+            return vm.grow_get_cell(mut g, cell)
+        },
+        .SetCell(s) | .SetCellCheck(s) => {
+            if !g.settle(base + s.to_u64()) { return g.pause() }
+            let cell = g.x.items[base + s.to_u64()]
+            return vm.grow_set_cell(mut g, cell)
+        },
+        .GetUp(i) | .GetUpCheck(i) => {
+            let cell = vm.up_cell(mut g, base - 1, i) ?? return g.pause()
+            return vm.grow_get_cell(mut g, cell)
+        },
+        .SetUp(i) | .SetUpCheck(i) => {
+            let cell = vm.up_cell(mut g, base - 1, i) ?? return g.pause()
+            return vm.grow_set_cell(mut g, cell)
+        },
+        .GetGlobal(name) => return vm.grow_get_global(mut g, name),
+        .SetGlobal(name) | .SetGlobalStrict(name) => return vm.grow_set_global(mut g, name),
+
+        .Bin(kind) => return vm.grow_binary(mut g, kind, pc + 1),
+        .BinLocals(kind, a, b) => {
+            g.push_copy(base + a.to_u64())
+            g.push_copy(base + b.to_u64())
+            return vm.grow_binary(mut g, kind, pc + 3)
+        },
+        .BinLocalInt(kind, a, y) => {
+            g.push_copy(base + a.to_u64())
+            g.x.items.push(whole_item(y.to_i64()))
+            return vm.grow_binary(mut g, kind, pc + 3)
+        },
+        .BinLocal(kind, b) => {
+            g.push_copy(base + b.to_u64())
+            return vm.grow_binary(mut g, kind, pc + 2)
+        },
+        .BinInt(kind, y) => {
+            g.x.items.push(whole_item(y.to_i64()))
+            return vm.grow_binary(mut g, kind, pc + 2)
+        },
+        .BinSet(kind, to) => return vm.grow_binary(mut g, kind, pc + 1) && g.set_to(base + to.to_u64(), pc + 2),
+        .BinLocalsTo(kind, a, b, to) => {
+            g.push_copy(base + a.to_u64())
+            g.push_copy(base + b.to_u64())
+            return vm.grow_binary(mut g, kind, pc + 3) && g.set_to(base + to.to_u64(), pc + 4)
+        },
+        .StepLocal(s, by) => return g.step(base + s.to_u64(), by.to_i64(), pc + 3),
+        .StepJump(s, by, to) => {
+            g.count_turn()
+            return g.step(base + s.to_u64(), by.to_i64(), to)
+        },
+        .Increase => return g.step(h - 1, 1, pc + 1),
+        .Decrease => return g.step(h - 1, -1, pc + 1),
+        .Negate => {
+            if !g.look_at(h - 1) { return g.pause() }
+            return g.negate(h - 1)
+        },
+        .ToNumber | .ToNumeric => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if !g.x.items[h - 1].is_number() { return g.stop() }
+        },
+        .BitNot => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if !g.x.items[h - 1].is_number() { return g.stop() }
+            g.x.items.push(whole_item(-1))
+            return vm.grow_binary(mut g, .BitXor, pc + 1)
+        },
+        .Not => {
+            if !g.look_at(h - 1) { return g.pause() }
+            match vm.grow_truth(mut g, h - 1) {
+                .Always(yes) => g.x.items[h - 1] = truth_item(!yes),
+                .When(cond) => {
+                    let r = g.int()
+                    g.c.cset(r, cond ^ 1)
+                    let hint = g.x.items[h - 1].hint
+                    g.x.items[h - 1] = item_of(.Bool, .Int(r), if hint is .Unset { hint } else { .Bool(!vm.truthy(hint)) })
+                },
+                .Nobody => return g.stop(),
+            }
+        },
+        .TypeOf => {
+            if !g.look_at(h - 1) { return g.pause() }
+            let item = g.x.items[h - 1]
+            if item.kind == Kind.Thing && !item.is_constant() { return g.stop() }
+            let known: Value = match item.kind { .Bool => .Bool(true), .Int | .Double => .Number(0.0), .Undefined => .Undefined, .Null => .Null, .Text | .Thing => item.hint, _ => return g.stop() }
+            if known is .Unset { return g.stop() }
+            let atom = vm.atoms.of_str(vm.type_of(known))
+            let value = vm.atom_value(atom)
+            let .String(id) = value else { return g.stop() }
+            g.held.push(value)
+            g.x.items[h - 1] = item_of(.Text, .Whole(id.to_i64()), value)
+        },
+
+        .GetField(key) => {
+            let item = vm.grow_field(mut g, h - 1, key) ?? return g.pause()
+            g.x.items[h - 1] = item
+        },
+        .GetFieldKeep(key) => {
+            let item = vm.grow_field(mut g, h - 1, key) ?? return g.pause()
+            g.x.items.push(item)
+        },
+        .GetLocalField(s, key) => {
+            let item = vm.grow_field(mut g, base + s.to_u64(), key) ?? return g.pause()
+            g.x.items.push(item)
+            g.x.pc = pc + 2
+        },
+        .GetLocalFieldKeep(s, key) => {
+            let item = vm.grow_field(mut g, base + s.to_u64(), key) ?? return g.pause()
+            g.push_copy(base + s.to_u64())
+            g.x.items.push(item)
+            g.x.pc = pc + 2
+        },
+        .GetThisField(key) => {
+            let item = vm.grow_field(mut g, base - 2, key) ?? return g.pause()
+            g.x.items.push(item)
+            g.x.pc = pc + 2
+        },
+        .SetField(key) => {
+            if !vm.grow_put_field(mut g, h - 2, key) { return g.pause() }
+            g.move_item(h - 1, h - 2)
+            g.x.items.truncate(h - 1)
+        },
+        .PutField(key) => {
+            if !vm.grow_put_field(mut g, h - 2, key) { return g.pause() }
+            g.x.items.truncate(h - 2)
+            g.x.pc = pc + 2
+        },
+        .GetIndex => {
+            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return g.pause()
+            g.x.items.truncate(h - 2)
+            g.x.items.push(item)
+        },
+        .GetIndexKeep => {
+            let item = vm.grow_element(mut g, h - 2, h - 1) ?? return g.pause()
+            g.x.items[h - 1] = item
+        },
+        .SetIndex => {
+            if !vm.grow_put_element(mut g, h - 3, h - 2, h - 1) { return g.pause() }
+            g.move_item(h - 1, h - 3)
+            g.x.items.truncate(h - 2)
+        },
+
+        .Jump(to) => {
+            if to <= pc { g.count_turn() }
+            g.x.pc = to
+        },
+        .JumpIfFalse(to) => return vm.grow_jump(mut g, (pc + 1, h - 1), (to, h - 1)),
+        .JumpIfTrue(to) => {
+            if to <= pc { g.count_turn() }
+            return vm.grow_jump(mut g, (to, h - 1), (pc + 1, h - 1))
+        },
+        .JumpIfFalseKeep(to) => return vm.grow_jump(mut g, (pc + 1, h - 1), (to, h)),
+        .JumpIfTrueKeep(to) => return vm.grow_jump(mut g, (to, h), (pc + 1, h - 1)),
+        .JumpIfPresentKeep(to) => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if g.x.items[h - 1].kind == Kind.Undefined || g.x.items[h - 1].kind == Kind.Null { g.x.items.truncate(h - 1) } else { g.x.pc = to }
+        },
+        .JumpIfDefinedKeep(to) => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if g.x.items[h - 1].kind == Kind.Undefined { g.x.items.truncate(h - 1) } else { g.x.pc = to }
+        },
+        .JumpIfMissing(to) => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if g.x.items[h - 1].kind == Kind.Undefined || g.x.items[h - 1].kind == Kind.Null {
+                g.x.items[h - 1] = missing_item()
+                g.x.pc = to
+            }
+        },
+        .JumpIfMissing2(to) => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if g.x.items[h - 1].kind == Kind.Undefined || g.x.items[h - 1].kind == Kind.Null {
+                g.x.items.truncate(h - 1)
+                g.x.items[h - 2] = missing_item()
+                g.x.pc = to
+            }
+        },
+
+        .Call(argc) => return vm.grow_call(mut g, h - argc.to_u64() - 2, argc.to_u64()),
+        .Return => {
+            let last = g.x.levels.len() - 1
+            if last == 0 { return g.stop() }
+            g.x.pc = g.x.levels[last].back
+            g.x.levels.truncate(last)
+            g.move_item(h - 1, base - 2)
+            g.x.items.truncate(base - 1)
+        },
+        _ => return g.stop(),
+    }
+    true
+}
+
+fn truth_item(yes: bool) -> Item { item_of(.Bool, .Whole(if yes { 1 } else { 0 }), .Bool(yes)) }
+
+/// Finds out the kind of an item and brings it into a register.
+fn Grow.settle(mut g: Grow, i: u64) -> bool {
+    if !g.look_at(i) { return false }
+    g.load(i)
+    true
+}
+
+/// Puts the top value below the `n - 1` others.
+fn Grow.rotate(mut g: Grow, n: u64) -> bool {
+    let h = g.height()
+    for k in 1..n + 1 { if !g.settle(h - k) { return g.pause() } }
+    let top = g.x.items[h - 1]
+    for k in 1..n { g.x.items[h - k] = g.x.items[h - k - 1] }
+    g.x.items[h - n] = top
+    true
+}
+
+/// Moves the result from the top of the stack to a variable.
+fn Grow.set_to(mut g: Grow, to: u64, pc: u32) -> bool {
+    let h = g.height()
+    g.move_item(h - 1, to)
+    g.x.items.truncate(h - 1)
+    g.x.pc = pc
+    true
+}
+
+/// A jump back takes a step. Without any left the interpreter sees what there is to do.
+fn Grow.count_turn(mut g: Grow) {
+    g.c.subs_i(STEPS, STEPS, 1)
+    let id = g.leave_exit()
+    g.cut(cyclops.machine.LE, id)
+}
+
+// Numbers
+
+fn number_in(value: Value) -> Option<f64> { if value is .Number(x) { .Some(x) } else { .None } }
+
+/// Adds 1 or -1 to item `i`.
+fn Grow.step(mut g: Grow, i: u64, by: i64, pc: u32) -> bool {
+    if !g.look_at(i) { return g.pause() }
+    if !g.x.items[i].is_number() { return g.stop() }
+    g.x.items[i] = g.sum(i, whole_item(by), false)
+    g.x.pc = pc
+    true
+}
+
+/// Item `i` plus or minus `b`, which is a constant.
+fn Grow.sum(mut g: Grow, i: u64, b: Item, minus: bool) -> Item {
+    let a = g.x.items[i]
+    let .Whole(n) = b.home else { return a }
+    let by = if minus { -n } else { n }
+    let hint: Value = if a.hint is .Number(x) { .Number(x + by.to_f64()) } else { .Unset }
+    let bits = std.num.max(a.bits, b.bits) + 1
+    if a.home is .Whole(m) { return whole_item(m + by) }
+    if a.kind == Kind.Int && bits <= 53 {
+        let r = g.int_of(i)
+        let d = g.int()
+        if a.bits == 31 {
+            g.c.sxtw(d, r)
+            r = d
+        }
+        if by >= 0 && by < 4096 { g.c.add_i(d, r, by.to_u32()) } else if by < 0 && by > -4096 { g.c.sub_i(d, r, (-by).to_u32()) } else {
+            g.c.constant(T0, by.to_u64())
+            g.c.add_x(d, r, T0)
+        }
+        return Item { bits, ..item_of(.Int, .Int(d), hint) }
+    }
+    let r = g.real_of(i)
+    let c = g.real_constant(by.to_f64())
+    let d = g.real()
+    g.c.fadd(d, r, c)
+    item_of(.Double, .Real(d), hint)
+}
+
+fn Grow.negate(mut g: Grow, i: u64) -> bool {
+    let a = g.x.items[i]
+    if !a.is_number() { return g.stop() }
+    let hint: Value = if a.hint is .Number(x) { .Number(-x) } else { .Unset }
+    if a.home is .Whole(n) && n != 0 {
+        g.x.items[i] = whole_item(-n)
+        return true
+    }
+    if a.kind == Kind.Int && a.bits <= 52 && !(a.hint is .Number(x) && x == 0.0) {
+        let r = g.wide_of(i)
+        g.c.cmp_xi(r, 0)
+        g.check(cyclops.machine.EQ)
+        let d = g.int()
+        g.c.sub_x(d, cyclops.machine.ZERO, r)
+        g.x.items[i] = Item { bits: std.num.max(a.bits, 31) + 1, ..item_of(.Int, .Int(d), hint) }
+        return true
+    }
+    let r = g.real_of(i)
+    let d = g.real()
+    g.c.fneg(d, r)
+    g.x.items[i] = item_of(.Double, .Real(d), hint)
+    true
+}
+
+/// An operator on the two values on top. `next` is where the program goes on.
+fn Vm.grow_binary(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
+    let h = g.height()
+    if !g.look_at(h - 2) || !g.look_at(h - 1) { return g.pause() }
+    let a = g.x.items[h - 2]
+    let b = g.x.items[h - 1]
+    if !a.is_number() || !b.is_number() { return vm.grow_same(mut g, kind, next) }
+    let result: Value = .Unset
+    if a.hint is .Number(x) && b.hint is .Number(y) { result = calculate(kind, x, y) }
+    if a.is_constant() && b.is_constant() {
+        g.x.items.truncate(h - 2)
+        g.x.pc = next
+        match result {
+            .Number(x) => g.x.items.push(number_item(x)),
+            .Bool(yes) => g.x.items.push(truth_item(yes)),
+            _ => return g.stop(),
+        }
+        return true
+    }
+    let both = a.kind == Kind.Int && b.kind == Kind.Int
+    let bits = std.num.max(a.bits, b.bits)
+    let made: Item = match kind {
+        .Add if both && bits < 53 && b.is_constant() => g.sum(h - 2, b, false),
+        .Sub if both && bits < 53 && b.is_constant() => g.sum(h - 2, b, true),
+        .Add | .Sub if both && bits < 53 => {
+            let x = g.wide_of(h - 2)
+            let y = g.int_of(h - 1)
+            let d = g.int()
+            if b.bits == 31 && !b.is_constant() { if kind == BinaryOp.Add { g.c.add_sxtw(d, x, y) } else { g.c.sub_sxtw(d, x, y) } }
+            else if kind == BinaryOp.Add { g.c.add_x(d, x, y) } else { g.c.sub_x(d, x, y) }
+            Item { bits: bits + 1, ..item_of(.Int, .Int(d), result) }
+        },
+        .Mul if both && a.bits == 31 && b.bits == 31 && result is .Number(z) && fits_32(z) => {
+            let x = g.wide_of(h - 2)
+            let y = g.wide_of(h - 1)
+            let d = g.int()
+            g.c.mul_x(d, x, y)
+            // Zero can be -0 if one of the two is below it.
+            let is_safe = (a.home is .Whole(n) && n > 0) || (b.home is .Whole(m) && m > 0)
+            if !is_safe {
+                g.c.orr_x(T0, x, y)
+                g.c.cmp_xi(d, 0)
+                g.c.csel_x(T0, T0, cyclops.machine.ZERO, cyclops.machine.EQ)
+                g.c.cmp_xi(T0, 0)
+                g.check(cyclops.machine.LT)
+            }
+            g.c.cmp_sxtw(d, d)
+            g.check(cyclops.machine.NE)
+            item_of(.Int, .Int(d), result)
+        },
+        .Add | .Sub | .Mul | .Div => {
+            let x = g.real_of(h - 2)
+            let y = g.real_of(h - 1)
+            let d = g.real()
+            match kind { .Add => g.c.fadd(d, x, y), .Sub => g.c.fsub(d, x, y), .Mul => g.c.fmul(d, x, y), _ => g.c.fdiv(d, x, y) }
+            item_of(.Double, .Real(d), result)
+        },
+        .Mod => {
+            // Only for numbers that are not below zero, where the rest of a division is simple.
+            let .Number(x) = a.hint else { return g.pause() }
+            let .Number(y) = b.hint else { return g.pause() }
+            if !is_whole(x) || !is_whole(y) || x < 0.0 || y <= 0.0 { return g.stop() }
+            let n = g.whole_of(h - 2)
+            let m = g.whole_of(h - 1)
+            g.c.cmp_xi(n, 0)
+            g.check(cyclops.machine.LT)
+            if !(b.home is .Whole(_)) {
+                g.c.cmp_xi(m, 0)
+                g.check(cyclops.machine.LE)
+            }
+            let d = g.int()
+            g.c.sdiv_x(T0, n, m)
+            g.c.msub_x(d, T0, m, n)
+            let size = if b.kind == Kind.Int { b.bits } else { 53 }
+            Item { bits: std.num.min(size, if a.kind == Kind.Int { a.bits } else { 53 }), ..item_of(.Int, .Int(d), result) }
+        },
+        .BitAnd | .BitOr | .BitXor => {
+            let x = g.bits_in(h - 2)
+            // `x | 0` only cuts off.
+            if b.home is .Whole(0) && kind != BinaryOp.BitAnd { item_of(.Int, .Int(x), result) } else {
+                let y = g.bits_in(h - 1)
+                let d = g.int()
+                match kind { .BitAnd => g.c.and_w(d, x, y), .BitOr => g.c.orr_w(d, x, y), _ => g.c.eor_w(d, x, y) }
+                item_of(.Int, .Int(d), result)
+            }
+        },
+        .ShiftLeft | .ShiftRight | .ShiftRightZero => {
+            let x = g.bits_in(h - 2)
+            let d = g.int()
+            if b.home is .Whole(n) {
+                let by = (n.to_u64() & 31).to_u32()
+                match kind {
+                    .ShiftLeft => if by == 0 { g.c.mov_w(d, x) } else { g.c.lsl_w(d, x, by) },
+                    .ShiftRight => g.c.asr_w(d, x, by),
+                    _ => g.c.lsr_w(d, x, by),
+                }
+                Item { bits: if kind == BinaryOp.ShiftRightZero && by == 0 { 32 } else { 31 }, ..item_of(.Int, .Int(d), result) }
+            } else {
+                let y = g.bits_in(h - 1)
+                match kind { .ShiftLeft => g.c.lslv_w(d, x, y), .ShiftRight => g.c.asrv_w(d, x, y), _ => g.c.lsrv_w(d, x, y) }
+                Item { bits: if kind == BinaryOp.ShiftRightZero { 32 } else { 31 }, ..item_of(.Int, .Int(d), result) }
+            }
+        },
+        .Less | .LessEq | .Greater | .GreaterEq | .Eq | .NotEq | .StrictEq | .StrictNotEq => {
+            if both {
+                if a.bits == 31 && b.bits == 31 {
+                    let x = g.int_of(h - 2)
+                    if b.home is .Whole(n) && n >= 0 && n < 4096 { g.c.cmp_wi(x, n.to_u32()) } else {
+                        let y = g.int_of(h - 1)
+                        g.c.cmp_w(x, y)
+                    }
+                } else {
+                    let x = g.wide_of(h - 2)
+                    let y = g.wide_of(h - 1)
+                    g.c.cmp_x(x, y)
+                }
+            } else {
+                let x = g.real_of(h - 2)
+                let y = g.real_of(h - 1)
+                g.c.fcmp(x, y)
+            }
+            let cond: u32 = match kind {
+                .Less => if both { cyclops.machine.LT } else { cyclops.machine.MI },
+                .LessEq => if both { cyclops.machine.LE } else { cyclops.machine.LS },
+                .Greater => cyclops.machine.GT,
+                .GreaterEq => cyclops.machine.GE,
+                .Eq | .StrictEq => cyclops.machine.EQ,
+                _ => cyclops.machine.NE,
+            }
+            return vm.grow_test(mut g, cond, result, next)
+        },
+        _ => return g.stop(),
+    }
+    g.x.items.truncate(h - 2)
+    g.x.items.push(made)
+    g.x.pc = next
+    true
+}
+
+/// A register with a number that has nothing behind the point, in all 64 bits.
+fn Grow.whole_of(mut g: Grow, i: u64) -> u32 {
+    if g.x.items[i].kind == Kind.Int { return g.wide_of(i) }
+    let from = g.real_of(i)
+    let r = g.int()
+    g.c.fcvtzs_x(r, from)
+    g.c.scvtf_x(1, r)
+    g.c.fcmp(1, from)
+    g.check(cyclops.machine.NE)
+    // From 2^62 on the conversion may have hit the end of what fits.
+    g.c.cls_x(T0, r)
+    g.c.cmp_xi(T0, 0)
+    g.check(cyclops.machine.EQ)
+    r
+}
+
+/// A comparison was made. Its result is for the jump that follows, or else goes on the stack.
+fn Vm.grow_test(mut vm: Vm, mut g: Grow, cond: u32, result: Value, next: u32) -> bool {
+    let h = g.height() - 2
+    g.x.items.truncate(h)
+    if vm.first_op(next.to_u64()) is .JumpIfFalse(to) { return g.fork(cond, result, (next + 1, h), (to, h)) }
+    let d = g.int()
+    g.c.cset(d, cond)
+    g.x.items.push(item_of(.Bool, .Int(d), result))
+    g.x.pc = next
+    true
+}
+
+/// `===` and `==` for what is not two numbers.
+fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
+    let h = g.height()
+    let is_loose = kind == BinaryOp.Eq || kind == BinaryOp.NotEq
+    let is_not = kind == BinaryOp.NotEq || kind == BinaryOp.StrictNotEq
+    if !is_loose && kind != BinaryOp.StrictEq && kind != BinaryOp.StrictNotEq { return g.stop() }
+    let a = g.x.items[h - 2]
+    let b = g.x.items[h - 1]
+    let is_missing = a.kind == Kind.Undefined || a.kind == Kind.Null
+    let other_missing = b.kind == Kind.Undefined || b.kind == Kind.Null
+    let same: Option<bool> = .None
+    if is_loose && (is_missing || other_missing) { same = .Some(is_missing && other_missing) }
+    else if a.kind != b.kind {
+        if is_loose { return g.stop() }
+        same = .Some(false)
+    } else if is_missing { same = .Some(true) }
+    else if a.is_constant() && b.is_constant() && a.hint is .String(x) && b.hint is .String(y) { same = .Some(vm.same_text(x, y)) }
+    if same is .Some(yes) {
+        g.x.items.truncate(h - 2)
+        g.x.items.push(truth_item(yes != is_not))
+        g.x.pc = next
+        return true
+    }
+    let x = g.int_of(h - 2)
+    let y = g.int_of(h - 1)
+    g.c.cmp_w(x, y)
+    let equal: Value = .Unset
+    match a.kind {
+        .Bool | .Thing => {
+            match (a.hint, b.hint) {
+                (.Bool(p), .Bool(q)) => equal = .Bool((p == q) != is_not),
+                (.Object(p), .Object(q)) => equal = .Bool((p == q) != is_not),
+                _ => {},
+            }
+            vm.grow_test(mut g, if is_not { cyclops.machine.NE } else { cyclops.machine.EQ }, equal, next)
+        },
+        .Text => {
+            // The same text can be there twice, so different numbers say nothing.
+            if a.hint is .String(p) && b.hint is .String(q) && p != q { return g.stop() }
+            g.check(cyclops.machine.NE)
+            g.x.items.truncate(h - 2)
+            g.x.items.push(truth_item(!is_not))
+            g.x.pc = next
+            true
+        },
+        _ => g.stop(),
+    }
+}
+
+// Jumps
+
+enum Truth { Always(bool), When(u32), Nobody }
+
+/// Whether item `i` counts as true, by a comparison if that is not known.
+fn Vm.grow_truth(vm: Vm, mut g: Grow, i: u64) -> Truth {
+    let item = g.x.items[i]
+    match item.kind {
+        .Undefined | .Null => .Always(false),
+        .Thing => .Always(true),
+        .Bool | .Int => {
+            if item.home is .Whole(n) { return .Always(n != 0) }
+            let r = g.int_of(i)
+            if item.bits > 31 { g.c.cmp_xi(r, 0) } else { g.c.cmp_wi(r, 0) }
+            .When(cyclops.machine.NE)
+        },
+        .Double => {
+            if item.home is .Fraction(x) { return .Always(x != 0.0 && x == x) }
+            let r = g.real_of(i)
+            // Not a number is not greater than zero either.
+            g.c.fabs(0, r)
+            g.c.fcmp_zero(0)
+            .When(cyclops.machine.GT)
+        },
+        .Text => if item.is_constant() && item.hint is .String(id) { .Always(vm.strings[id.to_u64()].len > 0) } else { .Nobody },
+        _ => .Nobody,
+    }
+}
+
+/// Jumps by the truth of the top value. Both ways come with the height of the stack there.
+fn Vm.grow_jump(mut vm: Vm, mut g: Grow, yes: (u32, u64), no: (u32, u64)) -> bool {
+    let i = g.height() - 1
+    if !g.look_at(i) { return g.pause() }
+    let hint = g.x.items[i].hint
+    match vm.grow_truth(mut g, i) {
+        .Always(is_true) => {
+            let (pc, height) = if is_true { yes } else { no }
+            g.x.items.truncate(height)
+            g.x.pc = pc
+            true
+        },
+        .When(cond) => g.fork(cond, if hint is .Unset { hint } else { .Bool(vm.truthy(hint)) }, yes, no),
+        .Nobody => g.stop(),
+    }
+}
+
+/// Goes on where the program goes now. The other way is made when it is taken.
+fn Grow.fork(mut g: Grow, cond: u32, now: Value, yes: (u32, u64), no: (u32, u64)) -> bool {
+    match now {
+        .Bool(true) => {
+            g.go_later(.Some(cond ^ 1), no.0, no.1)
+            g.x.items.truncate(yes.1)
+            g.x.pc = yes.0
+            true
+        },
+        .Bool(false) => {
+            g.go_later(.Some(cond), yes.0, yes.1)
+            g.x.items.truncate(no.1)
+            g.x.pc = no.0
+            true
+        },
+        _ => {
+            g.go_later(.Some(cond), yes.0, yes.1)
+            g.go_later(.None, no.0, no.1)
+            false
+        },
+    }
+}

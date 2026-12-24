@@ -76,7 +76,7 @@ fn is_odd(key: u32) -> bool { key >= A_PROTOTYPE && key <= A_NAME }
 pub fn Vm.look_up(mut vm: Vm, id: u32, key: u32) -> Option<Place> {
     let o = id.to_u64()
     if key & INDEX_BIT != 0 || (is_odd(key) && !(vm.objects[o].class is .Plain)) { return .None }
-    let shape = vm.objects[o].shape
+    let shape = vm.objects[o].names.shape
     let seen = vm.seen[seen_at(shape, key)]
     if seen.shape == shape && seen.key == key && seen.proto == vm.objects[o].proto && seen.epoch == vm.epoch { return .Some(seen.place) }
     vm.look_along(id, key)
@@ -99,15 +99,15 @@ fn Vm.look_along(mut vm: Vm, id: u32, key: u32) -> Option<Place> {
         at = vm.objects[o].proto
     }
     let o = id.to_u64()
-    let shape = vm.objects[o].shape
+    let shape = vm.objects[o].names.shape
     vm.seen[seen_at(shape, key)] = Seen { shape, proto: vm.objects[o].proto, key, epoch: vm.epoch, place }
     .Some(place)
 }
 
 /// Where the object itself keeps `key`.
 fn Vm.spot(vm: Vm, o: u64, key: u32) -> Option<Place> {
-    let d = vm.objects[o].dict.to_u64()
-    if vm.objects[o].dict != NONE {
+    let d = vm.objects[o].names.dict.to_u64()
+    if vm.objects[o].names.dict != NONE {
         if vm.dicts[d].is_indexed {
             let i = vm.dicts[d].index.lookup(key) ?? return .None
             return .Some(Place { holder: HERE, slot: i, flags: vm.dicts[d].flags[i.to_u64()] })
@@ -117,7 +117,7 @@ fn Vm.spot(vm: Vm, o: u64, key: u32) -> Option<Place> {
         }
         return .None
     }
-    let s = vm.objects[o].shape.to_u64()
+    let s = vm.objects[o].names.shape.to_u64()
     while vm.shapes[s].count > 0 {
         if vm.shapes[s].key == key { return .Some(Place { holder: HERE, slot: vm.shapes[s].count - 1, flags: vm.shapes[s].flags }) }
         s = vm.shapes[s].parent.to_u64()
@@ -135,11 +135,11 @@ pub fn Vm.own_value(vm: Vm, o: u64, key: u32) -> Option<Value> {
 
 /// The names and flags of all own properties, in the order of `slots`.
 pub fn Vm.names(vm: Vm, o: u64) -> Vec<(u32, u8)> {
-    if vm.objects[o].dict != NONE {
-        let d = vm.objects[o].dict.to_u64()
+    if vm.objects[o].names.dict != NONE {
+        let d = vm.objects[o].names.dict.to_u64()
         return [(vm.dicts[d].keys[i], vm.dicts[d].flags[i]) for i in 0..vm.dicts[d].keys.len()]
     }
-    let s = vm.objects[o].shape.to_u64()
+    let s = vm.objects[o].names.shape.to_u64()
     let out: Vec<(u32, u8)> = Vec.filled(vm.shapes[s].count.to_u64(), (0u32, 0u8))
     while vm.shapes[s].count > 0 {
         out[vm.shapes[s].count.to_u64() - 1] = (vm.shapes[s].key, vm.shapes[s].flags)
@@ -152,8 +152,8 @@ pub fn Vm.names(vm: Vm, o: u64) -> Vec<(u32, u8)> {
 @inline
 fn Vm.forget(mut vm: Vm, o: u64) {
     if vm.objects[o].is_parent { vm.epoch += 1 }
-    if vm.objects[o].dict != NONE {
-        vm.objects[o].shape = vm.next_own
+    if vm.objects[o].names.dict != NONE {
+        vm.objects[o].names.shape = vm.next_own
         vm.next_own += 1
     }
 }
@@ -161,17 +161,17 @@ fn Vm.forget(mut vm: Vm, o: u64) {
 /// Adds a property the object does not have yet.
 pub fn Vm.append(mut vm: Vm, o: u64, key: u32, value: Value, flags: u8) {
     vm.memory += VALUE_BYTES
-    if vm.objects[o].dict == NONE {
-        let to = vm.step(vm.objects[o].shape, key, flags)
+    if vm.objects[o].names.dict == NONE {
+        let to = vm.step(vm.objects[o].names.shape, key, flags)
         if to != NONE {
-            vm.objects[o].shape = to
+            vm.objects[o].names.shape = to
             vm.objects[o].slots.push(value)
             if vm.objects[o].is_parent { vm.epoch += 1 }
             return
         }
         vm.stop_sharing(o)
     }
-    let d = vm.objects[o].dict.to_u64()
+    let d = vm.objects[o].names.dict.to_u64()
     vm.memory += 8
     vm.dicts[d].keys.push(key)
     vm.dicts[d].flags.push(flags)
@@ -206,7 +206,7 @@ fn Vm.new_step(mut vm: Vm, from: u32, key: u32, flags: u8) -> u32 {
 
 /// Gives the object a table of names of its own.
 pub fn Vm.stop_sharing(mut vm: Vm, o: u64) {
-    if vm.objects[o].dict != NONE { return }
+    if vm.objects[o].names.dict != NONE { return }
     let names = vm.names(o)
     let dict = Dict { keys: [name.0 for name in names], flags: [name.1 for name in names], index: Map.new(), is_indexed: false }
     let id = vm.free_dicts.try_pop() ?? NONE
@@ -216,7 +216,7 @@ pub fn Vm.stop_sharing(mut vm: Vm, o: u64) {
     } else {
         vm.dicts[id.to_u64()] = move dict
     }
-    vm.objects[o].dict = id
+    vm.objects[o].names.dict = id
     if names.len() > INDEX_FROM { vm.reindex(id.to_u64()) }
     vm.forget(o)
 }
@@ -229,21 +229,21 @@ fn Vm.reindex(mut vm: Vm, d: u64) {
 
 pub fn Vm.set_flags(mut vm: Vm, o: u64, at: u64, flags: u8) {
     vm.stop_sharing(o)
-    vm.dicts[vm.objects[o].dict.to_u64()].flags[at] = flags
+    vm.dicts[vm.objects[o].names.dict.to_u64()].flags[at] = flags
     vm.forget(o)
 }
 
 /// Removes the property at `at` in `slots`.
 pub fn Vm.remove(mut vm: Vm, o: u64, at: u64) {
-    if vm.objects[o].dict == NONE && at + 1 == vm.objects[o].slots.len() {
+    if vm.objects[o].names.dict == NONE && at + 1 == vm.objects[o].slots.len() {
         // The one added last: a step back.
-        vm.objects[o].shape = vm.shapes[vm.objects[o].shape.to_u64()].parent
+        vm.objects[o].names.shape = vm.shapes[vm.objects[o].names.shape.to_u64()].parent
         vm.objects[o].slots.truncate(at)
         vm.forget(o)
         return
     }
     vm.stop_sharing(o)
-    let d = vm.objects[o].dict.to_u64()
+    let d = vm.objects[o].names.dict.to_u64()
     if vm.dicts[d].is_indexed {
         // Moving everything behind it would make emptying a big table slow. Leave a gap.
         let _ = vm.dicts[d].index.remove(vm.dicts[d].keys[at])
@@ -285,7 +285,7 @@ pub fn Vm.set_parent(mut vm: Vm, id: u32, proto: u32) {
 /// A variable of a script, or a property of `window` by its bare name. Only remembers plain ones.
 @inline
 fn Vm.look_up_bare(mut vm: Vm, name: u32) -> Option<Place> {
-    let shape = vm.objects[vm.global.to_u64()].shape
+    let shape = vm.objects[vm.global.to_u64()].names.shape
     let seen = vm.seen[seen_at(SHAPE_BARE, name)]
     if seen.shape == SHAPE_BARE && seen.key == name && seen.proto == shape { return .Some(seen.place) }
     vm.find_bare(name)
@@ -301,6 +301,6 @@ fn Vm.find_bare(mut vm: Vm, name: u32) -> Option<Place> {
         place = vm.spot(g, name) ?? return .None
         if place.flags & ACCESSOR != 0 { return .None }
     }
-    vm.seen[seen_at(SHAPE_BARE, name)] = Seen { shape: SHAPE_BARE, proto: vm.objects[g].shape, key: name, epoch: vm.epoch, place }
+    vm.seen[seen_at(SHAPE_BARE, name)] = Seen { shape: SHAPE_BARE, proto: vm.objects[g].names.shape, key: name, epoch: vm.epoch, place }
     .Some(place)
 }

@@ -52,7 +52,7 @@ fn stretched(name: str, password: [u8], salt: [u8], times: u32, length: u64) -> 
 fn Vm.given_bytes(mut vm: Vm, args: Args, i: u64) -> Vec<u8> fails { Throw } {
     let value = vm.arg(args, i)
     if value is .Undefined { return [] }
-    vm.buffers[vm.this_buffer(value)?].clone()
+    vm.buffers.at[vm.this_buffer(value)?].clone()
 }
 
 fn Vm.answer_bytes(mut vm: Vm, move bytes: Option<Vec<u8>>) -> Value {
@@ -61,7 +61,7 @@ fn Vm.answer_bytes(mut vm: Vm, move bytes: Option<Vec<u8>>) -> Value {
 
 /// `host.cipher(what, key, data, iv, more, number)`. Answers `undefined` if the key does not fit or
 /// the data was changed.
-fn Vm.cipher(mut vm: Vm, args: Args) -> Value fails { Throw } {
+fn Vm.cipher(mut vm: Vm, args: Args) -> Value needs { Cpu } fails { Throw } {
     let what = vm.to_utf8(vm.arg(args, 0))?
     let key = vm.given_bytes(args, 1)?
     let data = vm.given_bytes(args, 2)?
@@ -85,7 +85,7 @@ fn Vm.cipher(mut vm: Vm, args: Args) -> Value fails { Throw } {
 }
 
 /// `host.derive(hash, key, data)` is a keyed hash, and `host.derive(hash, password, salt, times, length)` PBKDF2.
-fn Vm.derive(mut vm: Vm, args: Args) -> Value fails { Throw } {
+fn Vm.derive(mut vm: Vm, args: Args) -> Value needs { Cpu } fails { Throw } {
     let name = vm.to_utf8(vm.arg(args, 0))?
     let key = vm.given_bytes(args, 1)?
     let data = vm.given_bytes(args, 2)?

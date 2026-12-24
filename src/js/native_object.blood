@@ -39,7 +39,7 @@ fn Vm.need_object(mut vm: Vm, value: Value, what: str) -> u32 fails { Throw } {
 
 fn proto_value(id: u32) -> Value { if id == NONE { .Null } else { .Object(id) } }
 
-fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
@@ -289,7 +289,7 @@ fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_targe
 fn Vm.is_private(vm: Vm, key: u32) -> bool { key & INDEX_BIT == 0 && key != GONE && vm.atoms.kinds[key.to_u64()] == AtomKind.Private }
 
 /// `preventExtensions` on whatever a proxy stands for. Answers whether it was done.
-fn Vm.close_proxy(mut vm: Vm, id: u32) -> bool fails { Throw } {
+fn Vm.close_proxy(mut vm: Vm, id: u32) -> bool needs { Cpu } fails { Throw } {
     if !(vm.objects[id.to_u64()].class is .Proxy) {
         vm.finish_function(id)
         vm.objects[id.to_u64()].is_extensible = false
@@ -307,7 +307,7 @@ fn Vm.close_proxy(mut vm: Vm, id: u32) -> bool fails { Throw } {
 }
 
 /// Whether properties can be added; a proxy may answer for itself.
-fn Vm.is_open(mut vm: Vm, id: u32) -> bool fails { Throw } {
+fn Vm.is_open(mut vm: Vm, id: u32) -> bool needs { Cpu } fails { Throw } {
     if !(vm.objects[id.to_u64()].class is .Proxy) { return vm.objects[id.to_u64()].is_extensible }
     let (trap, target, handler) = vm.trap(id, "isExtensible")?
     if trap is .Undefined {
@@ -321,7 +321,7 @@ fn Vm.is_open(mut vm: Vm, id: u32) -> bool fails { Throw } {
 }
 
 /// The rest of `freeze` and `seal` for a proxy, which has to be told property by property.
-fn Vm.fix_properties(mut vm: Vm, id: u32, freezes: bool) fails { Throw } {
+fn Vm.fix_properties(mut vm: Vm, id: u32, freezes: bool) needs { Cpu } fails { Throw } {
     let height = vm.roots.len()
     for key in vm.own_keys(id, true, true)? {
         let slot = vm.own(id, key)? ?? continue
@@ -351,7 +351,7 @@ pub fn Vm.is_constructor(vm: Vm, id: u32) -> bool {
     }
 }
 
-fn Vm.set_proto(mut vm: Vm, id: u32, proto: Value) -> bool fails { Throw } {
+fn Vm.set_proto(mut vm: Vm, id: u32, proto: Value) -> bool needs { Cpu } fails { Throw } {
     let to = if proto is .Object(p) { p } else { NONE }
     let o = id.to_u64()
     if vm.objects[o].class is .Proxy {
@@ -394,12 +394,12 @@ fn Vm.descriptor(mut vm: Vm, slot: Slot) -> Value {
 }
 
 /// A field of a property descriptor, or `None` if it is not mentioned.
-fn Vm.mentioned(mut vm: Vm, id: u32, key: u32) -> Option<Value> fails { Throw } {
+fn Vm.mentioned(mut vm: Vm, id: u32, key: u32) -> Option<Value> needs { Cpu } fails { Throw } {
     if vm.has(id, key)? { .Some(vm.get(.Object(id), key)?) } else { .None }
 }
 
 /// `Object.defineProperty`. Answers `false` where the existing property forbids the change.
-pub fn Vm.define_property(mut vm: Vm, id: u32, key: u32, wanted: Value) -> bool fails { Throw } {
+pub fn Vm.define_property(mut vm: Vm, id: u32, key: u32, wanted: Value) -> bool needs { Cpu } fails { Throw } {
     let .Object(d) = wanted else { fail vm.type_error("Property description must be an object: ${vm.describe(wanted)}") }
     let o = id.to_u64()
     if vm.objects[o].class is .Proxy {
@@ -480,7 +480,7 @@ fn Vm.make_hole(mut vm: Vm, o: u64, key: u32) {
 }
 
 /// `[object Array]`
-fn Vm.object_text(mut vm: Vm, value: Value) -> Value fails { Throw } {
+fn Vm.object_text(mut vm: Vm, value: Value) -> Value needs { Cpu } fails { Throw } {
     let name = match value {
         .Undefined | .Unset | .Cell(_) => return vm.str_("[object Undefined]"),
         .Null => return vm.str_("[object Null]"),
@@ -522,12 +522,12 @@ fn array_table() -> Vec<(str, ArrayFn, u32)> {
 fn Vm.usual_array(vm: Vm, value: Value) -> Option<u64> {
     let .Object(id) = value else { return .None }
     let o = id.to_u64()
-    if !(vm.objects[o].class is .Array) || vm.objects[o].proto != vm.protos[PROTO_ARRAY] || !vm.objects[o].is_extensible || vm.objects[o].shape != SHAPE_EMPTY { return .None }
+    if !(vm.objects[o].class is .Array) || vm.objects[o].proto != vm.protos[PROTO_ARRAY] || !vm.objects[o].is_extensible || vm.objects[o].names.shape != SHAPE_EMPTY { return .None }
     .Some(o)
 }
 
 /// A position that may count from the end, kept within 0..len.
-fn Vm.position(mut vm: Vm, value: Value, len: u64, otherwise: u64) -> u64 fails { Throw } {
+fn Vm.position(mut vm: Vm, value: Value, len: u64, otherwise: u64) -> u64 needs { Cpu } fails { Throw } {
     if value is .Undefined { return otherwise }
     let n = vm.to_integer(value)?
     if n < 0.0 { std.f64.max(0.0, len.to_f64() + n).to_u64() } else { std.f64.min(n, len.to_f64()).to_u64() }
@@ -535,7 +535,7 @@ fn Vm.position(mut vm: Vm, value: Value, len: u64, otherwise: u64) -> u64 fails 
 
 fn full(value: Value) -> Value { if value is .Unset { .Undefined } else { value } }
 
-fn Vm.array_native(mut vm: Vm, f: ArrayFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.array_native(mut vm: Vm, f: ArrayFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     if f == ArrayFn.New {
         if args.len == 1 && a is .Number(n) {
@@ -659,7 +659,7 @@ pub fn Vm.is_array(mut vm: Vm, value: Value) -> bool fails { Throw } {
     false
 }
 
-fn Vm.join(mut vm: Vm, o: u64, between: u32) -> Value fails { Throw } {
+fn Vm.join(mut vm: Vm, o: u64, between: u32) -> Value needs { Cpu } fails { Throw } {
     let out = Units.new()
     let i: u64 = 0
     while i < vm.objects[o].items.len() {
@@ -675,7 +675,7 @@ fn Vm.join(mut vm: Vm, o: u64, between: u32) -> Value fails { Throw } {
 }
 
 /// `sort()` without a function: by text, with `undefined` last. Holes are gone already.
-fn Vm.sort_texts(mut vm: Vm, list: Value) -> Value fails { Throw } {
+fn Vm.sort_texts(mut vm: Vm, list: Value) -> Value needs { Cpu } fails { Throw } {
     let .Object(id) = list else { return list }
     let rows: Vec<(Text, Value)> = []
     for value in vm.objects[id.to_u64()].items.clone() {

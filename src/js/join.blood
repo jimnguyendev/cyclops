@@ -1,0 +1,212 @@
+/// Where ways meet: the beginning of a loop, the end of an `if`, the place after a call.
+///
+/// Code that is there already can be used again if it expects no more than what is known now. Then
+/// the values only have to go to the registers where it wants them. If it expects something else,
+/// a new version is made. The first turn of a loop starts with `i = 0`, so its version is for that
+/// number alone; the second turn finds a version it does not fit, and since both know `i` as a
+/// number that is always the same, but not the same one, the new version takes any. A place that
+/// has too many versions gets a last one that knows nothing and fits all.
+namespace cyclops.js
+
+priv const MAX_VERSIONS: u32 = 5
+
+/// Answers whether the code goes on somewhere else, and this piece is finished.
+fn Grow.join(mut g: Grow) -> bool {
+    g.narrow()
+    let pc = g.x.pc
+    let count: u32 = 0
+    let best: Option<u64> = .None
+    let least = std.u32.MAX
+    let n = if g.m.versions.lookup(pc) is .Some(list) { list.len() } else { 0 }
+    for i in 0..n {
+        let there = g.m.versions.lookup(pc) ?? break
+        if !there[i].context.is_beside(g.x) { continue }
+        count += 1
+        if loss(g.x, there[i].context) is .Some(lost) && lost < least {
+            least = lost
+            best = .Some(i)
+        }
+    }
+    if least > 0 && count >= MAX_VERSIONS && best.is_none() {
+        for i in 0..g.x.items.len() {
+            g.spill(i)
+            let hint = g.x.items[i].hint
+            g.x.items[i] = Item { hint, ..NOWHERE }
+        }
+        g.x.is_current = false
+        for i in 0..n {
+            let there = g.m.versions.lookup(pc) ?? break
+            if there[i].context.is_beside(g.x) && loss(g.x, there[i].context) is .Some(_) { best = .Some(i) }
+        }
+    } else if least > 0 && count < MAX_VERSIONS { best = .None }
+    if best is .Some(i) {
+        let there = g.m.versions.lookup(pc) ?? return false
+        let to = there[i].context.twin()
+        let at = there[i].at
+        g.move_to(to)
+        g.go_to(at)
+        return true
+    }
+    // What is known as one number here and as another there changes from turn to turn.
+    for i in 0..g.x.items.len() {
+        if !g.x.items[i].is_constant() || !g.x.items[i].is_number() { continue }
+        for k in 0..n {
+            let there = g.m.versions.lookup(pc) ?? break
+            if there[k].context.is_beside(g.x) && !is_same_home(there[k].context.items[i].home, g.x.items[i].home) {
+                g.begin()
+                g.loosen(i)
+                break
+            }
+        }
+    }
+    let version = Version { at: g.origin + g.c.here(), context: g.x.twin() }
+    let list = g.m.versions.remove(pc) ?? []
+    list.push(move version)
+    g.m.versions.insert(pc, move list)
+    false
+}
+
+/// Puts a number that was part of the code into a register.
+fn Grow.loosen(mut g: Grow, i: u64) {
+    let item = g.x.items[i]
+    g.x.items[i].home = if item.kind == Kind.Int { .Int(g.int_of(i)) } else { .Real(g.real_of(i)) }
+}
+
+/// Between pieces all whole numbers have 32 bits, or else every sum in a loop would need one more.
+fn Grow.narrow(mut g: Grow) {
+    for i in 0..g.x.items.len() {
+        let item = g.x.items[i]
+        if item.kind != Kind.Int || item.bits <= 31 { continue }
+        match item.home {
+            .Whole(n) => g.x.items[i] = item_of(.Double, .Fraction(n.to_f64()), item.hint),
+            // In memory every number is a floating-point number.
+            .Slot => g.x.items[i] = item_of(.Double, .Slot, item.hint),
+            .Int(r) => {
+                g.begin()
+                if item.hint is .Number(x) && !fits_32(x) {
+                    let d = g.real_of(i)
+                    g.x.items[i] = item_of(.Double, .Real(d), item.hint)
+                    continue
+                }
+                g.c.cmp_sxtw(r, r)
+                let id = g.new_exit(.Widen(i.to_u32()), g.x.twin())
+                g.cut(cyclops.machine.NE, id)
+                for k in 0..g.x.items.len() { if g.x.items[k].kind == Kind.Int && is_same_home(g.x.items[k].home, item.home) { g.x.items[k].bits = 31 } }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn is_same_home(a: Home, b: Home) -> bool {
+    match a {
+        .Slot => b is .Slot,
+        .Int(x) => if b is .Int(y) { x == y } else { false },
+        .Real(x) => if b is .Real(y) { x == y } else { false },
+        .Whole(x) => if b is .Whole(y) { x == y } else { false },
+        .Fraction(x) => if b is .Fraction(y) { std.f64.to_bits(x) == std.f64.to_bits(y) } else { false },
+    }
+}
+
+/// How much of what is known in `from` is forgotten in code made for `to`. `None` if that code
+/// expects something that is not known.
+priv fn loss(from: Context, to: Context) -> Option<u32> {
+    if to.is_current && !from.is_current { return .None }
+    let lost: u32 = 0
+    for i in 0..to.items.len() {
+        let s = from.items[i]
+        let t = to.items[i]
+        if t.kind == Kind.Any {
+            if s.kind != Kind.Any { lost += 2 }
+            continue
+        }
+        // One register for two items means that they were the same there.
+        if t.home is .Int(_) | .Real(_) {
+            for k in 0..i { if is_same_home(to.items[k].home, t.home) && (s.home is .Slot || !is_same_home(from.items[k].home, s.home)) { return .None } }
+        }
+        if s.kind != t.kind {
+            if !(s.kind == Kind.Int && t.kind == Kind.Double) || t.is_constant() { return .None }
+            lost += 1
+            continue
+        }
+        if t.is_constant() {
+            if !is_same_home(s.home, t.home) { return .None }
+        } else if s.is_constant() { lost += 1 }
+        if t.shape != NONE && t.shape != s.shape { return .None }
+        if t.proto != NONE && t.proto != s.proto { return .None }
+        if t.sort != Sort.Unsure && t.sort != s.sort { return .None }
+        if t.shape != s.shape || t.sort != s.sort { lost += 1 }
+    }
+    .Some(lost)
+}
+
+priv struct Move { is_real: bool, to: u32, from: Item, i: u64 }
+
+/// Brings all values to where code made for `to` looks for them.
+fn Grow.move_to(mut g: Grow, to: Context) {
+    for i in 0..to.items.len() {
+        if to.items[i].home is .Slot && !(g.x.items[i].home is .Slot) { g.put_value(STACK, slot_of(i), g.x.items[i], i) }
+    }
+    let left: Vec<Move> = []
+    for i in 0..to.items.len() {
+        let from = g.x.items[i]
+        let (is_real, r) = match to.items[i].home { .Int(r) => (false, r), .Real(r) => (true, r), _ => continue }
+        if is_same_home(from.home, to.items[i].home) { continue }
+        let is_there = false
+        for m in left { if m.is_real == is_real && m.to == r { is_there = true } }
+        if !is_there { left.push(Move { is_real, to: r, from, i }) }
+    }
+    // One after the other, but none may write over what another still has to read.
+    while !left.is_empty() {
+        let next: Option<u64> = .None
+        for k in 0..left.len() {
+            let is_free = true
+            for m in 0..left.len() { if m != k && reads(left[m].from.home, left[k].is_real, left[k].to) { is_free = false } }
+            if is_free {
+                next = .Some(k)
+                break
+            }
+        }
+        if next is .Some(k) {
+            let m = left.try_remove(k) ?? return
+            g.bring(m)
+            continue
+        }
+        // They go round in a circle. One steps aside.
+        let is_real = left[0].is_real
+        let r = left[0].to
+        if is_real { g.c.fmov_d(2, r) } else { g.c.mov_x(T1, r) }
+        for k in 0..left.len() { if reads(left[k].from.home, is_real, r) { left[k].from.home = if is_real { .Real(2) } else { .Int(T1) } } }
+    }
+}
+
+priv fn reads(home: Home, is_real: bool, r: u32) -> bool { match home { .Int(x) => !is_real && x == r, .Real(x) => is_real && x == r, _ => false } }
+
+priv fn Grow.bring(mut g: Grow, m: Move) {
+    let kind = m.from.kind
+    if m.is_real {
+        match m.from.home {
+            .Real(r) => g.c.fmov_d(m.to, r),
+            .Int(r) => g.c.scvtf_w(m.to, r),
+            .Slot => g.c.ldr_d(m.to, STACK, slot_of(m.i) + 8),
+            .Whole(n) => {
+                g.c.constant(T0, std.f64.to_bits(n.to_f64()))
+                g.c.fmov_dx(m.to, T0)
+            },
+            .Fraction(x) => {
+                g.c.constant(T0, std.f64.to_bits(x))
+                g.c.fmov_dx(m.to, T0)
+            },
+        }
+        return
+    }
+    match m.from.home {
+        .Int(r) => g.c.mov_x(m.to, r),
+        .Whole(n) => g.c.constant(m.to, n.to_u64()),
+        .Slot => if kind == Kind.Int {
+            g.c.ldr_d(0, STACK, slot_of(m.i) + 8)
+            g.c.fcvtzs_x(m.to, 0)
+        } else if kind == Kind.Bool { g.c.ldrb(m.to, STACK, slot_of(m.i) + 8) } else { g.c.ldr_w(m.to, STACK, slot_of(m.i) + 8) },
+        _ => {},
+    }
+}

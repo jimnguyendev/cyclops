@@ -25,7 +25,7 @@ fn Vm.needs(mut vm: Vm) -> Option<Value> {
     .Some(vm.array(move out))
 }
 
-fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } {
+fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     let c = vm.arg(args, 2)
@@ -102,7 +102,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
         .GiveFont => {
             let id = vm.to_number(a)?.to_u64()
             let .Some((buffer, start, len)) = vm.view_of(b) else { return .Bool(false) }
-            let is_good = vm.layout.styles.fonts.give(id, vm.buffers[buffer].slice(start, start + len))
+            let is_good = vm.layout.styles.fonts.give(id, vm.buffers.at[buffer].slice(start, start + len))
             vm.layout.styles.fonts_changed()
             return .Bool(is_good)
         },
@@ -139,7 +139,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
         // address, bytes
         .AddPhoto => {
             let url = vm.to_utf8(a)?
-            let data = std.mem.take(mut vm.buffers[vm.this_buffer(b)?])
+            let data = std.mem.take(mut vm.buffers.at[vm.this_buffer(b)?])
             return .Bool(vm.layout.add_photo(url, data).is_some())
         },
         .PhotoSize => {

@@ -77,6 +77,12 @@ pub const HIDDEN: u8 = 5
 @derive(Copy)
 pub struct Slot { pub value: Value, pub flags: u8 }
 
+/// The names of the properties of an object, see `shapes.blood`. It is a struct of its own because
+/// its layout is fixed: that lets `heap_map.blood` find out where an object is.
+@repr(C)
+@derive(Copy, bind.Pack)
+pub struct Names { shape: u32, dict: u32 }
+
 @derive(bind.Pack)
 pub struct Object {
     pub class: Class
@@ -88,9 +94,8 @@ pub struct Object {
     pub is_finished: bool
     /// Some other object has this one as its prototype.
     is_parent: bool
-    /// The names of the properties, and their values in the same order. See `shapes.blood`.
-    shape: u32
-    dict: u32
+    names: Names
+    /// The values of the properties, in the order of their names.
     pub slots: Vec<Value>
     /// Elements of an array, and whatever else a class needs.
     pub items: Vec<Value>
@@ -99,6 +104,13 @@ pub struct Object {
 /// A key whose property was deleted.
 const GONE: u32 = 0x7fff_ffff
 const INDEX_FROM: u64 = 12
+
+/// The bytes of all `ArrayBuffer`s. `anchor` is only there to be found, like `Names`.
+pub struct Buffers { anchor: Anchor, pub at: Vec<Vec<u8>> }
+
+@repr(C)
+@derive(Copy)
+pub struct Anchor { mark: u64 }
 
 /// A JavaScript exception on its way to a `catch`.
 @derive(Copy)
@@ -172,7 +184,7 @@ pub struct Vm {
     pub maps: Vec<MapData>
     pub promises: Vec<PromiseData>
     pub coroutines: Vec<Coroutine>
-    pub buffers: Vec<Vec<u8>>
+    pub buffers: Buffers
     surfaces: Vec<cyclops.paint.Canvas>
     /// What canvases write with. Read before the scripts run that will need it.
     pub fonts: cyclops.paint.Fonts
@@ -233,6 +245,8 @@ pub struct Vm {
     pause_at: u64
     sample_at: u64
     profile: Option<Profile>
+    pub hot: Hot
+    made: Option<Made>
     jobs_done: u64
     private_key: u32
     pub memory_limit: u64
@@ -374,10 +388,10 @@ pub fn Vm.new_object(mut vm: Vm, class: Class, proto: u32) -> u32 {
         vm.objects[i].is_extensible = true
         vm.objects[i].item_flags = OPEN
         vm.objects[i].is_finished = false
-        vm.objects[i].shape = shape
+        vm.objects[i].names.shape = shape
         return id
     }
-    vm.objects.push(Object { class, proto, is_extensible: true, item_flags: OPEN, is_finished: false, is_parent: false, shape, dict: NONE, slots: [], items: [] })
+    vm.objects.push(Object { class, proto, is_extensible: true, item_flags: OPEN, is_finished: false, is_parent: false, names: Names { shape, dict: NONE }, slots: [], items: [] })
     (vm.objects.len() - 1).to_u32()
 }
 

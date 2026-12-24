@@ -38,7 +38,7 @@ fn Vm.this_symbol(mut vm: Vm, this_: Value) -> u32 fails { Throw } {
     fail vm.type_error("${vm.describe(this_)} is not a symbol")
 }
 
-fn Vm.number_native(mut vm: Vm, f: NumberFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.number_native(mut vm: Vm, f: NumberFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     match f {
         .New => {
@@ -251,7 +251,7 @@ fn math_table() -> Vec<(str, MathFn, u32)> {
     ]
 }
 
-fn Vm.math_native(mut vm: Vm, f: MathFn, args: Args) -> Value fails { Throw } {
+fn Vm.math_native(mut vm: Vm, f: MathFn, args: Args) -> Value needs { Cpu } fails { Throw } {
     if f == MathFn.Random { return .Number((vm.next_random() >> 11).to_f64() / 9007199254740992.0) }
     if f is .Max | .Min | .Hypot {
         let numbers: Vec<f64> = []

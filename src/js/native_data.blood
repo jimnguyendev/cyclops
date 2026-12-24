@@ -58,7 +58,7 @@ fn Vm.is_usual_map(vm: Vm, is_set: bool) -> bool {
     false
 }
 
-fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     let c = vm.arg(args, 2)
@@ -180,13 +180,13 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             .Object(vm.new_buffer(Vec.filled(size.to_u64(), 0)))
         },
         .NewTyped(kind) => vm.new_typed(kind, a, b, c, new_target)?,
-        .BufferSize => .Number(vm.buffers[vm.this_buffer(this_)?].len().to_f64()),
+        .BufferSize => .Number(vm.buffers.at[vm.this_buffer(this_)?].len().to_f64()),
         .BufferSlice => {
             let i = vm.this_buffer(this_)?
-            let len = vm.buffers[i].len()
+            let len = vm.buffers.at[i].len()
             let from = vm.position(a, len, 0)?
             let to = vm.position(b, len, len)?
-            .Object(vm.new_buffer(if from < to { vm.buffers[i].slice(from, to) } else { [] }))
+            .Object(vm.new_buffer(if from < to { vm.buffers.at[i].slice(from, to) } else { [] }))
         },
         .TypedInfo => {
             // buffer, offset, length, bytes per element, name; `undefined` for anything else.
@@ -208,9 +208,9 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             if b is .Object(s) && vm.objects[s.to_u64()].class is .Typed { kind: k2, buffer: b2, from: f2, len: l2 } {
                 if at < 0.0 || at + l2.to_f64() > len.to_f64() { fail vm.error(.RangeError, "offset is out of bounds") }
                 if k2 == kind {
-                    let part = vm.buffers[b2.to_u64()].slice(f2.to_u64(), (f2 + l2 * k2.size()).to_u64())
+                    let part = vm.buffers.at[b2.to_u64()].slice(f2.to_u64(), (f2 + l2 * k2.size()).to_u64())
                     let start = (from + at.to_u32() * kind.size()).to_u64()
-                    for i in 0..part.len() { vm.buffers[buffer.to_u64()][start + i] = part[i] }
+                    for i in 0..part.len() { vm.buffers.at[buffer.to_u64()][start + i] = part[i] }
                     return .Undefined
                 }
                 for i in 0..l2 { values.push(vm.typed_get(k2, b2, f2, i)) }
@@ -237,7 +237,7 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             let name = vm.to_utf8(b)?
             let at = vm.to_integer(c)?
             let kind = kind_named(name)
-            if at < 0.0 || at + kind.size().to_f64() > vm.buffers[i].len().to_f64() { fail vm.error(.RangeError, "Offset is outside the bounds of the DataView") }
+            if at < 0.0 || at + kind.size().to_f64() > vm.buffers.at[i].len().to_f64() { fail vm.error(.RangeError, "Offset is outside the bounds of the DataView") }
             let little = vm.truthy(vm.arg(args, 3))
             if f == DataFn.ReadBytes { return vm.read_bytes(kind, i.to_u32(), at.to_u64(), little) }
             let n = vm.typed_value(kind, vm.arg(args, 4))?
@@ -255,7 +255,7 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
             let i = vm.this_buffer(a)?
             let from = vm.to_integer(b)?.to_u64()
             let to = from + vm.to_integer(c)?.to_u64()
-            let part = vm.buffers[i].slice(from, to)
+            let part = vm.buffers.at[i].slice(from, to)
             if vm.truthy(vm.arg(args, 3)) && (try std.text.from_utf8_slice(part)).is_err() { fail vm.type_error("The encoded data was not valid for encoding utf-8") }
             vm.str_(cyclops.html.decode_utf8(part))
         },
@@ -370,7 +370,7 @@ fn Vm.regex_match(mut vm: Vm, r: u64, s: u32, from: u64, sticky: bool) -> Option
     match move found { .Ok(m) => m, .Err(_) => fail vm.error(.RangeError, "Regular expression takes too many steps") }
 }
 
-fn Vm.regex_exec(mut vm: Vm, this_: Value, s: u32) -> Value fails { Throw } {
+fn Vm.regex_exec(mut vm: Vm, this_: Value, s: u32) -> Value needs { Cpu } fails { Throw } {
     let (id, r, flags) = vm.this_regex(this_)?
     let uses_index = flags.contains("g") || flags.contains("y")
     let last = vm.get(this_, A_LAST_INDEX)?
@@ -434,7 +434,7 @@ fn Vm.named_groups(mut vm: Vm, r: u64, s: u32, m: Vec<u64>) -> Value {
 }
 
 /// `text.replace(regex, by)` for a regex nobody has tampered with.
-fn Vm.regex_replace(mut vm: Vm, this_: Value, s: u32, by: Value) -> Value fails { Throw } {
+fn Vm.regex_replace(mut vm: Vm, this_: Value, s: u32, by: Value) -> Value needs { Cpu } fails { Throw } {
     let (_, r, flags) = vm.this_regex(this_)?
     let all = flags.contains("g")
     let sticky = flags.contains("y")
@@ -482,7 +482,7 @@ fn Vm.step_on(vm: Vm, s: u32, at: u64, flags: str) -> u64 {
     at + 1
 }
 
-fn Vm.regex_split(mut vm: Vm, this_: Value, s: u32, limit: Value) -> Value fails { Throw } {
+fn Vm.regex_split(mut vm: Vm, this_: Value, s: u32, limit: Value) -> Value needs { Cpu } fails { Throw } {
     let (_, r, flags) = vm.this_regex(this_)?
     let most = if limit is .Undefined { 0xffff_ffff } else { to_int32(vm.to_number(limit)?).to_u32().to_u64() }
     let out: Vec<Value> = []
@@ -524,9 +524,9 @@ fn Vm.regex_split(mut vm: Vm, this_: Value, s: u32, limit: Value) -> Value fails
 pub fn Vm.new_buffer(mut vm: Vm, move bytes: Vec<u8>) -> u32 {
     vm.memory += bytes.len()
     let i = vm.free_buffers.try_pop() ?? NONE
-    if i != NONE { vm.buffers[i.to_u64()] = move bytes } else {
-        vm.buffers.push(move bytes)
-        i = (vm.buffers.len() - 1).to_u32()
+    if i != NONE { vm.buffers.at[i.to_u64()] = move bytes } else {
+        vm.buffers.at.push(move bytes)
+        i = (vm.buffers.at.len() - 1).to_u32()
     }
     vm.new_object(.Buffer(i), vm.protos[PROTO_BUFFER])
 }
@@ -554,12 +554,12 @@ fn TypedKind.proto(kind: TypedKind) -> u64 {
 }
 
 /// From a length, a buffer with a place in it, or anything with elements.
-fn Vm.new_typed(mut vm: Vm, kind: TypedKind, a: Value, b: Value, c: Value, new_target: u32) -> Value fails { Throw } {
+fn Vm.new_typed(mut vm: Vm, kind: TypedKind, a: Value, b: Value, c: Value, new_target: u32) -> Value needs { Cpu } fails { Throw } {
     if new_target == NONE { fail vm.type_error("Constructor ${kind.name()} requires 'new'") }
     let size = kind.size()
     if a is .Object(id) {
         if vm.objects[id.to_u64()].class is .Buffer(buffer) {
-            let total = vm.buffers[buffer.to_u64()].len()
+            let total = vm.buffers.at[buffer.to_u64()].len()
             let from = vm.to_integer(b)?
             if from < 0.0 || from.to_u64() % size.to_u64() != 0 { fail vm.error(.RangeError, "start offset of ${kind.name()} should be a multiple of ${size}") }
             if from > total.to_f64() { fail vm.error(.RangeError, "Start offset is outside the bounds of the buffer") }

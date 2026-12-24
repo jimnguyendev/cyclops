@@ -39,13 +39,19 @@ pub fn Vm.limit_steps(mut vm: Vm, steps: u64) {
 pub fn Vm.is_out_of_steps(vm: Vm) -> bool { vm.steps > vm.step_limit }
 
 /// `tick` compares the steps with one number only, whatever there is to do at some time.
-fn Vm.plan_pause(mut vm: Vm) { vm.pause_at = if vm.profile is .Some(_) { std.num.min(vm.step_limit, vm.sample_at) } else { vm.step_limit } }
+fn Vm.plan_pause(mut vm: Vm) {
+    vm.pause_at = std.num.min(vm.step_limit, vm.hot.look_at)
+    if vm.profile is .Some(_) { vm.pause_at = std.num.min(vm.pause_at, vm.sample_at) }
+}
 
 @cold
 fn Vm.pause(mut vm: Vm) fails { Throw } {
     if vm.steps > vm.step_limit { fail vm.error(.RangeError, "Script ran for too long") }
-    vm.sample()
-    vm.sample_at = vm.steps + EVERY
+    if vm.steps >= vm.sample_at {
+        vm.sample()
+        vm.sample_at = vm.steps + EVERY
+    }
+    if vm.steps >= vm.hot.look_at { vm.feel() }
     vm.plan_pause()
 }
 

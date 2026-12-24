@@ -123,6 +123,7 @@ fn Vm.mark_roots(vm: Vm, mut m: Marks) {
     m.add_all(vm.roots)
     vm.mark_parked(mut m)
     m.add_all(vm.unhandled)
+    m.add_all(vm.hot.held)
     m.add_object(vm.global)
     for id in vm.protos { m.add_object(id) }
     for frame in vm.frames { m.add_frame(frame) }
@@ -220,7 +221,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             memory += OBJECT_BYTES + VALUE_BYTES * vm.objects[i].slots.len() + VALUE_BYTES * vm.objects[i].items.len()
             match vm.objects[i].class {
                 .Map(k) | .Set(k) => memory += 160 + 80 * vm.maps[k.to_u64()].keys.len(),
-                .Buffer(k) => memory += vm.buffers[k.to_u64()].len(),
+                .Buffer(k) => memory += vm.buffers.at[k.to_u64()].len(),
                 .Surface(k) => memory += vm.surfaces[k.to_u64()].pixels.len() * 4,
                 .Generator(k) => memory += 200 + VALUE_BYTES * vm.coroutines[k.to_u64()].values.len(),
                 .Promise(_) => memory += 80,
@@ -240,7 +241,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
                 vm.free_promises.push(k)
             },
             .Buffer(k) => {
-                vm.buffers[k.to_u64()] = []
+                vm.buffers.at[k.to_u64()] = []
                 vm.free_buffers.push(k)
             },
             .Surface(k) => {
@@ -258,11 +259,11 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
         if !(vm.objects[i].class is .Free) {
             vm.objects[i].class = .Free
             vm.objects[i].proto = NONE
-            vm.objects[i].shape = SHAPE_EMPTY
-            if vm.objects[i].dict != NONE {
-                vm.dicts[vm.objects[i].dict.to_u64()] = Dict { keys: [], flags: [], index: Map.new(), is_indexed: false }
-                vm.free_dicts.push(vm.objects[i].dict)
-                vm.objects[i].dict = NONE
+            vm.objects[i].names.shape = SHAPE_EMPTY
+            if vm.objects[i].names.dict != NONE {
+                vm.dicts[vm.objects[i].names.dict.to_u64()] = Dict { keys: [], flags: [], index: Map.new(), is_indexed: false }
+                vm.free_dicts.push(vm.objects[i].names.dict)
+                vm.objects[i].names.dict = NONE
             }
             if vm.objects[i].is_parent {
                 // Its place can go to another object, which `look_up` must not take for this one.

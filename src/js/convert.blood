@@ -25,7 +25,7 @@ pub fn Vm.type_of(vm: Vm, value: Value) -> str {
     }
 }
 
-pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 fails { Throw } {
+pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 needs { Cpu } fails { Throw } {
     match value {
         .Number(n) => n,
         .Undefined | .Unset | .Cell(_) => std.f64.NAN,
@@ -45,13 +45,13 @@ pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 fails { Throw } {
 }
 
 /// A whole number, with `NaN` as 0, kept between `low` and `high`.
-pub fn Vm.to_integer(mut vm: Vm, value: Value) -> f64 fails { Throw } {
+pub fn Vm.to_integer(mut vm: Vm, value: Value) -> f64 needs { Cpu } fails { Throw } {
     let n = vm.to_number(value)?
     if n != n { 0.0 } else { std.f64.trunc(n) + 0.0 }
 }
 
 /// The string for a value. It is always written out, so `vm.text` can read it.
-pub fn Vm.to_string(mut vm: Vm, value: Value) -> u32 fails { Throw } {
+pub fn Vm.to_string(mut vm: Vm, value: Value) -> u32 needs { Cpu } fails { Throw } {
     match value {
         .String(id) => {
             vm.flatten(id)
@@ -74,15 +74,15 @@ pub fn Vm.to_string(mut vm: Vm, value: Value) -> u32 fails { Throw } {
 }
 
 /// The text of a value as Blood knows it.
-pub fn Vm.to_utf8(mut vm: Vm, value: Value) -> str fails { Throw } {
+pub fn Vm.to_utf8(mut vm: Vm, value: Value) -> str needs { Cpu } fails { Throw } {
     let id = vm.to_string(value)?
     vm.text(id).to_utf8()
 }
 
 /// Asks an object for a plain value: `valueOf` first for numbers, `toString` first for text.
-pub fn Vm.to_primitive(mut vm: Vm, value: Value, prefer_string: bool) -> Value fails { Throw } { vm.primitive(value, if prefer_string { "string" } else { "number" })? }
+pub fn Vm.to_primitive(mut vm: Vm, value: Value, prefer_string: bool) -> Value needs { Cpu } fails { Throw } { vm.primitive(value, if prefer_string { "string" } else { "number" })? }
 
-fn Vm.primitive(mut vm: Vm, value: Value, hint: str) -> Value fails { Throw } {
+fn Vm.primitive(mut vm: Vm, value: Value, hint: str) -> Value needs { Cpu } fails { Throw } {
     if !(value is .Object(_)) { return value }
     let convert = vm.get(value, S_TO_PRIMITIVE)?
     if !(convert is .Undefined | .Null) {
@@ -204,7 +204,7 @@ pub fn Vm.same_value(mut vm: Vm, a: Value, b: Value, zeros: bool) -> bool {
     vm.strict_equal(a, b)
 }
 
-fn Vm.loose_equal(mut vm: Vm, a: Value, b: Value) -> bool fails { Throw } {
+fn Vm.loose_equal(mut vm: Vm, a: Value, b: Value) -> bool needs { Cpu } fails { Throw } {
     let a_missing = a is .Undefined | .Null
     let b_missing = b is .Undefined | .Null
     if a_missing || b_missing { return a_missing && b_missing }
@@ -224,7 +224,7 @@ fn Vm.loose_equal(mut vm: Vm, a: Value, b: Value) -> bool fails { Throw } {
 
 /// Two numbers: by far the most common case, and one that never calls anything.
 @inline
-fn Vm.arithmetic(mut vm: Vm, op: BinaryOp, x: f64, y: f64) -> Value fails { Throw } {
+fn Vm.arithmetic(mut vm: Vm, op: BinaryOp, x: f64, y: f64) -> Value needs { Cpu } fails { Throw } {
     let result = calculate_other(op, x, y)
     if result is .Unset { vm.binary(op, .Number(x), .Number(y))? } else { result }
 }
@@ -247,7 +247,7 @@ pub fn power(x: f64, y: f64) -> f64 {
 
 /// Like C's `fmod`: the result has the sign of the left side.
 fn remainder(a: f64, b: f64) -> f64 {
-    if a >= 0.0 && b > 0.0 && a < 9.0e15 && b < 9.0e15 {
+    if a >= 0.0 && std.f64.to_bits(a) >> 63 == 0 && b > 0.0 && a < 9.0e15 && b < 9.0e15 {
         let i = a.to_u64()
         let k = b.to_u64()
         if i.to_f64() == a && k.to_f64() == b { return (i % k).to_f64() }
@@ -257,7 +257,7 @@ fn remainder(a: f64, b: f64) -> f64 {
     if a < 0.0 || std.f64.to_bits(a) == 0x8000_0000_0000_0000 { -r } else { r }
 }
 
-pub fn Vm.binary(mut vm: Vm, op: BinaryOp, a: Value, b: Value) -> Value fails { Throw } {
+pub fn Vm.binary(mut vm: Vm, op: BinaryOp, a: Value, b: Value) -> Value needs { Cpu } fails { Throw } {
     match op {
         .StrictEq => return .Bool(vm.strict_equal(a, b)),
         .StrictNotEq => return .Bool(!vm.strict_equal(a, b)),
@@ -305,7 +305,7 @@ pub fn Vm.binary(mut vm: Vm, op: BinaryOp, a: Value, b: Value) -> Value fails { 
     if left is .Number(x) && right is .Number(y) { vm.arithmetic(op, x, y)? } else { vm.big_arithmetic(op, left, right)? }
 }
 
-pub fn Vm.instance_of(mut vm: Vm, value: Value, constructor: Value) -> bool fails { Throw } {
+pub fn Vm.instance_of(mut vm: Vm, value: Value, constructor: Value) -> bool needs { Cpu } fails { Throw } {
     if !(constructor is .Object(_)) { fail vm.type_error("Right-hand side of 'instanceof' is not callable") }
     let check = vm.get(constructor, S_HAS_INSTANCE)?
     let is_usual = check is .Undefined | .Null || (if check is .Object(t) { vm.objects[t.to_u64()].class is .Native(.HasInstance) } else { false })
@@ -317,7 +317,7 @@ pub fn Vm.instance_of(mut vm: Vm, value: Value, constructor: Value) -> bool fail
     vm.inherits(value, constructor)?
 }
 
-pub fn Vm.inherits(mut vm: Vm, value: Value, constructor: Value) -> bool fails { Throw } {
+pub fn Vm.inherits(mut vm: Vm, value: Value, constructor: Value) -> bool needs { Cpu } fails { Throw } {
     if !vm.is_function(constructor) { return false }
     if constructor is .Object(c) && vm.objects[c.to_u64()].class is .Bound {
         vm.deeper()?
@@ -339,7 +339,7 @@ pub fn Vm.inherits(mut vm: Vm, value: Value, constructor: Value) -> bool fails {
 }
 
 /// The prototype of an object; a proxy may answer for itself.
-pub fn Vm.proto_after(mut vm: Vm, id: u32) -> u32 fails { Throw } {
+pub fn Vm.proto_after(mut vm: Vm, id: u32) -> u32 needs { Cpu } fails { Throw } {
     if !(vm.objects[id.to_u64()].class is .Proxy) { return vm.objects[id.to_u64()].proto }
     let (f, target, handler) = vm.trap(id, "getPrototypeOf")?
     if f is .Undefined {

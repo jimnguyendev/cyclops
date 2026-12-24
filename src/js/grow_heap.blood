@@ -1,0 +1,556 @@
+/// Machine code for variables of other functions, properties, elements and calls, see `grow.blood`.
+///
+/// Where a property is follows from the shape of its object, see `shapes.blood`. So the code
+/// compares the shape once, and then reads slot number so and so.
+namespace cyclops.js
+
+/// Puts the address of an object into T1. Uses T0.
+fn Grow.address_of(mut g: Grow, item: Item) {
+    if item.home is .Whole(id) {
+        g.c.constant(T1, id.to_u64() * g.m.map.stride.to_u64())
+        g.c.add_x(T1, OBJECTS, T1)
+    } else if item.home is .Int(r) {
+        g.used[r.to_u64()] = g.clock
+        g.c.constant(T0, g.m.map.stride.to_u64())
+        g.c.madd_x(T1, r, T0, OBJECTS)
+    }
+}
+
+/// Where slot `slot` is, from T1 on. Uses T0. An instruction can only reach so far.
+fn Grow.reach(mut g: Grow, slot: u32) -> u32 {
+    if slot < 250 { return slot * 16 }
+    g.c.constant(T0, slot.to_u64() * 16)
+    g.c.add_x(T1, T1, T0)
+    0
+}
+
+/// Checks that the 32 bits at T1 plus `at` are these. Uses T0 and T2.
+fn Grow.expect_word(mut g: Grow, at: u32, value: u32) {
+    g.c.ldr_w(T0, T1, at)
+    if value < 4096 { g.c.cmp_wi(T0, value) } else {
+        g.c.constant(T2, value.to_u64())
+        g.c.cmp_w(T0, T2)
+    }
+    g.check(cyclops.machine.NE)
+}
+
+fn Grow.expect_byte(mut g: Grow, at: u32, value: u32) {
+    g.c.ldrb(T0, T1, at)
+    g.c.cmp_wi(T0, value)
+    g.check(cyclops.machine.NE)
+}
+
+/// Makes a note in all items that are the same object as item `i`.
+fn Grow.learn(mut g: Grow, i: u64, change: Learned) {
+    let home = g.x.items[i].home
+    for k in 0..g.x.items.len() {
+        if k != i && (home is .Slot || !is_same_home(g.x.items[k].home, home) || g.x.items[k].kind != Kind.Thing) { continue }
+        match change {
+            .Shape(s) => g.x.items[k].shape = s,
+            .Proto(p) => g.x.items[k].proto = p,
+            .Sort(s) => g.x.items[k].sort = s,
+            .Known(id) => {
+                g.x.items[k].home = .Whole(id.to_i64())
+                g.x.items[k].hint = .Object(id)
+            },
+        }
+    }
+}
+
+enum Learned { Shape(u32), Proto(u32), Sort(Sort), Known(u32) }
+
+/// Makes sure that item `i` is the very object it was when this code was made.
+fn Grow.know(mut g: Grow, i: u64, id: u32) {
+    if g.x.items[i].is_constant() { return }
+    let r = g.int_of(i)
+    g.c.constant(T0, id.to_u64())
+    g.c.cmp_w(r, T0)
+    g.check(cyclops.machine.NE)
+    g.held.push(.Object(id))
+    g.learn(i, .Known(id))
+}
+
+/// Makes sure that the prototypes are as they were.
+fn Vm.grow_epoch(vm: Vm, mut g: Grow) {
+    if g.x.is_current { return }
+    g.c.ldr_w(T0, STATE, (S_EPOCH * 8).to_u32())
+    g.c.constant(T2, vm.epoch.to_u64())
+    g.c.cmp_w(T0, T2)
+    g.check(cyclops.machine.NE)
+    g.x.is_current = true
+}
+
+// Variables of the functions around
+
+/// The cell with variable number `at` of the function in item `i`.
+fn Vm.up_cell(vm: Vm, mut g: Grow, i: u64, at: u32) -> Option<Item> {
+    if !g.look_at(i) { return .None }
+    let .Object(id) = g.x.items[i].hint else { return .None }
+    let .Cell(cell) = vm.objects[id.to_u64()].items[at.to_u64()] else { return .None }
+    g.know(i, id)
+    .Some(item_of(.Cell, .Whole(cell.to_i64()), .Cell(cell)))
+}
+
+/// Puts the address of a cell into T1.
+fn Grow.cell_address(mut g: Grow, cell: Item) {
+    if cell.home is .Whole(id) {
+        g.c.constant(T1, id.to_u64() * 16)
+        g.c.add_x(T1, CELLS, T1)
+    } else if cell.home is .Int(r) { g.c.add_uxtw(T1, CELLS, r, 4) }
+}
+
+fn Vm.grow_get_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
+    if cell.kind != Kind.Cell { return g.stop() }
+    let .Cell(id) = cell.hint else { return g.pause() }
+    let hint = g.noted(W_CELL, id, 0, vm.cells[id.to_u64()])
+    if hint is .Unset { return g.pause() }
+    g.cell_address(cell)
+    let item = g.take_value(T1, 0, hint) ?? return g.pause()
+    g.x.items.push(item)
+    true
+}
+
+fn Vm.grow_set_cell(vm: Vm, mut g: Grow, cell: Item) -> bool {
+    if cell.kind != Kind.Cell { return g.stop() }
+    let .Cell(id) = cell.hint else { return g.pause() }
+    if g.noted(W_CELL, id, 0, vm.cells[id.to_u64()]) is .Unset { return g.pause() }
+    let i = g.height() - 1
+    g.cell_address(cell)
+    g.c.ldr_w(T0, T1, 0)
+    g.c.cmp_wi(T0, Kind.Unset.tag())
+    g.check(cyclops.machine.EQ)
+    g.put_value(T1, 0, g.x.items[i], i)
+    g.note(W_CELL, id, 0, g.x.items[i].hint)
+    g.x.items.truncate(i)
+    true
+}
+
+// Global variables
+
+/// Finds a variable of a script or of `window`, and leaves its address less `at` in T1. `None` if
+/// it is not that simple. The other answers are the kind and number of the place, for guesses.
+fn Vm.grow_global(mut vm: Vm, mut g: Grow, name: u32, writes: bool) -> Option<(u32, u32, u32, u32)> {
+    let place = vm.look_up_bare(name) ?? return .None
+    if writes && place.flags & WRITABLE == 0 { return .None }
+    let world = known_object(vm.global)
+    g.address_of(world)
+    // The names of `window` are looked at once in each function.
+    g.expect_word(g.m.map.shape, vm.objects[vm.global.to_u64()].names.shape)
+    if place.holder != HERE {
+        g.cell_address(item_of(.Cell, .Whole(place.slot.to_i64()), .Cell(place.slot)))
+        return .Some((0, W_CELL, place.slot, 0))
+    }
+    g.c.ldr_x(T1, T1, g.m.map.slots)
+    let at = g.reach(place.slot)
+    .Some((at, W_FIELD, vm.global, place.slot))
+}
+
+fn Vm.grow_get_global(mut vm: Vm, mut g: Grow, name: u32) -> bool {
+    let (at, kind, id, slot) = vm.grow_global(mut g, name, false) ?? return g.stop()
+    let hint = g.noted(kind, id, slot, if kind == W_CELL { vm.cells[id.to_u64()] } else { vm.objects[id.to_u64()].slots[slot.to_u64()] })
+    let item = g.take_value(T1, at, hint) ?? return g.pause()
+    g.x.items.push(item)
+    true
+}
+
+fn Vm.grow_set_global(mut vm: Vm, mut g: Grow, name: u32) -> bool {
+    let (at, kind, id, slot) = vm.grow_global(mut g, name, true) ?? return g.stop()
+    let i = g.height() - 1
+    if kind == W_CELL {
+        if g.noted(kind, id, slot, vm.cells[id.to_u64()]) is .Unset { return g.pause() }
+        g.c.ldr_w(T0, T1, at)
+        g.c.cmp_wi(T0, Kind.Unset.tag())
+        g.check(cyclops.machine.EQ)
+    }
+    g.put_value(T1, at, g.x.items[i], i)
+    g.note(kind, id, slot, g.x.items[i].hint)
+    g.x.items.truncate(i)
+    true
+}
+
+// Properties
+
+/// Property `key` of item `i`. `None` if that takes more than reading memory.
+fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
+    if !g.look_at(i) { return .None }
+    g.load(i)
+    let item = g.x.items[i]
+    if item.kind == Kind.Text {
+        if key == A_LENGTH {
+            if item.is_constant() && item.hint is .String(s) { return .Some(whole_item(vm.strings[s.to_u64()].len.to_i64())) }
+            return .None
+        }
+        let proto = vm.protos[PROTO_STRING]
+        g.x.items.push(known_object(proto))
+        let found = vm.grow_field(mut g, g.height() - 1, key)
+        let _ = g.x.items.try_pop()
+        return found
+    }
+    if item.kind != Kind.Thing { return .None }
+    let .Object(id) = item.hint else { return .None }
+    let o = id.to_u64()
+    if key == A_LENGTH {
+        if vm.objects[o].class is .Array {
+            g.expect_sort(i, .List)
+            g.address_of(item)
+            let r = g.int()
+            g.c.ldr_x(r, T1, g.m.map.items + 8)
+            return .Some(item_of(.Int, .Int(r), .Number(vm.objects[o].items.len().to_f64())))
+        }
+        if vm.objects[o].class is .Typed { kind, len, .. } {
+            let place = vm.look_along(id, key) ?? return .None
+            if place.holder == HERE || !vm.has_usual_length(o) { return .None }
+            g.expect_sort(i, .Typed(kind))
+            g.expect_shape(i, vm.objects[o].names.shape)
+            vm.grow_epoch(mut g)
+            g.expect_proto(i, vm.objects[o].proto)
+            g.address_of(item)
+            let r = g.int()
+            g.c.ldr_w(r, T1, g.m.map.len)
+            return .Some(item_of(.Int, .Int(r), .Number(len.to_f64())))
+        }
+    }
+    let place = vm.look_up(id, key) ?? return .None
+    if place.flags & ACCESSOR != 0 { return .None }
+    g.expect_shape(i, vm.objects[o].names.shape)
+    let holder = item
+    let from = id
+    if place.holder != HERE {
+        vm.grow_epoch(mut g)
+        g.expect_proto(i, vm.objects[o].proto)
+        if place.holder == NONE { return .Some(missing_item()) }
+        from = place.holder
+        holder = known_object(from)
+        g.held.push(.Object(from))
+    }
+    let hint = g.noted(W_FIELD, from, place.slot, vm.objects[from.to_u64()].slots[place.slot.to_u64()])
+    g.address_of(holder)
+    g.c.ldr_x(T1, T1, g.m.map.slots)
+    let at = g.reach(place.slot)
+    g.take_value(T1, at, hint)
+}
+
+/// Puts the top value into property `key` of item `i`. The object must have it.
+fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
+    if !g.look_at(i) { return false }
+    g.load(i)
+    let item = g.x.items[i]
+    if item.kind != Kind.Thing || is_odd(key) { return false }
+    let .Object(id) = item.hint else { return false }
+    let place = vm.look_up(id, key) ?? return false
+    if place.holder != HERE || place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
+    g.expect_shape(i, vm.objects[id.to_u64()].names.shape)
+    let top = g.height() - 1
+    g.address_of(item)
+    g.c.ldr_x(T1, T1, g.m.map.slots)
+    let at = g.reach(place.slot)
+    g.put_value(T1, at, g.x.items[top], top)
+    g.note(W_FIELD, id, place.slot, g.x.items[top].hint)
+    true
+}
+
+fn Grow.expect_shape(mut g: Grow, i: u64, shape: u32) {
+    if g.x.items[i].shape == shape { return }
+    g.address_of(g.x.items[i])
+    g.expect_word(g.m.map.shape, shape)
+    g.learn(i, .Shape(shape))
+}
+
+fn Grow.expect_proto(mut g: Grow, i: u64, proto: u32) {
+    if g.x.items[i].proto == proto { return }
+    g.address_of(g.x.items[i])
+    g.expect_word(g.m.map.proto, proto)
+    g.learn(i, .Proto(proto))
+}
+
+fn Grow.expect_sort(mut g: Grow, i: u64, sort: Sort) {
+    if g.x.items[i].sort == sort { return }
+    g.address_of(g.x.items[i])
+    match sort {
+        .List => g.expect_byte(g.m.map.class, g.m.map.array),
+        .Typed(kind) => {
+            g.expect_byte(g.m.map.class, g.m.map.typed)
+            g.expect_byte(g.m.map.kind, kind.number())
+        },
+        .Unsure => {},
+    }
+    g.learn(i, .Sort(sort))
+}
+
+/// In the order they are declared, as they are in memory.
+fn TypedKind.number(kind: TypedKind) -> u32 {
+    match kind { .Int8 => 0, .Uint8 => 1, .Uint8Clamped => 2, .Int16 => 3, .Uint16 => 4, .Int32 => 5, .Uint32 => 6, .Float32 => 7, .Float64 => 8, .BigInt64 => 9, .BigUint64 => 10 }
+}
+
+// Elements
+
+/// The register with an index, and whether all its 64 bits count.
+fn Grow.index_of(mut g: Grow, i: u64) -> (u32, bool) {
+    if g.x.items[i].kind == Kind.Int { (g.int_of(i), g.x.items[i].bits > 31) } else { (g.whole_of(i), true) }
+}
+
+/// Checks an index against the length in T0, and leaves the address or offset in T1, or T2 for
+/// typed arrays, moved on by that many elements of `1 << shift` bytes.
+fn Grow.go_along(mut g: Grow, to: u32, index: (u32, bool), shift: u32) {
+    if index.1 { g.c.add_shifted(to, to, index.0, shift) } else { g.c.add_uxtw(to, to, index.0, shift) }
+}
+
+fn Grow.expect_below(mut g: Grow, index: (u32, bool)) {
+    // Without a sign a number below zero is larger than any length.
+    if index.1 { g.c.cmp_x(index.0, T0) } else { g.c.cmp_w(index.0, T0) }
+    g.check(cyclops.machine.HS)
+}
+
+/// Which element of which object is meant, as far as it can be guessed.
+priv fn Vm.guess(vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<(u32, u32)> {
+    if !g.look_at(list) || !g.look_at(key) { return .None }
+    g.load(list)
+    if g.x.items[list].kind != Kind.Thing || !g.x.items[key].is_number() { return .None }
+    let .Object(id) = g.x.items[list].hint else { return .None }
+    let .Number(n) = g.x.items[key].hint else { return .None }
+    if !(n >= 0.0) || std.f64.trunc(n) != n { return .None }
+    let count = match vm.objects[id.to_u64()].class { .Array => vm.objects[id.to_u64()].items.len(), .Typed { len, .. } => len.to_u64(), _ => return .None }
+    if n >= count.to_f64() { return .None }
+    .Some((id, n.to_u32()))
+}
+
+fn Vm.grow_element(mut vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<Item> {
+    let (id, n) = vm.guess(mut g, list, key) ?? return .None
+    let o = id.to_u64()
+    if vm.objects[o].class is .Array {
+        let hint = g.noted(W_ELEMENT, id, n, vm.objects[o].items[n.to_u64()])
+        if hint is .Unset { return .None }
+        g.expect_sort(list, .List)
+        let index = g.index_of(key)
+        g.address_of(g.x.items[list])
+        g.c.ldr_x(T0, T1, g.m.map.items + 8)
+        g.expect_below(index)
+        g.c.ldr_x(T1, T1, g.m.map.items)
+        g.go_along(T1, index, 4)
+        return g.take_value(T1, 0, hint)
+    }
+    let .Typed { kind, buffer, from, .. } = vm.objects[o].class else { return .None }
+    if kind.is_big() { return .None }
+    let hint = g.noted(W_ELEMENT, id, n, vm.typed_get(kind, buffer, from, n))
+    if !(hint is .Number(_)) { return .None }
+    g.typed_address(list, key, kind)
+    if kind is .Float32 | .Float64 {
+        let r = g.real()
+        g.c.load(if kind == TypedKind.Float32 { .F32 } else { .F64 }, r, T0, T2)
+        if kind == TypedKind.Float32 { g.c.fcvt_ds(r, r) }
+        return .Some(item_of(.Double, .Real(r), hint))
+    }
+    let r = g.int()
+    g.c.load(match kind { .Int8 => .I8, .Uint8 | .Uint8Clamped => .U8, .Int16 => .I16, .Uint16 => .U16, _ => .W32 }, r, T0, T2)
+    .Some(Item { bits: if kind == TypedKind.Uint32 { 32 } else { 31 }, ..item_of(.Int, .Int(r), hint) })
+}
+
+/// Leaves the address of the bytes of a typed array in T0 and the offset of the element in T2.
+fn Grow.typed_address(mut g: Grow, list: u64, key: u64, kind: TypedKind) {
+    g.expect_sort(list, .Typed(kind))
+    let index = g.index_of(key)
+    g.address_of(g.x.items[list])
+    g.c.ldr_w(T0, T1, g.m.map.len)
+    g.expect_below(index)
+    let shift: u32 = match kind.size() { 1 => 0, 2 => 1, 4 => 2, _ => 3 }
+    g.c.ldr_w(T2, T1, g.m.map.from)
+    g.go_along(T2, index, shift)
+    // The list of buffers has 24 bytes for each: address, length, room.
+    g.c.ldr_w(T0, T1, g.m.map.buffer)
+    g.c.add_uxtw(T0, T0, T0, 1)
+    g.c.add_shifted(T0, BUFFERS, T0, 3)
+    g.c.ldr_x(T1, T0, 8)
+    let end = g.int()
+    g.c.add_i(end, T2, kind.size())
+    g.c.cmp_x(end, T1)
+    g.check(cyclops.machine.HI)
+    g.c.ldr_x(T0, T0, 0)
+}
+
+fn Vm.grow_put_element(mut vm: Vm, mut g: Grow, list: u64, key: u64, value: u64) -> bool {
+    let (id, n) = vm.guess(mut g, list, key) ?? return false
+    let o = id.to_u64()
+    if vm.objects[o].class is .Array {
+        if vm.objects[o].item_flags != OPEN || g.noted(W_ELEMENT, id, n, vm.objects[o].items[n.to_u64()]) is .Unset { return false }
+        g.expect_sort(list, .List)
+        let index = g.index_of(key)
+        g.address_of(g.x.items[list])
+        g.expect_byte(g.m.map.item_flags, OPEN.to_u32())
+        g.c.ldr_x(T0, T1, g.m.map.items + 8)
+        g.expect_below(index)
+        g.c.ldr_x(T1, T1, g.m.map.items)
+        g.go_along(T1, index, 4)
+        g.c.ldr_w(T0, T1, 0)
+        g.c.cmp_wi(T0, Kind.Unset.tag())
+        g.check(cyclops.machine.EQ)
+        g.put_value(T1, 0, g.x.items[value], value)
+        g.note(W_ELEMENT, id, n, g.x.items[value].hint)
+        return true
+    }
+    let .Typed { kind, .. } = vm.objects[o].class else { return false }
+    if kind.is_big() || !g.look_at(value) || !g.x.items[value].is_number() { return false }
+    if kind is .Float32 | .Float64 {
+        let r = g.real_of(value)
+        g.typed_address(list, key, kind)
+        if kind == TypedKind.Float32 { g.c.fcvt_sd(1, r) }
+        g.c.store(if kind == TypedKind.Float32 { .F32 } else { .F64 }, if kind == TypedKind.Float32 { 1 } else { r }, T0, T2)
+        g.note(W_ELEMENT, id, n, if kind == TypedKind.Float64 { g.x.items[value].hint } else { .Number(0.5) })
+        return true
+    }
+    let r = g.bits_in(value)
+    let now: Value = .Unset
+    if g.x.items[value].hint is .Number(x) {
+        let bits = to_int32(x)
+        now = .Number(match kind { .Int8 => bits.to_i8().to_f64(), .Uint8 => bits.to_u8().to_f64(), .Uint8Clamped => x, .Int16 => bits.to_i16().to_f64(), .Uint16 => bits.to_u16().to_f64(), .Int32 => bits.to_f64(), _ => bits.to_u32().to_f64() })
+    }
+    if kind == TypedKind.Uint8Clamped {
+        if g.x.items[value].kind != Kind.Int || g.x.items[value].bits != 31 || !(now is .Number(x) && x >= 0.0 && x <= 255.0) { return false }
+        g.c.cmp_wi(r, 255)
+        g.check(cyclops.machine.HI)
+    }
+    g.typed_address(list, key, kind)
+    g.c.store(match kind { .Int8 => .I8, .Uint8 | .Uint8Clamped => .U8, .Int16 => .I16, .Uint16 => .U16, _ => .W32 }, r, T0, T2)
+    g.note(W_ELEMENT, id, n, now)
+    true
+}
+
+// Calls
+
+/// `at` is where `this` lies; the function and `argc` arguments follow. The called function becomes
+/// part of this piece: its variables are more items on the stack.
+fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
+    if !g.look_at(at + 1) { return g.pause() }
+    if g.x.items[at + 1].kind != Kind.Thing { return g.stop() }
+    let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    if vm.objects[id.to_u64()].class is .Native(native) {
+        // `f.call(this, a, b)` and `host.call(f, this, a, b)`
+        let skip: u64 = match native {
+            .FunctionCall if argc >= 1 => 0,
+            .CallWith if argc >= 2 => 2,
+            .Math(f) => return vm.grow_math(mut g, f, at, argc),
+            _ => return g.stop(),
+        }
+        for i in at..g.height() { if !g.settle(i) { return g.pause() } }
+        g.know(at + 1, id)
+        let function = g.x.items[at + skip]
+        let receiver = g.x.items[if skip == 0 { at + 2 } else { at + 3 }]
+        for i in at + if skip == 0 { 3 } else { 4 }..g.height() { g.x.items[if skip == 0 { i - 1 } else { i - 2 }] = g.x.items[i] }
+        g.x.items[at] = receiver
+        g.x.items[at + 1] = function
+        g.x.items.truncate(g.height() - if skip == 0 { 1 } else { 2 })
+        return vm.grow_call(mut g, at, argc - if skip == 0 { 1 } else { 2 })
+    }
+    let .Function { code, home } = vm.objects[id.to_u64()].class else { return g.stop() }
+    let c = code.to_u64()
+    if vm.program.codes[c].start == LATER {
+        let done: Result<(), Throw> = try vm.finish_code(c)
+        if done is .Err(_) { return g.stop() }
+    }
+    if !vm.program.codes[c].is_light || !vm.program.codes[c].boxed.is_empty() || g.x.levels.len() >= MAX_LEVELS { return g.stop() }
+    let slots = vm.program.codes[c].slots.to_u64()
+    if at + slots + 8 > MAX_ITEMS { return g.stop() }
+    if !vm.program.codes[c].is_strict {
+        if !g.look_at(at) { return g.pause() }
+        if g.x.items[at].kind == Kind.Undefined || g.x.items[at].kind == Kind.Null { g.x.items[at] = known_object(vm.global) }
+    }
+    g.know(at + 1, id)
+    let from = at + 2
+    let params = vm.program.codes[c].params.to_u64()
+    if argc > params { g.x.items.truncate(from + params) }
+    while g.height() < from + slots { g.x.items.push(missing_item()) }
+    for i in 0..vm.program.codes[c].specials.len() {
+        let (name, slot) = vm.program.codes[c].specials[i]
+        g.x.items[from + slot.to_u64()] = match name {
+            A_THIS => {
+                if !g.settle(at) { return g.pause() }
+                g.x.items[at]
+            },
+            A_HOME => if home == NONE { missing_item() } else { known_object(home) },
+            A_FUNCTION => known_object(id),
+            _ => missing_item(),
+        }
+    }
+    vm.know_targets(mut g.m, code)
+    let _ = g.m.targets.insert(g.x.pc)
+    g.x.levels.push(Running { code, base: from.to_u32(), back: g.x.pc })
+    g.x.pc = vm.program.codes[c].start
+    true
+}
+
+/// The functions of `Math` for which the processor has an instruction.
+fn Vm.grow_math(vm: Vm, mut g: Grow, f: MathFn, at: u64, argc: u64) -> bool {
+    let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    let first = at + 2
+    if argc < 1 { return g.stop() }
+    for i in first..g.height() {
+        if !g.look_at(i) { return g.pause() }
+        if !g.x.items[i].is_number() { return g.stop() }
+    }
+    let a = g.x.items[first]
+    let made: Item = match f {
+        .Imul if argc >= 2 => {
+            g.know(at + 1, id)
+            let x = g.bits_in(first)
+            let y = g.bits_in(first + 1)
+            let d = g.int()
+            g.c.mul_x(d, x, y)
+            let hint: Value = .Unset
+            if a.hint is .Number(p) && g.x.items[first + 1].hint is .Number(q) { hint = .Number((to_int32(p).to_i64() * to_int32(q).to_i64()).to_u64().to_u32().to_i32().to_f64()) }
+            item_of(.Int, .Int(d), hint)
+        },
+        .Floor | .Ceil | .Trunc => {
+            g.know(at + 1, id)
+            if a.kind == Kind.Int {
+                g.load(first)
+                g.x.items[first]
+            } else {
+                let .Number(x) = a.hint else { return g.pause() }
+                let whole = match f { .Floor => std.f64.floor(x), .Ceil => std.f64.ceil(x), _ => std.f64.trunc(x) }
+                let from = g.real_of(first)
+                let d = g.real()
+                match f { .Floor => g.c.frintm(d, from), .Ceil => g.c.frintp(d, from), _ => g.c.frintz(d, from) }
+                if fits_32(whole) {
+                    let r = g.int()
+                    g.c.fcvtzs_w(r, d)
+                    g.c.scvtf_w(1, r)
+                    g.c.fmov_xd(T0, d)
+                    g.c.fmov_xd(T2, 1)
+                    g.c.cmp_x(T0, T2)
+                    g.check(cyclops.machine.NE)
+                    item_of(.Int, .Int(r), .Number(whole))
+                } else { item_of(.Double, .Real(d), .Number(whole)) }
+            }
+        },
+        .Sqrt | .Abs if a.kind == Kind.Double || f == MathFn.Sqrt => {
+            g.know(at + 1, id)
+            let from = g.real_of(first)
+            let d = g.real()
+            if f == MathFn.Sqrt { g.c.fsqrt(d, from) } else { g.c.fabs(d, from) }
+            item_of(.Double, .Real(d), if a.hint is .Number(x) { .Number(if f == MathFn.Sqrt { std.f64.sqrt(x) } else { std.f64.abs(x) }) } else { .Unset })
+        },
+        .Abs => {
+            g.know(at + 1, id)
+            let r = g.wide_of(first)
+            let d = g.int()
+            g.c.sub_x(d, cyclops.machine.ZERO, r)
+            g.c.cmp_xi(r, 0)
+            g.c.csel_x(d, d, r, cyclops.machine.LT)
+            Item { bits: std.num.max(a.bits, 32), ..item_of(.Int, .Int(d), if a.hint is .Number(x) { .Number(std.f64.abs(x)) } else { .Unset }) }
+        },
+        .Min | .Max if argc == 2 && a.kind == Kind.Int && g.x.items[first + 1].kind == Kind.Int => {
+            g.know(at + 1, id)
+            let x = g.wide_of(first)
+            let y = g.wide_of(first + 1)
+            let d = g.int()
+            g.c.cmp_x(x, y)
+            g.c.csel_x(d, x, y, if f == MathFn.Min { cyclops.machine.LT } else { cyclops.machine.GT })
+            let hint: Value = .Unset
+            if a.hint is .Number(p) && g.x.items[first + 1].hint is .Number(q) { hint = .Number(if f == MathFn.Min { std.num.min(p, q) } else { std.num.max(p, q) }) }
+            Item { bits: std.num.max(a.bits, g.x.items[first + 1].bits), ..item_of(.Int, .Int(d), hint) }
+        },
+        _ => return g.stop(),
+    }
+    g.x.items.truncate(at)
+    g.x.items.push(made)
+    true
+}

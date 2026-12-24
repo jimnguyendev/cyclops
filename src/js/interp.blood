@@ -11,14 +11,14 @@ const MAX_NESTED: u64 = 180
 const MAX_PROTOTYPES: u64 = 10000
 
 /// Loads and runs a script. The value of its last expression statement is the result, as in a console.
-pub fn Vm.run_script(mut vm: Vm, source: str, url: str) -> Value fails { Throw } {
+pub fn Vm.run_script(mut vm: Vm, source: str, url: str) -> Value needs { Cpu } fails { Throw } {
     vm.run_code(vm.load(source, url)?)?
 }
 
 /// The parts of a module, see `Parser.module_program`.
-pub fn Vm.load_module(mut vm: Vm, source: str, url: str) -> Value fails { Throw } { vm.run_code(vm.load(source, url, true)?)? }
+pub fn Vm.load_module(mut vm: Vm, source: str, url: str) -> Value needs { Cpu } fails { Throw } { vm.run_code(vm.load(source, url, true)?)? }
 
-fn Vm.run_code(mut vm: Vm, code: u32) -> Value fails { Throw } {
+fn Vm.run_code(mut vm: Vm, code: u32) -> Value needs { Cpu } fails { Throw } {
     let function = vm.new_object(.Function { code, home: NONE }, vm.protos[PROTO_FUNCTION])
     vm.call_open(.Object(function), .Object(vm.global), [])?
 }
@@ -53,7 +53,7 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 fails 
 }
 
 /// Calls a function from Blood code.
-pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Value fails { Throw } {
+pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Value needs { Cpu } fails { Throw } {
     vm.no_gc += 1
     let result: Result<Value, Throw> = try vm.call_open(function, this_, args)
     vm.no_gc -= 1
@@ -61,7 +61,7 @@ pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Valu
 }
 
 /// Like `call`, for callers that hold no values of their own: garbage may be collected meanwhile.
-pub fn Vm.call_open(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Value fails { Throw } {
+pub fn Vm.call_open(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Value needs { Cpu } fails { Throw } {
     if vm.nested >= MAX_NESTED { fail vm.error(.RangeError, "Maximum call stack size exceeded") }
     let height = vm.stack.len()
     let floor = vm.frames.len()
@@ -82,7 +82,7 @@ pub fn Vm.call_open(mut vm: Vm, function: Value, this_: Value, args: [Value]) ->
 }
 
 /// Starts the call `Vm.get` has laid out on the stack. Its result goes to place `to`.
-fn Vm.open_getter(mut vm: Vm, to: u64, argc: u32) fails { Throw } {
+fn Vm.open_getter(mut vm: Vm, to: u64, argc: u32) needs { Cpu } fails { Throw } {
     let from = vm.stack.len() - argc.to_u64() - 2
     for i in 0..argc.to_u64() + 2 { vm.stack.at[to + i] = vm.stack.at[from + i] }
     vm.stack.truncate(to + argc.to_u64() + 2)
@@ -90,12 +90,12 @@ fn Vm.open_getter(mut vm: Vm, to: u64, argc: u32) fails { Throw } {
     let _ = vm.enter(argc.to_u64(), NONE)?
 }
 
-fn Vm.finish_call(mut vm: Vm, argc: u64, new_target: u32, floor: u64) -> Value fails { Throw } {
+fn Vm.finish_call(mut vm: Vm, argc: u64, new_target: u32, floor: u64) -> Value needs { Cpu } fails { Throw } {
     if vm.enter(argc, new_target)? { vm.run_frames(floor)? } else { vm.pop() }
 }
 
 /// `new function(...args)`
-pub fn Vm.construct(mut vm: Vm, function: Value, args: [Value], new_target: u32) -> Value fails { Throw } {
+pub fn Vm.construct(mut vm: Vm, function: Value, args: [Value], new_target: u32) -> Value needs { Cpu } fails { Throw } {
     let height = vm.stack.len()
     let floor = vm.frames.len()
     let pc = vm.pc
@@ -116,7 +116,7 @@ pub fn Vm.construct(mut vm: Vm, function: Value, args: [Value], new_target: u32)
     match result { .Ok(value) => value, .Err(e) => fail e }
 }
 
-fn Vm.finish_new(mut vm: Vm, argc: u64, floor: u64) -> Value fails { Throw } {
+fn Vm.finish_new(mut vm: Vm, argc: u64, floor: u64) -> Value needs { Cpu } fails { Throw } {
     if vm.enter_new(argc)? { vm.run_frames(floor)? } else { vm.pop() }
 }
 
@@ -140,7 +140,7 @@ pub fn Vm.is_function(vm: Vm, value: Value) -> bool {
 
 /// Starts the call of `this function args...` on top of the stack. Answers `true` if a frame was
 /// pushed and has to run; otherwise the call is over and its result is on the stack.
-fn Vm.enter(mut vm: Vm, argc: u64, new_target: u32) -> bool fails { Throw } {
+fn Vm.enter(mut vm: Vm, argc: u64, new_target: u32) -> bool needs { Cpu } fails { Throw } {
     let argc = argc
     while true {
         let at = vm.stack.len() - argc - 2
@@ -314,7 +314,7 @@ fn Vm.push_frame(mut vm: Vm, code: u32, at: u64, argc: u64, new_target: u32) -> 
 }
 
 /// `new.target constructor args...` is on the stack.
-fn Vm.enter_new(mut vm: Vm, argc: u64) -> bool fails { Throw } {
+fn Vm.enter_new(mut vm: Vm, argc: u64) -> bool needs { Cpu } fails { Throw } {
     let at = vm.stack.len() - argc - 2
     let function = vm.stack.at[at + 1]
     let new_target: u32 = if vm.stack.at[at] is .Object(t) { t } else { NONE }
@@ -382,13 +382,13 @@ fn Vm.not_a_constructor(mut vm: Vm, value: Value) -> Throw {
 }
 
 /// The prototype for an object made by `new target`.
-pub fn Vm.proto_for(mut vm: Vm, target: u32, otherwise: u64) -> u32 fails { Throw } {
+pub fn Vm.proto_for(mut vm: Vm, target: u32, otherwise: u64) -> u32 needs { Cpu } fails { Throw } {
     if target != NONE { if vm.get(.Object(target), A_PROTOTYPE)? is .Object(proto) { return proto } }
     vm.protos[otherwise]
 }
 
 /// Runs until the frames are back down to `floor`, and answers what the frame above it returned.
-pub fn Vm.run_frames(mut vm: Vm, floor: u64) -> Value fails { Throw } {
+pub fn Vm.run_frames(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
     let nested = vm.nested
     while true {
         let result: Result<Value, Throw> = try vm.execute(floor)
@@ -455,9 +455,17 @@ fn Vm.tick(mut vm: Vm) fails { Throw } {
     if vm.memory > vm.gc_at { vm.maybe_collect()? }
 }
 
-fn Vm.execute(mut vm: Vm, floor: u64) -> Value fails { Throw } {
+fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
     while true {
         let op = vm.run_simple(floor)
+        if op is .Machine(k) {
+            if vm.hot.skip != vm.pc && !vm.hot.is_off {
+                vm.run_machine(k.to_u64())
+                continue
+            }
+            vm.hot.skip = NOWHERE_YET
+            op = vm.hot.entries[k.to_u64()].was
+        }
         vm.pc += 1
         match op {
             .Nop | .Renew(_) => {},
@@ -923,6 +931,8 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value fails { Throw } {
             },
             .JumpIfObjectKeep(to) => if vm.stack.at[vm.stack.len() - 1] is .Object(_) { vm.pc = to.to_u64() } else { let _ = vm.pop() },
 
+            // `run_simple` has put the instruction itself in its place.
+            .Machine(_) => {},
             .Call(argc) => {
                 vm.tick()?
                 let _ = vm.enter(argc.to_u64(), NONE)?
@@ -1057,7 +1067,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value fails { Throw } {
 
 /// What an operator answers. Two numbers are the common case.
 @inline
-fn Vm.operate(mut vm: Vm, kind: BinaryOp, a: Value, b: Value) -> Value fails { Throw } {
+fn Vm.operate(mut vm: Vm, kind: BinaryOp, a: Value, b: Value) -> Value needs { Cpu } fails { Throw } {
     if a is .Number(x) && b is .Number(y) {
         match kind {
             .Add => .Number(x + y),
@@ -1085,7 +1095,7 @@ fn Vm.put_top(mut vm: Vm, result: Value) {
 
 /// Pushes `object.key`, or starts the getter that will.
 @inline
-fn Vm.push_field(mut vm: Vm, object: Value, key: u32) fails { Throw } {
+fn Vm.push_field(mut vm: Vm, object: Value, key: u32) needs { Cpu } fails { Throw } {
     let value = vm.quick_get(object, key)
     if value is .Unset {
         value = vm.get(object, key, true)?
@@ -1103,7 +1113,7 @@ fn Vm.quick_get(vm: Vm, object: Value, key: u32) -> Value {
     let .Object(id) = object else { return .Unset }
     if is_odd(key) { return .Unset }
     let o = id.to_u64()
-    let shape = vm.objects[o].shape
+    let shape = vm.objects[o].names.shape
     let seen = vm.seen[seen_at(shape, key)]
     if seen.shape != shape || seen.key != key || seen.proto != vm.objects[o].proto || seen.epoch != vm.epoch || seen.place.flags & ACCESSOR != 0 { return .Unset }
     if seen.place.holder == NONE { return .Undefined }
@@ -1127,12 +1137,12 @@ fn Vm.outer_cell(vm: Vm, i: u32) -> u64 {
 fn Vm.is_strict(vm: Vm) -> bool { vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].is_strict }
 
 /// Assignments that cannot be done are errors only in strict code.
-fn Vm.assign(mut vm: Vm, target: Value, key: u32, value: Value) fails { Throw } {
+fn Vm.assign(mut vm: Vm, target: Value, key: u32, value: Value) needs { Cpu } fails { Throw } {
     if !(target is .Object(_)) || vm.is_strict() { return vm.set(target, key, value)? }
     if target is .Object(id) { let _ = vm.set_on(id, key, value, target)? }
 }
 
-fn Vm.assign_index(mut vm: Vm, target: Value, key: Value, value: Value) fails { Throw } {
+fn Vm.assign_index(mut vm: Vm, target: Value, key: Value, value: Value) needs { Cpu } fails { Throw } {
     if vm.set_element(target, key, value)? { return }
     let k = vm.to_key(key)?
     if !(target is .Object(_)) || vm.is_strict() { return vm.set(target, k, value)? }
@@ -1146,7 +1156,7 @@ fn Vm.deleted(mut vm: Vm, done: bool) -> bool fails { Throw } {
 
 fn Vm.too_early(mut vm: Vm) -> Throw { vm.error(.ReferenceError, "Cannot access variable before initialization") }
 
-pub fn Vm.get_global(mut vm: Vm, name: u32) -> Option<Value> fails { Throw } {
+pub fn Vm.get_global(mut vm: Vm, name: u32) -> Option<Value> needs { Cpu } fails { Throw } {
     if vm.look_up_bare(name) is .Some(place) {
         if place.holder == HERE { return .Some(vm.objects[vm.global.to_u64()].slots[place.slot.to_u64()]) }
         let value = vm.cells[place.slot.to_u64()]
@@ -1157,7 +1167,7 @@ pub fn Vm.get_global(mut vm: Vm, name: u32) -> Option<Value> fails { Throw } {
     .None
 }
 
-fn Vm.set_global_name(mut vm: Vm, name: u32, is_strict: bool) fails { Throw } {
+fn Vm.set_global_name(mut vm: Vm, name: u32, is_strict: bool) needs { Cpu } fails { Throw } {
     let value = vm.pop()
     if vm.look_up_bare(name) is .Some(place) {
         if place.holder == HERE {
@@ -1194,7 +1204,7 @@ pub const INDIRECT: u32 = NONE - 1
 const LONG_EVAL: u64 = 10000
 
 /// `eval(source)` by its name. `at` is where the call starts on the stack.
-fn Vm.eval_here(mut vm: Vm, site: u32, at: u64, argc: u64) fails { Throw } {
+fn Vm.eval_here(mut vm: Vm, site: u32, at: u64, argc: u64) needs { Cpu } fails { Throw } {
     let source = if argc == 0 { Value.Undefined } else { vm.stack.at[at + 2] }
     if !(source is .String(_)) {
         vm.stack.truncate(at)
@@ -1233,7 +1243,7 @@ fn Vm.has_private(mut vm: Vm, id: u32, key: u32) -> bool {
     false
 }
 
-fn Vm.get_private(mut vm: Vm, value: Value, key: u32) -> Value fails { Throw } {
+fn Vm.get_private(mut vm: Vm, value: Value, key: u32) -> Value needs { Cpu } fails { Throw } {
     let has = if value is .Object(id) { vm.has_private(id, key) } else { false }
     if !has { fail vm.type_error("Cannot read private member ${vm.atoms.text(key).to_utf8()} from an object whose class did not declare it") }
     vm.get(value, key)?
@@ -1289,7 +1299,7 @@ fn Vm.set_home(mut vm: Vm, function: Value, home: u32) {
     if vm.objects[id.to_u64()].class is .Function { code, .. } { vm.objects[id.to_u64()].class = .Function { code, home } }
 }
 
-fn Vm.define_member(mut vm: Vm, kind: u32) fails { Throw } {
+fn Vm.define_member(mut vm: Vm, kind: u32) needs { Cpu } fails { Throw } {
     let n = vm.stack.len()
     let value = vm.stack.at[n - 1]
     let key = vm.to_key(vm.stack.at[n - 2])?
@@ -1321,7 +1331,7 @@ fn Vm.name_function(mut vm: Vm, value: Value, key: u32) {
     vm.define(id, A_NAME, text, CONFIGURABLE)
 }
 
-fn Vm.new_class(mut vm: Vm, has_parent: bool) fails { Throw } {
+fn Vm.new_class(mut vm: Vm, has_parent: bool) needs { Cpu } fails { Throw } {
     let n = vm.stack.len()
     let parent = vm.stack.at[n - 2]
     let .Object(constructor) = vm.stack.at[n - 1] else { return }
@@ -1361,7 +1371,7 @@ fn Vm.spread_args(mut vm: Vm) -> u64 fails { Throw } {
 }
 
 /// Ends the running function. Answers a value if that was the frame above `floor`.
-fn Vm.leave(mut vm: Vm, value: Value, floor: u64) -> Option<Value> fails { Throw } {
+fn Vm.leave(mut vm: Vm, value: Value, floor: u64) -> Option<Value> needs { Cpu } fails { Throw } {
     let frame = vm.frames[vm.frames.len() - 1]
     let answer = value
     if frame.is_construct && !(value is .Object(_)) { answer = frame.this_ }
@@ -1377,14 +1387,14 @@ fn Vm.leave(mut vm: Vm, value: Value, floor: u64) -> Option<Value> fails { Throw
 }
 
 /// Copies what `Object.keys` would show, and symbols.
-pub fn Vm.copy_props(mut vm: Vm, source: Value, target: u32, skipped: Vec<u32>) fails { Throw } {
+pub fn Vm.copy_props(mut vm: Vm, source: Value, target: u32, skipped: Vec<u32>) needs { Cpu } fails { Throw } {
     let from = source
     if source is .String(_) { from = .Object(vm.to_object(source)?) }
     let .Object(id) = from else { return }
     let (f, t) = (id.to_u64(), target.to_u64())
-    let is_copy = skipped.is_empty() && vm.objects[t].shape == SHAPE_EMPTY && vm.objects[f].dict == NONE && (vm.objects[f].class is .Plain | .Node(_)) && vm.shapes[vm.objects[f].shape.to_u64()].is_simple
+    let is_copy = skipped.is_empty() && vm.objects[t].names.shape == SHAPE_EMPTY && vm.objects[f].names.dict == NONE && (vm.objects[f].class is .Plain | .Node(_)) && vm.shapes[vm.objects[f].names.shape.to_u64()].is_simple
     if is_copy && id != target {
-        vm.objects[t].shape = vm.objects[f].shape
+        vm.objects[t].names.shape = vm.objects[f].names.shape
         let values = vm.objects[f].slots.clone()
         vm.memory += VALUE_BYTES * values.len()
         vm.objects[t].slots = move values
@@ -1416,7 +1426,7 @@ fn Vm.template_object(mut vm: Vm, i: u64) -> Value {
 }
 
 /// Everything `for...in` visits, as strings.
-fn Vm.for_in_keys(mut vm: Vm, value: Value) -> Value fails { Throw } {
+fn Vm.for_in_keys(mut vm: Vm, value: Value) -> Value needs { Cpu } fails { Throw } {
     if value is .Undefined | .Null { return vm.array([]) }
     let at = vm.to_object(value)?
     let seen: Set<u32> = Set.new()

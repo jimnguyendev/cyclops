@@ -48,7 +48,7 @@ fn Vm.promise_data(vm: Vm, id: u32) -> u64 {
 }
 
 /// Settles a promise with a value, or lets it follow another promise.
-pub fn Vm.resolve(mut vm: Vm, id: u32, value: Value) {
+pub fn Vm.resolve(mut vm: Vm, id: u32, value: Value) needs { Cpu } {
     if value is .Object(other) {
         if other == id {
             let error = vm.type_error("Chaining cycle detected for promise")
@@ -88,7 +88,7 @@ pub fn Vm.react(mut vm: Vm, id: u32, reaction: Reaction) {
 }
 
 /// `value` itself if it is a promise, or a promise for it.
-pub fn Vm.promise_for(mut vm: Vm, value: Value) -> u32 fails { Throw } {
+pub fn Vm.promise_for(mut vm: Vm, value: Value) -> u32 needs { Cpu } fails { Throw } {
     if value is .Object(id) && vm.objects[id.to_u64()].class is .Promise(_) {
         let constructor = vm.get(value, A_CONSTRUCTOR)?
         if constructor is .Object(c) && vm.objects[c.to_u64()].class is .Native(.Promise) { return id }
@@ -111,7 +111,7 @@ pub fn Vm.settlers(mut vm: Vm, id: u32) -> (Value, Value) {
 }
 
 /// Runs jobs until none is left. Every entry into a script ends with this.
-pub fn Vm.run_jobs(mut vm: Vm) {
+pub fn Vm.run_jobs(mut vm: Vm) needs { Cpu } {
     if vm.is_in_jobs || vm.parked is .Some(_) { return }
     vm.is_in_jobs = true
     while vm.jobs.pop_front() is .Some(job) {
@@ -127,7 +127,7 @@ pub fn Vm.run_jobs(mut vm: Vm) {
     vm.is_in_jobs = false
 }
 
-fn Vm.run_job(mut vm: Vm, job: Job) {
+fn Vm.run_job(mut vm: Vm, job: Job) needs { Cpu } {
     // The collector must see what the job holds.
     let height = vm.roots.len()
     match job {
