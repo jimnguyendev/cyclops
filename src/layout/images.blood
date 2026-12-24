@@ -61,7 +61,7 @@ pub fn Layout.tidy_photos(mut l: Layout) {
 
 pub fn read_photo(d: Vec<u8>) -> Option<Photo> {
     if d.len() < 8 { return .None }
-    let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else { return read_drawing(d) }
+    let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else if d.len() > 16 && d[0] == 'R' && d[8] == 'W' && d[9] == 'E' { cyclops.paint.read_webp(d)? } else { return read_drawing(d) }
     let size = (picture.width.to_f64(), picture.height.to_f64())
     .Some(Photo { picture, size })
 }

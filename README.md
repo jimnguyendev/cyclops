@@ -98,14 +98,14 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
 - **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
-- **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, and PNG, JPEG and GIF images are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
+- **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, SVG, and PNG, JPEG, GIF and WebP images are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **Canvas:** two-dimensional, with real pixels: paths, text, gradients, patterns, shadows, all blend modes, `drawImage`, `getImageData`, `toBlob`, `createImageBitmap` and `OffscreenCanvas`. Pixels of other origins stay unreadable, as in any browser.
 - **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia, the BBC and Hacker News.
 
 ## What does not work
 
 - PDF.
-- In screenshots: WebP and AVIF images, fonts that a page brings along, filters, and the content of iframes.
+- In screenshots: AVIF images, fonts that a page brings along, filters, and the content of iframes.
 - Pictures of text need fonts on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
@@ -155,6 +155,7 @@ node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly s
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser
 BIN=./cyclops node tools/houses.mjs                # tabs on threads that must look like one browser
 BIN=./cyclops node tools/profiles.mjs              # what must still be there after a restart
+BIN=./cyclops node tools/images.mjs                # every image format, whole and damaged
 CYCLOPS=./cyclops node tools/html_spec.mjs PATH_TO_WPT
 node tools/bench.mjs --ours PATH_TO_BINARY
 ```

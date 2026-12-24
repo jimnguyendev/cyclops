@@ -1,0 +1,401 @@
+/// The lossless WebP format, VP8L.
+///
+/// Every pixel is a literal colour, a colour used lately, or the start of a run seen before. Five
+/// code tables say which: one for green, lengths and lately used colours, and one each for red, blue,
+/// alpha and distances. Different parts of a picture can have different tables.
+///
+/// Before that, the encoder has changed the colours so that they repeat more often: a pixel is
+/// written as the difference to a guess, for example. Those steps are undone at the end, last first.
+namespace cyclops.paint
+
+/// Bits come lowest first. Behind the end there are zeros, and `is_over` says so.
+priv struct Low { at: u64, end: u64, hold: u64, count: u64, is_over: bool }
+
+@inline
+priv fn Low.fill(mut b: Low, d: Vec<u8>) {
+    while b.count <= 48 {
+        if b.at < b.end { b.hold = b.hold | (d[b.at].to_u64() << b.count) } else if b.at > b.end + 16 { b.is_over = true }
+        b.at += 1
+        b.count += 8
+    }
+}
+
+@inline
+priv fn Low.take(mut b: Low, d: Vec<u8>, n: u64) -> u64 {
+    if b.count < n { b.fill(d) }
+    let out = b.hold & ((1u64 << n) - 1)
+    b.hold = b.hold >> n
+    b.count -= n
+    out
+}
+
+/// A code table. `quick` has the symbol for the next 8 bits, times 16, and the length of its code; 0
+/// stands for a longer code, which is then found bit by bit.
+priv struct Table { quick: Vec<u16>, counts: [u32; 16], symbols: Vec<u16>, only: Option<u64> }
+
+/// From the length of the code of each symbol.
+priv fn table_of(lengths: Vec<u8>) -> Option<Table> {
+    let counts: [u32; 16] = [0; 16]
+    let used: u64 = 0
+    let last: u64 = 0
+    for i in 0..lengths.len() {
+        if lengths[i] == 0 { continue }
+        counts[lengths[i].to_u64()] += 1
+        used += 1
+        last = i
+    }
+    if used <= 1 { return .Some(Table { quick: [], counts, symbols: [], only: .Some(last) }) }
+    // Each code must be the start of no other, and together they must cover everything.
+    let left: i64 = 1
+    let starts: [u64; 17] = [0; 17]
+    for n in 1..16u64 {
+        left = left * 2 - counts[n].to_i64()
+        if left < 0 { return .None }
+        starts[n + 1] = starts[n] + counts[n].to_u64()
+    }
+    if left != 0 { return .None }
+    let symbols: Vec<u16> = std.Vec.filled(used, 0)
+    for i in 0..lengths.len() {
+        let n = lengths[i].to_u64()
+        if n == 0 { continue }
+        symbols[starts[n]] = i.to_u16()
+        starts[n] += 1
+    }
+    let quick: Vec<u16> = std.Vec.filled(256, 0)
+    let (code, at): (u64, u64) = (0, 0)
+    for n in 1..9u64 {
+        for _ in 0..counts[n] {
+            // Codes are written highest bit first, but read from the low end.
+            let turned: u64 = 0
+            for i in 0..n { if code >> i & 1 != 0 { turned = turned | (1u64 << (n - 1 - i)) } }
+            while turned < 256 {
+                quick[turned] = symbols[at] * 16 + n.to_u16()
+                turned += 1u64 << n
+            }
+            code += 1
+            at += 1
+        }
+        code = code * 2
+    }
+    .Some(Table { quick, counts, symbols, only: .None })
+}
+
+@inline
+priv fn Low.symbol(mut b: Low, d: Vec<u8>, t: Table) -> u64 {
+    if t.only is .Some(s) { return s }
+    if b.count < 16 { b.fill(d) }
+    let found = t.quick[b.hold & 255].to_u64()
+    if found != 0 {
+        b.hold = b.hold >> (found & 15)
+        b.count -= found & 15
+        return found >> 4
+    }
+    let (code, first, at): (u64, u64, u64) = (0, 0, 0)
+    for n in 1..16u64 {
+        code = code * 2 + (b.hold >> (n - 1) & 1)
+        let count = t.counts[n].to_u64()
+        if code < first + count {
+            b.hold = b.hold >> n
+            b.count -= n
+            return t.symbols[at + code - first].to_u64()
+        }
+        at += count
+        first = (first + count) * 2
+    }
+    b.is_over = true
+    0
+}
+
+priv const LENGTH_ORDER: [u64; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// A table is written as code lengths, and these are packed with a small table of their own.
+priv fn Low.table(mut b: Low, d: Vec<u8>, size: u64) -> Option<Table> {
+    let lengths: Vec<u8> = std.Vec.filled(size, 0)
+    if b.take(d, 1) == 1 {
+        let is_pair = b.take(d, 1) == 1
+        let is_long = b.take(d, 1) == 1
+        let one = b.take(d, if is_long { 8 } else { 1 })
+        if one >= size { return .None }
+        lengths[one] = 1
+        if is_pair {
+            let two = b.take(d, 8)
+            if two >= size { return .None }
+            lengths[two] = 1
+        }
+        return table_of(lengths)
+    }
+    let small: Vec<u8> = std.Vec.filled(19, 0)
+    for i in 0..b.take(d, 4) + 4 { small[LENGTH_ORDER[i]] = b.take(d, 3).to_u8() }
+    let packed_ = table_of(small)?
+    let left = size
+    if b.take(d, 1) == 1 {
+        let bits = 2 + 2 * b.take(d, 3)
+        left = 2 + b.take(d, bits)
+    }
+    let (at, before): (u64, u8) = (0, 8)
+    while at < size && left > 0 {
+        left -= 1
+        let s = b.symbol(d, packed_)
+        if s < 16 {
+            lengths[at] = s.to_u8()
+            at += 1
+            if s != 0 { before = s.to_u8() }
+            continue
+        }
+        let (many, what): (u64, u8) = if s == 16 { (3 + b.take(d, 2), before) } else if s == 17 { (3 + b.take(d, 3), 0) } else { (11 + b.take(d, 7), 0) }
+        if at + many > size { return .None }
+        for _ in 0..many {
+            lengths[at] = what
+            at += 1
+        }
+    }
+    table_of(lengths)
+}
+
+/// Lengths and distances: a symbol for the size, then the bits below it.
+@inline
+priv fn Low.stretch(mut b: Low, d: Vec<u8>, s: u64) -> u64 {
+    if s < 4 { return s + 1 }
+    let extra = (s - 2) >> 1
+    ((2 + (s & 1)) << extra) + b.take(d, extra) + 1
+}
+
+@overflow(wrap)
+priv fn seat(color: u32, bits: u64) -> u64 { (color * 0x1e35a7bdu32 >> (32 - bits.to_u32())).to_u64() }
+
+/// No honest picture has more.
+priv const MOST_GROUPS: u64 = 10_000
+
+/// The pixels of a picture, or of one of the small pictures that describe it.
+priv fn Low.pixels(mut b: Low, d: Vec<u8>, width: u64, height: u64, is_whole: bool) -> Option<Vec<u32>> {
+    let cache_bits: u64 = 0
+    if b.take(d, 1) == 1 {
+        cache_bits = b.take(d, 4)
+        if cache_bits < 1 || cache_bits > 11 { return .None }
+    }
+    let lately: Vec<u32> = std.Vec.filled(if cache_bits == 0 { 0u64 } else { 1u64 << cache_bits }, 0)
+    // Which tables a tile uses.
+    let (tile, across, tiles, groups): (u64, u64, Vec<u32>, u64) = (0, 0, [], 1)
+    if is_whole && b.take(d, 1) == 1 {
+        tile = b.take(d, 3) + 2
+        across = parts(width, tile)
+        tiles = b.pixels(d, across, parts(height, tile), false)?
+        for i in 0..tiles.len() {
+            tiles[i] = tiles[i] >> 8 & 0xffff
+            groups = std.num.max(groups, tiles[i].to_u64() + 1)
+        }
+        if groups > MOST_GROUPS { return .None }
+    }
+    let tables: Vec<Table> = Vec.with_capacity(groups * 5)
+    for _ in 0..groups {
+        for size in [280 + lately.len(), 256, 256, 256, 40] {
+            tables.push(b.table(d, size)?)
+            if b.is_over { return .None }
+        }
+    }
+    let total = width * height
+    let out: Vec<u32> = std.Vec.filled(total, 0)
+    let (at, x, y, g): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let mask = (1u64 << tile) - 1
+    let is_tiled = !tiles.is_empty()
+    while at < total {
+        if is_tiled && x & mask == 0 { g = tiles[(y >> tile) * across + (x >> tile)].to_u64() * 5 }
+        let s = b.symbol(d, tables[g])
+        if s < 256 {
+            let red = b.symbol(d, tables[g + 1])
+            let blue = b.symbol(d, tables[g + 2])
+            let alpha = b.symbol(d, tables[g + 3])
+            let color = (alpha << 24 | red << 16 | s << 8 | blue).to_u32()
+            out[at] = color
+            if cache_bits > 0 { lately[seat(color, cache_bits)] = color }
+        } else if s < 280 {
+            let length = std.num.min(b.stretch(d, s - 256), total - at)
+            let sign = b.symbol(d, tables[g + 4])
+            let code = b.stretch(d, sign)
+            let back = if code > 120 { code - 120 } else {
+                let n = NEARBY[code - 1].0 + NEARBY[code - 1].1 * width.to_i64()
+                if n < 1 { 1 } else { n.to_u64() }
+            }
+            if back > at || b.is_over { return .None }
+            for i in at..at + length {
+                let color = out[i - back]
+                out[i] = color
+                if cache_bits > 0 { lately[seat(color, cache_bits)] = color }
+            }
+            at += length
+            x += length
+            while x >= width {
+                x -= width
+                y += 1
+            }
+            if is_tiled && at < total { g = tiles[(y >> tile) * across + (x >> tile)].to_u64() * 5 }
+            continue
+        } else {
+            if s - 280 >= lately.len() { return .None }
+            out[at] = lately[s - 280]
+        }
+        at += 1
+        x += 1
+        if x == width {
+            x = 0
+            y += 1
+            if b.is_over { return .None }
+        }
+    }
+    .Some(out)
+}
+
+/// How many tiles of a size cover a length.
+priv fn parts(length: u64, bits: u64) -> u64 { (length + (1u64 << bits) - 1) >> bits }
+
+priv enum Step {
+    Guess { bits: u64, tiles: Vec<u32> }
+    Cross { bits: u64, tiles: Vec<u32> }
+    Green
+    /// Pixels are places in a list of colours, several to a pixel if the list is short.
+    List { bits: u64, colors: Vec<u32>, width: u64 }
+}
+
+/// The pixels of a VP8L stream behind its size, as alpha, red, green and blue.
+fn unpack_pixels(d: Vec<u8>, from: u64, to: u64, width: u64, height: u64) -> Option<Vec<u32>> {
+    let b = Low { at: from, end: to, hold: 0, count: 0, is_over: false }
+    let steps: Vec<Step> = []
+    let across = width
+    while b.take(d, 1) == 1 {
+        // Each step can be there once.
+        if steps.len() == 4 { return .None }
+        match b.take(d, 2) {
+            0 => {
+                let bits = b.take(d, 3) + 2
+                steps.push(.Guess { bits, tiles: b.pixels(d, parts(across, bits), parts(height, bits), false)? })
+            },
+            1 => {
+                let bits = b.take(d, 3) + 2
+                steps.push(.Cross { bits, tiles: b.pixels(d, parts(across, bits), parts(height, bits), false)? })
+            },
+            2 => steps.push(.Green),
+            _ => {
+                let size = b.take(d, 8) + 1
+                let colors = b.pixels(d, size, 1, false)?
+                for i in 1..size { colors[i] = sum(colors[i], colors[i - 1]) }
+                let bits: u64 = if size > 16 { 0 } else if size > 4 { 1 } else if size > 2 { 2 } else { 3 }
+                steps.push(.List { bits, colors, width: across })
+                across = parts(across, bits)
+            },
+        }
+    }
+    let p = b.pixels(d, across, height, true)?
+    while steps.try_pop() is .Some(step) {
+        match step {
+            .Guess { bits, tiles } => unguess(mut p, across, height, bits, tiles),
+            .Cross { bits, tiles } => uncross(mut p, across, bits, tiles),
+            .Green => for i in 0..p.len() {
+                let green = p[i] >> 8 & 255
+                p[i] = sum(p[i], green << 16 | green)
+            },
+            .List { bits, colors, width: wide } => {
+                let out: Vec<u32> = Vec.with_capacity(wide * height)
+                let (size, each) = (8u32 >> bits.to_u32(), (1u64 << bits) - 1)
+                for y in 0..height { for x in 0..wide {
+                    let packed_ = p[y * across + (x >> bits)] >> 8 & 255
+                    let place = (packed_ >> ((x & each).to_u32() * size) & ((1u32 << size) - 1)).to_u64()
+                    out.push(if place < colors.len() { colors[place] } else { 0 })
+                } }
+                p = out
+                across = wide
+            },
+        }
+    }
+    .Some(p)
+}
+
+/// Adds two colours, each part by itself.
+@inline
+@overflow(wrap)
+priv fn sum(a: u32, b: u32) -> u32 { (((a & 0xff00ff00) + (b & 0xff00ff00)) & 0xff00ff00) | (((a & 0x00ff00ff) + (b & 0x00ff00ff)) & 0x00ff00ff) }
+
+@inline
+priv fn halfway(a: u32, b: u32) -> u32 { (((a ^ b) & 0xfefefefe) >> 1) + (a & b) }
+
+@inline
+priv fn share(c: u32, shift: u32) -> i32 { (c >> shift & 255).to_i32() }
+
+priv fn unguess(mut p: Vec<u32>, width: u64, height: u64, bits: u64, tiles: Vec<u32>) {
+    let across = parts(width, bits)
+    p[0] = sum(p[0], 0xff000000)
+    for x in 1..width { p[x] = sum(p[x], p[x - 1]) }
+    for y in 1..height {
+        let row = y * width
+        p[row] = sum(p[row], p[row - width])
+        let how: u32 = 0
+        for x in 1..width {
+            let i = row + x
+            if x == 1 || x & ((1u64 << bits) - 1) == 0 { how = tiles[(y >> bits) * across + (x >> bits)] >> 8 & 15 }
+            // The pixel right of the last one above is the first one of this row, as it is in memory.
+            let (left, above, corner, next) = (p[i - 1], p[i - width], p[i - width - 1], p[i - width + 1])
+            let guess = match how {
+                1 => left,
+                2 => above,
+                3 => next,
+                4 => corner,
+                5 => halfway(halfway(left, next), above),
+                6 => halfway(left, corner),
+                7 => halfway(left, above),
+                8 => halfway(corner, above),
+                9 => halfway(above, next),
+                10 => halfway(halfway(left, corner), halfway(above, next)),
+                11 => {
+                    let (to_left, to_above): (i32, i32) = (0, 0)
+                    for s in [0u32, 8, 16, 24] {
+                        to_left += far(share(above, s) - share(corner, s))
+                        to_above += far(share(left, s) - share(corner, s))
+                    }
+                    if to_left < to_above { left } else { above }
+                },
+                12 => {
+                    let c: u32 = 0
+                    for s in [0u32, 8, 16, 24] { c = c | (within(share(left, s) + share(above, s) - share(corner, s)).to_u32() << s) }
+                    c
+                },
+                13 => {
+                    let (middle, c) = (halfway(left, above), 0u32)
+                    for s in [0u32, 8, 16, 24] { c = c | (within(share(middle, s) + (share(middle, s) - share(corner, s)) / 2).to_u32() << s) }
+                    c
+                },
+                _ => 0xff000000,
+            }
+            p[i] = sum(p[i], guess)
+        }
+    }
+}
+
+@inline
+priv fn far(n: i32) -> i32 { if n < 0 { 0 - n } else { n } }
+
+/// Red and blue were written as what green does not already say about them.
+priv fn uncross(mut p: Vec<u32>, width: u64, bits: u64, tiles: Vec<u32>) {
+    let across = parts(width, bits)
+    for i in 0..p.len() {
+        let (c, t) = (p[i], tiles[(i / width >> bits) * across + (i % width >> bits)])
+        let green = as_signed(c >> 8 & 255)
+        let red = share(c, 16) + ((as_signed(t & 255) * green) >> 5) & 255
+        let blue = share(c, 0) + ((as_signed(t >> 8 & 255) * green) >> 5) + ((as_signed(t >> 16 & 255) * as_signed(red.to_u32())) >> 5) & 255
+        p[i] = c & 0xff00ff00 | red.to_u32() << 16 | blue.to_u32()
+    }
+}
+
+@inline
+priv fn as_signed(n: u32) -> i32 { if n > 127 { n.to_i32() - 256 } else { n.to_i32() } }
+
+fn read_lossless(d: Vec<u8>, from: u64, to: u64) -> Option<Picture> {
+    if to < from + 5 || d[from] != 0x2f { return .None }
+    let about = four(d, from + 1)
+    let (width, height, has_alpha) = ((about & 0x3fff) + 1, (about >> 14 & 0x3fff) + 1, about >> 28 & 1 != 0)
+    if about >> 29 != 0 || width * height > MOST_PIXELS { return .None }
+    let pixels = unpack_pixels(d, from + 5, to, width, height)?
+    for i in 0..pixels.len() {
+        let c = pixels[i]
+        pixels[i] = if !has_alpha || c >> 24 == 255 { c | 0xff000000 } else { multiplied(c >> 16 & 255, c >> 8 & 255, c & 255, c >> 24) }
+    }
+    .Some(Picture { width, height, pixels })
+}

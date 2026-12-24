@@ -8,7 +8,7 @@ const { document } = window;
 const PATIENCE = 5000;
 /** No side of a picture is longer than this. */
 const LONGEST = 16384;
-const ACCEPT = "image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
+const ACCEPT = "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
 
 const failed = new Set();
 const load = (url, then) => {

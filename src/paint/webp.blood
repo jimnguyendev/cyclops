@@ -1,0 +1,96 @@
+/// WebP files (RFC 9649): a box of chunks around one of two quite different formats.
+///
+/// `webp_lossy.blood` reads what began as a video format, `webp_lossless.blood` one that keeps every
+/// pixel. The lossy one knows no transparency, so that may lie next to it in a chunk of its own. Of
+/// a moving picture this reads the first one.
+namespace cyclops.paint
+
+pub fn read_webp(d: Vec<u8>) -> Option<Picture> {
+    let canvas: Option<(u64, u64)> = .None
+    let place: (u64, u64) = (0, 0)
+    let veil: Option<(u64, u64)> = .None
+    let (at, end): (u64, u64) = (12, d.len())
+    while at + 8 <= end {
+        let size = four(d, at + 4)
+        let (body, stop) = (at + 8, std.num.min(at + 8 + size, end))
+        match four(d, at) {
+            // "VP8X", "ALPH", "ANMF", "VP8L", "VP8 "
+            0x58385056 if stop >= body + 10 => canvas = .Some((three(d, body + 4) + 1, three(d, body + 7) + 1)),
+            0x48504c41 => veil = .Some((body, stop)),
+            0x464d4e41 if stop >= body + 16 => {
+                place = (three(d, body) * 2, three(d, body + 3) * 2)
+                // Its chunks are inside.
+                at = body + 16
+                end = stop
+                continue
+            },
+            0x4c385056 => return on_canvas(read_lossless(d, body, stop)?, canvas, place),
+            0x20385056 => {
+                let picture = read_lossy(d, body, stop)?
+                if veil is .Some((from, to)) { picture.cover_with(alpha_of(d, from, to, picture.width, picture.height)?) }
+                return on_canvas(picture, canvas, place)
+            },
+            _ => {},
+        }
+        at = body + size + size % 2
+    }
+    .None
+}
+
+fn three(d: Vec<u8>, at: u64) -> u64 { d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) }
+fn four(d: Vec<u8>, at: u64) -> u64 { three(d, at) | (d[at + 3].to_u64() << 24) }
+
+priv fn on_canvas(move picture: Picture, canvas: Option<(u64, u64)>, place: (u64, u64)) -> Option<Picture> {
+    let .Some((width, height)) = canvas else { return .Some(picture) }
+    if (width == picture.width && height == picture.height) { return .Some(picture) }
+    if width * height > MOST_PIXELS { return .None }
+    let pixels: Vec<u32> = std.Vec.filled(width * height, 0)
+    for y in 0..picture.height { for x in 0..picture.width {
+        if place.0 + x < width && place.1 + y < height { pixels[(place.1 + y) * width + place.0 + x] = picture.pixels[y * picture.width + x] }
+    } }
+    .Some(Picture { width, height, pixels })
+}
+
+priv fn Picture.cover_with(mut p: Picture, alpha: Vec<u8>) {
+    for i in 0..p.pixels.len() {
+        let c = p.pixels[i]
+        if alpha[i] != 255 { p.pixels[i] = multiplied(c >> 16 & 255, c >> 8 & 255, c & 255, alpha[i].to_u32()) }
+    }
+}
+
+/// How solid each pixel is. The levels may be packed like a lossless picture, as its green, and
+/// each may be written as the difference to its neighbours.
+priv fn alpha_of(d: Vec<u8>, from: u64, to: u64, width: u64, height: u64) -> Option<Vec<u8>> {
+    if from >= to { return .None }
+    let how = d[from]
+    let count = width * height
+    let out: Vec<u8> = []
+    match how & 3 {
+        0 => {
+            if to - from - 1 < count { return .None }
+            out = d[from + 1..from + 1 + count].to_vec()
+        },
+        1 => {
+            let pixels = unpack_pixels(d, from + 1, to, width, height)?
+            out = Vec.with_capacity(count)
+            for i in 0..count { out.push((pixels[i] >> 8 & 255).to_u8()) }
+        },
+        _ => return .None,
+    }
+    let filter = how >> 2 & 3
+    if filter == 0 { return .Some(out) }
+    for i in 1..count {
+        let guess: u8 = if i < width { out[i - 1] } else if i % width == 0 { out[i - width] } else {
+            match filter {
+                1 => out[i - 1],
+                2 => out[i - width],
+                _ => within(out[i - 1].to_i32() + out[i - width].to_i32() - out[i - width - 1].to_i32()),
+            }
+        }
+        out[i] = plus(out[i], guess)
+    }
+    .Some(out)
+}
+
+@inline
+fn within(n: i32) -> u8 { if n < 0 { 0 } else if n > 255 { 255 } else { n.to_u8() } }

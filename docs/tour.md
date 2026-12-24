@@ -69,6 +69,8 @@ The widths of letters are tables taken from the usual fonts, so words are as wid
 
 Painting comes last, and only if somebody wants a picture. `scene.blood` walks the boxes in the order of Appendix E of CSS 2.1: backgrounds, then floats, then text, and everything with a `z-index` in its turn. `src/paint` knows nothing of pages. It turns every shape, a letter as well as a rounded corner, into lines, works out how much of each pixel they cover, and lays colour over the canvas by that much. `path.blood` is the place to begin.
 
+Images are read by code of our own too, one file for each format. The three `webp` files show the two ways to make a picture small. `webp_lossless.blood` keeps every pixel: it guesses each from its neighbours and writes down how far off the guess was. `webp_lossy.blood` is one frame of a VP8 film: it guesses whole blocks, keeps the rough part of what is left, and smooths the seams. An image comes from strangers, so `tools/images.mjs` damages the samples at random and sees whether the browser lives.
+
 A `canvas` uses the same painter. `57_canvas.js` keeps the state that a page sets, `native_canvas.blood` takes a path as one list of numbers, and `blend.blood` lays the paint. A canvas writes at once and cannot wait for a font to be read from disk, which only the browser around the page may do. So the browser looks into every script that arrives, and reads the plain fonts before it runs one that mentions `getContext`.
 
 This part was JavaScript at first, in the prelude. It took 80 to 90 % of the time on large pages. The old version was kept until both agreed on every box of 300 random pages.
