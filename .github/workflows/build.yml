@@ -17,7 +17,7 @@ jobs:
         include:
           - { name: linux-x86_64, on: ubuntu-22.04, sha256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c }
           - { name: linux-arm64, on: ubuntu-22.04-arm, sha256: 6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870 }
-          - { name: macos-arm64, on: macos-14, sha256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a }
+          - { name: macos-arm64, on: macos-latest, sha256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.on }}
     timeout-minutes: 30
@@ -39,8 +39,9 @@ jobs:
           file=blood-$BLOOD-${{ matrix.name }}.tar.gz
           curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/$file"
           echo "${{ matrix.sha256 }}  $file" | shasum -a 256 -c
-          mkdir -p "$HOME/.blood/unpacked" "$HOME/.blood/bin" && tar -xzf "$file" -C "$HOME/.blood/unpacked" && rm "$file"
-          ln -s "$(find "$HOME/.blood/unpacked" -name blood -type f | head -1)" "$HOME/.blood/bin/blood"
+          mkdir -p "$HOME/.blood/new" "$HOME/.blood/toolchains" "$HOME/.blood/bin" && tar -xzf "$file" -C "$HOME/.blood/new" && rm "$file"
+          mv "$(dirname "$(find "$HOME/.blood/new" -name blood -type f | head -1)")" "$HOME/.blood/toolchains/v$BLOOD"
+          ln -s "../toolchains/v$BLOOD/blood" "$HOME/.blood/bin/blood"
           "$HOME/.blood/bin/blood" --version
       - name: Build
         run: tools/dev.sh build && cp "$WORK/cyclops" ./cyclops && ls -l cyclops

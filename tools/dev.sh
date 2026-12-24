@@ -11,6 +11,8 @@ export BLOOD_JOBS="${BLOOD_JOBS:-3}"
 node "$here/tools/embed_prelude.mjs"
 mkdir -p "$work" && cp "$here/package.blood" "$here/package.lock" "$work/" && rm -rf "$work/src" && cp -R "$here/src" "$work/src"
 cd "$work"
+# Blood's TLS package comes from its repository, once for each machine.
+blood pkg fetch --offline </dev/null >log.txt 2>&1 || blood pkg fetch </dev/null >log.txt 2>&1 || { cat log.txt; exit 1; }
 run() { if "$@" </dev/null >log.txt 2>&1; then ok=0; else ok=1; fi; grep -v "^query" log.txt | $trim; return $ok; }
 trim="head -80"
 case "$1" in
