@@ -16,7 +16,7 @@ Try: write a test for `resolve("//cdn.example/x", ...)` before reading how it is
 
 ## 2. The network
 
-`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`
+`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`
 
 HTTP/1.1 is text: a few header lines out, header lines and a body back. A body ends in one of three ways: after `Content-Length` bytes, after the last chunk, or when the server hangs up. `http.blood` decides which.
 
@@ -25,6 +25,8 @@ One loop serves every connection of a tab. It asks the system which sockets are 
 A connection between two requests belongs to nobody. It goes into the shared `commons.blood`, and the next page that wants the same server gets it, on whichever thread it runs. Before that, every new tab paid 240 ms for a greeting that another tab had already done.
 
 A page from the network must not be sent on to a `file:` address. Without that rule a website could read files on the machine.
+
+With `--block-private-networks` a page cannot reach the machine or its neighbours either. The check looks at the address of the connection and not at the name in the URL: `localhost`, `2130706433`, `[::ffff:127.0.0.1]` and any name whose owner points it at 127.0.0.1 are the same place. Every connection starts in `Network.dial`, so one check there covers pages, redirects and WebSockets.
 
 ## 3. The tree
 
@@ -131,3 +133,19 @@ Now a tab lives in a house: a `Browser` of its own on its own thread, with the f
 What all pages share is in `src/net/commons.blood` under one lock: cookies, `localStorage`, idle connections. A page keeps a copy of its cookies, and the jar has a counter. Before a page runs, its house compares the counter and fetches a new copy if it has moved. The first version sent messages about changed cookies instead, and one of the ways to change a cookie was forgotten.
 
 Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fail.
+
+## 12. What stays
+
+`src/net/profile.blood`, `src/js/prelude/66_indexeddb.js`, `59_packing.js`
+
+Cookies, `localStorage` and databases outlive a page, and with `--profile-dir` the browser. They are kept as logs: a file only ever gets longer, by one entry for each thing that happened. To know what there is now, play the log from its start. A program that is killed while it writes leaves half an entry at the end. The next one sees that the checksum is wrong and cuts it off. Nothing else needs repair. When a log says much more than there is, it is written anew into a second file, which then takes the place of the first.
+
+A database lives in the memory of the pages that use it. When a transaction commits, the page sends its changes as one piece of bytes. The browser adds them to the log and passes them to the other pages of the origin, without knowing what they mean. The page that opens the database next gets the whole log and plays it. That is why IndexedDB needs no second implementation in Blood, and why a value is stored as bytes: playing a log of thousands of records would be slow if each one had to become an object.
+
+| 5,000 records with an index | In the page only | With a log |
+| --- | ---: | ---: |
+| Write them in one transaction | 285 ms | 480 ms |
+| Read all | 58 ms | 87 ms |
+| Open again after a reload | lost | 109 ms |
+
+Try: `node tools/profiles.mjs`, then let `whole` in `profile.blood` ignore the checksum and see what the killed browser leaves.

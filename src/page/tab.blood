@@ -149,6 +149,8 @@ pub enum Notice {
     Download { url: str, name: str }
     Close
     Stored { origin: str, key: Option<str>, old: Option<str>, value: Option<str> }
+    /// A transaction has changed a database. Without a change the database is gone.
+    Written { origin: str, name: str, count: u64, change: Vec<u8> }
     SocketCreated { id: str, url: str }
     SocketOpen { id: str, status: u64, headers: Vec<(str, str)> }
     SocketSent { id: str, is_text: bool, data: Vec<u8> }
@@ -328,7 +330,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
-    tab.hook("start", ["{\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},${tab.surroundings()}}"])
+    tab.hook("start", ["{\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }
@@ -585,6 +587,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
             if parsed is .Ok(url) { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
         },
         "storage" => tab.store(mut shared, about),
+        "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
         "dialog" => tab.tell(.Dialog(r.text.clone())),
         "console" => tab.tell(.Console(r.text.clone())),
         "exception" => tab.tell(.Exception(r.text.clone())),
@@ -928,7 +931,7 @@ priv fn Tab.watch_quiet(mut tab: Tab, shared: Shared) {
 
 // Storage
 
-priv fn Tab.store(mut tab: Tab, mut shared: Shared, about: std.json.Cursor) {
+priv fn Tab.store(mut tab: Tab, mut shared: Shared, about: std.json.Cursor) needs { std.sys.Fs } {
     let origin = tab.origin()
     let name = maybe(about, "key")
     let value = maybe(about, "value")
@@ -939,15 +942,40 @@ priv fn Tab.store(mut tab: Tab, mut shared: Shared, about: std.json.Cursor) {
         return tab.session.push((origin, fresh))
     }
     let context = tab.context
-    let old = shared.net.commons.with_mutex { mut c => swap_pair(mut c, context, origin, name, value) }
+    let old = shared.net.commons.with_mutex { mut c => c.set_pair(context, origin, name, value) }
     tab.notices.push(.Stored { origin, key: name, old, value })
 }
 
-/// Answers what the pair said before.
-priv fn swap_pair(mut c: cyclops.net.Commons, context: u64, origin: str, name: Option<str>, value: Option<str>) -> Option<str> {
-    let at = c.store(context, origin)
-    let old: Option<str> = .None
-    if name is .Some(k) { for p in c.stores[at].pairs { if p.0 == k { old = .Some(p.1.clone()) } } }
-    cyclops.net.put_pair(mut c.stores[at].pairs, name, value)
-    old
+/// Databases. The page keeps an open one in its own memory; here is what all pages have written.
+priv fn Tab.keep(mut tab: Tab, shared: Shared, about: std.json.Cursor, key: u64, how: str, body: Vec<u8>) needs { std.sys.Fs } {
+    let context = tab.context
+    let origin = tab.origin()
+    let name = text(about, "name")
+    let version = number(about, "version")
+    match how {
+        "db.open" => {
+            let (entries, count, room) = shared.net.commons.with_mutex { mut c =>
+                let (entries, count) = c.profile.database(context, origin, name)
+                (entries, count, c.profile.room(context, origin))
+            }
+            tab.answer(key, "end", "{\"count\":${count},\"room\":${room}}", .Some(entries))
+        },
+        "db.write" => {
+            let count = shared.net.commons.with_mutex { mut c => c.profile.write_database(context, origin, name, version, body) }
+            if count is .Some(n) { tab.notices.push(.Written { origin, name, count: n, change: body.clone() }) }
+        },
+        "db.renew" => {
+            let seen = number(about, "seen")
+            shared.net.commons.with_mutex { mut c => c.profile.renew_database(context, origin, name, version, body, seen) }
+        },
+        "db.drop" => {
+            shared.net.commons.with_mutex { mut c => if c.profile.find(context, "database", origin, name) is .Some(i) { c.profile.remove(i) } }
+            tab.notices.push(.Written { origin, name, count: 0, change: [] })
+        },
+        _ => {
+            let all = shared.net.commons.with_mutex { mut c => c.profile.databases(context, origin) }
+            let list: Vec<str> = ["{\"name\":${cyclops.js.quote(d.0)},\"version\":${d.1}}" for d in all]
+            tab.answer(key, "end", "[${std.text.join(list, ",")}]", .None)
+        },
+    }
 }

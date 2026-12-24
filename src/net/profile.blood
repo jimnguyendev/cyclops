@@ -1,0 +1,376 @@
+/// What the pages keep beyond their own life: `localStorage`, databases (IndexedDB) and cookies.
+///
+/// All of it lives in logs. A log is a list of entries, and an entry says one thing that happened:
+/// a pair was set, a transaction was committed. Nothing is ever changed in place. Who wants the
+/// present state plays the log from its start, and a log that has grown much longer than what it
+/// says is written anew.
+///
+/// Without a profile the logs are in memory and end with the browser. With one (`--profile-dir`)
+/// each is a file `1.log`, `2.log` and so on, whose first entry says what the log is about. A
+/// process that dies while it writes leaves half an entry at the end, and the next one cuts it off.
+///
+/// ```text
+/// entry    length u32 | checksum u32 | tag u64 | payload      (little endian)
+/// ```
+///
+/// What tag and payload mean is up to the kind of log. Databases are written and read by the page,
+/// see `js/prelude/66_indexeddb.js`; here they are bytes.
+namespace cyclops.net
+
+pub struct Log {
+    pub context: u64
+    /// `cookies`, `local` or `database`.
+    pub kind: str
+    pub origin: str
+    pub name: str
+    /// The number of its file, or 0 if it has none.
+    priv file: u64
+    /// The entries, if there is no file.
+    priv bytes: Vec<u8>
+    pub size: u64
+    /// How many entries were added since the browser started. Pages use it to tell what they know.
+    pub count: u64
+    /// Its file could not be written. What came later would not make sense without the lost part.
+    priv is_broken: bool
+}
+
+pub struct Profile {
+    /// Empty without a directory.
+    dir: str
+    logs: Vec<Log>
+    next: u64
+    /// The state of the cookie jar that is on disk.
+    saved: u64
+    /// Why something could not be saved, for the one who started the browser. Told once.
+    pub trouble: str
+}
+
+priv const HEAD: u64 = 16
+/// What one origin may keep, with a directory and without.
+priv const MOST_ON_DISK: u64 = 1_073_741_824
+priv const MOST_IN_MEMORY: u64 = 268_435_456
+/// Read and write for the owner only: there are cookies in it.
+priv const PRIVATE: u32 = 384
+priv const PRIVATE_DIR: u32 = 448
+
+pub fn no_profile() -> Profile { Profile { dir: "", logs: [], next: 1, saved: 0, trouble: "" } }
+
+/// Opens the profile in `dir`, and makes the directory if there is none. Fails with `WouldBlock` if
+/// another browser has it.
+pub fn open_profile(dir: str) -> Profile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = no_profile()
+    p.dir = dir.clone()
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)? }
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${dir}/lock"), .ReadWriteCreate, PRIVATE)?
+    let held: Result<(), std.sys.IoError> = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)
+    // The system gives the lock back when the process ends, however it does.
+    let _ = std.os.into_raw(move lock)
+    if held is .Err(e) { fail e }
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.ends_with(".log") { continue }
+        let file = std.num.parse_u64(entry.name[0..entry.name.len() - 4].clone()) ?? continue
+        p.next = std.num.max(p.next, file + 1)
+        let start = first_part("${dir}/${entry.name}")?
+        let about = if whole(start, 0) is .Some(end) { words(start, HEAD, end) } else { [] }
+        if about.len() != 3 { continue }
+        p.logs.push(Log { context: 0, kind: about[0].clone(), origin: about[1].clone(), name: about[2].clone(), file, bytes: [], size: std.sys.Fs.stat("${dir}/${entry.name}")?.len, count: 0, is_broken: false })
+    }
+    p
+}
+
+// Frames
+
+priv fn put_u32(mut out: Vec<u8>, n: u64) { for i in 0..4u64 { out.push(((n >> (i * 8)) & 255).to_u8()) } }
+priv fn get_u32(bytes: Vec<u8>, at: u64) -> u64 { bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8) | (bytes[at + 2].to_u64() << 16) | (bytes[at + 3].to_u64() << 24) }
+
+fn entry(tag: u64, payload: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(HEAD + payload.len())
+    put_u32(mut out, payload.len())
+    put_u32(mut out, std.hash.crc32(payload[..]).to_u64())
+    put_u32(mut out, tag & 0xffff_ffff)
+    put_u32(mut out, tag >> 32)
+    out.append_copy(payload)
+    out
+}
+
+/// Where the entry at `at` ends, if it is there as it was written.
+priv fn whole(bytes: Vec<u8>, at: u64) -> Option<u64> {
+    if bytes.len() < at + HEAD { return .None }
+    let end = at + HEAD + get_u32(bytes, at)
+    if end > bytes.len() || std.hash.crc32(bytes[at + HEAD..end]).to_u64() != get_u32(bytes, at + 4) { return .None }
+    .Some(end)
+}
+
+fn tag_at(bytes: Vec<u8>, at: u64) -> u64 { get_u32(bytes, at + 8) | (get_u32(bytes, at + 12) << 32) }
+
+/// Some texts as a payload: each with its length in front.
+fn payload_of(texts: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for t in texts {
+        let bytes: [u8] = t
+        put_u32(mut out, bytes.len)
+        out.append_copy(bytes.to_vec())
+    }
+    out
+}
+
+fn words(bytes: Vec<u8>, from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = from
+    while at + 4 <= to {
+        let end = at + 4 + get_u32(bytes, at)
+        if end > to { break }
+        out.push(std.text.from_utf8_lossy(bytes[at + 4..end]))
+        at = end
+    }
+    out
+}
+
+// Files
+
+/// The start of a file, enough for its first entry.
+priv fn first_part(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let got = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 65536, mut got)?
+    got.into_vec()
+}
+
+priv fn write_file(path: str, how: std.sys.OpenHow, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, PRIVATE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes[..])?
+}
+
+/// Puts a whole file in place of another, so that at any time there is one or the other.
+priv fn swap_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file("${path}.new", .Truncate, bytes)?
+    std.sys.Fs.rename("${path}.new", path)?
+}
+
+priv fn Profile.path(p: Profile, file: u64) -> str { "${p.dir}/${file}.log" }
+
+priv fn Profile.complain(mut p: Profile, i: u64, e: std.sys.IoError) {
+    p.logs[i].is_broken = true
+    if p.trouble.is_empty() { p.trouble = "cannot save to ${e.path}: ${e.kind.message()}" }
+}
+
+// Logs
+
+pub fn Profile.find(p: Profile, context: u64, kind: str, origin: str, name: str) -> Option<u64> {
+    for i in 0..p.logs.len() {
+        let l: view Log = p.logs[i]
+        if l.context == context && l.kind == kind && l.origin == origin && l.name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The entries of a log. Of a damaged one, those before the damage.
+pub fn Profile.read(mut p: Profile, i: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if p.logs[i].file == 0 { return p.logs[i].bytes.clone() }
+    let path = p.path(p.logs[i].file)
+    let got: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    let bytes: Vec<u8> = match got {
+        .Ok(b) => b,
+        .Err(e) => {
+            p.complain(i, e)
+            return []
+        },
+    }
+    // The first entry is the name of the log.
+    let start = whole(bytes, 0) ?? 0
+    let end = start
+    while whole(bytes, end) is .Some(next) { end = next }
+    if end < bytes.len() {
+        bytes.truncate(end)
+        let mended: Result<(), std.sys.IoError> = try swap_file(path, bytes)
+        if mended is .Err(e) { p.complain(i, e) }
+    }
+    p.logs[i].size = end
+    bytes[start..end].to_vec()
+}
+
+/// Adds entries to a log, and makes the log if there is none. Answers its place.
+pub fn Profile.add(mut p: Profile, context: u64, kind: str, origin: str, name: str, entries: Vec<u8>) -> u64 needs { std.sys.Fs } {
+    let i = p.find(context, kind, origin, name) ?? p.begin(context, kind, origin, name)
+    p.logs[i].count += 1
+    if p.logs[i].is_broken { return i }
+    p.logs[i].size += entries.len()
+    if p.logs[i].file == 0 { p.logs[i].bytes.append_copy(entries) } else {
+        let done: Result<(), std.sys.IoError> = try write_file(p.path(p.logs[i].file), .Append, entries)
+        if done is .Err(e) { p.complain(i, e) }
+    }
+    i
+}
+
+priv fn Profile.begin(mut p: Profile, context: u64, kind: str, origin: str, name: str) -> u64 needs { std.sys.Fs } {
+    // Only the default context is there again next time, and only for pages that have an origin.
+    let has_file = !p.dir.is_empty() && context == 0 && origin != "null"
+    p.logs.push(Log { context, kind: kind.clone(), origin: origin.clone(), name: name.clone(), file: if has_file { p.next } else { 0 }, bytes: [], size: 0, count: 0, is_broken: false })
+    let i = p.logs.len() - 1
+    if has_file {
+        p.next += 1
+        p.renew(i, [])
+    }
+    i
+}
+
+/// Says the same with fewer entries.
+pub fn Profile.renew(mut p: Profile, i: u64, entries: Vec<u8>) needs { std.sys.Fs } {
+    if p.logs[i].file == 0 {
+        p.logs[i].size = entries.len()
+        p.logs[i].bytes = entries.clone()
+        return
+    }
+    let all = entry(0, payload_of([p.logs[i].kind.clone(), p.logs[i].origin.clone(), p.logs[i].name.clone()]))
+    all.append_copy(entries)
+    p.logs[i].size = all.len()
+    let done: Result<(), std.sys.IoError> = try swap_file(p.path(p.logs[i].file), all)
+    match done {
+        .Ok(_) => p.logs[i].is_broken = false,
+        .Err(e) => p.complain(i, e),
+    }
+}
+
+pub fn Profile.remove(mut p: Profile, i: u64) needs { std.sys.Fs } {
+    if p.logs[i].file != 0 { let _ = try std.sys.Fs.remove(p.path(p.logs[i].file)) }
+    let _ = p.logs.try_remove(i)
+}
+
+/// Removes what a context has kept, or an origin in it. An empty text stands for any.
+pub fn Profile.remove_all(mut p: Profile, context: u64, kind: str, origin: str) needs { std.sys.Fs } {
+    let i = p.logs.len()
+    while i > 0 {
+        i -= 1
+        let is_meant = p.logs[i].context == context && (kind.is_empty() || p.logs[i].kind == kind) && (origin.is_empty() || p.logs[i].origin == origin)
+        if is_meant { p.remove(i) }
+    }
+}
+
+// Databases
+
+/// All that was written to a database, and how many writes this browser has seen.
+pub fn Profile.database(mut p: Profile, context: u64, origin: str, name: str) -> (Vec<u8>, u64) needs { std.sys.Fs } {
+    let .Some(i) = p.find(context, "database", origin, name) else { return ([], 0) }
+    (p.read(i), p.logs[i].count)
+}
+
+/// Adds a transaction. `version` is the one that the database has after it.
+pub fn Profile.write_database(mut p: Profile, context: u64, origin: str, name: str, version: u64, change: Vec<u8>) -> Option<u64> needs { std.sys.Fs } {
+    if p.room(context, origin) < change.len() { return .None }
+    let i = p.add(context, "database", origin, name, entry(version, change))
+    .Some(p.logs[i].count)
+}
+
+/// Puts one entry in place of all, if whoever made it has seen them all.
+pub fn Profile.renew_database(mut p: Profile, context: u64, origin: str, name: str, version: u64, whole: Vec<u8>, seen: u64) needs { std.sys.Fs } {
+    if p.find(context, "database", origin, name) is .Some(i) && p.logs[i].count == seen { p.renew(i, entry(version, whole)) }
+}
+
+/// Names and versions.
+pub fn Profile.databases(mut p: Profile, context: u64, origin: str) -> Vec<(str, u64)> needs { std.sys.Fs } {
+    let out: Vec<(str, u64)> = []
+    for i in 0..p.logs.len() {
+        if p.logs[i].context != context || p.logs[i].kind != "database" || p.logs[i].origin != origin { continue }
+        let bytes = p.read(i)
+        let at: u64 = 0
+        let version: u64 = 0
+        while at < bytes.len() {
+            version = tag_at(bytes, at)
+            at += HEAD + get_u32(bytes, at)
+        }
+        if version > 0 { out.push((p.logs[i].name.clone(), version)) }
+    }
+    out
+}
+
+/// How much more an origin may keep in databases.
+pub fn Profile.room(p: Profile, context: u64, origin: str) -> u64 {
+    let used: u64 = 0
+    for l in p.logs { if l.context == context && l.kind == "database" && l.origin == origin { used += l.size } }
+    let most = if p.dir.is_empty() { MOST_IN_MEMORY } else { MOST_ON_DISK }
+    if used < most { most - used } else { 0 }
+}
+
+// `localStorage`. The tag says what happened.
+
+priv const SET: u64 = 0
+priv const REMOVE: u64 = 1
+priv const CLEAR: u64 = 2
+
+priv fn weight(pairs: Vec<(str, str)>) -> u64 {
+    let n: u64 = 0
+    for p in pairs { n += p.0.len() + p.1.len() + HEAD + 8 }
+    n
+}
+
+priv fn entries_of(pairs: Vec<(str, str)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in pairs { out.append_move(entry(SET, payload_of([p.0.clone(), p.1.clone()]))) }
+    out
+}
+
+/// What the last browser with this profile has left.
+fn Profile.pairs(mut p: Profile, context: u64, origin: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let .Some(i) = p.find(context, "local", origin, "") else { return out }
+    let bytes = p.read(i)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = at + HEAD + get_u32(bytes, at)
+        let said = words(bytes, at + HEAD, end)
+        match tag_at(bytes, at) {
+            SET if said.len() == 2 => put_pair(mut out, .Some(said[0].clone()), .Some(said[1].clone())),
+            REMOVE if said.len() == 1 => put_pair(mut out, .Some(said[0].clone()), .None),
+            CLEAR => out.clear(),
+            _ => {},
+        }
+        at = end
+    }
+    out
+}
+
+/// Notes that a pair was set or removed. `pairs` is what there is now.
+fn Profile.note(mut p: Profile, context: u64, origin: str, name: Option<str>, value: Option<str>, pairs: Vec<(str, str)>) needs { std.sys.Fs } {
+    if p.dir.is_empty() || context != 0 || origin == "null" { return }
+    let line = match name {
+        .None => entry(CLEAR, []),
+        .Some(k) => match value { .Some(v) => entry(SET, payload_of([k.clone(), v.clone()])), .None => entry(REMOVE, payload_of([k.clone()])) },
+    }
+    let i = p.add(context, "local", origin, "", line)
+    if p.logs[i].size > weight(pairs) * 2 + 262_144 { p.renew(i, entries_of(pairs)) }
+}
+
+// Cookies. The file is always written as a whole; the tag of a cookie is when it expires.
+
+fn Profile.jar(mut p: Profile, now_ms: f64) -> Jar needs { std.sys.Fs } {
+    let jar = Jar {}
+    let .Some(i) = p.find(0, "cookies", "", "") else { return jar }
+    let bytes = p.read(i)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = at + HEAD + get_u32(bytes, at)
+        let w = words(bytes, at + HEAD, end)
+        let expires = tag_at(bytes, at).to_f64()
+        if w.len() == 6 && expires > now_ms {
+            jar.cookies.push(Cookie { name: w[0].clone(), value: w[1].clone(), domain: w[2].clone(), path: w[3].clone(), same_site: w[4].clone(), host_only: w[5].contains("h"), secure: w[5].contains("s"), http_only: w[5].contains("o"), expires: .Some(expires) })
+        }
+        at = end
+    }
+    jar
+}
+
+/// Saves the cookies if they have changed. Those without a date end with the browser.
+fn Profile.save_jar(mut p: Profile, jar: Jar) needs { std.sys.Fs } {
+    if p.dir.is_empty() || jar.changes == p.saved { return }
+    p.saved = jar.changes
+    let out: Vec<u8> = []
+    for c in jar.cookies {
+        let .Some(end) = c.expires else { continue }
+        let flags = "${if c.host_only { "h" } else { "" }}${if c.secure { "s" } else { "" }}${if c.http_only { "o" } else { "" }}"
+        out.append_move(entry(std.f64.max(end, 0.0).to_u64(), payload_of([c.name.clone(), c.value.clone(), c.domain.clone(), c.path.clone(), c.same_site.clone(), flags])))
+    }
+    let i = p.find(0, "cookies", "", "") ?? p.begin(0, "cookies", "", "")
+    p.renew(i, out)
+}

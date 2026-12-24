@@ -1,4 +1,5 @@
-// IndexedDB, kept in memory for the life of the page.
+// IndexedDB. The page keeps the databases that it uses in its own memory, and the browser keeps a
+// log of every transaction (see `net/profile.blood`), which the next page plays from its start.
 //
 // Each request is carried out in a timer task of its own. The next task is set before the events
 // of the current one, so a transaction stays usable through the handlers and their microtasks and
@@ -74,7 +75,8 @@ const query = (v, what, required) => {
   return { lower: k, upper: k };
 };
 
-// Sorted lists. Records are { key, value }; index entries are { key, primary }.
+// Sorted lists. Records are { key, bytes, keys }: the value as bytes, and under which keys it is in
+// which index, as [index id, keys]. Index entries are { key, primary }.
 
 /** The first place where `test` no longer holds. */
 const search = (list, test) => { let a = 0, b = list.length; while (a < b) { const m = (a + b) >> 1; if (test(list[m])) a = m + 1; else b = m; } return a; };
@@ -115,17 +117,161 @@ const indexKeys = (index, value) => {
   const k = v === undefined ? undefined : toKey(v);
   return k === undefined ? [] : [k];
 };
+const keysFor = (store, value) => { const all = []; for (const index of store.indexes.values()) { const keys = indexKeys(index, value); if (keys.length) all.push([index.id, keys]); } return all; };
+const byKey = (a, b) => compare(a.key, b.key) || compare(a.primary, b.primary);
+/** The list of an index is made when somebody asks for it, and kept up from then on. */
 const entriesOf = (store, index) => {
-  if (index.at !== store.changes) {
+  if (index.list === null) {
     const list = [];
-    for (const r of store.records) for (const key of indexKeys(index, r.value)) list.push({ key, primary: r.key });
-    index.list = list.sort((a, b) => compare(a.key, b.key) || compare(a.primary, b.primary));
-    index.at = store.changes;
+    for (const r of store.records) for (const [id, keys] of r.keys) if (id === index.id) for (const key of keys) list.push({ key, primary: r.key });
+    index.list = list.sort(byKey);
   }
   return index.list;
 };
+const inIndexes = (store, r, isNew) => {
+  for (const index of store.indexes.values()) {
+    if (index.list === null) continue;
+    for (const [id, keys] of r.keys) if (id === index.id) for (const key of keys) {
+      const e = { key, primary: r.key }, i = search(index.list, (x) => byKey(x, e) < 0);
+      if (isNew) index.list.splice(i, 0, e); else index.list.splice(i, 1);
+    }
+  }
+};
+/** Puts a record in its place and answers the one that was there. */
+const putIn = (store, r) => {
+  const { records } = store, n = records.length;
+  if (n === 0 || compare(records[n - 1].key, r.key) < 0) { records.push(r); inIndexes(store, r, true); return undefined; }
+  const i = placeOf(records, r.key), old = records[i], there = compare(old.key, r.key) === 0;
+  if (there) inIndexes(store, old, false);
+  records.splice(i, there ? 1 : 0, r);
+  inIndexes(store, r, true);
+  return there ? old : undefined;
+};
+/** Takes all records in a range out and answers them. */
+const takeOut = (store, r) => {
+  const [a, b] = span(store.records, r);
+  if (a >= b) return [];
+  const gone = store.records.splice(a, b - a);
+  if (gone.length > 100) for (const index of store.indexes.values()) index.list = null;
+  else for (const x of gone) inIndexes(store, x, false);
+  return gone;
+};
+const addIndex = (store, index) => {
+  store.indexes.set(index.name, index);
+  for (const r of store.records) { const keys = indexKeys(index, host.fromBytes(r.bytes)); if (keys.length) r.keys.push([index.id, keys]); }
+};
 /** Whether another record already has one of these keys in a unique index. */
-const clashes = (store, index, value, primary) => indexKeys(index, value).some((k) => { const list = entriesOf(store, index), i = search(list, (e) => compare(e.key, k) < 0); for (let j = i; j < list.length && compare(list[j].key, k) === 0; j++) if (compare(list[j].primary, primary) !== 0) return true; return false; });
+const clashes = (store, index, all, primary) => all.some(([id, keys]) => id === index.id && keys.some((k) => { const list = entriesOf(store, index), i = search(list, (e) => compare(e.key, k) < 0); for (let j = i; j < list.length && compare(list[j].key, k) === 0; j++) if (compare(list[j].primary, primary) !== 0) return true; return false; }));
+
+// The log. A transaction becomes one change: a list of steps in JSON, and the values in one piece.
+//
+//   length of the JSON u32 | JSON | values
+//
+// Stores and indexes have numbers there, since their names can change.
+
+const toJson = (k) => k === undefined ? null : typeof k === "number" ? (Number.isFinite(k) ? k : { n: String(k) }) : typeof k === "string" ? k : k instanceof Date ? { d: +k } : k instanceof Uint8Array ? { b: [...k] } : k.map(toJson);
+const fromJson = (j) => j === null ? undefined : typeof j !== "object" ? j : Array.isArray(j) ? j.map(fromJson) : j.n !== undefined ? Number(j.n) : j.d !== undefined ? new Date(j.d) : new Uint8Array(j.b);
+const newDatabase = (name) => ({
+  name, version: 0, stores: new Map(), connections: new Set(), running: [], waiting: null, ids: 0,
+  // How many changes the browser had when it was asked, how many this page knows, changes by other
+  // pages that wait for a transaction to end, and how long the log is and may become.
+  first: 0, seen: 0, news: [], logged: 0, most: 1 << 20, room: Infinity, isGone: false,
+});
+const putStep = (store, r) => ["put", store.id, toJson(r.key), r.bytes.length, r.keys.map(([id, keys]) => [id, keys.map(toJson)])];
+const change = (steps, values) => {
+  const json = new Uint8Array(host.encodeText(JSON.stringify(steps)));
+  let size = 4 + json.length;
+  for (const v of values) size += v.length;
+  const all = new Uint8Array(size);
+  new DataView(all.buffer).setUint32(0, json.length, true); all.set(json, 4);
+  size = 4 + json.length;
+  for (const v of values) { all.set(v, size); size += v.length; }
+  return all;
+};
+const play = (data, bytes) => {
+  const end = 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true), stores = new Map();
+  for (const store of data.stores.values()) stores.set(store.id, store);
+  let at = end;
+  for (const [what, id, ...more] of JSON.parse(host.decodeText(bytes.buffer, bytes.byteOffset + 4, end - 4, false))) {
+    if (what === "version") { data.version = id; continue; }
+    const store = stores.get(id);
+    if (what === "store") {
+      const [name, keyPath, autoIncrement] = more, made = { id, name, keyPath, autoIncrement, next: 1, records: [], indexes: new Map(), deleted: false };
+      stores.set(id, made); data.stores.set(name, made); data.ids = Math.max(data.ids, id);
+      continue;
+    }
+    if (store === undefined) { if (what === "put") at += more[1]; continue; }
+    switch (what) {
+      case "put": { const [key, length, keys] = more; putIn(store, { key: fromJson(key), bytes: bytes.subarray(at, at + length), keys: keys.map(([i, k]) => [i, k.map(fromJson)]) }); at += length; break; }
+      case "remove": { const [lower, upper, lowerOpen, upperOpen] = more; takeOut(store, { lower: fromJson(lower), upper: fromJson(upper), lowerOpen, upperOpen }); break; }
+      case "next": store.next = more[0]; break;
+      case "rename": data.stores.delete(store.name); store.name = more[0]; data.stores.set(store.name, store); break;
+      case "drop": data.stores.delete(store.name); store.deleted = true; break;
+      case "index": { const [i, name, keyPath, unique, multiEntry] = more; addIndex(store, { id: i, name, keyPath, unique, multiEntry, list: null, deleted: false }); data.ids = Math.max(data.ids, i); break; }
+      case "dropIndex": for (const index of store.indexes.values()) if (index.id === more[0]) { store.indexes.delete(index.name); index.deleted = true; } break;
+    }
+  }
+};
+const storeStep = (s) => ["store", s.id, s.name, s.keyPath, s.autoIncrement], indexStep = (s, i) => ["index", s.id, i.id, i.name, i.keyPath, i.unique, i.multiEntry];
+/** Writes a log anew that says much more than there is. */
+const shorten = (data) => {
+  if (data.logged <= data.most) return;
+  let live = 0;
+  for (const store of data.stores.values()) for (const r of store.records) live += r.bytes.length + 100;
+  data.most = 2 * live + (1 << 20);
+  if (data.logged <= data.most || data.news.length || data.running.length) return;
+  const steps = [["version", data.version]], values = [];
+  for (const store of data.stores.values()) {
+    steps.push(storeStep(store), ["next", store.id, store.next]);
+    for (const index of store.indexes.values()) steps.push(indexStep(store, index));
+    for (const r of store.records) { steps.push(putStep(store, r)); values.push(r.bytes); }
+  }
+  const all = change(steps, values);
+  host.ask("db.renew", { name: data.name, version: data.version, seen: data.seen }, all);
+  data.logged = all.length;
+};
+/** Sends off what a transaction has done. Answers false if there is no room for it. */
+const save = (t) => {
+  const { data } = t;
+  if (!t.steps.length || !host.keeps || data.isGone) return true;
+  for (const store of t.counted) t.steps.push(["next", store.id, store.next]);
+  const all = change(t.steps, t.values);
+  if (all.length > data.room) return false;
+  host.ask("db.write", { name: data.name, version: data.version }, all);
+  data.room -= all.length; data.logged += all.length; data.seen++;
+  return true;
+};
+/** Takes in what other pages have written, unless a transaction here is in the middle of writing. */
+const catchUp = (data) => {
+  if (!data.news.length || data.running.some((tx) => { const t = TX.get(tx); return t.started && t.mode !== "readonly"; })) return;
+  for (const bytes of data.news.splice(0)) {
+    const old = data.version;
+    play(data, bytes);
+    data.seen++; data.logged += bytes.length; data.room -= bytes.length;
+    if (data.version !== old) for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion: old, newVersion: data.version }, IDBVersionChangeEvent);
+  }
+};
+host.setHook("database", (name, count, buffer) => {
+  const data = databases.get(name);
+  if (data === undefined || (buffer !== undefined && count <= data.first)) return;
+  if (buffer !== undefined) { data.news.push(new Uint8Array(buffer)); return catchUp(data); }
+  data.isGone = true;
+  databases.delete(name);
+  for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion: data.version, newVersion: null }, IDBVersionChangeEvent);
+});
+/** Finds a database, in this page or in the browser: `then(data, error)`, without data if there is none. */
+const load = (name, then) => {
+  const found = databases.get(name);
+  if (found !== undefined || !host.keeps) return then(found);
+  host.ask("db.open", { name }, undefined, (what, about, log) => {
+    const data = newDatabase(name);
+    data.first = data.seen = about.count; data.room = about.room; data.logged = log.length;
+    try { for (let at = 0; at < log.length;) { const n = new DataView(log.buffer, log.byteOffset + at).getUint32(0, true); play(data, log.subarray(at + 16, at + 16 + n)); at += 16 + n; } }
+    catch (e) { return then(undefined, fault("UnknownError", `Internal error opening the database: ${e}`)); }
+    if (data.version) { databases.set(name, data); shorten(data); }
+    then(data);
+  });
+};
 
 // Requests
 
@@ -188,7 +334,7 @@ class IDBTransaction extends EventTarget {
 host.handlers(IDBTransaction.prototype, ["onabort", "oncomplete", "onerror"]); platform(IDBTransaction);
 const newTransaction = (db, scope, mode, durability = "default") => {
   const tx = host.create(IDBTransaction.prototype), data = DB.get(db).data;
-  TX.set(tx, { db, scope, mode, durability, data, queue: [], undo: [], handles: new Map(), active: true, started: false, committing: false, finished: false, error: null });
+  TX.set(tx, { db, scope, mode, durability, data, queue: [], undo: [], steps: [], values: [], counted: new Set(), handles: new Map(), active: true, started: false, committing: false, finished: false, error: null });
   PARENT.set(tx, db);
   data.running.push(tx);
   return tx;
@@ -220,7 +366,7 @@ const step = (tx) => {
   if (error === null) { if (fire(request, "success").threw) abort(tx, fault("AbortError", "An exception was thrown in a success event handler.")); }
   else { const { threw, proceed } = fire(request, "error", { bubbles: true, cancelable: true }); if (threw || proceed) abort(tx, threw ? fault("AbortError", "An exception was thrown in an error event handler.") : error); }
 };
-const commit = (tx) => { const t = TX.get(tx); finish(tx); fire(tx, "complete"); t.then?.(true); };
+const commit = (tx) => { const t = TX.get(tx); if (!save(t)) return abort(tx, fault("QuotaExceededError", "There is no room for this transaction.")); finish(tx); shorten(t.data); fire(tx, "complete"); t.then?.(true); };
 const abort = (tx, error) => {
   const t = TX.get(tx);
   if (t.finished) return;
@@ -238,6 +384,7 @@ const finish = (tx) => {
   const t = TX.get(tx), running = t.data.running;
   t.finished = true; t.active = false;
   running.splice(running.indexOf(tx), 1);
+  catchUp(t.data);
   for (const other of running.slice()) start(other);
   DB.get(t.db).open.delete(tx);
   closed(t.db);
@@ -264,18 +411,16 @@ const usable = (s, what, writes) => {
   return t;
 };
 const copy = (v, what) => { try { return host.clone(v); } catch (e) { if (what === undefined || e?.name !== "DataCloneError") throw e; fail("DataCloneError", e.message, what); } };
-const insertRecord = (t, store, key, value) => {
-  const i = placeOf(store.records, key), old = store.records[i], there = old !== undefined && compare(old.key, key) === 0;
-  store.records.splice(i, there ? 1 : 0, { key, value });
-  store.changes++;
-  t.undo.push(() => { const j = placeOf(store.records, key); if (there) store.records.splice(j, 1, old); else store.records.splice(j, 1); store.changes++; });
+const insertRecord = (t, store, r) => {
+  const old = putIn(store, r);
+  t.steps.push(putStep(store, r)); t.values.push(r.bytes);
+  t.undo.push(() => { if (old === undefined) takeOut(store, { lower: r.key, upper: r.key }); else putIn(store, old); });
 };
 const removeRange = (t, store, r) => {
-  const [a, b] = span(store.records, r);
-  if (a >= b) return;
-  const gone = store.records.splice(a, b - a);
-  store.changes++;
-  t.undo.push(() => { for (const x of gone) store.records.splice(placeOf(store.records, x.key), 0, x); store.changes++; });
+  const gone = takeOut(store, r);
+  if (!gone.length) return;
+  t.steps.push(["remove", store.id, toJson(r.lower), toJson(r.upper), !!r.lowerOpen, !!r.upperOpen]);
+  t.undo.push(() => { for (const x of gone) putIn(store, x); });
 };
 /** `add` and `put`: the key is checked now, unique indexes when the request runs. */
 const write = (s, value, key, noOverwrite, what, source) => {
@@ -301,10 +446,11 @@ const write = (s, value, key, noOverwrite, what, source) => {
       k = store.next++;
       if (path !== null) inject(value, path, k);
     } else if (store.autoIncrement && typeof k === "number" && k >= store.next) store.next = Math.floor(Math.min(k, 2 ** 53)) + 1;
-    if (store.next !== before) t.undo.push(() => { store.next = before; });
+    if (store.next !== before) { t.counted.add(store); t.undo.push(() => { store.next = before; }); }
     if (noOverwrite) { const old = store.records[placeOf(store.records, k)]; if (old !== undefined && compare(old.key, k) === 0) fail("ConstraintError", "Key already exists in the object store."); }
-    for (const index of store.indexes.values()) if (index.unique && clashes(store, index, value, k)) fail("ConstraintError", `Unable to add key to index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
-    insertRecord(t, store, k, value);
+    const keys = keysFor(store, value);
+    for (const index of store.indexes.values()) if (index.unique && clashes(store, index, keys, k)) fail("ConstraintError", `Unable to add key to index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
+    insertRecord(t, store, { key: k, bytes: host.toBytes(value), keys });
     return out(k);
   });
 };
@@ -314,7 +460,7 @@ const reading = (kind, of) => {
   const what = (name) => `${name}' on '${kind}`;
   const list = (s) => s.index ? entriesOf(s.store, s.index) : s.store.records;
   const primary = (s, e) => out(s.index ? e.primary : e.key);
-  const value = (s, e) => copy((s.index ? s.store.records[placeOf(s.store.records, e.primary)] : e).value);
+  const value = (s, e) => host.fromBytes((s.index ? s.store.records[placeOf(s.store.records, e.primary)] : e).bytes);
   const run = (self, name, v, work, required) => { const s = of(self); usable(s, what(name)); const r = query(v, what(name), required); return ask(s.tx, self, () => work(s, r)); };
   return {
     get(key) { need(1, arguments.length, what("get")); return run(this, "get", key, (s, r) => { const [e] = slice(list(s), r, 1); return e && value(s, e); }, true); },
@@ -331,7 +477,7 @@ const STORE = field(), INDEX = field();
 class IDBObjectStore {
   constructor() { illegal(); }
   get name() { return STORE.get(this).store.name; }
-  set name(v) { const s = upgrading(STORE.get(this), "name' on 'IDBObjectStore"), stores = DB.get(TX.get(s.tx).db).data.stores, store = s.store, old = store.name; v = String(v); if (v === old) return; if (stores.has(v)) fail("ConstraintError", "An object store with the specified name already exists."); const move = (a, b) => { stores.delete(a); stores.set(b, store); store.name = b; }; move(old, v); TX.get(s.tx).undo.push(() => move(v, old)); }
+  set name(v) { const s = upgrading(STORE.get(this), "name' on 'IDBObjectStore"), stores = DB.get(TX.get(s.tx).db).data.stores, store = s.store, old = store.name; v = String(v); if (v === old) return; if (stores.has(v)) fail("ConstraintError", "An object store with the specified name already exists."); const move = (a, b) => { stores.delete(a); stores.set(b, store); store.name = b; }, t = TX.get(s.tx); move(old, v); t.steps.push(["rename", store.id, v]); t.undo.push(() => move(v, old)); }
   get keyPath() { const p = STORE.get(this).store.keyPath; return Array.isArray(p) ? [...p] : p; }
   get autoIncrement() { return STORE.get(this).store.autoIncrement; }
   get transaction() { return STORE.get(this).tx; }
@@ -357,8 +503,9 @@ class IDBObjectStore {
     const path = keyPathOf(keyPath, what), multiEntry = !!options?.multiEntry;
     if (path === null) fail("SyntaxError", "The keyPath argument contains an invalid key path.", what);
     if (multiEntry && Array.isArray(path)) fail("InvalidAccessError", "The keyPath argument was an array and the multiEntry option is true.", what);
-    const index = { name, keyPath: path, unique: !!options?.unique, multiEntry, list: [], at: -1, deleted: false };
-    store.indexes.set(name, index);
+    const index = { id: ++t.data.ids, name, keyPath: path, unique: !!options?.unique, multiEntry, list: null, deleted: false };
+    addIndex(store, index);
+    t.steps.push(indexStep(store, index));
     t.undo.push(() => { store.indexes.delete(name); index.deleted = true; });
     const handle = indexHandle(this, index);
     // Records that are already there may break uniqueness; that only shows as an abort.
@@ -370,8 +517,10 @@ class IDBObjectStore {
     need(1, arguments.length, what);
     const s = upgrading(STORE.get(this), what), store = s.store, index = store.indexes.get(String(name));
     if (index === undefined) fail("NotFoundError", "The specified index was not found.", what);
-    store.indexes.delete(index.name); index.deleted = true;
-    TX.get(s.tx).undo.push(() => { store.indexes.set(index.name, index); index.deleted = false; });
+    const t = TX.get(s.tx);
+    store.indexes.delete(index.name); index.deleted = true; index.list = null;
+    t.steps.push(["dropIndex", store.id, index.id]);
+    t.undo.push(() => { store.indexes.set(index.name, index); index.deleted = false; });
   }
 }
 host.def(IDBObjectStore.prototype, reading("IDBObjectStore", (o) => STORE.get(o)));
@@ -431,7 +580,7 @@ const advance = (c, count, to, toPrimary) => {
   if (found === undefined) { c.key = c.primary = c.value = undefined; c.got = false; return null; }
   c.key = found.key;
   c.primary = primaryOf(found);
-  if (c.withValue) c.value = copy(s.store.records[placeOf(s.store.records, c.primary)].value);
+  if (c.withValue) c.value = host.fromBytes(s.store.records[placeOf(s.store.records, c.primary)].bytes);
   c.got = true;
   return c.cursor;
 };
@@ -486,7 +635,7 @@ platform(IDBCursorWithValue);
 // Databases
 
 const DB = field();
-const databases = new Map(); // name -> { name, version, stores, connections, running, waiting }
+const databases = new Map(); // by name, see `newDatabase`
 class IDBDatabase extends EventTarget {
   constructor() { illegal(); }
   get name() { return DB.get(this).data.name; } get version() { return DB.get(this).version; }
@@ -498,8 +647,9 @@ class IDBDatabase extends EventTarget {
     name = String(name);
     if (data.stores.has(name)) fail("ConstraintError", "An object store with the specified name already exists.", what);
     if (autoIncrement && (path === "" || Array.isArray(path))) fail("InvalidAccessError", "The autoIncrement option was set but the keyPath option was empty or an array.", what);
-    const store = { name, keyPath: path, autoIncrement, next: 1, records: [], indexes: new Map(), changes: 0, deleted: false };
+    const store = { id: ++data.ids, name, keyPath: path, autoIncrement, next: 1, records: [], indexes: new Map(), deleted: false };
     data.stores.set(name, store);
+    t.steps.push(storeStep(store));
     t.undo.push(() => { data.stores.delete(store.name); store.deleted = true; });
     return storeHandle(DB.get(this).upgrade, store);
   }
@@ -509,6 +659,7 @@ class IDBDatabase extends EventTarget {
     const t = upgradeOf(this, what), { data } = DB.get(this), store = data.stores.get(String(name));
     if (store === undefined) fail("NotFoundError", "The specified object store was not found.", what);
     data.stores.delete(store.name); store.deleted = true;
+    t.steps.push(["drop", store.id]);
     t.undo.push(() => { data.stores.set(store.name, store); store.deleted = false; });
   }
   transaction(scope, mode = "readonly", options = undefined) {
@@ -566,17 +717,18 @@ const alone = (data, request, oldVersion, newVersion, then) => {
   data.waiting = () => later(then);
   if ([...data.connections].some((db) => !DB.get(db).closing)) fire(request, "blocked", { oldVersion, newVersion }, IDBVersionChangeEvent);
 };
-const openNow = (name, wanted, request, done) => {
-  const found = databases.get(name);
-  const data = found ?? { name, version: 0, stores: new Map(), connections: new Set(), running: [], waiting: null };
+const openNow = (name, wanted, request, done) => load(name, (found, trouble) => {
+  const data = found ?? newDatabase(name);
   const version = wanted ?? (data.version || 1), old = data.version;
   const give = (result, error) => { answer(request, result, error); done(); if (error) fire(request, "error", { bubbles: true, cancelable: true }); else fire(request, "success"); };
+  if (trouble) return give(undefined, trouble);
   if (version < old) return give(undefined, fault("VersionError", `The requested version (${version}) is less than the existing version (${old}).`));
   databases.set(name, data);
   if (version === old) return give(connect(data), null);
   alone(data, request, old, version, () => {
     const db = connect(data), tx = newTransaction(db, [], "versionchange"), t = TX.get(tx), d = DB.get(db);
     d.upgrade = tx; d.open.add(tx); d.version = data.version = version;
+    t.steps.push(["version", version]);
     t.undo.push(() => { data.version = d.version = old; if (old === 0) databases.delete(name); });
     t.started = true;
     t.then = (committed) => {
@@ -593,7 +745,7 @@ const openNow = (name, wanted, request, done) => {
     if (fire(request, "upgradeneeded", { oldVersion: old, newVersion: version }, IDBVersionChangeEvent).threw) abort(tx, fault("AbortError", "An exception was thrown in an upgradeneeded event handler."));
     PARENT.drop(request);
   });
-};
+});
 class IDBFactory {
   constructor() { illegal(); }
   open(name, version = undefined) {
@@ -609,19 +761,23 @@ class IDBFactory {
     need(1, arguments.length, "deleteDatabase' on 'IDBFactory");
     name = String(name);
     const request = newRequest(null, null, IDBOpenDBRequest);
-    inLine(name, (done) => {
-      const data = databases.get(name), old = data?.version ?? 0;
-      const gone = () => { databases.delete(name); answer(request, undefined); done(); fire(request, "success", { oldVersion: old, newVersion: null }, IDBVersionChangeEvent); };
+    inLine(name, (done) => load(name, (data) => {
+      const old = data?.version ?? 0;
+      const gone = () => { databases.delete(name); if (host.keeps) host.ask("db.drop", { name }); answer(request, undefined); done(); fire(request, "success", { oldVersion: old, newVersion: null }, IDBVersionChangeEvent); };
       if (data === undefined) gone(); else alone(data, request, old, null, gone);
-    });
+    }));
     return request;
   }
-  databases() { return Promise.resolve([...databases.values()].filter((d) => d.version).map(({ name, version }) => ({ name, version }))); }
+  databases() {
+    if (host.keeps) return new Promise((then) => host.ask("db.list", {}, undefined, (what, list) => then(list)));
+    return Promise.resolve([...databases.values()].filter((d) => d.version).map(({ name, version }) => ({ name, version })));
+  }
   cmp(a, b) { const what = "cmp' on 'IDBFactory"; need(2, arguments.length, what); return compare(validKey(a, what), validKey(b, what)); }
 }
 platform(IDBFactory);
 const factory = host.create(IDBFactory.prototype);
 defineProperty(window, "indexedDB", { get() { return factory; }, set: undefined, enumerable: true, configurable: true });
 };
+host.setHook("database", () => {}); // until this page has databases of its own
 host.lazy("indexedDB IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBDatabase IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue DOMStringList".split(" "), build);
 })

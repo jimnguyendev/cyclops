@@ -14,19 +14,30 @@ linear struct Parked { origin: str, wire: Wire, fd: i32, until: u64 }
 priv const NAME_NS: u64 = 60_000_000_000
 priv const MAX_PARKED: u64 = 64
 
+/// What the command line says about the network and what to keep.
+pub struct Setup { pub profile: Profile, pub is_walled: bool }
+
 pub linear struct Commons {
     /// One jar for each browser context; the first is the default one.
     pub jars: Vec<Jar>
     /// Browser contexts beside the default one, by the number of their jar.
     pub contexts: Vec<u64>
     pub stores: Vec<Store>
+    /// What outlives a page, and with a directory the browser.
+    pub profile: Profile
+    /// Pages may only reach the open internet, see `addresses.blood`.
+    pub is_walled: bool
     priv parked: Vec<Parked>
     /// Addresses, and until when they count.
     priv names: Map<str, (u64, Vec<std.sys.SocketAddr>)>
     priv roots: Option<tls.TrustStore>
 }
 
-pub fn new_commons() -> std.sync.Shared<std.sync.Mutex<Commons>> { std.sync.Shared.new_mutex(Commons { jars: [Jar {}], contexts: [], stores: [], parked: std.Vec.new_linear(), names: Map.new(), roots: .None }) }
+pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
+    let Setup { profile, is_walled } = setup
+    let jar = profile.jar(wall_ms())
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots: .None })
+}
 
 /// Gives up one's hold on the commons. Who lets go last closes the connections.
 pub fn let_go(move commons: std.sync.Shared<std.sync.Mutex<Commons>>) needs { std.sys.Net } {
@@ -36,11 +47,36 @@ pub fn let_go(move commons: std.sync.Shared<std.sync.Mutex<Commons>>) needs { st
     }
 }
 
-/// The place of an origin's storage, made when first asked for.
-pub fn Commons.store(mut c: Commons, context: u64, origin: str) -> u64 {
+/// The place of an origin's storage, read or made when first asked for.
+pub fn Commons.store(mut c: Commons, context: u64, origin: str) -> u64 needs { std.sys.Fs } {
     for i in 0..c.stores.len() { if c.stores[i].context == context && c.stores[i].origin == origin { return i } }
-    c.stores.push(Store { context, origin: origin.clone(), pairs: [] })
+    let pairs = c.profile.pairs(context, origin)
+    c.stores.push(Store { context, origin: origin.clone(), pairs })
     c.stores.len() - 1
+}
+
+/// Changes `localStorage`: sets or removes a pair, or removes all if there is no name. Answers what
+/// the pair said before.
+pub fn Commons.set_pair(mut c: Commons, context: u64, origin: str, name: Option<str>, value: Option<str>) -> Option<str> needs { std.sys.Fs } {
+    let at = c.store(context, origin)
+    let old: Option<str> = .None
+    if name is .Some(k) { for p in c.stores[at].pairs { if p.0 == k { old = .Some(p.1.clone()) } } }
+    put_pair(mut c.stores[at].pairs, name, value)
+    c.profile.note(context, origin, name, value, c.stores[at].pairs)
+    old
+}
+
+/// Writes down what is not on disk yet. Answers what went wrong, once.
+pub fn Commons.save(mut c: Commons) -> str needs { std.sys.Fs } {
+    c.profile.save_jar(c.jars[0])
+    std.mem.take(mut c.profile.trouble)
+}
+
+/// Forgets what the pages of a browser context have kept.
+pub fn Commons.forget(mut c: Commons, context: u64) needs { std.sys.Fs } {
+    c.jars[context] = Jar { changes: c.jars[context].changes + 1 }
+    c.stores.retain { x => x.context != context }
+    c.profile.remove_all(context, "", "")
 }
 
 /// Sets or removes one pair, or all of them if there is no name.

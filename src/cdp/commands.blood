@@ -207,7 +207,14 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
         },
         "Storage.clearDataForOrigin" => {
             let origin = cyclops.page.text(params, "origin")
-            b.shared.net.commons.with_mutex { mut c => c.stores.retain { x => x.origin != origin } }
+            let types = cyclops.page.text(params, "storageTypes")
+            b.shared.net.commons.with_mutex { mut c =>
+                if types.contains("all") || types.contains("local_storage") {
+                    c.stores.retain { x => x.origin != origin }
+                    c.profile.remove_all(0, "local", origin)
+                }
+                if types.contains("all") || types.contains("indexeddb") { c.profile.remove_all(0, "database", origin) }
+            }
             DONE
         },
         _ => fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" },
@@ -484,10 +491,9 @@ priv fn object_pairs(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
     out
 }
 
-fn forget_context(mut all: cyclops.net.Commons, context: u64) {
+fn forget_context(mut all: cyclops.net.Commons, context: u64) needs { std.sys.Fs } {
     all.contexts.retain { c => c != context }
-    all.jars[context] = cyclops.net.Jar {}
-    all.stores.retain { x => x.context != context }
+    all.forget(context)
 }
 
 priv fn Browser.cookies(b: Browser, context: u64) -> Vec<cyclops.net.Cookie> { b.shared.net.commons.with_mutex { mut c => c.jars[context].cookies.clone() } }

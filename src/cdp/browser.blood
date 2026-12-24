@@ -82,8 +82,12 @@ pub const BAD_PARAMS: i64 = -32602
 pub const SERVER: i64 = -32000
 
 
-/// A page has changed what `localStorage` says.
-pub struct Stored { pub context: u64, pub origin: str, pub key: Option<str>, pub old: Option<str>, pub value: Option<str> }
+/// A page has changed what all pages of its origin share: `localStorage`, or a database.
+pub struct Stored { pub context: u64, pub origin: str, pub what: Change }
+pub enum Change {
+    Pair { key: Option<str>, old: Option<str>, value: Option<str> }
+    Database { name: str, count: u64, change: Vec<u8> }
+}
 
 pub fn Browser.new(house: u64, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>>) -> Browser {
     let net = cyclops.net.Network.new(cyclops.USER_AGENT, move poller, move commons)

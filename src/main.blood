@@ -9,10 +9,13 @@ pub const USER_AGENT: str = "Mozilla/5.0 (compatible; Cyclops/0.3)"
 priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
                | --screenshot FILE [--full]] [--console]
-              [--wait MS] [--timeout MS]
+              [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
     load a page, run its scripts, print it
-cyclops serve [--port N] [URL]
+cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [URL]
     open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
+
+--profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
+--block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
 cyclops js [--records] [--console] FILE...
     run scripts, each in a page of its own (A.js+B.js share one)
 cyclops page --html=FILE STEPS
@@ -50,9 +53,20 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
+/// What `fetch` and `serve` have in common, or none if the profile cannot be had.
+priv fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio } {
+    let is_walled = args.contains("--block-private-networks")
+    let .Some(dir) = option(args, "--profile-dir") else { return .Some(cyclops.net.Setup { profile: cyclops.net.no_profile(), is_walled }) }
+    try { .Some(cyclops.net.Setup { profile: cyclops.net.open_profile(dir)?, is_walled }) } catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln(if kind is .WouldBlock { "cyclops: another browser uses the profile ${dir}" } else { "cyclops: cannot use the profile ${dir}: ${kind.message()}" })
+        .None
+    } }
+}
+
 priv fn fetch(args: Vec<str>) -> u8
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
-    let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone()
+    let .Some(setup) = setup_of(args) else { return 1 }
+    let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone(setup)
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
         return 1
@@ -88,6 +102,11 @@ priv fn fetch(args: Vec<str>) -> u8
         code = say("${browser.targets[0].tab.extract(what)}\n")
     }
     if args.contains("--console") { for line in browser.targets[0].tab.vm.console { std.sys.Stdio.eprintln("${line.kind}: ${line.text}") } }
+    let unsaved = browser.shared.net.commons.with_mutex { mut c => c.save() }
+    if !unsaved.is_empty() {
+        std.sys.Stdio.eprintln("cyclops: ${unsaved}")
+        code = 1
+    }
     browser.close()
     code
 }
@@ -100,9 +119,10 @@ priv fn serve(args: Vec<str>) -> u8
         return 2
     }
     let first = "about:blank"
-    for i in 1..args.len() { if !args[i].starts_with("--") && args[i - 1] != "--port" { first = args[i].clone() } }
+    for i in 1..args.len() { if !args[i].starts_with("--") && args[i - 1] != "--port" && args[i - 1] != "--profile-dir" { first = args[i].clone() } }
+    let .Some(setup) = setup_of(args) else { return 1 }
     try {
-        cyclops.cdp.serve(port.to_u16(), first)?
+        cyclops.cdp.serve(port.to_u16(), first, setup)?
         0
     } catch { std.sys.IoError { kind, .. } => {
         std.sys.Stdio.eprintln("cyclops: cannot serve: ${kind.message()}")

@@ -294,6 +294,13 @@ test "paint meets what is there" {
     assert tried(.Multiply, red, blue) == 0xff000000
     assert tried(.Screen, red, blue) == 0xffff00ff
     assert tried(.Difference, red, red) == 0xff000000
-    // Half of a paint and half of another never add up to more than there can be.
-    for how in [Blend.Atop, .Beneath, .Xor] { for a in [1u32, 64, 127, 128, 129, 200, 254, 255] { for b in [1u32, 64, 127, 128, 129, 200, 254, 255] { assert tried(how, a * 0x01010101, b * 0x01010101) >> 24 <= std.num.max(a, b) + 1 } } }
+    // Paints that cover in part: `Atop` and `Beneath` cover as much as one of the two did, `Xor` where
+    // just one of them is.
+    let some = [1u32, 64, 127, 128, 129, 200, 254, 255]
+    for a in some { for b in some {
+        for how in [Blend.Atop, .Beneath] { assert tried(how, a * 0x01010101, b * 0x01010101) >> 24 <= std.num.max(a, b) + 1 }
+        let (got, want) = (tried(.Xor, a * 0x01010101, b * 0x01010101) >> 24, a + b - 2 * a * b / 255)
+        // Paints are dimmed in steps of 1/256, twice here.
+        assert got <= want + 3 && want <= got + 3
+    } }
 }

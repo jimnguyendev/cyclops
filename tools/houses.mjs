@@ -3,9 +3,9 @@
 //
 //   BIN=./cyclops node tools/houses.mjs [part of a name]
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { check, connect, pause, same, start, until } from "./client.mjs";
 
-const BIN = process.env.BIN ?? "./cyclops", only = process.argv[2] ?? "";
+const only = process.argv[2] ?? "";
 const server = createServer((q, r) => {
   r.setHeader("content-type", "text/html");
   if (q.url === "/set") r.setHeader("set-cookie", "from=server; Path=/");
@@ -13,30 +13,6 @@ const server = createServer((q, r) => {
 }).listen(0, "127.0.0.1");
 await new Promise((d) => server.on("listening", d));
 const site = `http://127.0.0.1:${server.address().port}`;
-const pause = (ms) => new Promise((d) => setTimeout(d, ms));
-const check = (ok, what) => { if (!ok) throw new Error(what); };
-const same = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
-
-async function start() {
-  const child = spawn(BIN, ["serve", "--port", "0"], { stdio: ["ignore", "ignore", "pipe"] });
-  const ended = new Promise((d) => child.on("exit", (code, signal) => d(code ?? signal)));
-  const url = await new Promise((d) => child.stderr.on("data", (x) => { const m = /ws:\S+/.exec(x); if (m) d(m[0]); }));
-  return { child, ended, url, http: url.replace("ws:", "http:").replace(/\/devtools.*/, "") };
-}
-async function connect(url) {
-  const ws = new WebSocket(url), waits = new Map(), events = [], log = []; let n = 0;
-  await new Promise((d, no) => { ws.onopen = d; ws.onerror = no; });
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); log.push(m); if (m.id === undefined) return events.push(m); waits.get(m.id)?.(m); waits.delete(m.id); };
-  const raw = (method, params = {}, sessionId) => new Promise((d) => { waits.set(++n, d); ws.send(JSON.stringify({ id: n, method, params, ...(sessionId && { sessionId }) })); });
-  const send = async (...a) => { const m = await raw(...a); if (m.error) throw new Error(`${a[0]}: ${m.error.message}`); return m.result; };
-  const page = async (url = "about:blank", more = {}) => {
-    const { targetId } = await send("Target.createTarget", { url: "about:blank", ...more }), { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-    const p = { targetId, sessionId, send: (m, a) => send(m, a, sessionId), raw: (m, a) => raw(m, a, sessionId), run: async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)).result.value };
-    await p.send("Page.enable"); if (url !== "about:blank") await p.send("Page.navigate", { url }); return p;
-  };
-  return { ws, events, log, raw, send, page, close: () => ws.close() };
-}
-const until = async (test, what, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await test(); if (v) return v; await pause(10); } throw new Error(`waited in vain for ${what}`); };
 const SPIN = (ms) => `(() => { const e = Date.now() + ${ms}; while (Date.now() < e); return "done"; })()`;
 
 const cases = {
@@ -117,6 +93,29 @@ const cases = {
   async "the browser closes while a script runs"(b, c) {
     const p = await c.page(); p.run(SPIN(1500)).catch(() => {}); await pause(50); const t = Date.now(); await c.send("Browser.close"); check(Date.now() - t < 300, "the answer was late");
     same(await Promise.race([b.ended, pause(4000).then(() => "still there")]), 0, "the process");
+  },
+  async "pages stay out of private networks if told to"() {
+    const b = await start("--block-private-networks"), c = await connect(b.url); let hits = 0;
+    const inside = createServer((q, r) => { hits++; r.end("secret"); }).listen(0); await new Promise((d) => inside.on("listening", d));
+    try {
+      const p = await c.page(), port = inside.address().port, site = `http://127.0.0.1:${port}`, blocked = "net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS";
+      for (const host of ["127.0.0.1", "localhost", "2130706433", "0x7f.1", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"]) {
+        const { errorText } = await p.send("Page.navigate", { url: `http://${host}:${port}/` }); check(errorText === blocked, `${host}: ${errorText}`);
+      }
+      // A page that is let in, and an address outside that sends the browser back inside.
+      await p.send("Fetch.enable", { patterns: [{ urlPattern: "http://outside.example/*" }] });
+      const answer = (async () => { for (let n = 0; n < 2; n++) { const e = await until(() => c.events.filter((e) => e.method === "Fetch.requestPaused")[n], "the request"); await p.send("Fetch.fulfillRequest", n ? { requestId: e.params.requestId, responseCode: 302, responseHeaders: [{ name: "Location", value: `${site}/in` }, { name: "Access-Control-Allow-Origin", value: "*" }] } : { requestId: e.params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html" }], body: btoa("<title>out</title>") }); } })();
+      await p.send("Page.navigate", { url: "http://outside.example/" }); await until(() => p.run("document.title === 'out'"), "the page");
+      same(await p.run(`fetch("${site}/").then(() => "in", () => "out")`), "out", "fetch"); same(await p.run(`fetch("/jump").then(() => "in", () => "out")`), "out", "a redirect"); await answer;
+      same(await p.run(`new Promise((d) => { const w = new WebSocket("ws://127.0.0.1:${port}/"); w.onopen = () => d("in"); w.onerror = () => d("out"); })`), "out", "a socket");
+      // Images are fetched when there is a canvas to draw them on, frames always.
+      await p.run(`new Promise((d) => { document.createElement("canvas").getContext("2d"); const i = new Image(), f = document.createElement("iframe"); let n = 0; i.onload = i.onerror = f.onload = f.onerror = () => { if (++n === 2) d(); }; setTimeout(d, 500); i.src = "${site}/x.png"; f.src = "${site}/frame"; document.body.append(f); })`);
+      same(hits, 0, "requests that came through");
+    } finally { inside.close(); c.raw("Browser.close"); await b.ended; }
+  },
+  async "a page that cannot be had says why"(b, c) {
+    const p = await c.page(), go = async (url) => (await p.send("Page.navigate", { url })).errorText;
+    same([await go("http://nosuch.invalid/"), await go("http://127.0.0.1:1/"), await go(site + "/")], ["net::ERR_NAME_NOT_RESOLVED", "net::ERR_CONNECTION_REFUSED", undefined], "the errors");
   },
 };
 

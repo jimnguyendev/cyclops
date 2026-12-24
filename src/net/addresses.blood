@@ -1,0 +1,45 @@
+/// Which addresses lie on the open internet. With `--block-private-networks` pages reach no
+/// others: not this machine, not its neighbours, not the service that tells a cloud machine its
+/// passwords (169.254.169.254).
+///
+/// What counts is the address a name stands for at the moment of the connection. A name can be made
+/// to point anywhere, and can point elsewhere the next time it is looked up.
+namespace cyclops.net
+
+/// First address and length of the blocks that are not for the public (RFC 6890).
+priv const PRIVATE_BLOCKS: [(u32, u32); 13] = [
+    (0x0000_0000, 8), (0x0a00_0000, 8), (0x6440_0000, 10), (0x7f00_0000, 8), (0xa9fe_0000, 16), (0xac10_0000, 12), (0xc000_0000, 24)
+    (0xc000_0200, 24), (0xc0a8_0000, 16), (0xc612_0000, 15), (0xc633_6400, 24), (0xcb00_7100, 24), (0xe000_0000, 3)
+]
+
+fn is_public_v4(ip: u32) -> bool {
+    for i in 0..13u64 { if (ip ^ PRIVATE_BLOCKS[i].0) >> (32 - PRIVATE_BLOCKS[i].1) == 0 { return false } }
+    true
+}
+
+/// Of the new addresses only `2000::/3` is given out. Some ways to write an old one come first.
+fn is_public_v6(b: [u8; 16]) -> bool {
+    let first = word(b, 0)
+    let is_mapped = first == 0 && word(b, 4) == 0 && word(b, 8) == 0xffff
+    let is_translated = first == 0x0064_ff9b && word(b, 4) == 0 && word(b, 8) == 0
+    if is_mapped || is_translated { return is_public_v4(word(b, 12)) }
+    // 6to4 and Teredo carry an old address inside.
+    if first >> 16 == 0x2002 || first == 0x2001_0000 { return false }
+    first >> 29 == 1
+}
+
+priv fn word(b: [u8; 16], at: u64) -> u32 { (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32() }
+
+pub fn is_open(address: std.sys.SocketAddr) -> bool {
+    match address {
+        .V4 { ip, .. } => is_public_v4(ip.bits()),
+        .V6 { ip, .. } => is_public_v6(ip.octets()),
+    }
+}
+
+test "what is on the open internet" {
+    for text in ["1.1.1.1", "9.255.255.255", "11.0.0.0", "100.63.0.1", "172.15.0.1", "172.32.0.1", "192.167.1.1", "223.255.255.255"] { assert is_public_v4(std.sys.Ipv4Addr.parse(text)?.bits()) }
+    for text in ["0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "127.9.9.9", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1", "198.19.0.1", "224.0.0.1", "255.255.255.255"] { assert !is_public_v4(std.sys.Ipv4Addr.parse(text)?.bits()) }
+    for text in ["2606:4700::1111", "::ffff:1.1.1.1", "64:ff9b::1.1.1.1", "2001:4860:4860::8888"] { assert is_public_v6(std.sys.Ipv6Addr.parse(text)?.octets()) }
+    for text in ["::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::127.0.0.1", "64:ff9b::192.168.0.1", "fc00::1", "fd12::1", "fe80::1", "ff02::1", "2002:7f00:1::1", "2001::1"] { assert !is_public_v6(std.sys.Ipv6Addr.parse(text)?.octets()) }
+}

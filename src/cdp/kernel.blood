@@ -45,8 +45,8 @@ pub linear struct Kernel {
 }
 
 /// `bell` wakes the thread that sleeps on `poller`.
-pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>) -> Kernel {
-    Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons()), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0 }
+pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock } {
+    Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons(setup)), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0 }
 }
 
 pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll } {
@@ -305,7 +305,7 @@ pub fn Kernel.wait_ns(k: Kernel, now: u64) -> u64 {
 
 /// Takes in what the houses have to say.
 pub fn Kernel.turn(mut k: Kernel)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
     while k.up.try_recv() is .Ok(message) {
         match message {
             .Say(lines) => k.desk.outbox.append_move(move lines),
@@ -330,4 +330,11 @@ pub fn Kernel.turn(mut k: Kernel)
     k.rounds = open
     k.thin_out()
     k.desk.shared.net.sweep()
+    k.save()
+}
+
+/// Writes down what the profile does not have yet. The loop comes by at least once a second.
+pub fn Kernel.save(k: Kernel) needs { std.sys.Fs, std.sys.Stdio } {
+    let trouble = k.desk.shared.net.commons.with_mutex { mut c => c.save() }
+    if !trouble.is_empty() { std.sys.Stdio.eprintln("cyclops: ${trouble}") }
 }

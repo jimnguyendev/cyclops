@@ -7,16 +7,15 @@ The browser is built like an operating system: first what isolates and schedules
 ## Next
 
 1. **The rest of painting.** Screenshots and canvases work. Missing are WebP, fonts that a page brings along, kerning, filters (`filter` in style sheets and of a canvas), iframes in the picture, and PDF.
-2. **A profile on disk.** Cookies, `localStorage` and IndexedDB are gone when the browser ends. A folder should keep them.
-3. **A wall around the private network.** A page can reach 127.0.0.1 and the machines next to this one. An option should forbid that.
-4. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
-5. **Layout of what changed.** Every change lays the whole page out again.
+2. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
+3. **Layout of what changed.** Every change lays the whole page out again.
 
 ## Later
 
 - HTTP/2 and HTTP/3.
 - The `sandbox` attribute of iframes. Scripts of a frame of the same origin stop once the page around it reaches into the frame.
 - Some large sites render only in part, see the table in [benchmarks.md](benchmarks.md).
+- Transactions of IndexedDB lock a database within one page only. Two pages that write the same record at the same moment can each see their own value until one of them is loaded again.
 - `Tracing`, `Profiler` and `HeapProfiler`.
 - WebGL, audio and video.
 - Memory of a WebAssembly module is given back when the page goes, not when the module is no longer used.

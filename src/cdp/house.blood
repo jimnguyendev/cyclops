@@ -50,7 +50,7 @@ pub linear struct Lease {
 }
 
 /// A browser without a kernel, for the command line.
-pub fn alone() -> Browser needs { std.sys.Poll } fails { std.sys.IoError } { Browser.new(0, std.sys.Poll.open()?, cyclops.net.new_commons()) }
+pub fn alone(move setup: cyclops.net.Setup) -> Browser needs { std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } { Browser.new(0, std.sys.Poll.open()?, cyclops.net.new_commons(setup)) }
 
 /// The thread of a house: waits for a lease and lives until it is told to stop.
 pub fn move_in(leases: std.sync.Channel<Lease>)
@@ -138,7 +138,7 @@ priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
             b.shut(tab)
             b.collect()
         },
-        .News(what) => b.pass_storage(0, what.context, what.origin, what.key, what.old, what.value),
+        .News(what) => b.pass_storage(0, what),
         .Stop => b.is_closing = true,
     }
 }

@@ -22,7 +22,7 @@ priv struct Client {
 }
 
 /// Serves until a client sends `Browser.close`. Listens on this machine only.
-pub fn serve(port: u16, first: str)
+pub fn serve(port: u16, first: str, move setup: cyclops.net.Setup)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
@@ -34,7 +34,7 @@ pub fn serve(port: u16, first: str)
     let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKER })?
     let leases: std.sync.Channel<Lease> = std.sync.Channel.new(0)
     defer std.sync.Channel.close_drain(move leases) { move l => tear_up(move l) }
-    let kernel = Kernel.new(move poller, move bell, leases.sink())
+    let kernel = Kernel.new(move poller, move bell, leases.sink(), setup)
     defer kernel.close()
     std.sys.Poll.register_fd(mut kernel.desk.shared.net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     kernel.open(first, 0)

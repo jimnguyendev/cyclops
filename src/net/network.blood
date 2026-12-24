@@ -227,6 +227,11 @@ priv fn Network.dial(mut n: Network, move r: Request, hops: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let addresses = n.lookup(r.url)
     if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_NAME_NOT_RESOLVED")) }
+    let is_walled = n.commons.with_mutex { mut c => c.is_walled }
+    if is_walled {
+        addresses.retain { a => is_open(a) }
+        if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS")) }
+    }
     let conn = Conn { token: n.next, origin: origin_of(r.url), deadline: std.sys.Clock.now() + TIMEOUT_NS, addresses, hops }
     n.next += 1
     let i = n.free_place()

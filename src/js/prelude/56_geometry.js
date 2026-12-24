@@ -152,6 +152,8 @@ expose({ WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint })
 
 // Values that `structuredClone` copies although their parts are not own properties.
 host.cloneKnown = (v) => MATRIX.has(v) ? made(Object.getPrototypeOf(v) === DOMMatrix.prototype ? DOMMatrix : DOMMatrixReadOnly, ...partsOf(v)) : POINT.has(v) ? new (Object.getPrototypeOf(v) === DOMPoint.prototype ? DOMPoint : DOMPointReadOnly)(v.x, v.y, v.z, v.w) : undefined;
+/** The class and what its constructor takes, for `freeze`. */
+host.knownParts = (v) => { const copy = host.cloneKnown(v); if (copy === undefined) return undefined; if (POINT.has(copy)) return [copy.constructor.name, [copy.x, copy.y, copy.z, copy.w]]; const [m, isFlat] = partsOf(copy); return [copy.constructor.name, [isFlat ? [m[0], m[1], m[4], m[5], m[12], m[13]] : [...m]]]; };
 /** Six numbers of anything that says what a matrix is. */
 return { flatOf: (o) => { const [m] = partsOf(o); return [m[0], m[1], m[4], m[5], m[12], m[13]]; }, matrixOf: (six) => new DOMMatrix(six) };
 };

@@ -33,9 +33,15 @@ cyclops fetch https://example.com --eval 'document.title'
 cyclops fetch https://example.com --text --console        # console and script errors on stderr
 cyclops fetch https://example.com --screenshot page.png   # or .jpg; --full for the whole page
 cyclops serve --port 9222                                 # DevTools protocol on 127.0.0.1
+cyclops serve --profile-dir ./me                          # keeps cookies and storage in ./me
+cyclops serve --block-private-networks                    # pages reach the open internet only
 ```
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default).
+
+With `--profile-dir`, cookies that have a date, `localStorage` and IndexedDB of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
+
+Use `--block-private-networks` when an agent opens addresses that others have written. Pages, redirects and WebSockets then cannot reach this machine, your local network or the metadata service of a cloud, whatever name they use for it.
 
 ### With Puppeteer
 
@@ -148,6 +154,7 @@ CYCLOPS=./cyclops node tools/pages.mjs              # small pages with a known a
 node tools/wasm_spec.mjs PATH_TO_SUITE PATH_TO_WABT # the official WebAssembly suite
 BIN=./cyclops node tools/hostile.mjs               # pages that try to crash the browser
 BIN=./cyclops node tools/houses.mjs                # tabs on threads that must look like one browser
+BIN=./cyclops node tools/profiles.mjs              # what must still be there after a restart
 CYCLOPS=./cyclops node tools/html_spec.mjs PATH_TO_WPT
 node tools/bench.mjs --ours PATH_TO_BINARY
 ```

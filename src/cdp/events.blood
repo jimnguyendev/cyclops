@@ -51,7 +51,10 @@ pub fn Browser.collect(mut b: Browser)
             let .Some(i) = b.target(id) else { continue }
             if (!b.is_single || b.targets[i].tab.is_frame()) && !b.targets[i].tab.trouble.is_empty() && !b.targets[i].tab.is_travelling() {
                 let why = std.mem.take(mut b.targets[i].tab.trouble)
-                b.end_journeys(id, 1_000_000_000, why)
+                // This is about the last page that was asked for. The ones before gave way to it.
+                let last: u64 = 0
+                for j in b.journeys { if j.tab == id { last = std.num.max(last, j.document) } }
+                b.end_journeys(id, last, why)
                 b.emit(id, .Page, "Page.frameStoppedLoading", "{\"frameId\":${q(page_name(id))}}")
             }
             b.tell_loaded(i)
@@ -237,12 +240,8 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
         .Input { window, method, params } => b.pass_input(i, window, method, params),
         .Focused => b.pass_focus(i),
         .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),
-        .Stored { origin, key, old, value } => {
-            // Other tabs of the same origin hear about it.
-            let context = b.targets[i].tab.context
-            b.pass_storage(tab, context, origin, key, old, value)
-            if b.house != 0 { b.abroad.push(Stored { context, origin, key, old, value }) }
-        },
+        .Stored { origin, key, old, value } => b.share(i, origin, .Pair { key, old, value }),
+        .Written { origin, name, count, change } => b.share(i, origin, .Database { name, count, change }),
         .SocketCreated { id, url } => b.emit(tab, .Network, "Network.webSocketCreated", "{\"requestId\":${q(id)},\"url\":${q(url)}}"),
         .SocketOpen { id, status, headers } => b.emit(tab, .Network, "Network.webSocketHandshakeResponseReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":{\"status\":${status},\"statusText\":\"Switching Protocols\",\"headers\":${headers_json(headers)}}}"),
         .SocketSent { id, is_text, data } => b.emit(tab, .Network, "Network.webSocketFrameSent", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":${frame_data(is_text, data, true)}}"),
@@ -251,12 +250,29 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
     }
 }
 
-/// `localStorage` has changed: every tab of the origin but `tab` hears about it.
-pub fn Browser.pass_storage(mut b: Browser, tab: u64, context: u64, origin: str, key: Option<str>, old: Option<str>, value: Option<str>) {
+/// Other tabs of the same origin hear what a page has stored.
+priv fn Browser.share(mut b: Browser, i: u64, origin: str, move what: Change) {
+    let news = Stored { context: b.targets[i].tab.context, origin: origin.clone(), what }
+    b.pass_storage(b.targets[i].tab.id, news)
+    if b.house != 0 { b.abroad.push(news) }
+}
+
+/// Tells every tab of the origin but `tab`.
+pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) {
     for k in 0..b.targets.len() {
-        if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != context || b.targets[k].tab.origin() != origin { continue }
+        if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != news.context || b.targets[k].tab.origin() != news.origin { continue }
         let args: Vec<cyclops.js.Value> = []
-        for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
-        b.targets[k].tab.vm.run_hook("storage", args)
+        match news.what {
+            .Pair { key, old, value } => {
+                for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
+                b.targets[k].tab.vm.run_hook("storage", args)
+            },
+            .Database { name, count, change } => {
+                args.push(b.targets[k].tab.vm.str_(name))
+                args.push(.Number(count.to_f64()))
+                if !change.is_empty() { args.push(.Object(b.targets[k].tab.vm.new_buffer(change.clone()))) }
+                b.targets[k].tab.vm.run_hook("database", args)
+            },
+        }
     }
 }
