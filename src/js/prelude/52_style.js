@@ -35,6 +35,7 @@ const colorOf = (text) => {
   const h = ((parseFloat(p[0]) % 360) + 360) % 360, s = parseFloat(p[1]) / 100, l = parseFloat(p[2]) / 100, f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
   return Number.isNaN(h + s + l) ? null : show(f(0), f(8), f(4), a);
 };
+host.colorOf = colorOf;
 
 // Declarations: `color: red; margin: 0 auto !important`
 

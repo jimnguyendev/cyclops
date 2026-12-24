@@ -217,24 +217,13 @@ const drawText = (p, text) => {
 
 // Colours, as a context hands them back: `#rrggbb`, or `rgba(...)` when see-through.
 
-let style;
 const colorOf = (text) => {
-  style ??= window.document.createElement("i").style;
-  style.color = "";
-  style.color = text;
-  let c = style.color;
-  if (/^[a-z]+$/.test(c) && c !== "transparent") {
-    // A name is only worked out for an element in the tree; put one there without telling anyone.
-    const root = window.document.documentElement, probe = host.createNode(1, "i", 0);
-    if (root === null || c === "currentcolor") return c === "currentcolor" ? "#000000" : null;
-    host.setAttr(probe, "style", "color:" + c);
-    host.insert(root, probe, null);
-    c = host.computed(probe, "color");
-    host.detach(probe);
-  }
-  if (c === "transparent") return "rgba(0, 0, 0, 0)";
+  // There is no element here that could have a colour of its own.
+  if (/^\s*currentcolor\s*$/i.test(text)) return "#000000";
+  const c = host.colorOf(text.trim());
+  if (c === null) return null;
   const m = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(c);
-  return m ? "#" + m.slice(1).map((v) => (+v).toString(16).padStart(2, "0")).join("") : c || null;
+  return m ? "#" + m.slice(1).map((v) => (+v).toString(16).padStart(2, "0")).join("") : c;
 };
 
 // Gradients and patterns: lists as `Vm.ink` reads them.
