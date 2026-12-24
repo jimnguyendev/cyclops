@@ -28,7 +28,7 @@ pub struct StringCell {
     atom: u32
 }
 
-@derive(Copy, Eq, bind.Pack)
+@derive(Copy, Eq, bind.Pack, std.Show)
 pub enum TypedKind { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float32, Float64, BigInt64, BigUint64 }
 
 /// What an object is beyond a bag of properties. Numbers point into tables of the `Vm`.
@@ -251,6 +251,7 @@ pub struct Vm {
     sample_at: u64
     profile: Option<Profile>
     pub hot: Hot
+    times: Times
     made: Option<Made>
     jobs_done: u64
     private_key: u32
@@ -458,7 +459,7 @@ pub fn Vm.put(mut vm: Vm, object: u32, name: str, value: Value) {
 
 // Errors
 
-@derive(Copy, Eq, bind.Pack)
+@derive(Copy, Eq, bind.Pack, std.Show)
 pub enum ErrorKind { Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError }
 
 pub fn ErrorKind.name(kind: ErrorKind) -> str {

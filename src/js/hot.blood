@@ -144,6 +144,7 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     }
     let begin = vm.steps
     let id = (first ?? return).to_u64()
+    let whose = vm.turn_to(MACHINE)
     vm.point(mut m, low)
     let budget = std.num.min(end - vm.steps, 1_000_000_000)
     m.state[S_STEPS] = budget
@@ -161,13 +162,16 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
                 }
             } else { id = ask.otherwise.to_u64() }
         } else if m.exits[id].way != DONE {
+            let _ = vm.turn_to(MAKING)
             m = vm.grow(move m, id.to_u32())
+            vm.turn_back(MACHINE)
             if m.exits[id].way == Way.Leave { break }
             m.exits[id].way = DONE
         }
         let target = m.space.at + m.exits[id].at * 4
         id = Cpu.enter(m.space.at + m.enter * 4, mut m.state[..], target)
     }
+    vm.turn_back(whose)
     let turns = budget - m.state[S_STEPS]
     vm.steps = begin + turns
     vm.hot.look_at += turns

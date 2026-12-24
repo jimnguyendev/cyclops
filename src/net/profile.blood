@@ -37,6 +37,8 @@ pub struct Log {
 pub struct Profile {
     /// Empty without a directory.
     dir: str
+    /// See `cache.blood`.
+    cache: str
     logs: Vec<Log>
     next: u64
     /// The state of the cookie jar that is on disk.
@@ -53,7 +55,7 @@ priv const MOST_IN_MEMORY: u64 = 268_435_456
 priv const PRIVATE: u32 = 384
 priv const PRIVATE_DIR: u32 = 448
 
-pub fn no_profile() -> Profile { Profile { dir: "", logs: [], next: 1, saved: 0, trouble: "" } }
+pub fn no_profile() -> Profile { Profile { dir: "", cache: "", logs: [], next: 1, saved: 0, trouble: "" } }
 
 /// Opens the profile in `dir`, and makes the directory if there is none. Fails with `WouldBlock` if
 /// another browser has it.
@@ -66,6 +68,7 @@ pub fn open_profile(dir: str) -> Profile needs { std.sys.Fs } fails { std.sys.Io
     // The system gives the lock back when the process ends, however it does.
     let _ = std.os.into_raw(move lock)
     if held is .Err(e) { fail e }
+    p.cache = open_cache(dir)
     for entry in std.sys.Fs.list(dir)? {
         if !entry.name.ends_with(".log") { continue }
         let file = std.num.parse_u64(entry.name[0..entry.name.len() - 4].clone()) ?? continue

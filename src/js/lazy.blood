@@ -45,7 +45,8 @@ fn Program.drop_since(mut p: Program, before: Filled) {
 }
 
 /// Compiles function `code`, which is about to be called for the first time.
-fn Vm.finish_code(mut vm: Vm, code: u64) fails { Throw } {
+fn Vm.finish_code(mut vm: Vm, code: u64) needs { Cpu } fails { Throw } {
+    let whose = vm.turn_to(COMPILING)
     let source = vm.program.codes[code].source.to_u64()
     // The text is lent to the parser, not copied: it can be a script of many megabytes.
     let p = Parser.script(std.mem.replace(mut vm.atoms, Atoms.empty()), "")
@@ -62,6 +63,7 @@ fn Vm.finish_code(mut vm: Vm, code: u64) fails { Throw } {
     }
     vm.atoms = std.mem.replace(mut c.atoms, Atoms.empty())
     vm.program = std.mem.replace(mut c.out, Program {})
+    vm.turn_back(whose)
     match move made {
         .Ok(_) => {
             let full = vm.program.codes.try_pop() ?? return

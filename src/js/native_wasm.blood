@@ -7,7 +7,7 @@
 /// whenever a script runs they are in `vm.buffers.at`. Handing them over moves a pointer.
 namespace cyclops.js
 
-@derive(Copy, Eq, bind.Pack)
+@derive(Copy, Eq, bind.Pack, std.Show)
 pub enum WasmFn {
     Read, About, Custom, Link, Exported, HostFunction, IsFunction, NewMemory, MemoryBuffer, GrowMemory
     NewTable, TableGet, TableSet, TableSize, GrowTable, NewGlobal, GlobalGet, GlobalSet, Call
@@ -209,8 +209,10 @@ fn Vm.call_wasm(mut vm: Vm, f: u32, args: Args) -> Value needs { Cpu } fails { T
     for i in 0..given.len() { vm.wasm.store.stack[top + i] = given[i] }
     let run = vm.wasm.store.start(f)
     vm.wasm.running += 1
+    let whose = vm.turn_to(WEBASSEMBLY)
     let ended: Result<(), Throw> = if vm.wasm.store.funcs[f.to_u64()] is .Host { host, type_: t } { try vm.wasm_host_turn(host, t.to_u64(), top) } else { try vm.run_wasm(mut run) }
     vm.wasm.running -= 1
+    vm.turn_back(whose)
     vm.wasm.store.abandon(run, top)
     if ended is .Err(e) { fail e }
     match results.len() {

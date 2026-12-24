@@ -20,7 +20,7 @@ pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.memory > vm.live + std.num.max(4
 pub fn Vm.is_idle(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 }
 
 /// Looks for garbage while nothing runs.
-pub fn Vm.tidy(mut vm: Vm) {
+pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
     vm.collect()
     vm.gc_at = next_look(vm.memory)
 }

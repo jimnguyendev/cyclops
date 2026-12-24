@@ -25,6 +25,10 @@ pub struct Request {
     /// Hand over the body as it comes instead of all at once.
     pub is_stream: bool = false
     pub is_socket: bool = false
+    /// It is for something that `cache.blood` may keep.
+    pub may_keep: bool = false
+    /// Asks only whether what was kept is still good.
+    is_check: bool = false
 }
 
 @derive(Copy, Eq)
@@ -33,7 +37,7 @@ pub enum Redirect { Follow, Manual, Error }
 pub struct Event { pub owner: u64, pub id: u64, pub kind: EventKind }
 
 pub enum EventKind {
-    Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool },
+    Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool, is_kept: bool },
     /// The answer was to ask elsewhere, and that is done now.
     Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: str, method: str },
     Data(Vec<u8>),
@@ -94,6 +98,8 @@ priv struct Conn {
     is_text: bool = false
     is_closing: bool = false
     trouble: str = ""
+    /// The headers of an answer to keep once its body is there.
+    keep: Option<Vec<(str, str)>> = .None
     /// Redirects followed so far.
     hops: u64 = 0
 }
@@ -102,6 +108,8 @@ pub struct Network {
     pub poller: std.sys.Poller
     pub commons: std.sync.Shared<std.sync.Mutex<Commons>>
     pub user_agent: str
+    /// Where to keep answers, or "".
+    cache: str
     priv conns: Vec<Conn>
     /// The socket of each connection. A free place is `Gone`, and the next connection takes it.
     priv wires: Vec<Wire>
@@ -110,18 +118,23 @@ pub struct Network {
     /// `origin url` that allowed a method and headers before.
     priv allowed: Set<str>
     priv next: u64
+    /// Nanoseconds spent asleep, and with what came over the wires.
+    pub slept: u64
+    pub worked: u64
 }
 
 pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<Commons>>) -> Network {
+    let cache = commons.with_mutex { mut c => c.profile.cache.clone() }
     Network {
+        cache
         poller: move poller, commons: move commons, user_agent: user_agent.clone()
-        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Set.new(), next: FIRST_TOKEN
+        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Set.new(), next: FIRST_TOKEN, slept: 0, worked: 0
     }
 }
 
 fn origin_of(url: cyclops.url.Url) -> str { "${if url.scheme is "wss" | "https" { "https" } else { "http" }}://${url.host}:${url.port}" }
 
-priv fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.push(Event { owner: r.owner, id: r.id, kind: move kind }) }
+fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.push(Event { owner: r.owner, id: r.id, kind: move kind }) }
 
 /// Begins a request. What comes of it is told by `poll`.
 pub fn Network.start(mut n: Network, move r: Request)
@@ -131,6 +144,7 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     // A line break in a URL would let a page add headers of its own.
     for i in 0..r.url.path.len() { if r.url.path.byte(i) <= 32 { return n.tell(r, .Fail("net::ERR_INVALID_URL")) } }
+    if n.answer_from_cache(mut r, hops) { return }
     let origin = origin_of(r.url)
     let count: u64 = 0
     for i in 0..n.conns.len() {
@@ -408,7 +422,10 @@ pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Ve
         let now = std.sys.Clock.now()
         if c.deadline != 0 { wait = std.num.min(wait, if c.deadline > now { c.deadline - now } else { 0 }) }
     }
+    let before = std.sys.Clock.now()
     let _ = try std.sys.Poll.wait(mut n.poller, mut ready, .Some(wait))
+    let awake = std.sys.Clock.now()
+    n.slept += awake - before
     for event in ready {
         if event.token.raw < FIRST_TOKEN {
             if !others.contains(event.token.raw) { others.push(event.token.raw) }
@@ -417,6 +434,7 @@ pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Ve
         for i in 0..n.conns.len() { if n.conns[i].token == event.token.raw { n.step(i) } }
     }
     let now = std.sys.Clock.now()
+    n.worked += now - awake
     for i in 0..n.conns.len() {
         if n.conns[i].deadline == 0 || n.conns[i].deadline > now || (n.wires[i] is .Gone) { continue }
         match n.conns[i].phase {
@@ -708,6 +726,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
         return !n.conns[i].input.is_empty()
     }
     let is_preflight = n.conns[i].phase == Phase.Preflight
+    n.conns[i].keep = .None
     n.conns[i].framing = framing(if is_preflight { "OPTIONS" } else { r.method.clone() }, status, headers)
     n.conns[i].left = match n.conns[i].framing { .Length(size) => size, _ => 0 }
     n.conns[i].chunks = Dechunker {}
@@ -740,7 +759,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     if status == 101 && r.is_socket {
         n.conns[i].phase = .Socket
         n.conns[i].deadline = 0
-        n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: false })
+        n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: false, is_kept: false })
         n.conns[i].request = .Some(move r)
         return true
     }
@@ -763,13 +782,32 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
             .Manual => {},
         }
     }
+    // What was kept has been allowed to this page already, and few servers say so again here.
+    if status == 304 && r.is_check {
+        let hops = n.conns[i].hops
+        let .Some(kept) = n.renewed(r, headers) else {
+            // It is gone since. Ask again, for all of it.
+            n.hang_up(i)
+            r.forget_check()
+            r.may_keep = false
+            n.start_hop(move r, hops)
+            return false
+        }
+        n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true })
+        n.conns[i].body = kept.body.bytes
+        n.conns[i].packing = kept.body.how
+        n.conns[i].request = .Some(move r)
+        n.conns[i].phase = .Body
+        return true
+    }
     if !may_read(r, headers) {
         n.tell(r, .Fail("net::ERR_FAILED (blocked by CORS policy: no 'Access-Control-Allow-Origin' for ${r.cors} at ${r.url.to_text()})"))
         n.hang_up(i)
         return false
     }
     let hops = n.conns[i].hops
-    n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: hops > 0 })
+    n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: false })
+    if r.may_keep && status == 200 { n.conns[i].keep = .Some(headers.clone()) }
     n.conns[i].request = .Some(move r)
     n.conns[i].phase = .Body
     true
@@ -831,6 +869,7 @@ priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, wor
     if origin_of(url) != origin_of(r.url) { r.headers.retain { h => cyclops.html.lower(h.0) != "authorization" } }
     n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.to_text(), method: r.method.clone() })
     r.url = url
+    r.forget_check()
     n.start_hop(move r, hops)
 }
 
@@ -887,6 +926,7 @@ priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
         packed = .Some(Packed { bytes: move body, how: n.conns[i].packing.clone() })
         body = plain
     }
+    if n.conns[i].keep.take() is .Some(headers) && n.conns[i].request is .Some(r) { n.keep(r, headers, packed.clone() ?? Packed { bytes: body.clone(), how: "" }) }
     n.finish(i, .End { body: move body, packed: move packed })
     if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
 }

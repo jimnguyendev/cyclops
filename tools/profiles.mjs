@@ -3,13 +3,28 @@
 //   CYCLOPS=./cyclops node tools/profiles.mjs [part of a name]
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, connect, pause, same, start, until } from "./client.mjs";
 
 const only = process.argv[2] ?? "", BIN = process.env.CYCLOPS ?? "./cyclops";
+/** What was asked for, and with which question: `path` or `path?` if it came with `If-None-Match`. */
+const asked = [];
+/** Scripts and how long they may be kept. Each says how often it was sent. */
+const SCRIPTS = { "/fresh.js": "max-age=600", "/stale.js": "max-age=0", "/never.js": "no-store", "/vary.js": "max-age=600", "/moved.js": "max-age=0" };
 const server = createServer((q, r) => {
+  const rule = SCRIPTS[q.url];
+  if (rule) {
+    const mark = q.headers["if-none-match"], n = asked.filter((a) => a === q.url).length + 1; asked.push(q.url + (mark ? "?" : ""));
+    r.setHeader("cache-control", rule); r.setHeader("content-type", "text/javascript"); r.setHeader("etag", '"1"'); if (q.url === "/vary.js") r.setHeader("vary", "cookie");
+    if (mark && q.url === "/moved.js") { r.statusCode = 302; r.setHeader("location", "/fresh.js"); return r.end(); }
+    if (mark) { r.statusCode = 304; return r.end(); }
+    const body = `(window.got ??= {})["${q.url}"] = ${n};`; r.setHeader("content-encoding", "gzip"); return r.end(gzipSync(body));
+  }
+  if (q.url === "/scripts") { r.setHeader("content-type", "text/html"); return r.end(["fresh", "stale", "never", "vary"].map((s) => `<script src=/${s}.js></script>`).join("")); }
+  if (q.url === "/moving") { r.setHeader("content-type", "text/html"); return r.end("<script src=/moved.js></script>"); }
   r.setHeader("content-type", "text/html");
   if (q.url === "/set") r.setHeader("set-cookie", ["stays=1; Max-Age=9999; HttpOnly", "goes=2", "old=3; Max-Age=1"]);
   r.end(`<!doctype html><title>${q.url}</title><p id=c>${q.headers.cookie ?? "none"}</p>`);
@@ -93,6 +108,24 @@ const cases = {
   async "one browser at a time, and nobody else may read it"(dir) {
     await session(dir, async (c) => { const p = await visit(c); await p.run("localStorage.a = 1"); const r = spawnSync(BIN, ["fetch", site, "--profile-dir", dir], { encoding: "utf8" }); check(r.status === 1 && r.stderr.includes("another browser uses"), `the second said ${r.status} ${r.stderr}`); });
     for (const f of readdirSync(dir)) check((statSync(join(dir, f)).mode & 0o77) === 0, `${f} can be read by others`);
+  },
+  async "a script is loaded again only if it must be"(dir) {
+    const files = () => readdirSync(join(dir, "cache"));
+    /** Opens the page and answers what was asked for and what the scripts said. */
+    const look = async (c, path = "/scripts", prepare) => { asked.length = 0; const p = await c.page("about:blank"); await prepare?.(p); await p.send("Page.navigate", { url: site + path }); await until(() => p.run(`document.readyState === "complete" && location.pathname === "${path}"`), "the page"); return [asked.sort().join(" "), await p.run("JSON.stringify(window.got)")]; };
+    const ALL = "/fresh.js /never.js /stale.js /vary.js", SAID = '{"/fresh.js":1,"/stale.js":1,"/never.js":1,"/vary.js":1}';
+    await session(dir, async (c) => {
+      same(await look(c), [ALL, SAID], "at first"); same(files().length, 2, "the files"); same(await look(c), ["/never.js /stale.js? /vary.js", SAID], "again");
+      const q = await c.page(site + "/scripts"); await until(() => q.run("document.readyState === 'complete' && !!window.got"), "the page"); asked.length = 0; await q.run("window.isOld = 1"); await q.send("Page.reload", { ignoreCache: true }); await until(() => q.run("document.readyState === 'complete' && !window.isOld"), "the new page"); same(asked.sort().join(" "), ALL, "a reload without the cache");
+      same(await look(c, "/scripts", (p) => p.send("Network.setCacheDisabled", { cacheDisabled: true })), [ALL, SAID], "without the cache");
+    });
+    for (const f of files()) check((statSync(join(dir, "cache", f)).mode & 0o77) === 0, `${f} can be read by others`);
+    await session(dir, async (c) => { same(await look(c), ["/never.js /stale.js? /vary.js", SAID], "after a restart"); });
+    for (const f of files()) { const at = join(dir, "cache", f), bytes = readFileSync(at); bytes[bytes.length - 3] ^= 1; writeFileSync(at, bytes); }
+    await session(dir, async (c) => {
+      same(await look(c), [ALL, SAID], "with damaged files"); const p = await c.page(site + "/"); await p.send("Network.clearBrowserCache"); same(files().length, 0, "the files at last"); same(await look(c), [ALL, SAID], "after all was cleared");
+      same((await look(c, "/moving"))[0], "/moved.js", "what moves, at first"); same(await look(c, "/moving"), ["/moved.js?", '{"/fresh.js":1}'], "what has moved");
+    });
   },
   async "`fetch` keeps a profile too"(dir) {
     const say = (path) => spawnFetch([site + path, "--text", "--wait", "50", "--profile-dir", join(dir, "new")]); await say("/set"); await pause(1100); same((await say("/")).trim(), "stays=1", "the cookie");

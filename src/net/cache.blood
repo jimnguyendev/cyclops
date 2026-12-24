@@ -1,0 +1,167 @@
+/// Scripts and style sheets that need not be loaded again.
+///
+/// A large page brings the same ten megabytes of scripts every time, and their server says for how
+/// long they stay as they are. So with a profile they are kept in its directory, packed as they
+/// came. While they are fresh nobody is asked. After that the server is asked whether there is
+/// something new, and mostly it says no in a few bytes (RFC 9111).
+///
+/// Only scripts and style sheets are kept. The answers to a page's own questions can hold what is
+/// private, and those are few and small. What is kept is told apart by the site that loaded it, so
+/// that no site can find out by the time it takes what another has loaded.
+///
+/// Each is a file with two entries, made like those of `profile.blood`: what the server said, and
+/// the body. A damaged one is as good as none.
+namespace cyclops.net
+
+/// All of them together take no more than this after a start, in bytes.
+priv const MOST_KEPT: u64 = 256_000_000
+priv const LARGEST_KEPT: u64 = 32_000_000
+priv const DAY_MS: f64 = 86_400_000.0
+
+/// An answer that was kept, or is about to be.
+struct Kept { at_ms: f64, headers: Vec<(str, str)>, body: Packed }
+
+/// Where the answer to a request is, if it may be kept at all.
+priv fn Network.place_of(n: Network, r: Request) -> str {
+    if !r.may_keep || n.cache.is_empty() || r.method != "GET" || r.jar != 0 { return "" }
+    for h in r.headers { if cyclops.html.lower(h.0) is "authorization" | "range" | "cache-control" | "pragma" { return "" } }
+    let h = std.hash.Fnv64.new()
+    h.update(std.bytes.of_str(key_of(r)))
+    "${n.cache}/${h.finish()}.kept"
+}
+
+priv fn key_of(r: Request) -> str { "${r.site} ${r.cors} ${r.has_cookies} ${r.url.to_text()}" }
+
+/// For how many milliseconds an answer stays as it is. `None` if it must not be kept.
+fn lifetime(headers: Vec<(str, str)>, now_ms: f64) -> Option<f64> {
+    let most: Option<f64> = .None
+    let must_ask = false
+    for h in headers {
+        if h.0 == "vary" { for name in h.1.split(",") { if !(cyclops.html.lower(name.trim()) is "accept-encoding" | "origin" | "") { return .None } } }
+        if h.0 != "cache-control" { continue }
+        for part in cyclops.html.lower(h.1).split(",") {
+            let word = part.trim()
+            if word == "no-store" { return .None }
+            if word == "no-cache" { must_ask = true }
+            if word.starts_with("max-age=") { most = .Some((std.num.parse_u64(word[8..word.len()].clone()) ?? 0).to_f64() * 1000.0) }
+        }
+    }
+    if must_ask { return .Some(0.0) }
+    let age = (std.num.parse_u64((header(headers, "age") ?? "0").trim().clone()) ?? 0).to_f64() * 1000.0
+    if most is .Some(ms) { return .Some(ms - age) }
+    if header(headers, "expires") is .Some(text) { return .Some((parse_date(text) ?? 0.0) - now_ms) }
+    // The server says nothing. What has not changed for long will not change in the next moment.
+    if header(headers, "last-modified") is .Some(text) { return .Some(std.f64.min(DAY_MS, (now_ms - (parse_date(text) ?? now_ms)) / 10.0)) }
+    .Some(0.0)
+}
+
+/// Whether the server can say later that there is nothing new.
+priv fn can_ask(headers: Vec<(str, str)>) -> bool { header(headers, "etag").is_some() || header(headers, "last-modified").is_some() }
+
+priv fn read_kept(path: str, key: str) -> Option<Kept> needs { std.sys.Fs } {
+    let got: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    let .Ok(bytes) = move got else { return .None }
+    let middle = whole(bytes, 0) ?? return .None
+    let end = whole(bytes, middle) ?? return .None
+    let about = words(bytes, HEAD, middle)
+    // Two addresses can have the same number.
+    if about.len() < 2 || about[0] != key { return .None }
+    let headers: Vec<(str, str)> = []
+    let i: u64 = 2
+    while i + 1 < about.len() {
+        headers.push((about[i].clone(), about[i + 1].clone()))
+        i += 2
+    }
+    .Some(Kept { at_ms: tag_at(bytes, 0).to_f64(), headers, body: Packed { bytes: bytes[middle + HEAD..end].to_vec(), how: about[1].clone() } })
+}
+
+/// Answers a request with what was kept, if that is still fresh. If it is not, the request asks
+/// whether there is something new.
+fn Network.answer_from_cache(mut n: Network, mut r: Request, hops: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let path = n.place_of(r)
+    if path.is_empty() || r.is_check { return false }
+    let kept = read_kept(path, key_of(r)) ?? return false
+    let now = wall_ms()
+    if now - kept.at_ms > (lifetime(kept.headers, kept.at_ms) ?? 0.0) || now < kept.at_ms {
+        if header(kept.headers, "etag") is .Some(mark) { r.headers.push(("If-None-Match", mark)) } else if header(kept.headers, "last-modified") is .Some(day) { r.headers.push(("If-Modified-Since", day)) } else { return false }
+        r.is_check = true
+        return false
+    }
+    let plain = unpack(kept.body.bytes, kept.body.how) ?? return false
+    n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true })
+    n.tell(r, .End { body: plain, packed: if kept.body.how.is_empty() { .None } else { .Some(kept.body) } })
+    true
+}
+
+/// Makes a request for the whole of something again, wherever it goes now.
+fn Request.forget_check(mut r: Request) {
+    if !r.is_check { return }
+    r.headers.retain { h => !(h.0 is "If-None-Match" | "If-Modified-Since") }
+    r.is_check = false
+}
+
+/// The server says that nothing is new. Answers what was kept, with the new dates.
+fn Network.renewed(n: Network, r: Request, headers: Vec<(str, str)>) -> Option<Kept> needs { std.sys.Clock, std.sys.Fs } {
+    let kept = read_kept(n.place_of(r), key_of(r)) ?? return .None
+    for name in ["cache-control", "expires", "age", "etag", "last-modified"] {
+        if name != "age" && header(headers, name).is_none() { continue }
+        kept.headers.retain { h => h.0 != name }
+        for h in headers { if h.0 == name { kept.headers.push(h.clone()) } }
+    }
+    kept.at_ms = wall_ms()
+    n.keep(r, kept.headers, kept.body)
+    .Some(kept)
+}
+
+/// Keeps an answer if the server allows it and it can be of use.
+fn Network.keep(n: Network, r: Request, headers: Vec<(str, str)>, body: Packed) needs { std.sys.Clock, std.sys.Fs } {
+    let path = n.place_of(r)
+    if path.is_empty() || body.bytes.len() > LARGEST_KEPT { return }
+    let now = wall_ms()
+    let life = lifetime(headers, now) ?? return
+    if life <= 0.0 && !can_ask(headers) { return }
+    let about: Vec<str> = [key_of(r), body.how.clone()]
+    for h in headers {
+        if h.0 is "set-cookie" | "connection" | "content-length" | "transfer-encoding" { continue }
+        about.push(h.0.clone())
+        about.push(h.1.clone())
+    }
+    let bytes = entry(now.to_u64(), payload_of(about))
+    bytes.append_copy(entry(0, body.bytes))
+    // It is only a cache: a full disk is no reason to bother anybody.
+    let _ = try swap_file(path, bytes)
+}
+
+/// Makes the directory, and throws away the oldest until there is room. Answers where it is.
+fn open_cache(profile: str) -> str needs { std.sys.Fs } {
+    let dir = "${profile}/cache"
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)
+    let files = kept_files(dir)
+    if made is .Err(_) && files.is_empty() && !((try std.sys.Fs.exists(dir)) is .Ok(true)) { return "" }
+    let size: u64 = 0
+    for f in files { size += f.1 }
+    while size > MOST_KEPT {
+        let oldest: u64 = 0
+        for i in 0..files.len() { if files[i].2 < files[oldest].2 { oldest = i } }
+        let f = files.try_remove(oldest) ?? break
+        size -= f.1
+        let _ = try std.sys.Fs.remove(f.0)
+    }
+    dir
+}
+
+/// Every file in the cache: where, how large, and from when.
+priv fn kept_files(dir: str) -> Vec<(str, u64, i64)> needs { std.sys.Fs } {
+    let out: Vec<(str, u64, i64)> = []
+    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(dir)
+    let .Ok(list) = move got else { return out }
+    for file in list {
+        let path = "${dir}/${file.name}"
+        let about: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+        if about is .Ok(s) { out.push((path, s.len, s.modified.ns)) }
+    }
+    out
+}
+
+/// Throws all of it away.
+pub fn Network.clear_cache(n: Network) needs { std.sys.Fs } { if !n.cache.is_empty() { for f in kept_files(n.cache) { let _ = try std.sys.Fs.remove(f.0) } } }

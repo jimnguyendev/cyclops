@@ -63,7 +63,7 @@ priv const PUT_OFF: u64 = 8_000_000
 /// counted apart, and may grow to about what other browsers give.
 const MAX_BULK: u64 = 2_000_000_000
 
-fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
+fn Vm.maybe_collect(mut vm: Vm) needs { Cpu } fails { Throw } {
     if vm.no_gc == 0 {
         vm.collect()
         vm.gc_at = next_look(vm.memory)
@@ -83,8 +83,9 @@ fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
 }
 
 /// Frees everything out of reach. The caller guarantees that nothing in reach is only held by Blood.
-pub fn Vm.collect(mut vm: Vm) {
+pub fn Vm.collect(mut vm: Vm) needs { Cpu } {
     vm.collections += 1
+    let whose = vm.turn_to(GARBAGE)
     let m = Marks {
         strings: Vec.filled(vm.strings.len(), false), objects: Vec.filled(vm.objects.len(), false)
         cells: Vec.filled(vm.cells.len(), false), bigs: Vec.filled(vm.bigs.len(), false), left: [], wasm: vm.new_wasm_marks()
@@ -120,6 +121,7 @@ pub fn Vm.collect(mut vm: Vm) {
     for node in 0..tops.len() { if tops[node] != cyclops.dom.ROOT && !kept.contains(tops[node]) { vm.document.forget(node) } }
     for node in vm.wrappers.keys() { if vm.wrappers.lookup(node) is .Some(object) && !m.objects[object.to_u64()] { let _ = vm.wrappers.remove(node) } }
     vm.sweep(m)
+    vm.turn_back(whose)
 }
 
 fn Vm.mark_left(vm: Vm, mut m: Marks) {

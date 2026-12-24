@@ -264,7 +264,7 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Page.reload" => {
             let url = b.targets[i].tab.url.clone()
             let step = b.targets[i].tab.place
-            let _ = b.targets[i].tab.visit(mut b.shared, cyclops.page.Visit { url, step: .Some(step) })
+            let _ = b.targets[i].tab.visit(mut b.shared, cyclops.page.Visit { url, step: .Some(step), is_fresh: cyclops.page.flag(params, "ignoreCache") })
         },
         "Page.stopLoading" => b.targets[i].tab.stop(mut b.shared),
         "Page.getNavigationHistory" => {
@@ -386,6 +386,17 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let page = std.text.join(pages, ",")
             if b.inquire(s, i, id, "memory", page.clone(), "", []) { return .Later }
             return .Yes(findings("memory", page, "", []))
+        },
+        // Our own: where the time goes, see `js/times.blood`. It begins again with every page.
+        "Cyclops.startTimes" => {
+            b.targets[i].tab.is_timed = true
+            b.targets[i].tab.vm.start_times()
+        },
+        "Cyclops.getTimes" => {
+            let list: Vec<str> = []
+            for t in b.targets[i].tab.vm.times_so_far() { list.push("{\"name\":${q(t.0)},\"count\":${t.1},\"ms\":${(t.2.to_f64() / 1.0e6).to_u64()}}") }
+            // Of what is outside of scripts, for the whole house and since it was built.
+            return .Yes("{\"parts\":[${std.text.join(list, ",")}],\"slept\":${b.shared.net.slept / 1_000_000},\"network\":${b.shared.net.worked / 1_000_000}}")
         },
         // Our own: what became machine code, and where it stops. A line for each, see `hot.blood`.
         "Cyclops.getMachine" => return .Yes("{\"report\":${q(b.targets[i].tab.vm.machine_report())}}"),
@@ -523,8 +534,10 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
         "Network.clearBrowserCookies" => {
             b.shared.net.commons.with_mutex { mut c => c.jars[context].clear() }
         },
-        // There is no cache and there are no service workers.
-        "Network.setCacheDisabled" | "Network.clearBrowserCache" | "Network.setBypassServiceWorker" | "Network.setAttachDebugStack" | "Network.enableReportingApi" | "Network.configureDurableMessages" => {},
+        "Network.setCacheDisabled" => b.targets[i].tab.is_cache_off = cyclops.page.flag(params, "cacheDisabled"),
+        "Network.clearBrowserCache" => b.shared.net.clear_cache(),
+        // There are no service workers.
+        "Network.setBypassServiceWorker" | "Network.setAttachDebugStack" | "Network.enableReportingApi" | "Network.configureDurableMessages" => {},
         "Network.canClearBrowserCookies" | "Network.canClearBrowserCache" => return .Yes("{\"result\":true}"),
         _ => return .Unknown,
     }

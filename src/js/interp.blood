@@ -24,7 +24,7 @@ fn Vm.run_code(mut vm: Vm, code: u32) -> Value needs { Cpu } fails { Throw } {
 }
 
 /// Compiles a script and answers the index of its code.
-pub fn Vm.load(mut vm: Vm, source: str, url: str, is_module: bool = false, site: u32 = NONE) -> u32 fails { Throw } {
+pub fn Vm.load(mut vm: Vm, source: str, url: str, is_module: bool = false, site: u32 = NONE) -> u32 needs { Cpu } fails { Throw } {
     let bytes: [u8] = source
     vm.program.sources.push(Source { text: bytes.to_vec(), url: url.clone() })
     let result: Result<u32, SyntaxError> = try vm.compile(source, is_module, site)
@@ -34,7 +34,8 @@ pub fn Vm.load(mut vm: Vm, source: str, url: str, is_module: bool = false, site:
     }
 }
 
-fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 fails { SyntaxError } {
+fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 needs { Cpu } fails { SyntaxError } {
+    let whose = vm.turn_to(COMPILING)
     let p = Parser.script(std.mem.replace(mut vm.atoms, Atoms.empty()), source)
     if site < INDIRECT { p.follow(vm.program.evals[site.to_u64()]) }
     let parsed: Result<u32, SyntaxError> = if is_module { try p.module_program() } else { try p.program() }
@@ -46,6 +47,7 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 fails 
     }
     vm.atoms = std.mem.replace(mut c.atoms, Atoms.empty())
     vm.program = std.mem.replace(mut c.out, Program {})
+    vm.turn_back(whose)
     match move code {
         .Ok(index) => index,
         .Err(e) => fail move e,
@@ -73,7 +75,9 @@ pub fn Vm.call_open(mut vm: Vm, function: Value, this_: Value, args: [Value]) ->
     vm.stack.push(function)
     for i in 0..args.len { vm.stack.push(args[i]) }
     vm.nested += 1
+    let whose = vm.turn_to(SCRIPTS)
     let result: Result<Value, Throw> = try vm.finish_call(args.len, NONE, floor)
+    vm.turn_back(whose)
     vm.nested = nested
     vm.stack.truncate(height)
     vm.pc = pc
@@ -249,7 +253,7 @@ fn Vm.not_a_function(mut vm: Vm, value: Value) -> Throw {
 }
 
 /// `at` is where `this` lies; the function and the arguments follow.
-fn Vm.push_frame(mut vm: Vm, code: u32, at: u64, argc: u64, new_target: u32) -> bool fails { Throw } {
+fn Vm.push_frame(mut vm: Vm, code: u32, at: u64, argc: u64, new_target: u32) -> bool needs { Cpu } fails { Throw } {
     if vm.frames.len() >= MAX_FRAMES { fail vm.error(.RangeError, "Maximum call stack size exceeded") }
     let c = code.to_u64()
     if vm.program.codes[c].start == LATER { vm.finish_code(c)? }
