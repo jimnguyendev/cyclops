@@ -70,8 +70,36 @@ pub fn Canvas.clip(mut c: Canvas, r: Rect, corners: Corners, m: Matrix) {
 
 /// Paint stays within any shape until `unclip`.
 pub fn Canvas.clip_to(mut c: Canvas, shape: Path, even_odd: bool) {
+    let cover = cover_of(shape, c.area(), even_odd)
+    c.clip_by(move cover)
+}
+
+/// Paint stays within any of these shapes, each with whether its lines count by turns.
+pub fn Canvas.clip_to_any(mut c: Canvas, shapes: Vec<(Path, bool)>) {
+    let all: Option<Cover> = .None
+    for shape in shapes {
+        let next = cover_of(shape.0, c.area(), shape.1)
+        all = match (all, next) { (.Some(a), .Some(b)) => .Some(a.with(b)), (.Some(a), .None) => .Some(a), (.None, other) => other }
+    }
+    c.clip_by(move all)
+}
+
+/// Where one of two covers is.
+fn Cover.with(a: Cover, b: Cover) -> Cover {
+    let (left, top) = (std.num.min(a.left, b.left), std.num.min(a.top, b.top))
+    let width = (std.num.max(a.left + a.width.to_i64(), b.left + b.width.to_i64()) - left).to_u64()
+    let height = (std.num.max(a.top + a.height.to_i64(), b.top + b.height.to_i64()) - top).to_u64()
+    let cells: Vec<f32> = std.Vec.filled((width + 2) * height, 0.0)
+    for y in 0..height { for x in 0..width {
+        let (i, j) = (left + x.to_i64(), top + y.to_i64())
+        cells[y * (width + 2) + x] = 1.0 - (1.0 - a.on(i, j)) * (1.0 - b.on(i, j))
+    } }
+    Cover { left, top, width, height, cells }
+}
+
+priv fn Canvas.clip_by(mut c: Canvas, move found: Option<Cover>) {
     let now = c.area()
-    let cover = cover_of(shape, now, even_odd)
+    let cover = move found
     let area = match cover { .Some(k) => Rect { x: k.left.to_f64(), y: k.top.to_f64(), width: k.width.to_f64(), height: k.height.to_f64() }, .None => Rect { x: now.x, y: now.y, width: 0.0, height: 0.0 } }
     if cover is .Some(k) && c.clips[c.clips.len() - 1].shape is .Some(old) {
         let both = k.clone()

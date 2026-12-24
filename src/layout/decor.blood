@@ -371,6 +371,11 @@ fn Layout.cut_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node
         }
     }
     let text = l.styles.words.text(l.styles.specified(doc, node, P_CLIP_PATH))
+    if url_of(text) is .Some(url) {
+        let before = s.canvas.depth()
+        l.hold_to(doc, mut s, node, url, .Some(r), size)
+        return s.canvas.depth() > before
+    }
     let open = text.find("(") ?? return false
     let close = text.find(")") ?? return false
     if close < open || text.contains("calc(") { return false }

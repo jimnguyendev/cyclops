@@ -100,6 +100,8 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     let before = s.m
     let turn = l.trait_of(doc, node, "transform")
     if !turn.is_empty() && turn != "none" { s.m = s.m.after(l.read_transform(doc, turn, 0.0, 0.0, pen.em)) }
+    let depth_before = s.canvas.depth()
+    if url_of(l.trait_of(doc, node, "clip-path")) is .Some(url) { l.hold_to(doc, mut s, node, url, .None, pen.em) }
     if opacity < 1.0 { s.canvas.open_layer(opacity) }
     match name {
         "g" | "a" | "switch" => l.paint_group(doc, mut s, node, pen, depth + 1),
@@ -134,6 +136,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
         _ => l.paint_outline(doc, mut s, node, name, pen),
     }
     if opacity < 1.0 { s.canvas.close_layer() }
+    s.canvas.unclip_to(depth_before)
     s.m = before
 }
 
@@ -169,16 +172,15 @@ fn Layout.number_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: s
     either(l.styles.length_of(doc, text, whole, em), 0.0)
 }
 
-fn Layout.paint_outline(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: str, pen: Pen) {
+/// The lines of one shape. `closes` says which of them end where they began.
+fn Layout.outline_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, em: f64, near: f64, mut closes: Vec<bool>) -> cyclops.paint.Path {
     let p = cyclops.paint.Path.new()
-    let closes: Vec<bool> = []
-    let near = 0.2 / std.f64.max(s.m.size(), 0.0001)
-    let em = pen.em
+    let name = doc.nodes[node].name
     match name {
         "path" => {
             let d = l.trait_of(doc, node, "d")
             if d.starts_with("path(") { d = unquoted(d[5..d.len() - 1].trim().clone()) }
-            closes = read_path(d, mut p, near)
+            closes.append_move(read_path(d, mut p, near))
         },
         "rect" => {
             let r = cyclops.paint.Rect { x: l.number_of(doc, node, "x", em), y: l.number_of(doc, node, "y", em), width: l.number_of(doc, node, "width", em), height: l.number_of(doc, node, "height", em) }
@@ -202,8 +204,15 @@ fn Layout.paint_outline(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, 
             for i in 0..n.len() / 2 { if i == 0 { p.start(n[0], n[1]) } else { p.line(n[i * 2], n[i * 2 + 1]) } }
             closes.push(name == "polygon")
         },
-        _ => return,
+        _ => {},
     }
+    p
+}
+
+fn Layout.paint_outline(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: str, pen: Pen) {
+    let closes: Vec<bool> = []
+    let near = 0.2 / std.f64.max(s.m.size(), 0.0001)
+    let p = l.outline_of(doc, node, pen.em, near, mut closes)
     if p.outlines.is_empty() { return }
     if name != "line" { if l.ink_of(doc, mut s, pen.fill, pen, pen.fill_strength, p) is .Some(ink) { s.canvas.fill(p.mapped(s.m), ink, pen.even_odd) } }
     if pen.width > 0.0 { if l.ink_of(doc, mut s, pen.stroke, pen, pen.stroke_strength, p) is .Some(ink) {

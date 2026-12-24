@@ -140,6 +140,20 @@ pub fn Path.rect(mut p: Path, r: Rect, given: Corners, is_hole: bool, near: f64)
 
 pub fn Path.mapped(p: Path, m: Matrix) -> Path { Path { outlines: [[m.at(at.0, at.1) for at in line] for line in p.outlines] } }
 
+/// Adds a shape. It turns the same way as the others, so that where two of them meet both count.
+pub fn Path.add(mut p: Path, other: Path) {
+    let area: f64 = 0.0
+    for line in other.outlines { for i in 0..line.len() {
+        let (a, b) = (line[i], line[if i + 1 < line.len() { i + 1 } else { 0 }])
+        area += a.0 * b.1 - b.0 * a.1
+    } }
+    for line in other.outlines {
+        let own = line.clone()
+        if area < 0.0 { own.reverse() }
+        p.outlines.push(own)
+    }
+}
+
 /// The area a shape takes, or nothing if it is empty.
 pub fn Path.bounds(p: Path) -> Option<Rect> {
     let (left, top, right, low): (f64, f64, f64, f64) = (std.f64.INFINITY, std.f64.INFINITY, 0.0 - std.f64.INFINITY, 0.0 - std.f64.INFINITY)

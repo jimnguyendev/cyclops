@@ -1,0 +1,70 @@
+/// Shapes that other shapes are cut out with: `clipPath` in a drawing.
+namespace cyclops.layout
+
+/// A shape, and whether its lines count by turns.
+struct Cutter { path: cyclops.paint.Path, even_odd: bool }
+
+/// Keeps paint within the `clipPath` that `url` names, for `node` or for a box of the page.
+/// One that is not there holds nothing back, and an empty one everything.
+fn Layout.hold_to(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, url: str, box: Option<Rect>, em: f64) {
+    let hash = url.find("#") ?? return
+    let next = find_id(doc, url[hash + 1..url.len()].clone())
+    // A clip may be cut itself.
+    for _ in 0..5 {
+        if next == NIL || doc.nodes[next].name != "clipPath" { return }
+        let m = s.m
+        if box is .Some(r) { m = m.after(cyclops.paint.moved(r.x, r.y)) }
+        if (doc.attr(next, "clipPathUnits") ?? "") == "objectBoundingBox" {
+            let b = if box is .Some(r) { cyclops.paint.Rect { x: 0.0, y: 0.0, width: r.width, height: r.height } } else { l.extent_of(doc, node, em) }
+            m = m.after(cyclops.paint.moved(b.x, b.y)).after(cyclops.paint.scaled(b.width, b.height))
+        }
+        let turn = l.trait_of(doc, next, "transform")
+        if !turn.is_empty() && turn != "none" { m = m.after(l.read_transform(doc, turn, 0.0, 0.0, em)) }
+        let pieces: Vec<Cutter> = []
+        for child in doc.children(next) { if doc.is_element(child) { l.gather(doc, child, m, em, mut pieces, 0) } }
+        // One shape of all those that count alike: codes to scan are cut out with hundreds of them.
+        let whole = cyclops.paint.Path.new()
+        let covers: Vec<(cyclops.paint.Path, bool)> = []
+        for piece in move pieces { if piece.even_odd { covers.push((move piece.path, true)) } else { whole.add(piece.path) } }
+        covers.push((move whole, false))
+        s.canvas.clip_to_any(covers)
+        let own = url_of(l.trait_of(doc, next, "clip-path")) ?? return
+        let at = own.find("#") ?? return
+        next = find_id(doc, own[at + 1..own.len()].clone())
+    }
+}
+
+/// The shapes in `node`, where `m` puts them.
+fn Layout.gather(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: cyclops.paint.Matrix, em: f64, mut out: Vec<Cutter>, depth: u64) {
+    if depth > 20 || l.trait_of(doc, node, "display") == "none" || l.trait_of(doc, node, "visibility") == "hidden" { return }
+    let m = around
+    let turn = l.trait_of(doc, node, "transform")
+    if !turn.is_empty() && turn != "none" { m = m.after(l.read_transform(doc, turn, 0.0, 0.0, em)) }
+    match doc.nodes[node].name {
+        "defs" | "symbol" | "clipPath" | "mask" => {},
+        "g" | "a" | "switch" | "svg" => for child in doc.children(node) { if doc.is_element(child) { l.gather(doc, child, m, em, mut out, depth + 1) } },
+        "use" => {
+            let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
+            let found = if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
+            if found != NIL { l.gather(doc, found, m.after(cyclops.paint.moved(l.number_of(doc, node, "x", em), l.number_of(doc, node, "y", em))), em, mut out, depth + 1) }
+        },
+        _ => {
+            let closes: Vec<bool> = []
+            let path = l.outline_of(doc, node, em, 0.2 / std.f64.max(m.size(), 0.0001), mut closes)
+            if !path.outlines.is_empty() { out.push(Cutter { path: path.mapped(m), even_odd: l.trait_of(doc, node, "clip-rule") == "evenodd" }) }
+        },
+    }
+}
+
+/// The box around the shapes of `node`, in its own numbers.
+fn Layout.extent_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, em: f64) -> cyclops.paint.Rect {
+    let pieces: Vec<Cutter> = []
+    let nothing = cyclops.paint.moved(0.0, 0.0)
+    if doc.nodes[node].name is "g" | "a" | "switch" { for child in doc.children(node) { if doc.is_element(child) { l.gather(doc, child, nothing, em, mut pieces, 0) } } } else {
+        let closes: Vec<bool> = []
+        pieces.push(Cutter { path: l.outline_of(doc, node, em, 0.2, mut closes), even_odd: false })
+    }
+    let whole = cyclops.paint.Path.new()
+    for piece in pieces { whole.add(piece.path) }
+    whole.bounds() ?? cyclops.paint.Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+}
