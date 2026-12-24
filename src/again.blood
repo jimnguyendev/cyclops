@@ -1,0 +1,33 @@
+/// Starting once more, with an allocator that gives back what it does not need.
+///
+/// On macOS `free` keeps the large blocks for later, all of them, and they go on counting as ours:
+/// three arrays of 100 MB that a page threw away were still 300 MB of this process hours later, and
+/// `malloc_zone_pressure_relief`, which is meant for that, gives back nothing. The one switch for it
+/// is a variable of the environment that is read before `main`. So the program sets the variable and
+/// becomes itself again: `execv` keeps the process, its number and its open files. It takes 10 ms.
+namespace cyclops
+
+pub shareable extern service System {
+    fn variable(name: std.ffi.CStr) -> u64 = "getenv";
+    fn set_variable(name: std.ffi.CStr, value: std.ffi.CStr, replaces: i32) -> i32 = "setenv";
+    fn symbol(library: i64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn read(@ptr mut to: [u64], from: u64, len: u64) -> u64 = "memmove";
+    @indirect fn call(code: u64, a: u64, b: u64) -> u64;
+}
+
+/// The library of `dlsym` that means all of them, on macOS.
+priv const ANYWHERE: i64 = -2
+
+/// Comes back if there is nothing to do, or if it cannot be done: then it goes on as it is.
+fn start_again() needs { System } {
+    if std.os.target_os() != 1 || System.variable(c"MallocLargeCache") != 0 { return }
+    let name = System.symbol(ANYWHERE, c"_dyld_get_image_name")
+    let args = System.symbol(ANYWHERE, c"_NSGetArgv")
+    let become = System.symbol(ANYWHERE, c"execv")
+    if name == 0 || args == 0 || become == 0 || System.set_variable(c"MallocLargeCache", c"0", 1) != 0 { return }
+    // The first image is the program itself, by its whole path.
+    let path = System.call(name, 0, 0)
+    let list: Vec<u64> = [0]
+    let _ = System.read(mut list, System.call(args, 0, 0), 8)
+    if path != 0 && list[0] != 0 { let _ = System.call(become, path, list[0]) }
+}

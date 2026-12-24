@@ -120,10 +120,10 @@ fn Vm.sweep_wasm(mut vm: Vm, m: Marks) -> u64 {
     for kind in 0..KINDS.to_u8() {
         let k = kind.to_u64()
         // Those that are free already look the same as those that nobody needs.
-        let gone = m.wasm.seen[k].clone()
-        for n in vm.wasm.store.free_of(kind) { gone[n.to_u64()] = true }
-        for i in 0..gone.len() {
-            if gone[i] { continue }
+        let stays = m.wasm.seen[k].clone()
+        for n in vm.wasm.store.free_of(kind) { stays[n.to_u64()] = true }
+        for i in 0..stays.len() {
+            if stays[i] { continue }
             if k < vm.wasm.holds.len() && i < vm.wasm.holds[k].len() { vm.wasm.holds[k][i] = NONE }
             if kind == cyclops.wasm.FUNC {
                 if i < vm.wasm.objects.len() { vm.wasm.objects[i] = NONE }

@@ -37,12 +37,15 @@ pub enum EventKind {
     /// The answer was to ask elsewhere, and that is done now.
     Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: str, method: str },
     Data(Vec<u8>),
-    /// The rest of the body, or all of it.
-    End(Vec<u8>),
+    /// The rest of the body, or all of it, and the same as it came, if that was packed.
+    End { body: Vec<u8>, packed: Option<Packed> },
     Fail(str),
     Message { is_text: bool, data: Vec<u8> },
     Closed { code: u64, reason: str, is_clean: bool },
 }
+
+/// A body as it is on the way: by `gzip`, `br` or `deflate`, or plain if that is "".
+pub struct Packed { pub bytes: Vec<u8>, pub how: str }
 
 priv const TIMEOUT_NS: u64 = 30_000_000_000
 priv const IDLE_NS: u64 = 30_000_000_000
@@ -878,14 +881,19 @@ priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
         return
     }
     let body = std.mem.take(mut n.conns[i].body)
+    let packed: Option<Packed> = .None
     if !n.conns[i].packing.is_empty() && !body.is_empty() {
-        match unpack(body, n.conns[i].packing) { .Some(plain) => body = plain, .None => return n.lose(i, "net::ERR_CONTENT_DECODING_FAILED") }
+        let .Some(plain) = unpack(body, n.conns[i].packing) else { return n.lose(i, "net::ERR_CONTENT_DECODING_FAILED") }
+        packed = .Some(Packed { bytes: move body, how: n.conns[i].packing.clone() })
+        body = plain
     }
-    n.finish(i, .End(move body))
+    n.finish(i, .End { body: move body, packed: move packed })
     if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
 }
 
-priv fn unpack(body: Vec<u8>, how: str) -> Option<Vec<u8>> {
+/// A packed body as it is meant, or none if it is damaged.
+pub fn unpack(body: Vec<u8>, how: str) -> Option<Vec<u8>> {
+    if how.is_empty() { return .Some(body.clone()) }
     if how == "br" { return cyclops.packing.unbrotli(body, MAX_BYTES) }
     if body.len() > 2 && body[0] == 0x1f && body[1] == 0x8b {
         return match (try std.compress.gzip.decompress(body, MAX_BYTES)) { .Ok(plain) => .Some(plain), .Err(_) => .None }

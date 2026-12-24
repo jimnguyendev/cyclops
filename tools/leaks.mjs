@@ -12,6 +12,7 @@ const scripts = {
   "elements": `for (let i = 0; i < 500; i++) document.createElement("div").className = "a" + i`,
   "elements that were on the page": `for (let i = 0; i < 300; i++) { const e = document.createElement("p"); e.textContent = "a" + i; e.onclick = () => e; document.body.append(e); e.remove(); }`,
   "bytes": `for (let i = 0; i < 20; i++) new Uint8Array(200000).fill(1)`,
+  "WebAssembly": `for (let i = 0; i < 4; i++) { const m = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,0,1,7,5,1,1,109,2,0]))).exports.m; m.grow(100); new Uint8Array(m.buffer).fill(1); }`,
   "fonts": `(async () => { for (let i = 0; i < 20; i++) try { await new FontFace("X", new ArrayBuffer(200000)).loaded; } catch {} })()`,
 };
 // A page from a server sleeps, also once its connection has been idle for longer than it is kept.
@@ -28,6 +29,14 @@ for (const [name, script] of Object.entries(scripts)) {
   if (!ok) bad++;
   console.log(`${ok ? "ok  " : "BAD "} ${name}: ${before.toFixed(0)} MB, and ${after.toFixed(0)} MB after three times as much`);
   await c.send("Target.closeTarget", { targetId: p.targetId });
+}
+// A page that threw away much and now does nothing gives it back to the system.
+{
+  const p = await c.page("data:text/html,x"), before = megabytes();
+  await p.run(`(() => { const a = []; for (let i = 0; i < 3; i++) a.push(new Uint8Array(1e8).fill(1)); return a.length; })()`);
+  await pause(4000); const more = megabytes() - before, ok = more < 40;
+  if (!ok) bad++;
+  console.log(`${ok ? "ok  " : "BAD "} at rest: ${more.toFixed(0)} MB are left of 300 MB that were let go of`);
 }
 c.raw("Browser.close"); await b.ended;
 

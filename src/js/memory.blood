@@ -14,7 +14,10 @@ priv const EASE: f64 = 43.0e6
 fn next_look(live: u64) -> u64 { live + std.num.max(FIRST_GC, std.f64.sqrt(live.to_f64() * EASE).to_u64()) }
 
 /// Whether enough has gathered since the last look that a page at rest should be looked through.
-pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 && vm.memory > vm.live + std.num.max(4_000_000, vm.live / 10) }
+pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.memory > vm.live + std.num.max(4_000_000, vm.live / 10) }
+
+/// Whether no script runs, so that everything in use can be found.
+pub fn Vm.is_idle(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 }
 
 /// Looks for garbage while nothing runs.
 pub fn Vm.tidy(mut vm: Vm) {

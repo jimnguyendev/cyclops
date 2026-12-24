@@ -105,8 +105,9 @@ pub struct Tab {
     /// Requests that match one of these wait in `held`: a URL pattern and a kind, or "".
     pub traps: Vec<(str, str)> = []
     pub held: Vec<Held> = []
-    /// What came, by request, for a debugger that asks for it later.
-    pub bodies: Vec<(str, Vec<u8>)> = []
+    /// What came, by request, for a debugger that asks for it later. Most never does, so it stays
+    /// packed as it came: that is a quarter of the size.
+    pub bodies: Vec<(str, cyclops.net.Packed)> = []
     priv bodies_size: u64 = 0
     /// What each request on its way is for, as the debugger calls it.
     priv kinds: Vec<(u64, str)> = []
@@ -127,6 +128,8 @@ pub struct Tab {
     priv memory_seen: u64 = 0
     priv still_since: u64 = 0
     priv tidied: u64 = 0
+    /// How long to wait if nothing speaks for tidying.
+    priv patience: u64 = 15_000_000_000
 }
 
 pub enum Notice {
@@ -850,7 +853,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
         }
     }
     tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false } })
-    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End(move body) })
+    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End { body: move body, packed: .None } })
     true
 }
 
@@ -908,10 +911,10 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             tab.tell(.Chunk { id: name, size: bytes.len() })
             tab.answer(key, "data", "", .Some(bytes))
         },
-        .End(bytes) => {
+        .End { body: bytes, packed } => {
             if tab.is_watched {
                 tab.kinds.retain { k => k.0 != key }
-                tab.keep_body(name, bytes)
+                tab.keep_body(name, move if move packed is .Some(p) { p } else { cyclops.net.Packed { bytes: bytes.clone(), how: "" } })
                 tab.notices.push(.Done { id: name, size: bytes.len() })
             }
             if is_page {
@@ -942,13 +945,13 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
     }
 }
 
-priv fn Tab.keep_body(mut tab: Tab, name: str, bytes: Vec<u8>) {
-    if bytes.len() > MAX_KEPT / 4 { return }
-    tab.bodies.push((name.clone(), bytes.clone()))
-    tab.bodies_size += bytes.len()
+priv fn Tab.keep_body(mut tab: Tab, name: str, move body: cyclops.net.Packed) {
+    if body.bytes.len() > MAX_KEPT / 4 { return }
+    tab.bodies_size += body.bytes.len()
+    tab.bodies.push((name.clone(), move body))
     while tab.bodies_size > MAX_KEPT {
         let .Some(old) = tab.bodies.try_remove(0) else { break }
-        tab.bodies_size -= old.1.len()
+        tab.bodies_size -= old.1.bytes.len()
     }
 }
 
@@ -966,14 +969,16 @@ pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
 /// Throws away what nobody needs once the page has done nothing much for a while. Answers whether
 /// it did.
 pub fn Tab.rest(mut tab: Tab, now: u64) -> bool {
-    if tab.is_bare { return false }
+    if tab.is_bare || !tab.vm.is_idle() { return false }
     let memory = tab.vm.memory
     if memory < tab.memory_seen || memory > tab.memory_seen + 500_000 {
         tab.memory_seen = memory
         tab.still_since = now
     }
-    if now < tab.still_since + STILL || now < tab.tidied + BETWEEN || !tab.vm.is_worth_tidying() { return false }
+    if now < tab.still_since + STILL || now < tab.tidied + (if tab.vm.is_worth_tidying() { BETWEEN } else { tab.patience }) { return false }
     tab.vm.tidy()
+    // What was let go of without anything new being made shows only in the looking.
+    tab.patience = if tab.vm.memory + memory / 10 < memory { BETWEEN } else { std.num.min(tab.patience * 2, LONGEST) }
     tab.memory_seen = tab.vm.memory
     tab.tidied = now
     true
@@ -982,6 +987,8 @@ pub fn Tab.rest(mut tab: Tab, now: u64) -> bool {
 /// How long the page must have been still, and the time from one time to the next.
 priv const STILL: u64 = 1_500_000_000
 priv const BETWEEN: u64 = 15_000_000_000
+/// A page on which looking is of no use is looked through less and less often.
+priv const LONGEST: u64 = 600_000_000_000
 
 /// What the page keeps in memory: name, number and bytes.
 pub fn Tab.memory_parts(tab: Tab) -> Vec<(str, u64, u64)> {
