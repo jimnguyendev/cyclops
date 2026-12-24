@@ -226,8 +226,12 @@ pub struct Vm {
     drawn: u64
 
     /// Jumps and calls one task may make; an endless loop ends here instead of hanging the browser.
-    pub step_limit: u64
+    step_limit: u64
     steps: u64
+    /// At how many steps `tick` has something to do, see `profile.blood`.
+    pause_at: u64
+    sample_at: u64
+    profile: Option<Profile>
     jobs_done: u64
     private_key: u32
     pub memory_limit: u64
@@ -494,6 +498,12 @@ fn last_mark(marks: Vec<Mark>, pc: u32) -> Mark {
 }
 
 fn Vm.place(mut vm: Vm, source: u32, at: u32) -> str {
+    let (line, column) = vm.line_and_column(source, at)
+    "${vm.program.sources[source.to_u64()].url}:${line + 1}:${column + 1}"
+}
+
+/// Both from zero.
+fn Vm.line_and_column(mut vm: Vm, source: u32, at: u32) -> (u64, u32) {
     let s = source.to_u64()
     // Pages make errors by the thousand just to look at their stack.
     if vm.program.sources[s].lines.is_empty() {
@@ -508,7 +518,7 @@ fn Vm.place(mut vm: Vm, source: u32, at: u32) -> str {
         let middle = (low + high) / 2
         if vm.program.sources[s].lines[middle] <= at { low = middle } else { high = middle }
     }
-    "${vm.program.sources[s].url}:${low + 1}:${at - vm.program.sources[s].lines[low] + 1}"
+    (low, at - vm.program.sources[s].lines[low])
 }
 
 pub const PROTO_OBJECT: u64 = 0

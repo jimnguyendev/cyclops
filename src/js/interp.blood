@@ -451,7 +451,7 @@ fn Vm.drop_frame(mut vm: Vm) {
 @inline
 fn Vm.tick(mut vm: Vm) fails { Throw } {
     vm.steps += 1
-    if vm.steps > vm.step_limit { fail vm.error(.RangeError, "Script ran for too long") }
+    if vm.steps > vm.pause_at { vm.pause()? }
     if vm.memory > vm.gc_at { vm.maybe_collect()? }
 }
 

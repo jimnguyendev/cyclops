@@ -33,7 +33,7 @@ fn load(mut b: cyclops.cdp.Browser, url: str, settle_ms: f64, limit_ms: u64) -> 
     while std.sys.Clock.now() < end {
         let steps = std.num.min(1_000_000_000, ((end - std.num.min(end, std.sys.Clock.now())) / 1_000_000 + 40) * STEPS_PER_MS)
         for i in 0..b.targets.len() {
-            b.targets[i].tab.vm.step_limit = steps
+            b.targets[i].tab.vm.limit_steps(steps)
             b.targets[i].tab.settle_arrival(mut b.shared)
         }
         b.collect()

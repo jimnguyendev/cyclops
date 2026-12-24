@@ -170,6 +170,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `leaks.mjs` | Memory that must come back |
 | `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
 | `bench.mjs`, `measure.mjs` | How fast it is, and what a page costs while it is open |
+| `profile.mjs` | Which functions of a page its scripts spend their time in |
 
 
 ## License

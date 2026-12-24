@@ -21,6 +21,7 @@ pub fn Browser.hire(mut b: Browser, i: u64, window: u64, move visit: cyclops.pag
     let maker = cyclops.page.Maker { tab: b.targets[i].tab.id, document: b.targets[i].tab.number, window, is_frame: false, is_worker: true, top }
     let tab = b.new_tab(b.targets[i].tab.context, .Some(maker))
     if b.target(top) is .Some(t) { tab.top_host = b.targets[t].tab.host() }
+    tab.is_profiled = b.targets[i].tab.is_profiled
     b.open(move tab, move visit)
 }
 
@@ -47,4 +48,16 @@ pub fn Browser.pass_rules(mut b: Browser, i: u64) {
         b.targets[k].tab.is_offline = b.targets[i].tab.is_offline
         b.pass_rules(k)
     }
+}
+
+/// The page in tab `i` and the workers it has, those of its workers included.
+pub fn Browser.with_workers(b: Browser, i: u64) -> Vec<u64> {
+    let all: Vec<u64> = [i]
+    let next: u64 = 0
+    while next < all.len() {
+        let id = b.targets[all[next]].tab.id
+        for k in 0..b.targets.len() { if b.targets[k].tab.maker is .Some(m) && m.is_worker && m.tab == id { all.push(k) } }
+        next += 1
+    }
+    all
 }

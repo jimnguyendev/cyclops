@@ -160,7 +160,7 @@ priv fn run_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if path.starts_with("--") { continue }
         let plus = path.find("+") ?? path.len()
         let vm = cyclops.js.Vm.new(cyclops.html.parse("<!doctype html><p>x"), "about:blank", [1, 2, 3], 1766534400000.0)
-        if has_records { vm.step_limit = 30_000_000 }
+        if has_records { vm.limit_steps(30_000_000) }
         let shown = outcome(mut vm, read(path[0..plus].clone()), path[0..plus].clone())
         if plus < path.len() && !shown.starts_with("Uncaught ") { shown = outcome(mut vm, read(path[plus + 1..path.len()].clone()), "test.js") }
         for _ in 0..1000 { if !vm.next_timer_now() { break } }

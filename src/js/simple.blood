@@ -238,7 +238,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
             },
             .StepJump(slot, by, to) => {
                 let .Number(n) = stack[base + slot.to_u64()] else { break }
-                if vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                if vm.steps >= vm.pause_at || vm.memory > vm.gc_at { break }
                 vm.steps += 1
                 stack[base + slot.to_u64()] = .Number(n + by.to_f64())
                 pc = to.to_u64()
@@ -345,7 +345,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
             // Jumps. Those back up count, so that no script runs without end.
             .Jump(to) => {
                 if to.to_u64() <= pc {
-                    if vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                    if vm.steps >= vm.pause_at || vm.memory > vm.gc_at { break }
                     vm.steps += 1
                 }
                 pc = to.to_u64()
@@ -418,7 +418,7 @@ fn Vm.simple(mut vm: Vm, ops: [Op], origin: u64, mut stack: [Value], floor: u64)
                 let .Object(id) = stack[f] else { break }
                 let .Function { code, home } = vm.objects[id.to_u64()].class else { break }
                 let c = code.to_u64()
-                if !vm.program.codes[c].is_light || vm.frames.len() >= MAX_FRAMES || vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                if !vm.program.codes[c].is_light || vm.frames.len() >= MAX_FRAMES || vm.steps >= vm.pause_at || vm.memory > vm.gc_at { break }
                 let from = at + 2
                 let end = from + vm.program.codes[c].slots.to_u64()
                 if end >= limit { break }

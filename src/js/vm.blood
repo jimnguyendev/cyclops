@@ -25,7 +25,7 @@ fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, e
         timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
         hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
         selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
-        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
+        step_limit: 1_000_000_000, pause_at: 1_000_000_000, sample_at: 0, profile: .None, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
     }
 }
 
@@ -92,11 +92,15 @@ fn Vm.put_hidden(mut vm: Vm, name: str, value: Value) {
 /// for the clock comes to an end.
 pub fn Vm.clock(vm: Vm) -> f64 { vm.now_ms + vm.steps.to_f64() / STEPS_PER_MS }
 
-priv const STEPS_PER_MS: f64 = 50000.0
+const STEPS_PER_MS: f64 = 50000.0
 
 /// A new task begins: the last one took its time.
 fn Vm.begin_task(mut vm: Vm) {
     vm.now_ms = vm.clock()
+    if vm.profile is .Some(_) {
+        vm.sample_at -= std.num.min(vm.steps, vm.sample_at)
+        vm.plan_pause()
+    }
     vm.steps = 0
     vm.jobs_done = 0
 }

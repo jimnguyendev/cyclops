@@ -1,0 +1,102 @@
+/// Where the time of a script goes.
+///
+/// Every so many steps the calls that are open at that moment are written down. They go into a tree,
+/// where a function has a place for each way it was reached, and what counts is how often it was the
+/// innermost. That is what `Profiler.stop` hands to DevTools and what `tools/profile.mjs` shows.
+///
+/// Steps are jumps and calls, not time: a native function that works for long is one step.
+namespace cyclops.js
+
+/// About a third of a millisecond.
+priv const EVERY: u64 = 10_000
+/// Deeper calls count for the one at this depth.
+priv const MAX_CALLS: u64 = 200
+priv const MAX_PLACES: u64 = 100_000
+
+pub struct Profile {
+    /// The first one stands for the machine itself and has no code.
+    places: Vec<Reached>
+    /// Which place it was, sample after sample.
+    samples: Vec<u32>
+    /// The place of a function under another: parent and code.
+    known: Map<(u32, u32), u32>
+}
+
+priv struct Reached { code: u32, hits: u64, children: Vec<u32> }
+
+pub fn Vm.start_profile(mut vm: Vm) {
+    vm.profile = .Some(Profile { places: [Reached { code: NONE, hits: 0, children: [] }], samples: [], known: Map.new() })
+    vm.sample_at = vm.steps + EVERY
+    vm.plan_pause()
+}
+
+/// Sets how many steps a task may take.
+pub fn Vm.limit_steps(mut vm: Vm, steps: u64) {
+    vm.step_limit = steps
+    vm.plan_pause()
+}
+
+pub fn Vm.is_out_of_steps(vm: Vm) -> bool { vm.steps > vm.step_limit }
+
+/// `tick` compares the steps with one number only, whatever there is to do at some time.
+fn Vm.plan_pause(mut vm: Vm) { vm.pause_at = if vm.profile is .Some(_) { std.num.min(vm.step_limit, vm.sample_at) } else { vm.step_limit } }
+
+@cold
+fn Vm.pause(mut vm: Vm) fails { Throw } {
+    if vm.steps > vm.step_limit { fail vm.error(.RangeError, "Script ran for too long") }
+    vm.sample()
+    vm.sample_at = vm.steps + EVERY
+    vm.plan_pause()
+}
+
+priv fn Vm.sample(mut vm: Vm) {
+    let p = std.mem.take(mut vm.profile) ?? return
+    let at: u32 = 0
+    let depth = std.num.min(vm.frames.len(), MAX_CALLS)
+    for i in 0..depth {
+        let code = vm.frames[i].code
+        let next = p.known.get((at, code)) ?? NONE
+        if next == NONE {
+            if p.places.len() >= MAX_PLACES { break }
+            next = p.places.len().to_u32()
+            p.known.insert((at, code), next)
+            p.places[at.to_u64()].children.push(next)
+            p.places.push(Reached { code, hits: 0, children: [] })
+        }
+        at = next
+    }
+    p.places[at.to_u64()].hits += 1
+    p.samples.push(at)
+    vm.profile = .Some(move p)
+}
+
+/// Ends the profile and answers it as DevTools wants it. The times are those of `Vm.clock`, which
+/// goes by steps too. `None` if none was started.
+pub fn Vm.end_profile(mut vm: Vm) -> Option<str> {
+    let p = std.mem.take(mut vm.profile) ?? return .None
+    vm.plan_pause()
+    let out = "\"nodes\":["
+    for i in 0..p.places.len() {
+        let place = p.places[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${i + 1},\"hitCount\":${place.hits},\"callFrame\":${vm.frame_json(place.code)},\"children\":[")
+        for k in 0..place.children.len() { out.push("${if k > 0 { "," } else { "" }}${place.children[k] + 1}") }
+        out.push("]}")
+    }
+    out.push("],\"samples\":[")
+    for i in 0..p.samples.len() { out.push("${if i > 0 { "," } else { "" }}${p.samples[i] + 1}") }
+    let each = (EVERY.to_f64() / STEPS_PER_MS * 1000.0).to_u64()
+    out.push("],\"timeDeltas\":[")
+    for i in 0..p.samples.len() { out.push("${if i > 0 { "," } else { "" }}${each}") }
+    .Some("{${out}],\"startTime\":0,\"endTime\":${each * p.samples.len()}}")
+}
+
+priv fn Vm.frame_json(mut vm: Vm, code: u32) -> str {
+    if code == NONE { return "{\"functionName\":\"(root)\",\"scriptId\":\"0\",\"url\":\"\",\"lineNumber\":-1,\"columnNumber\":-1}" }
+    let c = code.to_u64()
+    let name = vm.atoms.text(vm.program.codes[c].name).to_utf8()
+    let source = vm.program.codes[c].source
+    let (line, column) = vm.line_and_column(source, vm.program.codes[c].from)
+    let url = vm.program.sources[source.to_u64()].url.clone()
+    "{\"functionName\":${quote(name)},\"scriptId\":\"${source + 1}\",\"url\":${quote(url)},\"lineNumber\":${line},\"columnNumber\":${column}}"
+}

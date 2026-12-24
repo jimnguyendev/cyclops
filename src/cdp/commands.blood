@@ -401,6 +401,25 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let files = b.targets[i].tab.vm.str_("[${std.text.join(parts, ",")}]")
             b.targets[i].tab.vm.run_hook("files", [node, files])
         },
+        "Profiler.start" => for k in b.with_workers(i) {
+            b.targets[k].tab.is_profiled = true
+            b.targets[k].tab.vm.start_profile()
+        },
+        "Profiler.stop" => {
+            // Pages before this one, and workers, which have no target of their own, come along under
+            // names that DevTools does not look at.
+            let top = b.top_of(i)
+            let page = b.targets[i].tab.vm.end_profile() ?? fail Refused { code: SERVER, message: "No recording profiles found" }
+            let workers: Vec<str> = [w.1.clone() for w in b.worker_profiles if w.0 == top]
+            b.worker_profiles.retain { w => w.0 != top }
+            for k in b.with_workers(i) {
+                if k != i { b.targets[k].tab.end_profile() }
+                b.targets[k].tab.is_profiled = false
+                if k != i { for profile in std.mem.take(mut b.targets[k].tab.past_profiles) { workers.push(profile.clone()) } }
+            }
+            let before = std.mem.take(mut b.targets[i].tab.past_profiles)
+            return .Yes("{\"profile\":${page},\"before\":[${std.text.join(before, ",")}],\"workers\":[${std.text.join(workers, ",")}]}")
+        },
         "Performance.getMetrics" => {
             let vm: view cyclops.js.Vm = b.targets[i].tab.vm
             let nodes = vm.document.nodes.len()
@@ -410,7 +429,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "CSS.enable" | "CSS.disable" | "Accessibility.enable" | "Accessibility.disable" | "Performance.enable" | "Performance.disable" | "Security.enable" | "Security.disable"
         | "Security.setIgnoreCertificateErrors" | "Inspector.enable" | "Inspector.disable" | "Log.clear" | "Log.startViolationsReport" | "Overlay.enable" | "Overlay.disable" | "Overlay.hideHighlight"
         | "ServiceWorker.enable" | "ServiceWorker.disable" | "Audits.enable" | "Audits.disable" | "DOMStorage.enable" | "Animation.enable" | "Runtime.setAsyncCallStackDepth"
-        | "Runtime.setMaxCallStackSizeToCapture" | "Runtime.setCustomObjectFormatterEnabled" | "HeapProfiler.collectGarbage" | "HeapProfiler.enable" | "WebAuthn.enable" | "Media.enable" | "Autofill.enable" => {},
+        | "Runtime.setMaxCallStackSizeToCapture" | "Profiler.enable" | "Profiler.disable" | "Profiler.setSamplingInterval" | "Runtime.setCustomObjectFormatterEnabled" | "HeapProfiler.collectGarbage" | "HeapProfiler.enable" | "WebAuthn.enable" | "Media.enable" | "Autofill.enable" => {},
         _ => return .Unknown,
     }
     .Yes(DONE)

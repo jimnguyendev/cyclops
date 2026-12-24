@@ -1,12 +1,12 @@
 // Runs the test groups against one binary, several at a time, and says in one line each how they went.
 //
-//   node tools/check.mjs [quick | full | NAME...] [--bin FILE] [--jobs N]
+//   node tools/check.mjs [quick | full | NAME...] [--bin FILE] [--jobs N] [--old]
 //
 // `quick` is what every change has to pass and takes about a minute. `full` adds the large public
 // test suites, which are looked for in $CYCLOPS_DEV/ref (see docs/tour.md). A suite that Cyclops
 // does not pass completely has a mark here: falling below it is a failure, rising above it says so.
 import { execFile } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,10 @@ const FULL = [
 const args = process.argv.slice(2), option = (name, otherwise) => { const i = args.indexOf(name); return i < 0 ? otherwise : args.splice(i, 2)[1]; };
 const bin = resolve(option("--bin", process.env.CYCLOPS ?? join(DEV, "rel/cyclops"))), jobs = Number(option("--jobs", 3));
 if (!existsSync(bin)) { console.error(`there is no ${bin}: build it with WORK=${DEV}/rel tools/dev.sh build`); process.exit(2); }
+// A build that failed leaves the last good one in place, and then every test passes for nothing.
+const source = join(tools, "../src"), newest = Math.max(...readdirSync(source, { recursive: true }).map((f) => statSync(join(source, f)).mtimeMs));
+if (args.includes("--old")) args.splice(args.indexOf("--old"), 1);
+else if (statSync(bin).mtimeMs < newest) { console.error(`${bin} is older than the source: build it first, or say --old`); process.exit(2); }
 const all = [...QUICK, ...FULL], wanted = args.length === 0 || args[0] === "quick" ? QUICK : args[0] === "full" ? all : all.filter(([name]) => args.some((a) => name.includes(a)));
 if (wanted.length === 0) { console.error(`no such group; there are: ${all.map(([name]) => name).join(", ")}`); process.exit(2); }
 

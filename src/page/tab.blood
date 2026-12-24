@@ -87,6 +87,10 @@ pub struct Tab {
     priv session: Vec<(str, Vec<(str, str)>)> = []
     /// Whether a debugger listens.
     pub is_watched: bool = false
+    /// Whether somebody wants to know where the time of its scripts goes, see `js/profile.blood`.
+    pub is_profiled: bool = false
+    /// What was seen of the documents before this one, see `Tab.end_profile`.
+    pub past_profiles: Vec<str> = []
     /// Scripts and functions of the debugger that every new page gets first.
     pub first_scripts: Vec<(u64, str)> = []
     pub bindings: Vec<str> = []
@@ -303,6 +307,12 @@ pub fn Tab.stop(mut tab: Tab, mut shared: Shared) needs { std.sys.Net, std.sys.P
 
 pub fn Tab.is_travelling(tab: Tab) -> bool { tab.arrival.is_some() }
 
+/// Puts what the profiler has seen of this document, with its address, to `past_profiles`.
+pub fn Tab.end_profile(mut tab: Tab) {
+    let profile = tab.vm.end_profile() ?? return
+    tab.past_profiles.push("{\"url\":${cyclops.js.quote(tab.url)},\"profile\":${profile}}")
+}
+
 /// The next page is here in full and only has to be shown.
 pub fn Tab.has_arrived(tab: Tab) -> bool { if tab.arrival is .Some(a) { a.is_done } else { false } }
 
@@ -324,9 +334,11 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let kind = cyclops.net.header(arrival.headers, "content-type") ?? ""
     let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
     if mime.is_empty() { mime = "text/html" }
+    if tab.is_profiled { tab.end_profile() }
     let source = if tab.is_worker() { BLANK } else { page_source(mime, kind, arrival.body, arrival.url) }
     tab.vm = machine(source, arrival.url)
     if tab.is_frame() || tab.is_worker() { tab.vm.memory_limit = FRAME_MEMORY }
+    if tab.is_profiled { tab.vm.start_profile() }
     tab.look_for_canvas(arrival.body)
     tab.started = std.sys.Clock.now()
     tab.url = arrival.url.clone()
