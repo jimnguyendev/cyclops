@@ -171,10 +171,8 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             if g.x.items[h - 1].kind != Kind.Int && g.x.items[h - 1].kind != Kind.Text { return g.stop() }
         },
         .NewObject => {
-            let r = g.int()
             g.x.items.push(missing_item())
-            g.ask(.Object(vm.protos[PROTO_OBJECT]), h, h, .Int(r))
-            g.x.items[h] = item_of(.Thing, .Int(r), .Unset)
+            g.bear(vm.protos[PROTO_OBJECT], h)
         },
         .Closure(code) => {
             let c = code.to_u64()
@@ -202,8 +200,13 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
         },
         .DefField(key) => {
             if key == A_PROTO || g.x.items[h - 2].kind != Kind.Thing { return g.stop() }
-            let .Object(id) = g.x.items[h - 2].hint else { return g.pause() }
-            if !(vm.objects[id.to_u64()].class is .Plain) || vm.objects[id.to_u64()].names.dict != NONE || vm.spot(id.to_u64(), key).is_some() || !vm.grow_append(mut g, h - 2, key) { return g.stop() }
+            let shape = g.x.items[h - 2].shape
+            if g.x.items[h - 2].hint is .Object(id) {
+                if !(vm.objects[id.to_u64()].class is .Plain) || vm.objects[id.to_u64()].names.dict != NONE { return g.stop() }
+                shape = vm.objects[id.to_u64()].names.shape
+            }
+            if !vm.is_shared(shape) { return g.pause() }
+            if vm.spot_in(shape, key).is_some() || !vm.grow_append(mut g, h - 2, key, shape) { return g.stop() }
             g.x.items.truncate(h - 1)
         },
         .NewCell(s) => {
@@ -427,6 +430,7 @@ fn Vm.grow_binary(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool ne
     if !g.look_at(h - 2) || !g.look_at(h - 1) { return g.pause() }
     let a = g.x.items[h - 2]
     let b = g.x.items[h - 1]
+    if kind == BinaryOp.InstanceOf { return vm.grow_inherits(mut g, next) }
     if !a.is_number() || !b.is_number() { return vm.grow_same(mut g, kind, next) }
     let result: Value = .Unset
     if a.hint is .Number(x) && b.hint is .Number(y) { result = calculate(kind, x, y) }

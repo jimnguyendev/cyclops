@@ -20,12 +20,16 @@ pub struct HeapMap {
     from: u32
     len: u32
     item_flags: u32
-    /// The addresses of the two lists. How many are in one comes 8 bytes later.
+    is_extensible: u32
+    is_parent: u32
+    /// The addresses of the two lists. How many are in one comes 8 bytes later, and for
+    /// how many there is room 8 bytes after that.
     slots: u32
     items: u32
     /// From the anchor of `Buffers` to the address of its list.
     buffers: i64
     /// The numbers that stand for these classes.
+    plain: u32
     array: u32
     typed: u32
     function: u32
@@ -100,6 +104,8 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
         sample(.Plain, OPEN, OTHER), sample(.Typed { kind: small, buffer: BUFFER, from: FROM, len: LEN }, OPEN, OTHER)
         sample(.Plain, OPEN, OTHER), sample(.Array, OPEN, OTHER), sample(.Plain, OPEN, OTHER), sample(.Plain, 0, OTHER), sample(.Plain, OPEN, OTHER)
         sample(.Function { code: CODE, home: HOME }, OPEN, OTHER), sample(.Plain, OPEN, OTHER)
+        Object { is_extensible: false, ..sample(.Plain, OPEN, OTHER) }, sample(.Plain, OPEN, OTHER)
+        Object { is_parent: true, ..sample(.Plain, OPEN, OTHER) }, sample(.Plain, OPEN, OTHER)
     ]
     let first = Cpu.of_names(objects[0].names, 0, 0)
     let stride = Cpu.of_names(objects[1].names, 0, 0) - first
@@ -111,6 +117,8 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
     let closed = bytes_at(first + 6 * stride, 2 * stride)
     let plain = bytes_at(first + 5 * stride, 2 * stride)
     let function = bytes_at(first + 8 * stride, 2 * stride)
+    let fixed = bytes_at(first + 10 * stride, 2 * stride)
+    let parent = bytes_at(first + 12 * stride, 2 * stride)
     let code = find(function, 4, CODE.to_u64()) ?? return .None
     let home = find(function, 4, HOME.to_u64()) ?? return .None
     let buffer = find(typed, 4, BUFFER.to_u64()) ?? return .None
@@ -119,11 +127,16 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
     let proto = find(typed, 4, PROTO.to_u64()) ?? return .None
     let slots = find(typed, 8, Cpu.of_values(objects[1].slots[..], 0, 0)) ?? return .None
     let items = find(typed, 8, Cpu.of_values(objects[1].items[..], 0, 0)) ?? return .None
-    for (at, n) in [(slots, 5u64), (items, 3)] { if number_at(typed, at.to_u64() + 8, 8) != n { return .None } }
+    for (at, n) in [(slots, 5u64), (items, 3)] {
+        let room = number_at(typed, at.to_u64() + 16, 8)
+        if number_at(typed, at.to_u64() + 8, 8) != n || room < n || room > 64 { return .None }
+    }
     if number_at(typed, stride, 4) != SHAPE.to_u64() { return .None }
     let kind: Option<u32> = .None
     let class: Option<u32> = .None
     let flags: Option<u32> = .None
+    let extensible: Option<u32> = .None
+    let is_parent: Option<u32> = .None
     // The object lies around these, so nothing further away can belong to it.
     let known = [buffer, from, len, proto, slots + 20, items + 20, stride.to_u32()]
     let low = std.num.min(slots, items)
@@ -139,6 +152,15 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
         if typed[i] == 3 && other[i] == 1 && kind.is_none() { kind = .Some(at) }
         if typed[i] == other[i] && typed[i] != array[i] && typed[i] != plain[i] && array[i] != plain[i] && typed[i] > array[i] && at % 4 == 0 && class.is_none() && !(at >= buffer && at < buffer + 4) && !(at >= from && at < from + 4) && !(at >= len && at < len + 4) { class = .Some(at) }
         if closed[i] == 0 && array[i] == OPEN && typed[i] == OPEN && flags.is_none() { flags = .Some(at) }
+        // Nothing else is different in these, so a second place would mean that this is no good.
+        if fixed[i] == 0 && parent[i] == 1 && plain[i] == 1 && array[i] == 1 {
+            if extensible.is_some() { return .None }
+            extensible = .Some(at)
+        }
+        if parent[i] == 1 && fixed[i] == 0 && plain[i] == 0 && array[i] == 0 {
+            if is_parent.is_some() { return .None }
+            is_parent = .Some(at)
+        }
     }
     let class_at = class ?? return .None
 
@@ -154,8 +176,8 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
     if lists[0].at.len() != 5 || lists[0].at[0].len() != 3 { return .None }
     .Some(HeapMap {
         stride: stride.to_u32(), shape: stride.to_u32(), proto, class: class_at, kind: kind ?? return .None, buffer, from, len
-        item_flags: flags ?? return .None, slots, items, buffers: to_list ?? return .None
-        array: array[class_at.to_u64()].to_u32(), typed: typed[class_at.to_u64()].to_u32()
+        item_flags: flags ?? return .None, is_extensible: extensible ?? return .None, is_parent: is_parent ?? return .None, slots, items, buffers: to_list ?? return .None
+        plain: plain[class_at.to_u64()].to_u32(), array: array[class_at.to_u64()].to_u32(), typed: typed[class_at.to_u64()].to_u32()
         function: function[class_at.to_u64()].to_u32(), code, home
     })
 }

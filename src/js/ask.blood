@@ -11,8 +11,8 @@ namespace cyclops.js
 
 @derive(Copy)
 enum What {
-    /// A plain object with this prototype.
-    Object(u32),
+    /// A plain object with this prototype and room for so many properties.
+    Object(u32, u32),
     /// An empty array.
     List,
     /// A function with this code, made where the variables begin at that item. The cells that it
@@ -24,6 +24,8 @@ enum What {
     Append(u32),
     /// Makes `b` the prototype of the object `a`.
     Parent,
+    /// `a instanceof b`.
+    Inherits,
     /// An operator on two values that are not objects.
     Binary(BinaryOp),
     /// The length of the string `a`.
@@ -70,12 +72,39 @@ fn Grow.ask(mut g: Grow, what: What, a: u64, b: u64, to: Home) {
     g.m.exits[id].at = g.origin + g.c.here()
 }
 
+/// Where code makes an object with this prototype: number `ask` in `Made.asks`, by the piece that
+/// begins at `piece`.
+@derive(Copy)
+struct Birth { proto: u32, ask: u32, piece: u64 }
+
+/// Makes a new object for item `i`.
+fn Grow.bear(mut g: Grow, proto: u32, i: u64) {
+    let r = g.int()
+    g.ask(.Object(proto, 0), i, i, .Int(r))
+    if g.m.births.len() >= 64 { g.m.births.clear() }
+    g.m.births.push(Birth { proto, ask: (g.m.asks.len() - 1).to_u32(), piece: g.origin })
+    g.x.items[i] = Item { proto, shape: SHAPE_EMPTY, ..item_of(.Thing, .Int(r), .Unset) }
+}
+
+/// An object with this prototype gets property number `count`. Where such an object was made last,
+/// there will be room for it next time. `is_shared` says that all kinds of objects have this one.
+fn Grow.want_room(mut g: Grow, proto: u32, count: u32, is_shared: bool) {
+    let i = g.m.births.len()
+    while i > 0 {
+        i -= 1
+        let birth = g.m.births[i]
+        if birth.proto != proto || (is_shared && birth.piece != g.origin) { continue }
+        if g.m.asks[birth.ask.to_u64()].what is .Object(p, room) && room < count { g.m.asks[birth.ask.to_u64()].what = .Object(p, count) }
+        return
+    }
+}
+
 /// Does what was asked for. `low` is where the items begin on the stack.
 fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } {
     let a = vm.read_item(ask.a, low + ask.a_at, m.state)
     let b = vm.read_item(ask.b, low + ask.b_at, m.state)
     let value: Value = match ask.what {
-        .Object(proto) => .Object(vm.new_object(.Plain, proto)),
+        .Object(proto, room) => .Object(vm.new_object_for(proto, room)),
         .List => vm.array([]),
         .Closure(code, base) => {
             let from = low + base.to_u64()
@@ -86,6 +115,8 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
         .Append(key) => {
             let .Object(id) = a else { return false }
             if !vm.objects[id.to_u64()].is_extensible { return false }
+            // An array can have the same shape as a plain object, but keeps its length elsewhere.
+            if is_odd(key) && !(vm.objects[id.to_u64()].class is .Plain) { return false }
             vm.append(id.to_u64(), key, b, OPEN)
             m.state[S_EPOCH] = vm.epoch.to_u64()
             return true
@@ -97,6 +128,7 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             m.state[S_EPOCH] = vm.epoch.to_u64()
             return done is .Ok(true)
         },
+        .Inherits => .Bool(vm.inherits_quietly(a, b) ?? return false),
         .Binary(kind) => {
             let done: Result<Value, Throw> = try vm.binary(kind, a, b)
             match done { .Ok(value) => value, .Err(_) => return false }
@@ -164,6 +196,43 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
         _ => {},
     }
     true
+}
+
+/// `instanceof`, unless it takes a script or fails.
+fn Vm.inherits_quietly(mut vm: Vm, value: Value, constructor: Value) -> Option<bool> {
+    let .Object(c) = constructor else { return .None }
+    if !(vm.objects[c.to_u64()].class is .Function { .. }) { return .None }
+    let check = vm.look_up(c, S_HAS_INSTANCE) ?? return .None
+    if check.holder == HERE || check.holder == NONE || check.flags & ACCESSOR != 0 { return .None }
+    let .Object(usual) = vm.objects[check.holder.to_u64()].slots[check.slot.to_u64()] else { return .None }
+    if !(vm.objects[usual.to_u64()].class is .Native(.HasInstance)) { return .None }
+    vm.finish_function(c)
+    let place = vm.spot(c.to_u64(), A_PROTOTYPE) ?? return .None
+    let .Object(id) = value else { return .Some(false) }
+    if place.flags & ACCESSOR != 0 { return .None }
+    let .Object(proto) = vm.objects[c.to_u64()].slots[place.slot.to_u64()] else { return .None }
+    let at = id
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy { return .None }
+        at = vm.objects[at.to_u64()].proto
+        if at == proto { return .Some(true) }
+    }
+    .Some(false)
+}
+
+/// `a instanceof b` for the two values on top.
+fn Vm.grow_inherits(mut vm: Vm, mut g: Grow, next: u32) -> bool {
+    let h = g.height()
+    let a = g.x.items[h - 2].hint
+    let b = g.x.items[h - 1].hint
+    for i in [h - 2, h - 1] { if g.x.items[i].kind == Kind.Thing && g.x.items[i].hint is .Unset { return g.pause() } }
+    if g.x.items[h - 1].kind != Kind.Thing || (g.x.items[h - 2].kind == Kind.Thing) != (a is .Object(_)) { return g.stop() }
+    // Asked now, so that what always fails is not asked for each time.
+    let found = vm.inherits_quietly(a, b) ?? return g.stop()
+    let r = g.int()
+    g.ask(.Inherits, h - 2, h - 1, .Int(r))
+    g.c.cmp_wi(r, 0)
+    vm.grow_test(mut g, cyclops.machine.NE, .Bool(found), next)
 }
 
 // Strings
@@ -314,6 +383,8 @@ fn Vm.grow_new_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -
     let is_simple = match native {
         .Data(.NewTyped(_)) => argc == 1 && g.x.items[at + 2].kind == Kind.Int,
         .Data(.NewMap) | .Data(.NewSet) => argc == 0,
+        // One number is a length, and a length can be wrong.
+        .Array(.New) => argc == 0 || (argc == 1 && g.x.items[at + 2].kind == Kind.Int),
         _ => false,
     }
     if !is_simple { return g.stop() }

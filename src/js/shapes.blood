@@ -117,7 +117,15 @@ fn Vm.spot(vm: Vm, o: u64, key: u32) -> Option<Place> {
         }
         return .None
     }
-    let s = vm.objects[o].names.shape.to_u64()
+    vm.spot_in(vm.objects[o].names.shape, key)
+}
+
+/// Whether this is a shape that many objects can have, and no name for the only one of its kind.
+fn Vm.is_shared(vm: Vm, shape: u32) -> bool { shape.to_u64() < vm.shapes.len() }
+
+/// Where an object of this shape, which is a shared one, keeps `key`.
+fn Vm.spot_in(vm: Vm, shape: u32, key: u32) -> Option<Place> {
+    let s = shape.to_u64()
     while vm.shapes[s].count > 0 {
         if vm.shapes[s].key == key { return .Some(Place { holder: HERE, slot: vm.shapes[s].count - 1, flags: vm.shapes[s].flags }) }
         s = vm.shapes[s].parent.to_u64()

@@ -410,6 +410,16 @@ pub fn Vm.new_object(mut vm: Vm, class: Class, proto: u32) -> u32 {
     (vm.objects.len() - 1).to_u32()
 }
 
+/// The same as a plain object that will soon have as many properties as there is room for.
+fn Vm.new_object_for(mut vm: Vm, proto: u32, room: u32) -> u32 {
+    let id = vm.new_object(.Plain, proto)
+    if room > 0 {
+        vm.memory += VALUE_BYTES * room.to_u64()
+        vm.objects[id.to_u64()].slots = Vec.with_capacity(room.to_u64())
+    }
+    id
+}
+
 pub fn Vm.plain(mut vm: Vm) -> u32 { vm.new_object(.Plain, vm.protos[PROTO_OBJECT]) }
 
 pub fn Vm.array(mut vm: Vm, move items: Vec<Value>) -> Value {
