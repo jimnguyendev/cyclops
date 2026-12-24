@@ -16,7 +16,7 @@ fn Vm.first_op(vm: Vm, pc: u64) -> Op {
     if op is .Machine(k) { vm.hot.entries[k.to_u64()].was } else { op }
 }
 
-fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool {
+fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
     let pc = g.x.pc
     let base = g.x.level().base.to_u64()
     let h = g.height()
@@ -156,7 +156,7 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool {
         .TypeOf => {
             if !g.look_at(h - 1) { return g.pause() }
             let item = g.x.items[h - 1]
-            if item.kind == Kind.Thing && !item.is_constant() { return g.stop() }
+            if item.kind == Kind.Thing && !item.is_constant() && !g.expect_class(h - 1) { return g.pause() }
             let known: Value = match item.kind { .Bool => .Bool(true), .Int | .Double => .Number(0.0), .Undefined => .Undefined, .Null => .Null, .Text | .Thing => item.hint, _ => return g.stop() }
             if known is .Unset { return g.stop() }
             let atom = vm.atoms.of_str(vm.type_of(known))
@@ -164,6 +164,41 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool {
             let .String(id) = value else { return g.stop() }
             g.held.push(value)
             g.x.items[h - 1] = item_of(.Text, .Whole(id.to_i64()), value)
+        },
+
+        .ToKey => {
+            if !g.look_at(h - 1) { return g.pause() }
+            if g.x.items[h - 1].kind != Kind.Int && g.x.items[h - 1].kind != Kind.Text { return g.stop() }
+        },
+        .NewObject => {
+            let r = g.int()
+            g.x.items.push(missing_item())
+            g.ask(.Object(vm.protos[PROTO_OBJECT]), h, h, .Int(r))
+            g.x.items[h] = item_of(.Thing, .Int(r), .Unset)
+        },
+        .NewArray => {
+            let r = g.int()
+            g.x.items.push(missing_item())
+            g.ask(.List, h, h, .Int(r))
+            g.x.items[h] = item_of(.Thing, .Int(r), .Unset)
+        },
+        .ArrayPush => {
+            if g.x.items[h - 2].kind != Kind.Thing { return g.stop() }
+            g.ask(.Push, h - 2, h - 1, .Slot)
+            g.x.items.truncate(h - 1)
+        },
+        .DefField(key) => {
+            if key == A_PROTO || g.x.items[h - 2].kind != Kind.Thing { return g.stop() }
+            let .Object(id) = g.x.items[h - 2].hint else { return g.pause() }
+            if !(vm.objects[id.to_u64()].class is .Plain) || vm.objects[id.to_u64()].names.dict != NONE || vm.spot(id.to_u64(), key).is_some() || !vm.grow_append(mut g, h - 2, key) { return g.stop() }
+            g.x.items.truncate(h - 1)
+        },
+        .NewCell(s) => {
+            let r = g.int()
+            g.x.items.push(item_of(.Unset, .Whole(0), .Unset))
+            g.ask(.Cell, h, h, .Int(r))
+            g.x.items.truncate(h)
+            g.x.items[base + s.to_u64()] = item_of(.Cell, .Int(r), .Unset)
         },
 
         .GetField(key) => {
@@ -250,13 +285,18 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool {
             }
         },
 
-        .Call(argc) => return vm.grow_call(mut g, h - argc.to_u64() - 2, argc.to_u64()),
+        .Call(argc) => return vm.grow_call(mut g, h - argc.to_u64() - 2, argc.to_u64(), false),
+        .New(argc) => return vm.grow_new(mut g, h - argc.to_u64() - 2, argc.to_u64()),
         .Return => {
             let last = g.x.levels.len() - 1
             if last == 0 { return g.stop() }
+            if g.x.levels[last].is_new {
+                if !g.settle(h - 1) { return g.pause() }
+                if g.x.items[h - 1].kind != Kind.Thing { g.push_copy(base - 2) }
+            }
             g.x.pc = g.x.levels[last].back
             g.x.levels.truncate(last)
-            g.move_item(h - 1, base - 2)
+            g.move_item(g.height() - 1, base - 2)
             g.x.items.truncate(base - 1)
         },
         _ => return g.stop(),
@@ -365,7 +405,7 @@ fn Grow.negate(mut g: Grow, i: u64) -> bool {
 }
 
 /// An operator on the two values on top. `next` is where the program goes on.
-fn Vm.grow_binary(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
+fn Vm.grow_binary(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool needs { Cpu } {
     let h = g.height()
     if !g.look_at(h - 2) || !g.look_at(h - 1) { return g.pause() }
     let a = g.x.items[h - 2]
@@ -509,8 +549,11 @@ fn Grow.whole_of(mut g: Grow, i: u64) -> u32 {
     let from = g.real_of(i)
     let r = g.int()
     g.c.fcvtzs_x(r, from)
+    // The bits and not the numbers, because -0 equals 0 and still is something else.
     g.c.scvtf_x(1, r)
-    g.c.fcmp(1, from)
+    g.c.fmov_xd(T0, 1)
+    g.c.fmov_xd(T2, from)
+    g.c.cmp_x(T0, T2)
     g.check(cyclops.machine.NE)
     // From 2^62 on the conversion may have hit the end of what fits.
     g.c.cls_x(T0, r)
@@ -532,11 +575,11 @@ fn Vm.grow_test(mut vm: Vm, mut g: Grow, cond: u32, result: Value, next: u32) ->
 }
 
 /// `===` and `==` for what is not two numbers.
-fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
+fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool needs { Cpu } {
     let h = g.height()
     let is_loose = kind == BinaryOp.Eq || kind == BinaryOp.NotEq
     let is_not = kind == BinaryOp.NotEq || kind == BinaryOp.StrictNotEq
-    if !is_loose && kind != BinaryOp.StrictEq && kind != BinaryOp.StrictNotEq { return g.stop() }
+    if !is_loose && kind != BinaryOp.StrictEq && kind != BinaryOp.StrictNotEq { return vm.grow_mixed(mut g, kind, next) }
     let a = g.x.items[h - 2]
     let b = g.x.items[h - 1]
     let is_missing = a.kind == Kind.Undefined || a.kind == Kind.Null
@@ -544,7 +587,7 @@ fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
     let same: Option<bool> = .None
     if is_loose && (is_missing || other_missing) { same = .Some(is_missing && other_missing) }
     else if a.kind != b.kind {
-        if is_loose { return g.stop() }
+        if is_loose { return vm.grow_mixed(mut g, kind, next) }
         same = .Some(false)
     } else if is_missing { same = .Some(true) }
     else if a.is_constant() && b.is_constant() && a.hint is .String(x) && b.hint is .String(y) { same = .Some(vm.same_text(x, y)) }
@@ -553,6 +596,10 @@ fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
         g.x.items.push(truth_item(yes != is_not))
         g.x.pc = next
         return true
+    }
+    if a.kind == Kind.Text && !(a.hint is .String(p) && b.hint is .String(q) && p == q) {
+        // The same text can be there twice, so different numbers say nothing.
+        return vm.grow_mixed(mut g, kind, next)
     }
     let x = g.int_of(h - 2)
     let y = g.int_of(h - 1)
@@ -568,8 +615,6 @@ fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool {
             vm.grow_test(mut g, if is_not { cyclops.machine.NE } else { cyclops.machine.EQ }, equal, next)
         },
         .Text => {
-            // The same text can be there twice, so different numbers say nothing.
-            if a.hint is .String(p) && b.hint is .String(q) && p != q { return g.stop() }
             g.check(cyclops.machine.NE)
             g.x.items.truncate(h - 2)
             g.x.items.push(truth_item(!is_not))
@@ -604,7 +649,7 @@ fn Vm.grow_truth(vm: Vm, mut g: Grow, i: u64) -> Truth {
             g.c.fcmp_zero(0)
             .When(cyclops.machine.GT)
         },
-        .Text => if item.is_constant() && item.hint is .String(id) { .Always(vm.strings[id.to_u64()].len > 0) } else { .Nobody },
+        .Text => if item.is_constant() && item.hint is .String(id) { .Always(vm.strings[id.to_u64()].len > 0) } else { vm.grow_filled(mut g, i) },
         _ => .Nobody,
     }
 }

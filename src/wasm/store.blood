@@ -46,6 +46,8 @@ pub struct Store {
     pub top: u64 = 0
     /// Calls that led into another instance.
     away: Vec<Away> = []
+    /// Numbers that can be given again: of functions, tables, memories, globals, instances, modules.
+    free: [Vec<u32>; 6] = [[], [], [], [], [], []]
 }
 
 const STACK: u64 = 1 << 19
@@ -61,28 +63,52 @@ pub fn Store.type_number(mut s: Store, wanted: FuncType) -> u32 {
 
 pub fn Store.add(mut s: Store, move m: Module) -> u32 {
     for i in 0..m.types.len() { m.shared_types.push(s.type_number(m.types[i])) }
+    if s.free[5].try_pop() is .Some(n) {
+        s.modules[n.to_u64()] = move m
+        return n
+    }
     s.modules.push(move m)
     (s.modules.len() - 1).to_u32()
 }
 
 pub fn Store.type_of(s: Store, f: u32) -> u32 { match s.funcs[f.to_u64()] { .Own { type_, .. } => type_, .Host { type_, .. } => type_ } }
 
-pub fn Store.add_host(mut s: Store, host: u32, type_: u32) -> u32 {
-    s.funcs.push(.Host { host, type_ })
+pub fn Store.add_host(mut s: Store, host: u32, type_: u32) -> u32 { s.add_func(.Host { host, type_ }) }
+
+fn Store.add_func(mut s: Store, f: Func) -> u32 {
+    if s.free[FUNC.to_u64()].try_pop() is .Some(n) {
+        s.funcs[n.to_u64()] = f
+        return n
+    }
+    s.funcs.push(f)
     (s.funcs.len() - 1).to_u32()
 }
 
 pub fn Store.add_memory(mut s: Store, limits: Limits) -> u32 {
-    s.memories.push(Memory { limits, bytes: Vec.filled(limits.min * PAGE, 0u8) })
+    let memory = Memory { limits, bytes: Vec.filled(limits.min * PAGE, 0u8) }
+    if s.free[MEMORY.to_u64()].try_pop() is .Some(n) {
+        s.memories[n.to_u64()] = move memory
+        return n
+    }
+    s.memories.push(move memory)
     (s.memories.len() - 1).to_u32()
 }
 
 pub fn Store.add_table(mut s: Store, type_: TableType, value: u64) -> u32 {
-    s.tables.push(Table { type_, items: Vec.filled(type_.limits.min, value) })
+    let table = Table { type_, items: Vec.filled(type_.limits.min, value) }
+    if s.free[TABLE.to_u64()].try_pop() is .Some(n) {
+        s.tables[n.to_u64()] = move table
+        return n
+    }
+    s.tables.push(move table)
     (s.tables.len() - 1).to_u32()
 }
 
 pub fn Store.add_global(mut s: Store, type_: GlobalType, value: [u64; 2]) -> u32 {
+    if s.free[GLOBAL.to_u64()].try_pop() is .Some(n) {
+        s.globals[n.to_u64()] = Global { type_, value }
+        return n
+    }
     s.globals.push(Global { type_, value })
     (s.globals.len() - 1).to_u32()
 }
@@ -138,11 +164,14 @@ pub fn Store.instantiate(mut s: Store, module: u32, given: Vec<Given>) -> (u32, 
         }
         if !is_good { fail Stop.Link("Import #${i} \"${s.modules[m].imports[i].module}\" \"${s.modules[m].imports[i].name}\": incompatible import type") }
     }
-    let instance = s.instances.len().to_u32()
+    let instance = s.free[4].try_pop() ?? NONE_YET
+    if instance == NONE_YET {
+        instance = s.instances.len().to_u32()
+        s.instances.push(no_instance())
+    }
     for code in 0..s.modules[m].starts.len() {
         let type_ = s.modules[m].funcs[s.modules[m].imported[0].to_u64() + code].to_u64()
-        it.funcs.push(s.funcs.len().to_u32())
-        s.funcs.push(.Own { instance, code: code.to_u32(), type_: s.modules[m].shared_types[type_] })
+        it.funcs.push(s.add_func(.Own { instance, code: code.to_u32(), type_: s.modules[m].shared_types[type_] }))
     }
     for i in s.modules[m].imported[2].to_u64()..s.modules[m].memories.len() { it.memories.push(s.add_memory(s.modules[m].memories[i])) }
     for i in 0..s.modules[m].first_values.len() {
@@ -161,8 +190,8 @@ pub fn Store.instantiate(mut s: Store, module: u32, given: Vec<Given>) -> (u32, 
         it.elems.push(items)
     }
     for i in 0..s.modules[m].datas.len() { it.datas.push(if s.modules[m].datas[i].mode is .Passive { s.modules[m].datas[i].bytes.clone() } else { [] }) }
-    s.instances.push(move it)
     let at = instance.to_u64()
+    s.instances[at] = move it
     for i in 0..s.modules[m].elems.len() {
         if s.modules[m].elems[i].mode is .Active { index, at: steps } {
             let to = s.value_of(s.instances[at], steps)[0]
@@ -184,6 +213,42 @@ pub fn Store.instantiate(mut s: Store, module: u32, given: Vec<Given>) -> (u32, 
     }
     let start: Option<u32> = if s.modules[m].start is .Some(f) { .Some(s.instances[at].funcs[f.to_u64()]) } else { .None }
     (instance, start)
+}
+
+priv const NONE_YET: u32 = 0xffff_ffff
+priv fn no_instance() -> Instance { Instance { module: 0, funcs: [], tables: [], memories: [], globals: [], elems: [], datas: [] } }
+
+/// The functions in segments that were not used up, as they are in a table.
+pub fn Instance.references(i: Instance) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for items in i.elems { all.append_copy(items) }
+    all
+}
+
+/// Empties what nobody needs any more. `kind` counts like `free`.
+pub fn Store.release(mut s: Store, kind: u8, n: u32) {
+    let i = n.to_u64()
+    match kind {
+        FUNC => s.funcs[i] = .Host { host: 0, type_: 0 },
+        TABLE => s.tables[i].items = [],
+        MEMORY => s.memories[i] = Memory { limits: Limits { min: 0, max: .None }, bytes: [] },
+        GLOBAL => s.globals[i].value = [0, 0],
+        4 => s.instances[i] = no_instance(),
+        _ => s.modules[i] = Module {},
+    }
+    s.free[kind.to_u64()].push(n)
+}
+
+pub fn Store.is_free(s: Store, kind: u8, n: u32) -> bool { s.free[kind.to_u64()].contains(n) }
+
+pub fn Store.free_of(s: Store, kind: u8) -> Vec<u32> { s.free[kind.to_u64()].clone() }
+
+/// About how many bytes a module takes.
+pub fn Module.weight(m: Module) -> u64 {
+    let n = m.ops.len() * 16 + 1000
+    for d in m.datas { n += d.bytes.len() }
+    for c in m.customs { n += c.1.len() }
+    n
 }
 
 /// The value of a constant expression, which was checked when the module was read.

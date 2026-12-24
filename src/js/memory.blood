@@ -1,0 +1,97 @@
+/// Where the memory of a page is, and when to look for garbage.
+///
+/// The collector runs when a script has made a lot. But a page that did much work and then waits
+/// would keep what it has thrown away, and with it the largest size it ever had. So there is also
+/// a moment when the browser has nothing else to do, see `Vm.is_worth_tidying`.
+namespace cyclops.js
+
+/// How much garbage may gather before the next look: the square root of what there is, times that
+/// of `EASE`. A small page looks every 48 MB. For a large one a look takes longer, so it gets more
+/// room, but not in proportion: 200 MB get 93 MB. This is the rule of Marisa Kirisame, Pranav
+/// Shenoy and Pavel Panchekha, "Optimal Heap Limits for Reducing Browser Memory Use" (2022).
+priv const EASE: f64 = 43.0e6
+
+fn next_look(live: u64) -> u64 { live + std.num.max(FIRST_GC, std.f64.sqrt(live.to_f64() * EASE).to_u64()) }
+
+/// Whether enough has gathered since the last look that a page at rest should be looked through.
+pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 && vm.memory > vm.live + std.num.max(4_000_000, vm.live / 10) }
+
+/// Looks for garbage while nothing runs.
+pub fn Vm.tidy(mut vm: Vm) {
+    vm.collect()
+    vm.gc_at = next_look(vm.memory)
+}
+
+/// The parts of a page: name, how many there are, and about how many bytes they take, with the room
+/// that lists keep for more.
+pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
+    let parts: Vec<(str, u64, u64)> = []
+    let (slots, items) = (0u64, 0u64)
+    for o in vm.objects {
+        slots += o.slots.cap() * 16
+        items += o.items.cap() * 16
+    }
+    parts.push(("objects", vm.objects.len(), vm.objects.cap() * std.mem.size_of<Object>()))
+    parts.push(("free objects", vm.free_objects.len(), vm.free_objects.cap() * 4))
+    parts.push(("properties", 0, slots))
+    parts.push(("elements", 0, items))
+    let bytes: u64 = 0
+    for s in vm.strings { bytes += s.text.room() }
+    parts.push(("strings", vm.strings.len(), vm.strings.cap() * std.mem.size_of<StringCell>()))
+    parts.push(("free strings", vm.free_strings.len(), vm.free_strings.cap() * 4))
+    parts.push(("text of strings", 0, bytes))
+    bytes = vm.atoms.texts.cap() * std.mem.size_of<Text>() + vm.atoms.places.cap() * 4
+    for t in vm.atoms.texts { bytes += t.room() }
+    parts.push(("names", vm.atoms.texts.len(), bytes))
+    parts.push(("cells", vm.cells.len(), vm.cells.cap() * 16))
+    parts.push(("shapes", vm.shapes.len(), vm.shapes.cap() * std.mem.size_of<Shape>() + vm.steps_taken.capacity() * 24))
+    bytes = vm.dicts.cap() * std.mem.size_of<Dict>()
+    for d in vm.dicts { bytes += d.keys.cap() * 4 + d.flags.cap() + d.index.capacity() * 12 }
+    parts.push(("tables of names", vm.dicts.len(), bytes))
+    parts.push(("instructions", vm.program.ops.len(), vm.program.ops.cap() * std.mem.size_of<Op>()))
+    bytes = vm.program.codes.cap() * std.mem.size_of<Code>()
+    for c in vm.program.codes { bytes += c.specials.cap() * 8 + c.boxed.cap() * 4 + c.captures.cap() * std.mem.size_of<Capture>() + c.outers.cap() * 12 }
+    parts.push(("functions", vm.program.codes.len(), bytes))
+    parts.push(("places in the source", vm.program.marks.len(), vm.program.marks.cap() * std.mem.size_of<Mark>()))
+    bytes = 0
+    for s in vm.program.sources { bytes += s.text.cap() + s.lines.cap() * 4 }
+    parts.push(("sources", vm.program.sources.len(), bytes))
+    bytes = 0
+    for b in vm.buffers.at { bytes += b.cap() }
+    parts.push(("buffers", vm.buffers.at.len(), bytes))
+    bytes = 0
+    for s in vm.surfaces { bytes += s.pixels.cap() * 4 }
+    parts.push(("canvases", vm.surfaces.len(), bytes))
+    bytes = vm.maps.cap() * std.mem.size_of<MapData>()
+    for m in vm.maps { bytes += (m.keys.cap() + m.values.cap()) * 16 }
+    parts.push(("maps", vm.maps.len(), bytes))
+    parts.push(("promises", vm.promises.len(), vm.promises.cap() * std.mem.size_of<PromiseData>()))
+    parts.push(("stack", vm.stack.at.len(), vm.stack.at.cap() * 16))
+    bytes = 0
+    for i in vm.wasm.store.modules { bytes += i.weight() }
+    parts.push(("wasm modules", vm.wasm.store.modules.len(), bytes))
+    if vm.made is .Some(m) {
+        bytes = m.exits.cap() * std.mem.size_of<Exit>() + m.asks.cap() * std.mem.size_of<Ask>()
+        for s in m.saved { if s is .Some(c) { bytes += c.weight() } }
+        parts.push(("exits of machine code", m.exits.len(), bytes))
+        bytes = 0
+        let n: u64 = 0
+        for list in m.versions.values_view() { for v in list {
+            bytes += v.context.weight()
+            n += 1
+        } }
+        parts.push(("versions of machine code", n, bytes))
+        parts.push(("machine code", m.space.used, m.space.used * 4))
+    }
+    bytes = vm.document.nodes.cap() * std.mem.size_of<cyclops.dom.Node>()
+    for n in vm.document.nodes {
+        bytes += n.text.len() + n.name.len() + n.attrs.cap() * std.mem.size_of<cyclops.dom.Attr>()
+        for a in n.attrs { bytes += a.name.len() + a.value.len() }
+    }
+    parts.push(("nodes", vm.document.nodes.len(), bytes))
+    parts.push(("layout", 0, vm.layout.weight()))
+    parts
+}
+
+fn Text.room(t: Text) -> u64 { match t { .Narrow(b) => b.cap(), .Wide(w) => w.cap() * 2 } }
+fn Context.weight(c: Context) -> u64 { std.mem.size_of<Context>() + c.levels.cap() * std.mem.size_of<Running>() + c.items.cap() * std.mem.size_of<Item>() }

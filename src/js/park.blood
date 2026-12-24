@@ -39,6 +39,7 @@ fn Vm.park(mut vm: Vm, id: f64, at: u64) -> Value fails { Throw } {
 /// Lays the running script aside.
 fn Vm.lay_aside(mut vm: Vm) {
     let (id, at) = vm.parking ?? return
+    vm.hot.rest = .None
     let stack = vm.stack.slice(0, at)
     vm.stack.truncate(0)
     vm.parked = .Some(Parked { id, stack: move stack, frames: std.mem.take(mut vm.frames), handlers: std.mem.take(mut vm.handlers), pc: vm.pc, base: vm.base, target: NONE, answer: .None })

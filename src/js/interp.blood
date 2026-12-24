@@ -409,6 +409,7 @@ pub fn Vm.run_frames(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Thro
 
 /// Finds who catches an error. Answers a value if that ended the frame above `floor`.
 fn Vm.unwind(mut vm: Vm, error: Value, floor: u64) -> Option<Value> fails { Throw } {
+    vm.hot.rest = .None
     while vm.frames.len() > floor {
         let top = vm.frames.len() - 1
         if !vm.handlers.is_empty() && vm.handlers[vm.handlers.len() - 1].frame.to_u64() == top {

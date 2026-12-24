@@ -376,6 +376,17 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         },
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
         "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
+        // Our own: where the memory is, in numbers only.
+        "Cyclops.getMemory" => {
+            let pages: Vec<str> = []
+            for k in b.with_workers(i) {
+                let list: Vec<str> = []
+                let parts = b.targets[k].tab.memory_parts()
+                for p in parts { list.push("{\"name\":${q(p.0)},\"count\":${p.1},\"bytes\":${p.2}}") }
+                pages.push("{\"worker\":${b.targets[k].tab.is_worker()},\"used\":${b.targets[k].tab.vm.memory},\"parts\":[${std.text.join(list, ",")}]}")
+            }
+            return .Yes("{\"pages\":[${std.text.join(pages, ",")}]}")
+        },
         "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
         "Runtime.evaluate" | "Runtime.callFunctionOn" => {
             let world = cyclops.page.number(params, if method == "Runtime.evaluate" { "contextId" } else { "executionContextId" })

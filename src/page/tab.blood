@@ -123,6 +123,10 @@ pub struct Tab {
     /// PDFs that a client reads piece by piece.
     pub files: Vec<(u64, Vec<u8>)> = []
     priv files_made: u64 = 0
+    /// For `Tab.rest`: how much there was, since when that is so, and when it was tidied last.
+    priv memory_seen: u64 = 0
+    priv still_since: u64 = 0
+    priv tidied: u64 = 0
 }
 
 pub enum Notice {
@@ -957,6 +961,33 @@ pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
     tab.vm.now_ms = std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6)
     tab.run_timers(mut shared)
     tab.watch_quiet(shared)
+}
+
+/// Throws away what nobody needs once the page has done nothing much for a while. Answers whether
+/// it did.
+pub fn Tab.rest(mut tab: Tab, now: u64) -> bool {
+    if tab.is_bare { return false }
+    let memory = tab.vm.memory
+    if memory < tab.memory_seen || memory > tab.memory_seen + 500_000 {
+        tab.memory_seen = memory
+        tab.still_since = now
+    }
+    if now < tab.still_since + STILL || now < tab.tidied + BETWEEN || !tab.vm.is_worth_tidying() { return false }
+    tab.vm.tidy()
+    tab.memory_seen = tab.vm.memory
+    tab.tidied = now
+    true
+}
+
+/// How long the page must have been still, and the time from one time to the next.
+priv const STILL: u64 = 1_500_000_000
+priv const BETWEEN: u64 = 15_000_000_000
+
+/// What the page keeps in memory: name, number and bytes.
+pub fn Tab.memory_parts(tab: Tab) -> Vec<(str, u64, u64)> {
+    let parts = tab.vm.memory_parts()
+    parts.push(("answers for the debugger", tab.bodies.len(), tab.bodies_size))
+    parts
 }
 
 /// Shows the page that has arrived, if one has.

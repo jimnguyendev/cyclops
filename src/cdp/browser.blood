@@ -428,4 +428,8 @@ pub fn Browser.turn(mut b: Browser, move events: Vec<cyclops.net.Event>)
     let now = std.sys.Clock.now()
     for i in 0..b.targets.len() { b.targets[i].tab.tick(mut b.shared, now) }
     b.collect()
+    let has_rested = false
+    for i in 0..b.targets.len() { if b.targets[i].tab.rest(now) { has_rested = true } }
+    // What was freed goes back to the system.
+    if has_rested { let _ = std.mem.trim_heap() }
 }

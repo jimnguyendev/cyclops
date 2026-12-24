@@ -5083,7 +5083,8 @@ host.wantFont = (font, text) => { if (byNumber.size === 0) return; try { for (co
 })
 "#),
     ("58_wasm.js", r#"// WebAssembly. Modules, instances and the rest are numbers to the engine (`host.wasm...`, see
-// ../native_wasm.blood); this makes the objects scripts see out of them.
+// ../native_wasm.blood). It hands out an object for each, the "hold", and what is held is kept in
+// memory. This makes the objects scripts see out of them.
 (function (host, window) {
 "use strict";
 const { field, isObject } = host;
@@ -5096,9 +5097,10 @@ for (const C of [CompileError, LinkError, RuntimeError]) defineProperty(C.protot
 host.setHook("wasmError", (text) => new RuntimeError(text));
 
 const MODULE = field(), MEMORY = field(), TABLE = field(), GLOBAL = field();
-/** One object for each number, however often a script gets to see it. */
-const known = { memory: new Map(), table: new Map(), global: new Map() };
-const wrap = (kind, C, store, number) => { let o = known[kind].get(number); if (o === undefined) { o = host.create(C.prototype); store.set(o, number); known[kind].set(number, o); } return o; };
+/** From a hold back to its object: there is one, however often a script gets to see it. */
+const SEEN = field();
+const pair = (o, store, hold) => { store.set(o, hold); SEEN.set(hold, o); };
+const wrap = (C, store, hold) => { if (!SEEN.has(hold)) pair(host.create(C.prototype), store, hold); return SEEN.get(hold); };
 const numberOf = (store, o, C, what) => { if (!store.has(o)) throw new TypeError(`WebAssembly.${C}.${what}: Receiver is not a WebAssembly.${C}`); return store.get(o); };
 
 const bytesOf = (source, who) => {
@@ -5172,7 +5174,7 @@ const link = (instance, module, imports, who) => {
   const out = host.create(null);
   for (const [name, kind, index] of host.wasmAbout(number, true)) {
     const at = host.wasmExported(made[0], kind, index);
-    defineProperty(out, name, { value: kind === "function" ? host.wasmFunction(at) : kind === "memory" ? wrap(kind, Memory, MEMORY, at) : kind === "table" ? wrap(kind, Table, TABLE, at) : wrap(kind, Global, GLOBAL, at), enumerable: true });
+    defineProperty(out, name, { value: kind === "function" ? at : kind === "memory" ? wrap(Memory, MEMORY, at) : kind === "table" ? wrap(Table, TABLE, at) : wrap(Global, GLOBAL, at), enumerable: true });
   }
   defineProperty(instance, "exports", { value: freeze(out), enumerable: true, configurable: true });
   if (made[1] !== null) made[1]();
@@ -5190,7 +5192,7 @@ class Memory {
     const who = "WebAssembly.Memory()"; needObject(about, who, "memory");
     const [min, max] = limits(about, who, 65536);
     if (about.shared) throw new TypeError(`${who}: shared memories are not supported`);
-    const number = host.wasmNewMemory(min, max); MEMORY.set(this, number); known.memory.set(number, this);
+    pair(this, MEMORY, host.wasmNewMemory(min, max));
   }
   get buffer() { return host.wasmBuffer(numberOf(MEMORY, this, "Memory", "buffer")); }
   grow(by) {
@@ -5202,8 +5204,8 @@ class Memory {
 
 const EMPTY = Symbol();
 /** What fills a table when nothing is said: no function, or `undefined`. */
-const filling = (number, v) => v === EMPTY ? (TABLE_KIND.get(number) === "externref" ? undefined : null) : v;
-const TABLE_KIND = new Map();
+const filling = (number, v) => v === EMPTY ? (TABLE_KIND.has(number) && TABLE_KIND.get(number) === "externref" ? undefined : null) : v;
+const TABLE_KIND = field();
 class Table {
   constructor(about, value = EMPTY) {
     const who = "WebAssembly.Table()"; needObject(about, who, "table");
@@ -5211,7 +5213,7 @@ class Table {
     if (!["anyfunc", "externref"].includes(kind)) throw new TypeError(`${who}: Descriptor property 'element' must be a WebAssembly reference type`);
     const [min, max] = limits(about, who, 10000000);
     const number = host.wasmNewTable(kind, min, max, value === EMPTY || value === undefined ? (kind === "externref" ? undefined : null) : value);
-    TABLE_KIND.set(number, kind); TABLE.set(this, number); known.table.set(number, this);
+    TABLE_KIND.set(number, kind); pair(this, TABLE, number);
   }
   get length() { return host.wasmTableSize(numberOf(TABLE, this, "Table", "length")); }
   get(index) {
@@ -5237,7 +5239,7 @@ class Global {
     const isMutable = !!about.mutable, kind = String(about.value);
     if (!["i32", "i64", "f32", "f64", "externref", "anyfunc"].includes(kind)) throw new TypeError(`${who}: Descriptor property 'value' must be a WebAssembly type`);
     if (value === undefined && kind !== "externref") value = kind === "i64" ? 0n : kind === "anyfunc" ? null : 0;
-    const number = host.wasmNewGlobal(kind, isMutable, value); GLOBAL.set(this, number); known.global.set(number, this);
+    pair(this, GLOBAL, host.wasmNewGlobal(kind, isMutable, value));
   }
   get value() { return host.wasmGlobalGet(numberOf(GLOBAL, this, "Global", "value")); }
   set value(v) {
@@ -7846,4 +7848,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "d224ec6b3bdc7e33"
+const STAMP: str = "e081ada72a5436a8"

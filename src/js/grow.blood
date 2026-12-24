@@ -26,6 +26,8 @@ enum Way {
     Guard,
     /// Like `Branch`, but the item with this number has become too large for 32 bits.
     Widen(u32),
+    /// Has something done first, the one with this number in `Made.asks`. See `ask.blood`.
+    Ask(u32),
     /// Back to the interpreter.
     Leave,
 }
@@ -37,7 +39,16 @@ struct Exit {
     context: u32
     /// Where its code is, in instructions.
     at: u64
+    /// Of one to the interpreter: how often it was taken before the code began to come back; the
+    /// exit behind which it goes on, and how many items there are then. See `Vm.come_back`.
+    hits: u32
+    next: u32
+    height: u32
+    /// How often it was taken at all, for the report.
+    taken: u64
 }
+
+const NO_EXIT: Exit = Exit { way: .Branch, context: 0, at: 0, hits: 0, next: NONE, height: 0, taken: 0 }
 
 struct Version { at: u64, context: Context }
 
@@ -50,6 +61,7 @@ pub struct Made {
     leave: u64
     state: Vec<u64>
     exits: Vec<Exit>
+    asks: Vec<Ask>
     saved: Vec<Option<Context>>
     versions: Map<u32, Vec<Version>>
     /// The targets of all jumps in the functions in `known`.
@@ -95,7 +107,7 @@ struct Grow {
 fn Grow.new_exit(mut g: Grow, way: Way, move context: Context) -> u32 {
     let room = g.m.saved.len()
     g.m.saved.push(.Some(move context))
-    g.m.exits.push(Exit { way, context: room.to_u32(), at: 0 })
+    g.m.exits.push(Exit { way, context: room.to_u32(), ..NO_EXIT })
     let id = (g.m.exits.len() - 1).to_u32()
     g.open.push(id)
     id
@@ -256,6 +268,7 @@ fn Grow.put_value(mut g: Grow, base: u32, at: u32, item: Item, i: u64) {
 fn Grow.take_value(mut g: Grow, base: u32, at: u32, hint: Value) -> Option<Item> {
     let kind = seen_kind(hint)
     if kind == Kind.Any { return .None }
+    if kind == Kind.Int && (g.m.failed.lookup(g.before.pc) ?? 0) >= MIXED { kind = .Double }
     g.c.ldr_w(T0, base, at)
     g.c.cmp_wi(T0, kind.tag())
     g.check(cyclops.machine.NE)
@@ -466,7 +479,9 @@ fn Op.target(op: Op) -> Option<u32> {
     }
 }
 
-const MAX_FAILED: u32 = 8
+const MAX_FAILED: u32 = 40
+/// After so many a number read from memory is taken for one with a fraction, which fits all.
+const MIXED: u32 = 2
 /// Enough for any piece, with its exits.
 priv const MAX_PIECE: u64 = 8000
 
@@ -513,6 +528,7 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
             g.go_later(.None, g.x.pc, g.height())
             break
         }
+        g.x.done += 1
         if !vm.grow_op(mut g) { break }
         g.is_first = false
     }

@@ -438,3 +438,10 @@ pub fn Styles.fonts_changed(mut s: Styles) {
     s.page_types = Map.new()
     s.supplies += 1
 }
+
+/// About how many bytes the rules and what was worked out from them take.
+fn Styles.weight(s: Styles) -> u64 {
+    let n = (s.blocks.cap() + s.own_blocks.cap()) * std.mem.size_of<Block>() + s.merged.cap() * std.mem.size_of<Merged>() + s.known.cap() * std.mem.size_of<Known>() + s.looks.cap() * std.mem.size_of<Look>()
+    for text in s.own_texts { n += text.len() + 24 }
+    n
+}

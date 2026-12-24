@@ -101,6 +101,8 @@ struct Running {
     base: u32
     /// Where the one that called it goes on.
     back: u32
+    /// Whether it was called by `new`: then the answer is `this`, unless it is another object.
+    is_new: bool
 }
 
 struct Context {
@@ -110,9 +112,11 @@ struct Context {
     items: Vec<Item>
     /// Whether the code has checked that no prototype changed since it was made.
     is_current: bool
+    /// How many instructions the interpreter was spared on the way here, not counting loops.
+    done: u32
 }
 
-fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), is_current: c.is_current } }
+fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), is_current: c.is_current, done: c.done } }
 @inline fn Context.level(c: Context) -> Running { c.levels[c.levels.len() - 1] }
 
 /// Whether both are in the same functions, called from the same places.

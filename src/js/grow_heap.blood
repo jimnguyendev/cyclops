@@ -49,6 +49,7 @@ fn Grow.learn(mut g: Grow, i: u64, change: Learned) {
             .Shape(s) => g.x.items[k].shape = s,
             .Proto(p) => g.x.items[k].proto = p,
             .Sort(s) => g.x.items[k].sort = s,
+            .Unlike => g.x.items[k].hint = .Unset,
             .Known(id) => {
                 g.x.items[k].home = .Whole(id.to_i64())
                 g.x.items[k].hint = .Object(id)
@@ -57,7 +58,7 @@ fn Grow.learn(mut g: Grow, i: u64, change: Learned) {
     }
 }
 
-enum Learned { Shape(u32), Proto(u32), Sort(Sort), Known(u32) }
+enum Learned { Shape(u32), Proto(u32), Sort(Sort), Known(u32), Unlike }
 
 /// Makes sure that item `i` is the very object it was when this code was made.
 fn Grow.know(mut g: Grow, i: u64, id: u32) {
@@ -178,7 +179,9 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
     if item.kind == Kind.Text {
         if key == A_LENGTH {
             if item.is_constant() && item.hint is .String(s) { return .Some(whole_item(vm.strings[s.to_u64()].len.to_i64())) }
-            return .None
+            let r = g.int()
+            g.ask(.Length, i, i, .Int(r))
+            return .Some(item_of(.Int, .Int(r), if item.hint is .String(s) { .Number(vm.strings[s.to_u64()].len.to_f64()) } else { .Unset }))
         }
         let proto = vm.protos[PROTO_STRING]
         g.x.items.push(known_object(proto))
@@ -230,7 +233,7 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
     g.take_value(T1, at, hint)
 }
 
-/// Puts the top value into property `key` of item `i`. The object must have it.
+/// Puts the top value into property `key` of item `i`.
 fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     if !g.look_at(i) { return false }
     g.load(i)
@@ -238,7 +241,15 @@ fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     if item.kind != Kind.Thing || is_odd(key) { return false }
     let .Object(id) = item.hint else { return false }
     let place = vm.look_up(id, key) ?? return false
-    if place.holder != HERE || place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
+    if place.holder != HERE {
+        if place.holder != NONE && place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
+        if vm.objects[id.to_u64()].names.dict != NONE || !vm.objects[id.to_u64()].is_extensible { return false }
+        // Nobody behind it may have something to say about this name.
+        vm.grow_epoch(mut g)
+        g.expect_proto(i, vm.objects[id.to_u64()].proto)
+        return vm.grow_append(mut g, i, key)
+    }
+    if place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
     g.expect_shape(i, vm.objects[id.to_u64()].names.shape)
     let top = g.height() - 1
     g.address_of(item)
@@ -246,6 +257,31 @@ fn Vm.grow_put_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
     let at = g.reach(place.slot)
     g.put_value(T1, at, g.x.items[top], top)
     g.note(W_FIELD, id, place.slot, g.x.items[top].hint)
+    true
+}
+
+/// Gives the object `i` one property more, with the top value.
+fn Vm.grow_append(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> bool {
+    let .Object(id) = g.x.items[i].hint else { return false }
+    let shape = vm.objects[id.to_u64()].names.shape
+    let to = vm.step(shape, key, OPEN)
+    if to == NONE { return false }
+    g.expect_shape(i, shape)
+    g.ask(.Append(key), i, g.height() - 1, .Slot)
+    g.learn(i, .Shape(to))
+    // The object does not have it yet while this is made, so it is no example any more.
+    g.learn(i, .Unlike)
+    g.x.is_current = false
+    true
+}
+
+/// Makes sure that the object is of the same class as the one that is there now.
+fn Grow.expect_class(mut g: Grow, i: u64) -> bool needs { Cpu } {
+    let .Object(id) = g.x.items[i].hint else { return false }
+    let at = g.m.state[S_OBJECTS] + id.to_u64() * g.m.map.stride.to_u64() + g.m.map.class.to_u64()
+    let class = read_word(at) & 0xff
+    g.address_of(g.x.items[i])
+    g.expect_byte(g.m.map.class, class.to_u32())
     true
 }
 
@@ -315,6 +351,7 @@ priv fn Vm.guess(vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<(u32, u32)>
 }
 
 fn Vm.grow_element(mut vm: Vm, mut g: Grow, list: u64, key: u64) -> Option<Item> {
+    if g.look_at(list) && g.x.items[list].kind == Kind.Text { return vm.grow_letter(mut g, list, key, false) }
     let (id, n) = vm.guess(mut g, list, key) ?? return .None
     let o = id.to_u64()
     if vm.objects[o].class is .Array {
@@ -418,7 +455,7 @@ fn Vm.grow_put_element(mut vm: Vm, mut g: Grow, list: u64, key: u64, value: u64)
 
 /// `at` is where `this` lies; the function and `argc` arguments follow. The called function becomes
 /// part of this piece: its variables are more items on the stack.
-fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
+fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64, is_slid: bool) -> bool {
     if !g.look_at(at + 1) { return g.pause() }
     if g.x.items[at + 1].kind != Kind.Thing { return g.stop() }
     let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
@@ -427,8 +464,10 @@ fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
         let skip: u64 = match native {
             .FunctionCall if argc >= 1 => 0,
             .CallWith if argc >= 2 => 2,
+            // The slots of what was slid down belong to the state before the instruction.
+            _ if is_slid => return g.stop(),
             .Math(f) => return vm.grow_math(mut g, f, at, argc),
-            _ => return g.stop(),
+            _ => return vm.grow_native(mut g, native, at, argc),
         }
         for i in at..g.height() { if !g.settle(i) { return g.pause() } }
         g.know(at + 1, id)
@@ -438,7 +477,7 @@ fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
         g.x.items[at] = receiver
         g.x.items[at + 1] = function
         g.x.items.truncate(g.height() - if skip == 0 { 1 } else { 2 })
-        return vm.grow_call(mut g, at, argc - if skip == 0 { 1 } else { 2 })
+        return vm.grow_call(mut g, at, argc - if skip == 0 { 1 } else { 2 }, true)
     }
     let .Function { code, home } = vm.objects[id.to_u64()].class else { return g.stop() }
     let c = code.to_u64()
@@ -446,7 +485,16 @@ fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
         let done: Result<(), Throw> = try vm.finish_code(c)
         if done is .Err(_) { return g.stop() }
     }
-    if !vm.program.codes[c].is_light || !vm.program.codes[c].boxed.is_empty() || g.x.levels.len() >= MAX_LEVELS { return g.stop() }
+    if !vm.program.codes[c].is_light { return g.stop() }
+    vm.grow_body(mut g, id, at, argc, false)
+}
+
+/// Goes on in the code of function `id`, which is item `at + 1`, and is known to be that one.
+fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bool) -> bool {
+    let .Function { code, home } = vm.objects[id.to_u64()].class else { return g.stop() }
+    let c = code.to_u64()
+    // Each cell takes a register, and there are not that many at once.
+    if g.x.levels.len() >= MAX_LEVELS || vm.program.codes[c].boxed.len() > 4 { return g.stop() }
     let slots = vm.program.codes[c].slots.to_u64()
     if at + slots + 8 > MAX_ITEMS { return g.stop() }
     if !vm.program.codes[c].is_strict {
@@ -467,14 +515,61 @@ fn Vm.grow_call(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool {
             },
             A_HOME => if home == NONE { missing_item() } else { known_object(home) },
             A_FUNCTION => known_object(id),
+            A_TARGET if is_new => known_object(id),
             _ => missing_item(),
         }
     }
+    for i in 0..vm.program.codes[c].boxed.len() {
+        let slot = from + vm.program.codes[c].boxed[i].to_u64()
+        let r = g.int()
+        g.ask(.Cell, slot, slot, .Int(r))
+        g.x.items[slot] = item_of(.Cell, .Int(r), .Unset)
+    }
     vm.know_targets(mut g.m, code)
     let _ = g.m.targets.insert(g.x.pc)
-    g.x.levels.push(Running { code, base: from.to_u32(), back: g.x.pc })
+    g.x.levels.push(Running { code, base: from.to_u32(), back: g.x.pc, is_new })
     g.x.pc = vm.program.codes[c].start
     true
+}
+
+/// `new F(a, b)`: at `at` lies `new.target`, then the function and the arguments.
+fn Vm.grow_new(mut vm: Vm, mut g: Grow, at: u64, argc: u64) -> bool needs { Cpu } {
+    if !g.look_at(at) || !g.look_at(at + 1) { return g.pause() }
+    if g.x.items[at].kind != Kind.Thing || g.x.items[at + 1].kind != Kind.Thing { return g.stop() }
+    let .Object(target) = g.x.items[at].hint else { return g.pause() }
+    let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    let .Function { code, .. } = vm.objects[id.to_u64()].class else { return g.stop() }
+    let c = code.to_u64()
+    if target != id || vm.program.codes[c].is_arrow || vm.program.codes[c].is_method || vm.program.codes[c].kind != FunctionKind.Plain { return g.stop() }
+    if vm.program.codes[c].start == LATER {
+        let done: Result<(), Throw> = try vm.finish_code(c)
+        if done is .Err(_) { return g.stop() }
+    }
+    if vm.program.codes[c].is_derived || vm.program.codes[c].has_rest { return g.stop() }
+    for i in 0..vm.program.codes[c].specials.len() { if vm.program.codes[c].specials[i].0 == A_ARGUMENTS { return g.stop() } }
+    vm.finish_function(id)
+    let place = vm.spot(id.to_u64(), A_PROTOTYPE) ?? return g.stop()
+    if place.flags & ACCESSOR != 0 { return g.stop() }
+    let .Object(proto) = vm.objects[id.to_u64()].slots[place.slot.to_u64()] else { return g.stop() }
+    g.know(at + 1, id)
+    g.know(at, id)
+    // The property can be given another value, so look.
+    g.expect_shape(at + 1, vm.objects[id.to_u64()].names.shape)
+    g.address_of(g.x.items[at + 1])
+    g.c.ldr_x(T1, T1, g.m.map.slots)
+    let slot = g.reach(place.slot)
+    g.c.ldr_x(T2, T1, slot + 8)
+    g.c.ldr_w(T0, T1, slot)
+    g.c.cmp_wi(T0, Kind.Thing.tag())
+    g.check(cyclops.machine.NE)
+    g.c.constant(T0, proto.to_u64())
+    g.c.cmp_w(T0, T2)
+    g.check(cyclops.machine.NE)
+    g.held.push(.Object(proto))
+    let r = g.int()
+    g.ask(.Object(proto), at, at, .Int(r))
+    g.x.items[at] = Item { proto, shape: SHAPE_EMPTY, ..item_of(.Thing, .Int(r), .Unset) }
+    vm.grow_body(mut g, id, at, argc, true)
 }
 
 /// The functions of `Math` for which the processor has an instruction.

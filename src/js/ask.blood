@@ -1,0 +1,235 @@
+/// What machine code asks Blood to do for it: make an object, join two strings, push to an array.
+///
+/// Written out as machine code these would be long, and would have to know how Blood keeps its lists
+/// and strings. Instead the code stops as at any exit, with its registers saved in `Made.state`. The
+/// answer goes into one of them, and the code goes on with the next instruction. That costs about
+/// as much as twenty instructions of the processor, and nobody has to put the stack in order.
+///
+/// So only things that cannot fail are done like this, and that never run a script. Where it turns
+/// out that they could, the answer is no, and the interpreter does the whole instruction.
+namespace cyclops.js
+
+@derive(Copy)
+enum What {
+    /// A plain object with this prototype.
+    Object(u32),
+    /// An empty array.
+    List,
+    /// A cell with value `a` in it.
+    Cell,
+    /// Adds property `key` with value `b` to the object `a`, which does not have it.
+    Append(u32),
+    /// An operator on two values that are not objects.
+    Binary(BinaryOp),
+    /// The length of the string `a`.
+    Length,
+    /// Whether the string `a` has any characters.
+    Truth,
+    /// The character of `a` at `b`.
+    Letter,
+    /// The same as a number.
+    Unit,
+    /// Puts `b` at the end of the array `a`.
+    Push,
+    /// Calls a function of the machine, whose `this` lies at `a`. The answer goes there.
+    Native(Native, u32),
+}
+
+@derive(Copy)
+struct Ask {
+    what: What
+    a: Item
+    a_at: u64
+    b: Item
+    b_at: u64
+    to: Home
+    /// The exit for when the answer is no.
+    otherwise: u32
+}
+
+/// Asks for something about the items `a` and `b`; the answer comes to `to`. The checks of the
+/// instruction must be done, and its picture of the stack must not have changed yet.
+fn Grow.ask(mut g: Grow, what: What, a: u64, b: u64, to: Home) {
+    let otherwise = g.leave_exit()
+    g.m.asks.push(Ask { what, a: g.x.items[a], a_at: a, b: g.x.items[b], b_at: b, to, otherwise })
+    let id = g.m.exits.len()
+    g.m.exits.push(Exit { way: .Ask((g.m.asks.len() - 1).to_u32()), ..NO_EXIT })
+    g.c.constant(T1, id)
+    g.go_to(g.m.leave)
+    g.m.exits[id].at = g.origin + g.c.here()
+}
+
+/// Does what was asked for. `low` is where the items begin on the stack.
+fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } {
+    let a = vm.read_item(ask.a, low + ask.a_at, m.state)
+    let b = vm.read_item(ask.b, low + ask.b_at, m.state)
+    let value: Value = match ask.what {
+        .Object(proto) => .Object(vm.new_object(.Plain, proto)),
+        .List => vm.array([]),
+        .Cell => vm.new_cell(a),
+        .Append(key) => {
+            let .Object(id) = a else { return false }
+            if !vm.objects[id.to_u64()].is_extensible { return false }
+            vm.append(id.to_u64(), key, b, OPEN)
+            m.state[S_EPOCH] = vm.epoch.to_u64()
+            return true
+        },
+        .Binary(kind) => {
+            let done: Result<Value, Throw> = try vm.binary(kind, a, b)
+            match done { .Ok(value) => value, .Err(_) => return false }
+        },
+        .Length => if a is .String(s) { .Number(vm.strings[s.to_u64()].len.to_f64()) } else { return false },
+        .Truth => .Bool(vm.truthy(a)),
+        .Letter | .Unit => {
+            let .String(s) = a else { return false }
+            let .Number(n) = b else { return false }
+            if !(n >= 0.0 && n < vm.strings[s.to_u64()].len.to_f64()) || std.f64.trunc(n) != n { return false }
+            vm.flatten(s)
+            let unit = vm.text(s).at(n.to_u64())
+            if ask.what is .Unit { .Number(unit.to_f64()) } else { vm.char(unit) }
+        },
+        .Push => {
+            let o = vm.usual_array(a) ?? return false
+            vm.memory += VALUE_BYTES
+            vm.objects[o].items.push(b)
+            .Number(vm.objects[o].items.len().to_f64())
+        },
+        .Native(native, argc) => {
+            if native is .Array(f) && f != ArrayFn.IsArray && vm.usual_array(a).is_none() { return false }
+            // The arguments are in their slots.
+            let at = low + ask.a_at
+            vm.stack.top = at + 2 + argc.to_u64()
+            let done: Result<Value, Throw> = try vm.native(native, a, Args { from: at + 2, len: argc.to_u64() }, NONE)
+            match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
+            return true
+        },
+    }
+    match ask.to {
+        .Int(r) => m.state[S_INTS + r.to_u64()] = match value {
+            .Number(x) => x.to_i64().to_u64(),
+            .Bool(yes) => if yes { 1 } else { 0 },
+            .Object(id) | .String(id) | .Cell(id) => id.to_u64(),
+            _ => return false,
+        },
+        .Real(r) => {
+            let .Number(x) = value else { return false }
+            m.state[S_REALS + r.to_u64()] = std.f64.to_bits(x)
+        },
+        _ => {},
+    }
+    true
+}
+
+// Strings
+
+/// The text `i` is not empty.
+fn Vm.grow_filled(vm: Vm, mut g: Grow, i: u64) -> Truth {
+    let r = g.int()
+    g.ask(.Truth, i, i, .Int(r))
+    g.c.cmp_wi(r, 0)
+    .When(cyclops.machine.NE)
+}
+
+/// An operator on two values of which one is a text, or something that first becomes a number.
+fn Vm.grow_mixed(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool needs { Cpu } {
+    let h = g.height()
+    let a = g.x.items[h - 2]
+    let b = g.x.items[h - 1]
+    for item in [a, b] { match item.kind { .Undefined | .Null | .Bool | .Int | .Double | .Text => {}, _ => return g.stop() } }
+    let is_test = false
+    match kind {
+        .Less | .LessEq | .Greater | .GreaterEq | .Eq | .NotEq | .StrictEq | .StrictNotEq => is_test = true,
+        .Add | .Sub | .Mul | .Div | .Mod => {},
+        _ => return g.stop(),
+    }
+    // What comes out now is what will probably come out. Nothing is changed by finding out.
+    let result: Value = .Unset
+    if !(a.hint is .Unset) && !(b.hint is .Unset) && (is_test || (kind == BinaryOp.Sub)) {
+        let done: Result<Value, Throw> = try vm.binary(kind, a.hint, b.hint)
+        if done is .Ok(value) { result = value }
+    }
+    if is_test {
+        let r = g.int()
+        g.ask(.Binary(kind), h - 2, h - 1, .Int(r))
+        g.c.cmp_wi(r, 0)
+        return vm.grow_test(mut g, cyclops.machine.NE, result, next)
+    }
+    let made: Item = NOWHERE
+    if kind == BinaryOp.Add && (a.kind == Kind.Text || b.kind == Kind.Text) {
+        let r = g.int()
+        g.ask(.Binary(kind), h - 2, h - 1, .Int(r))
+        made = item_of(.Text, .Int(r), .Unset)
+    } else {
+        let r = g.real()
+        g.ask(.Binary(kind), h - 2, h - 1, .Real(r))
+        made = item_of(.Double, .Real(r), result)
+    }
+    g.x.items.truncate(h - 2)
+    g.x.items.push(made)
+    g.x.pc = next
+    true
+}
+
+/// `text[i]`, or the number of that character.
+fn Vm.grow_letter(vm: Vm, mut g: Grow, text: u64, key: u64, is_number: bool) -> Option<Item> {
+    if !g.look_at(text) || !g.look_at(key) { return .None }
+    let .String(s) = g.x.items[text].hint else { return .None }
+    let .Number(n) = g.x.items[key].hint else { return .None }
+    if !(n >= 0.0 && n < vm.strings[s.to_u64()].len.to_f64()) { return .None }
+    let r = g.int()
+    g.ask(if is_number { .Unit } else { .Letter }, text, key, .Int(r))
+    .Some(item_of(if is_number { .Int } else { .Text }, .Int(r), .Unset))
+}
+
+// Functions of the machine
+
+/// Whether a call with these arguments does its work without ever running a script.
+priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
+    let are_plain = true
+    for i in at + 2..items.len() { if items[i].kind == Kind.Thing || items[i].kind == Kind.Any || items[i].kind == Kind.Cell || items[i].kind == Kind.Unset { are_plain = false } }
+    match native {
+        .Math(_) => are_plain,
+        .String(f) => match f {
+            .FromCharCode => are_plain,
+            .New | .FromCodePoint | .ToString | .Normalize | .LocaleCompare | .Split | .Replace | .IteratorStep | .BadUnit => false,
+            _ => are_plain && items[at].kind == Kind.Text,
+        },
+        .Number(f) => match f { .ParseInt | .ParseFloat | .IsNaN | .IsFinite => are_plain, .ToString => are_plain && items[at].is_number(), _ => false },
+        .Array(f) => match f {
+            .IsArray => items.len() > at + 2 && items[at + 2].hint is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy),
+            .Push | .Pop | .Shift | .Unshift | .Reverse => true,
+            .IndexOf | .Includes => items.len() == at + 3,
+            .Slice | .Fill => are_plain,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Calls a function of the machine with the arguments in their slots.
+fn Vm.grow_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bool {
+    let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
+    for i in at..g.height() { if !g.look_at(i) && !(native is .Array(_)) { return g.pause() } }
+    if !vm.is_quiet(native, g.x.items, at) { return g.stop() }
+    g.know(at + 1, id)
+    if native is .Array(.Push) && argc == 1 && g.x.items[at].kind == Kind.Thing {
+        let r = g.int()
+        g.ask(.Push, at, at + 2, .Int(r))
+        g.x.items.truncate(at)
+        g.x.items.push(item_of(.Int, .Int(r), .Unset))
+        return true
+    }
+    if native is .String(.CharCodeAt) && argc == 1 && g.x.items[at + 2].kind == Kind.Int {
+        let item = vm.grow_letter(mut g, at, at + 2, true) ?? return g.stop()
+        g.x.items.truncate(at)
+        g.x.items.push(item)
+        return true
+    }
+    for i in at..g.height() { if !(g.x.items[i].home is .Slot) { g.put_value(STACK, slot_of(i), g.x.items[i], i) } }
+    g.ask(.Native(native, argc.to_u32()), at, at, .Slot)
+    // Only what an array has in it can be different now, and nothing but `wrote` remembers that.
+    g.wrote.clear()
+    g.x.items.truncate(at)
+    g.x.items.push(NOWHERE)
+    true
+}

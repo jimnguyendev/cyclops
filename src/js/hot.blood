@@ -14,6 +14,8 @@ pub struct Hot {
     loops: Map<u32, Vec<(u32, u32)>> = Map.new()
     /// The place that machine code has just come back to. Its instruction is done the old way.
     skip: u64 = NOWHERE_YET
+    /// The place that machine code would like to go on from.
+    rest: Option<Rest> = .None
     /// Objects that machine code mentions.
     held: Vec<Value> = []
     /// For tests: whether to begin at once.
@@ -30,7 +32,9 @@ struct Entry {
     /// Code for this place, by the function that was running.
     starts: Vec<(u32, u32)>
     runs: u64
+    /// Jumps back, and instructions otherwise.
     turns: u64
+    done: u64
 }
 
 /// Steps from one look to the next, and how often a place must be seen.
@@ -39,8 +43,10 @@ priv const HOT: u32 = 3
 priv const CLOSED: u32 = 1_000_000
 /// A function without a loop is worth it from this many instructions on.
 priv const LONG: u32 = 80
-/// After that many runs with almost nothing done an entrance is closed.
+/// After that many runs with fewer instructions each an entrance is closed: going there and back
+/// costs as much as the interpreter takes for so many.
 priv const TRIAL: u64 = 100
+priv const WORTH: u64 = 12
 
 /// Looks where the script is.
 fn Vm.feel(mut vm: Vm) {
@@ -88,7 +94,7 @@ priv fn Vm.find_loops(mut vm: Vm, code: u32) {
 priv fn Vm.open_entrance(mut vm: Vm, pc: u32) {
     let at = (pc - vm.program.first).to_u64()
     let was = vm.program.ops[at]
-    vm.hot.entries.push(Entry { pc, was, starts: [], runs: 0, turns: 0 })
+    vm.hot.entries.push(Entry { pc, was, starts: [], runs: 0, turns: 0, done: 0 })
     vm.program.ops[at] = .Machine((vm.hot.entries.len() - 1).to_u32())
 }
 
@@ -105,6 +111,7 @@ priv const ROOM: u64 = MAX_ITEMS + 100
 /// Runs machine code from where the script stands, until there is something it cannot do.
 fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     vm.hot.skip = vm.pc
+    let rest = std.mem.take(mut vm.hot.rest)
     if vm.made is .None {
         vm.made = vm.new_made()
         if vm.made is .None {
@@ -113,45 +120,46 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
             return
         }
     }
-    let last = vm.frames.len() - 1
-    let frame = vm.frames[last]
     // Only what the interpreter does itself counts for the next look.
     let end = if vm.profile is .Some(_) { std.num.min(vm.step_limit, vm.sample_at) } else { vm.step_limit }
     if vm.steps + 1 >= end || vm.frames.len() + 10 > MAX_FRAMES || vm.memory > vm.gc_at { return }
-    let low = vm.base - 2
-    while vm.stack.at.len() < low + ROOM { vm.stack.grow() }
-    vm.stack.at[low] = frame.this_
     let m = std.mem.take(mut vm.made) ?? return
+    let low = vm.base - 2
     let first: Option<u32> = .None
-    for start in vm.hot.entries[k].starts { if start.0 == frame.function { first = .Some(start.1) } }
-    let begin = vm.steps
+    if rest is .Some(r) && vm.is_back(m, r) {
+        first = .Some(vm.way_back(mut m, r))
+        low = r.low
+        vm.frames.truncate(r.last + 1)
+        vm.base = low + 2
+    }
+    while vm.stack.at.len() < low + ROOM { vm.stack.grow() }
     if first is .None {
-        if vm.hot.entries[k].starts.len() >= 4 {
+        first = vm.way_in(mut m, k, low)
+        if first is .None {
             vm.made = .Some(move m)
             vm.close_entrance(k)
             return
         }
-        vm.know_targets(mut m, frame.code)
-        let items: Vec<Item> = std.Vec.filled(vm.stack.len() - low, NOWHERE)
-        items[1] = known_object(frame.function)
-        vm.hot.held.push(.Object(frame.function))
-        m.saved.push(.Some(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0 }], items: move items, is_current: false }))
-        m.exits.push(Exit { way: .Branch, context: (m.saved.len() - 1).to_u32(), at: 0 })
-        let id = (m.exits.len() - 1).to_u32()
-        vm.hot.entries[k].starts.push((frame.function, id))
-        first = .Some(id)
     }
+    let begin = vm.steps
     let id = (first ?? return).to_u64()
-    m.state[S_STACK] = Cpu.of_values(vm.stack.at[low..low + 1], 0, 0)
-    m.state[S_CELLS] = if vm.cells.is_empty() { 0 } else { Cpu.of_values(vm.cells[0..1], 0, 0) }
-    m.state[S_OBJECTS] = Cpu.of_names(vm.objects[0].names, 0, 0) - m.map.stride.to_u64()
-    m.state[S_BUFFERS] = Cpu.buffers_from(vm.buffers.anchor, m.map)
+    vm.point(mut m, low)
     let budget = std.num.min(end - vm.steps, 1_000_000_000)
     m.state[S_STEPS] = budget
     m.state[S_EPOCH] = vm.epoch.to_u64()
     while true {
         if m.exits[id].way == Way.Leave { break }
-        if m.exits[id].way != DONE {
+        if m.exits[id].way is .Ask(n) {
+            let ask = m.asks[n.to_u64()]
+            if vm.answer(mut m, ask, low) {
+                vm.point(mut m, low)
+                if vm.memory > vm.gc_at && m.state[S_STEPS] > 1 {
+                    // The collector waits for the interpreter, so this is as if the time was up.
+                    budget -= m.state[S_STEPS] - 1
+                    m.state[S_STEPS] = 1
+                }
+            } else { id = ask.otherwise.to_u64() }
+        } else if m.exits[id].way != DONE {
             m = vm.grow(move m, id.to_u32())
             if m.exits[id].way == Way.Leave { break }
             m.exits[id].way = DONE
@@ -159,15 +167,160 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
         let target = m.space.at + m.exits[id].at * 4
         id = Cpu.enter(m.space.at + m.enter * 4, mut m.state[..], target)
     }
-    vm.steps = begin + (budget - m.state[S_STEPS])
-    vm.hot.look_at += vm.steps - begin
+    let turns = budget - m.state[S_STEPS]
+    vm.steps = begin + turns
+    vm.hot.look_at += turns
     vm.plan_pause()
-    if m.saved[m.exits[id].context.to_u64()] is .Some(context) { vm.put_back(context, low, m.state) }
-    vm.made = .Some(move m)
+    let last = vm.frames.len() - 1
+    let done: u64 = 0
+    m.exits[id].taken += 1
+    if m.saved[m.exits[id].context.to_u64()] is .Some(context) {
+        done = context.done.to_u64()
+        vm.put_back(context, low, m.state)
+    }
     vm.hot.skip = vm.pc
+    if turns < budget { vm.come_back(mut m, id, low, last) }
+    vm.made = .Some(move m)
     vm.hot.entries[k].runs += 1
-    vm.hot.entries[k].turns += vm.steps - begin + if vm.first_op(vm.pc) is .Return { 4 } else { 0 }
-    if vm.hot.entries[k].runs == TRIAL && !vm.hot.is_eager && vm.hot.entries[k].turns < 3 * TRIAL { vm.close_entrance(k) }
+    vm.hot.entries[k].turns += turns
+    vm.hot.entries[k].done += done
+    if vm.hot.entries[k].runs == TRIAL && !vm.hot.is_eager && vm.hot.entries[k].done + 10 * vm.hot.entries[k].turns < WORTH * TRIAL { vm.close_entrance(k) }
+}
+
+/// Where everything is. It moves when more is made.
+@inline
+priv fn Vm.point(vm: Vm, mut m: Made, low: u64) needs { Cpu } {
+    m.state[S_STACK] = Cpu.of_values(vm.stack.at[low..low + 1], 0, 0)
+    m.state[S_CELLS] = if vm.cells.is_empty() { 0 } else { Cpu.of_values(vm.cells[0..1], 0, 0) }
+    m.state[S_OBJECTS] = Cpu.of_names(vm.objects[0].names, 0, 0) - m.map.stride.to_u64()
+    m.state[S_BUFFERS] = Cpu.buffers_from(vm.buffers.anchor, m.map)
+}
+
+/// The exit that code for this entrance and the running function begins behind. `None` if there are
+/// too many functions of the same code.
+priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
+    let frame = vm.frames[vm.frames.len() - 1]
+    vm.stack.at[low] = frame.this_
+    for start in vm.hot.entries[k].starts { if start.0 == frame.function { return .Some(start.1) } }
+    if vm.hot.entries[k].starts.len() >= 4 { return .None }
+    vm.know_targets(mut m, frame.code)
+    let items: Vec<Item> = std.Vec.filled(vm.stack.len() - low, NOWHERE)
+    items[1] = known_object(frame.function)
+    vm.hot.held.push(.Object(frame.function))
+    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, is_current: false, done: 0 })
+    vm.hot.entries[k].starts.push((frame.function, id))
+    .Some(id)
+}
+
+fn Made.begin_at(mut m: Made, move context: Context) -> u32 {
+    m.saved.push(.Some(move context))
+    m.exits.push(Exit { way: .Branch, context: (m.saved.len() - 1).to_u32(), ..NO_EXIT })
+    (m.exits.len() - 1).to_u32()
+}
+
+// There and back
+//
+// An instruction that only the interpreter can do would end the machine code until the next turn
+// of a loop. So there is another entrance right behind it. And as the instruction has changed
+// nothing but the top of the stack, the registers are still good and the code goes on at once.
+
+/// Where machine code has stopped, to be compared with where it is asked to go on.
+@derive(Copy)
+struct Rest {
+    exit: u32
+    low: u64
+    /// The frame that the code was entered in.
+    last: u64
+    frames: u64
+    steps: u64
+    /// Whether the instruction may take steps itself.
+    is_call: bool
+}
+
+/// Notes that the code has stopped here, and after some times has it go on behind the instruction.
+priv fn Vm.come_back(mut vm: Vm, mut m: Made, id: u64, low: u64, last: u64) {
+    let op = vm.first_op(vm.pc)
+    if op is .Return {
+        // Whoever called this goes on in the interpreter. Often that is worth an entrance as well.
+        if vm.frames.len() < 2 { return }
+        let to = vm.frames[vm.frames.len() - 2].pc
+        if to < vm.program.first || vm.op_at(to.to_u64()) is .Machine(_) { return }
+        let count = (vm.hot.heat.lookup(to) ?? 0) + 1
+        if count > CLOSED { return }
+        vm.hot.heat.insert(to, count)
+        if count >= BACK || vm.hot.is_eager { vm.open_entrance(to) }
+        return
+    }
+    let (size, _, _) = op.effect() ?? return
+    let after = vm.pc + size.to_u64()
+    if m.exits[id].hits < BACK || vm.hot.is_eager {
+        m.exits[id].hits += 1
+        if m.exits[id].hits < BACK && !vm.hot.is_eager { return }
+        if after < vm.program.first.to_u64() || (vm.hot.heat.lookup(after.to_u32()) ?? 0) >= CLOSED { return }
+        if !(vm.op_at(after) is .Machine(_)) { vm.open_entrance(after.to_u32()) }
+    }
+    vm.hot.rest = .Some(Rest { exit: id.to_u32(), low, last, frames: vm.frames.len(), steps: vm.steps, is_call: op is .Call(_) | .CallSpread | .New(_) | .NewSpread })
+}
+
+/// How often an instruction must have stopped the code.
+priv const BACK: u32 = 8
+
+/// Whether the script stands right behind the instruction that machine code had stopped at.
+priv fn Vm.is_back(vm: Vm, m: Made, r: Rest) -> bool {
+    if vm.frames.len() != r.frames || (!r.is_call && vm.steps != r.steps) { return false }
+    let .Some(x) = m.saved[m.exits[r.exit.to_u64()].context.to_u64()] else { return false }
+    let (size, _, _) = vm.first_op(x.pc.to_u64()).effect() ?? return false
+    if vm.pc != (x.pc + size).to_u64() || vm.base != r.low + x.level().base.to_u64() { return false }
+    let exit = m.exits[r.exit.to_u64()]
+    exit.next == NONE || exit.height.to_u64() == vm.stack.len() - r.low
+}
+
+/// The exit behind which the code goes on after the instruction.
+priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
+    let e = r.exit.to_u64()
+    if m.exits[e].next != NONE { return m.exits[e].next }
+    let .Some(old) = m.saved[m.exits[e].context.to_u64()] else { return r.exit }
+    let x = old.twin()
+    let (_, slot, count) = vm.first_op(x.pc.to_u64()).effect() ?? return r.exit
+    let height = vm.stack.len() - r.low
+    x.pc = vm.pc.to_u32()
+    x.is_current = false
+    x.done = 0
+    x.items.truncate(height - 1)
+    while x.items.len() < height { x.items.push(NOWHERE) }
+    let base = x.level().base
+    for i in base + slot..base + slot + count { x.items[i.to_u64()] = NOWHERE }
+    // Whatever ran in between can have changed any object.
+    for i in 0..height {
+        x.items[i].shape = NONE
+        x.items[i].proto = NONE
+        x.items[i].sort = .Unsure
+    }
+    m.exits[e].height = height.to_u32()
+    m.exits[e].next = m.begin_at(move x)
+    m.exits[e].next
+}
+
+/// Of an instruction that replaces values on top of the stack by at most one other: its length, and
+/// which variables it writes, the first and how many. `None` for those that do more.
+fn Op.effect(op: Op) -> Option<(u32, u32, u32)> {
+    match op {
+        .Big(_) | .Sym(_) | .GetCell(_) | .SetCell(_) | .GetCellCheck(_) | .SetCellCheck(_) | .GetUp(_) | .SetUp(_) | .GetUpCheck(_) | .SetUpCheck(_)
+        | .GetGlobal(_) | .GetGlobalOrUndef(_) | .SetGlobal(_) | .SetGlobalStrict(_) | .GetField(_) | .GetFieldKeep(_) | .SetField(_) | .GetIndex | .GetIndexKeep | .SetIndex
+        | .ToObject | .DeleteField(_) | .DeleteIndex | .GetPrivate(_) | .GetPrivateKeep(_) | .SetPrivate(_) | .HasPrivate(_) | .GetSuper | .ToKey | .NeedObject
+        | .NewObject | .NewArray | .ArrayPush | .ArrayHole | .ArraySpread | .DefField(_) | .DefMember(_) | .ObjectSpread | .Regex(_) | .TemplateObject(_) | .Concat(_) | .Closure(_) | .SetHome
+        | .Not | .Negate | .ToNumber | .ToNumeric | .BitNot | .TypeOf | .Increase | .Decrease | .Bin(_) | .Call(_) | .CallSpread | .New(_) | .NewSpread | .ForInKeys | .NewTarget => .Some((1, 0, 0)),
+        .BinLocal(_, _) | .BinInt(_, _) | .GetLocalField(_, _) | .GetLocalFieldKeep(_, _) | .GetThisField(_) | .PutField(_) => .Some((2, 0, 0)),
+        .BinLocals(_, _, _) | .BinLocalInt(_, _, _) => .Some((3, 0, 0)),
+        .NewCell(s) | .RenewCell(s) => .Some((1, s, 1)),
+        .StepLocal(s, _) => .Some((3, s.to_u32(), 1)),
+        .BinSet(_, to) => .Some((2, to.to_u32(), 1)),
+        .BinLocalsTo(_, _, _, to) => .Some((4, to.to_u32(), 1)),
+        .GetIter(s) | .IterNext(s) => .Some((1, s, 2)),
+        // Another item: the jump that follows is for when there is none.
+        .ForNext(s) => .Some((2, s, 2)),
+        _ => .None,
+    }
 }
 
 /// The code behind an exit is there, and the exit leads to it.
@@ -186,7 +339,7 @@ fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>) {
         let base = low + x.levels[level].base.to_u64()
         let .Object(function) = vm.stack.at[base - 1] else { return }
         vm.frames.push(Frame {
-            code: x.levels[level].code, pc: 0, base: base.to_u32(), function, this_: vm.stack.at[base - 2], new_target: NONE, is_construct: false
+            code: x.levels[level].code, pc: 0, base: base.to_u32(), function, this_: vm.stack.at[base - 2], new_target: if x.levels[level].is_new { function } else { NONE }, is_construct: x.levels[level].is_new
             owner: NONE, promise: NONE, is_resumed: false, mode: .Next
         })
     }
@@ -227,7 +380,7 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     space.write(0, c.words[..])
     space.used = c.words.len()
     .Some(Made {
-        space: move space, map, enter, leave, state: std.Vec.filled(S_COUNT, 0), exits: [], saved: [], versions: Map.new()
+        space: move space, map, enter, leave, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], saved: [], versions: Map.new()
         targets: std.Set.new(), known: std.Set.new(), failed: Map.new()
     })
 }
@@ -249,16 +402,14 @@ pub fn Vm.machine_report(mut vm: Vm) -> str {
             let start = vm.program.codes[c].start
             if start != LATER && start <= pc && pc < start + vm.program.codes[c].size { place = "${vm.atoms.text(vm.program.codes[c].name).to_utf8()}+${pc - start}" }
         }
-        out.push("${place}: ${vm.hot.entries[k].runs} runs, ${vm.hot.entries[k].turns} turns, ${vm.hot.entries[k].starts.len()} functions${if vm.op_at(pc.to_u64()) is .Machine(_) { "" } else { ", closed" }}\n")
+        out.push("${place}: ${vm.hot.entries[k].runs} runs, ${vm.hot.entries[k].turns} turns, ${vm.hot.entries[k].done} done, ${vm.hot.entries[k].starts.len()} functions${if vm.op_at(pc.to_u64()) is .Machine(_) { "" } else { ", closed" }}\n")
     }
     if vm.made is .Some(m) {
         out.push("${m.space.used} instructions, ${m.exits.len()} exits, ${m.held_contexts()} contexts\n")
-        let leaves: Map<u32, u32> = Map.new()
         for e in 0..m.exits.len() {
-            if m.exits[e].way != Way.Leave { continue }
-            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { leaves.insert(x.pc, (leaves.lookup(x.pc) ?? 0) + 1) }
+            if m.exits[e].taken == 0 { continue }
+            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { out.push("${m.exits[e].taken} stops at ${x.pc} ${vm.first_op(x.pc.to_u64())}\n") }
         }
-        for pc in leaves.keys() { out.push("leaves at ${pc} ${vm.first_op(pc.to_u64())} x${leaves.lookup(pc) ?? 0}\n") }
         for pc in m.failed.keys() { out.push("made again at ${pc} ${vm.first_op(pc.to_u64())} x${m.failed.lookup(pc) ?? 0}\n") }
     }
     out

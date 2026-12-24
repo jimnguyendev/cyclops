@@ -13,6 +13,7 @@ struct Marks {
     bigs: Vec<bool>
     /// Found but not looked into yet.
     left: Vec<Value>
+    wasm: WasmMarks
 }
 
 @inline
@@ -56,7 +57,7 @@ fn Marks.add_reaction(mut m: Marks, r: Reaction) {
 fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
     if vm.no_gc == 0 {
         vm.collect()
-        vm.gc_at = std.num.max(FIRST_GC, vm.memory * 2)
+        vm.gc_at = next_look(vm.memory)
     }
     if vm.memory > vm.memory_limit {
         vm.gc_at = vm.memory + vm.memory_limit / 4
@@ -69,7 +70,7 @@ pub fn Vm.collect(mut vm: Vm) {
     vm.collections += 1
     let m = Marks {
         strings: Vec.filled(vm.strings.len(), false), objects: Vec.filled(vm.objects.len(), false)
-        cells: Vec.filled(vm.cells.len(), false), bigs: Vec.filled(vm.bigs.len(), false), left: []
+        cells: Vec.filled(vm.cells.len(), false), bigs: Vec.filled(vm.bigs.len(), false), left: [], wasm: vm.new_wasm_marks()
     }
     vm.mark_roots(mut m)
     // Elements of the page stay. A tree outside of it stays as a whole while a script holds any of
@@ -105,6 +106,11 @@ pub fn Vm.collect(mut vm: Vm) {
 }
 
 fn Vm.mark_left(vm: Vm, mut m: Marks) {
+    vm.mark_values(mut m)
+    while vm.mark_wasm_left(mut m) { vm.mark_values(mut m) }
+}
+
+priv fn Vm.mark_values(vm: Vm, mut m: Marks) {
     while m.left.try_pop() is .Some(value) {
         match value {
             .Object(id) => vm.mark_object(mut m, id.to_u64()),
@@ -161,6 +167,7 @@ fn Vm.mark_object(vm: Vm, mut m: Marks, o: u64) {
     m.add_all(vm.objects[o].items)
     match vm.objects[o].class {
         .Function { home, .. } => m.add_object(home),
+        .Native(.Wasm(f)) => vm.mark_wasm_object(mut m, o, f),
         .Map(i) | .Set(i) => {
             m.add_all(vm.maps[i.to_u64()].keys)
             m.add_all(vm.maps[i.to_u64()].values)
@@ -275,5 +282,6 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
         }
         vm.free_objects.push(i.to_u32())
     }
-    vm.memory = memory
+    vm.memory = memory + vm.sweep_wasm(m)
+    vm.live = vm.memory
 }

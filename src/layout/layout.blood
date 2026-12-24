@@ -1037,3 +1037,10 @@ pub fn Layout.content_size(mut l: Layout, doc: cyclops.dom.Document, node: u64) 
     let p = l.edges(doc, look.padding, 0.0, look.size)
     (std.f64.max(0.0, r.width - p.left - p.right - look.border.left - look.border.right), std.f64.max(0.0, r.height - p.top - p.bottom - look.border.top - look.border.bottom))
 }
+
+/// About how many bytes all of this takes.
+pub fn Layout.weight(l: Layout) -> u64 {
+    let n = l.placed.cap() * std.mem.size_of<Placed>() + l.texts.cap() * 16 + l.spots.cap() * 24 + l.widths.cap() * 24
+    for list in l.spots { n += list.cap() * std.mem.size_of<Spot>() }
+    n + l.styles.weight()
+}
