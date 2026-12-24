@@ -1,0 +1,77 @@
+# Builds and tests on every push. A tag `v1.2.3` also makes a release with the programs.
+name: build
+on:
+  push: { branches: [main, ci], tags: ["v*"] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "build-${{ github.ref }}", cancel-in-progress: true }
+
+env:
+  BLOOD: "0.0.21"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, on: ubuntu-22.04, sha256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c }
+          - { name: linux-arm64, on: ubuntu-22.04-arm, sha256: 6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870 }
+          - { name: macos-arm64, on: macos-14, sha256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    env: { WORK: "${{ github.workspace }}/tmp/work", CYCLOPS_LOCKED: "1" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install Clang 18
+        if: runner.os == 'Linux'
+        run: |
+          sudo install -d /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -q && sudo apt-get install -qy clang-18 lld-18
+          for tool in clang clang++ lld ld.lld; do sudo ln -sf /usr/bin/$tool-18 /usr/local/bin/$tool; done
+      - name: Install Blood
+        run: |
+          file=blood-$BLOOD-${{ matrix.name }}.tar.gz
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$BLOOD/$file"
+          echo "${{ matrix.sha256 }}  $file" | shasum -a 256 -c
+          mkdir -p "$HOME/.blood/unpacked" "$HOME/.blood/bin" && tar -xzf "$file" -C "$HOME/.blood/unpacked" && rm "$file"
+          ln -s "$(find "$HOME/.blood/unpacked" -name blood -type f | head -1)" "$HOME/.blood/bin/blood"
+          "$HOME/.blood/bin/blood" --version
+      - name: Build
+        run: tools/dev.sh build && cp "$WORK/cyclops" ./cyclops && ls -l cyclops
+      - name: Unit tests
+        run: tools/dev.sh test
+      - name: Compare with Node
+        run: |
+          printf '#!/bin/sh\nexec "%s/cyclops" js "$@"\n' "$PWD" > tmp/cyclops-js && chmod +x tmp/cyclops-js
+          CYCLOPS=tmp/cyclops-js node tools/compare_js.mjs
+          CYCLOPS=tmp/cyclops-js node tools/fuzz_js.mjs 1 400
+      - name: Pages
+        run: node tools/pages.mjs && BIN=./cyclops node tools/hostile.mjs
+      - name: A page over TLS
+        run: ./cyclops fetch https://example.com --text | tee /dev/stderr | grep -q "Example Domain"
+      - name: Pack
+        run: |
+          mkdir -p tmp/cyclops && cp cyclops LICENSE README.md tmp/cyclops/
+          tar -czf cyclops-${{ matrix.name }}.tar.gz -C tmp cyclops
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "cyclops-*.tar.gz" }
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          sha256sum cyclops-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" cyclops-*.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY" --generate-notes
