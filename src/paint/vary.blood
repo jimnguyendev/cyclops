@@ -1,0 +1,212 @@
+/// Variable fonts: one file for all weights.
+///
+/// The outlines are those of one weight, the default. For other places on the axes `gvar` says how
+/// far each point moves. A region of the axes has a peak where its steps count in full, and they
+/// fade out to both sides. Points without a step of their own go along with their neighbours.
+namespace cyclops.paint
+
+pub struct Axis { pub name: u64, pub low: f64, pub normal: f64, pub high: f64 }
+
+fn fixed(d: Vec<u8>, at: u64) -> f64 {
+    let n = full(d, at).to_i64()
+    (if n >= 1 << 31 { n - (1 << 32) } else { n }).to_f64() / 65536.0
+}
+
+fn read_axes(d: Vec<u8>, table: u64) -> Vec<Axis> {
+    let out: Vec<Axis> = []
+    if table == 0 { return out }
+    let from = table + half(d, table + 4)
+    for i in 0..std.num.min(half(d, table + 8), 32) {
+        let at = from + i * std.num.max(half(d, table + 10), 20)
+        if at + 20 > d.len() { return [] }
+        out.push(Axis { name: full(d, at), low: fixed(d, at + 4), normal: fixed(d, at + 8), high: fixed(d, at + 12) })
+    }
+    out
+}
+
+/// A place on the axes, each from -1 over 0, the default, to 1. Empty if everything is the default.
+pub fn Font.place_on_axes(f: Font, wanted: Vec<(u64, f64)>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let is_plain = true
+    for axis in f.axes {
+        let value = axis.normal
+        for w in wanted { if w.0 == axis.name { value = std.f64.max(axis.low, std.f64.min(axis.high, w.1)) } }
+        let n = if value < axis.normal { 0.0 - (axis.normal - value) / (axis.normal - axis.low) } else if value > axis.normal { (value - axis.normal) / (axis.high - axis.normal) } else { 0.0 }
+        out.push(n)
+    }
+    // `avar` bends the axes.
+    let at = f.avar + 8
+    for i in 0..out.len() {
+        if f.avar != 0 && half(f.data, f.avar + 6) > i {
+            let count = half(f.data, at)
+            let before = (-1.0f64, -1.0f64)
+            for k in 0..count {
+                let next = (part(f.data, at + 2 + k * 4), part(f.data, at + 4 + k * 4))
+                if out[i] <= next.0 {
+                    out[i] = if next.0 > before.0 { before.1 + (out[i] - before.0) / (next.0 - before.0) * (next.1 - before.1) } else { next.1 }
+                    break
+                }
+                before = next
+            }
+            at += 2 + count * 4
+        }
+        if out[i] != 0.0 { is_plain = false }
+    }
+    if is_plain || f.gvar == 0 { [] } else { out }
+}
+
+/// How much the steps of a region count at `spot`.
+fn share_at(spot: Vec<f64>, peak: Vec<f64>, sides: Vec<(f64, f64)>) -> f64 {
+    let out: f64 = 1.0
+    for i in 0..spot.len() {
+        let (v, p) = (spot[i], peak[i])
+        if p == 0.0 || v == p { continue }
+        let (low, high) = if sides.is_empty() { (std.f64.min(p, 0.0), std.f64.max(p, 0.0)) } else { sides[i] }
+        if v <= low && v < p || (v >= high && v > p) || v == 0.0 && sides.is_empty() { return 0.0 }
+        out *= if v < p { (v - low) / (p - low) } else { (high - v) / (high - p) }
+    }
+    out
+}
+
+/// Numbers of points, `None` for all of them.
+fn read_points(d: Vec<u8>, mut at: u64) -> Option<Vec<u64>> {
+    let count = number_at(d, at, 1)
+    at += 1
+    if count >= 128 {
+        count = (count & 127) << 8 | number_at(d, at, 1)
+        at += 1
+    }
+    if count == 0 { return .None }
+    let out: Vec<u64> = []
+    let last: u64 = 0
+    while out.len() < count && at < d.len() {
+        let head = d[at].to_u64()
+        at += 1
+        let size: u64 = if head >= 128 { 2 } else { 1 }
+        for _ in 0..(head & 127) + 1 {
+            last += number_at(d, at, size)
+            at += size
+            out.push(last)
+        }
+    }
+    .Some(out)
+}
+
+fn read_steps(d: Vec<u8>, mut at: u64, count: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    while out.len() < count && at < d.len() {
+        let head = d[at].to_u64()
+        at += 1
+        for _ in 0..(head & 63) + 1 {
+            if head & 128 != 0 { out.push(0.0) } else if head & 64 != 0 {
+                out.push(signed(half(d, at)).to_f64())
+                at += 2
+            } else {
+                out.push(signed_byte(number_at(d, at, 1)))
+                at += 1
+            }
+        }
+    }
+    while out.len() < count { out.push(0.0) }
+    out
+}
+
+/// How far each of `points` moves at `spot`. After the points of the outline come four more; the
+/// second of them stands where the next letter begins. `ends` has the last point of each outline,
+/// and is empty for a letter made of others.
+fn Font.steps(f: Font, glyph: u64, spot: Vec<f64>, points: Vec<(f64, f64)>, ends: Vec<u64>) -> Vec<(f64, f64)> {
+    let count = points.len()
+    let out: Vec<(f64, f64)> = std.Vec.filled(count, (0.0, 0.0))
+    let d = f.data
+    if f.gvar == 0 || spot.is_empty() || half(d, f.gvar + 4) != spot.len() || glyph >= half(d, f.gvar + 12) { return out }
+    let axes = spot.len()
+    let is_long = half(d, f.gvar + 14) & 1 == 1
+    let (from, to) = if is_long { (full(d, f.gvar + 20 + glyph * 4), full(d, f.gvar + 24 + glyph * 4)) } else { (half(d, f.gvar + 20 + glyph * 2) * 2, half(d, f.gvar + 22 + glyph * 2) * 2) }
+    if to <= from { return out }
+    let start = f.gvar + full(d, f.gvar + 16) + from
+    let tuples = half(d, start)
+    if (tuples & 0xfff) * count > 4_000_000 { return out }
+    let data = start + half(d, start + 2)
+    let shared: Option<Vec<u64>> = if tuples & 0x8000 != 0 { read_points(d, mut data) } else { .None }
+    let head = start + 4
+    for _ in 0..tuples & 0xfff {
+        if head + 4 > d.len() || data > d.len() { return out }
+        let size = half(d, head)
+        let flags = half(d, head + 2)
+        head += 4
+        let peak_at = f.gvar + full(d, f.gvar + 8) + (flags & 0xfff) * axes * 2
+        if flags & 0x8000 != 0 {
+            peak_at = head
+            head += axes * 2
+        }
+        let peak: Vec<f64> = [part(d, peak_at + i * 2) for i in 0..axes]
+        let sides: Vec<(f64, f64)> = []
+        if flags & 0x4000 != 0 {
+            sides = [(part(d, head + i * 2), part(d, head + (axes + i) * 2)) for i in 0..axes]
+            head += axes * 4
+        }
+        let much = share_at(spot, peak, sides)
+        let at = data
+        data += size
+        if much == 0.0 { continue }
+        let own: Option<Vec<u64>> = if flags & 0x2000 != 0 { read_points(d, mut at) } else { shared.clone() }
+        let named = if own is .Some(list) { list.len() } else { count }
+        let xs = read_steps(d, mut at, named)
+        let ys = read_steps(d, mut at, named)
+        let .Some(list) = own else {
+            for i in 0..count {
+                out[i].0 += xs[i] * much
+                out[i].1 += ys[i] * much
+            }
+            continue
+        }
+        let here: Vec<(f64, f64)> = std.Vec.filled(count, (0.0, 0.0))
+        let is_named: Vec<bool> = std.Vec.filled(count, false)
+        for i in 0..list.len() {
+            if list[i] >= count { continue }
+            here[list[i]] = (xs[i], ys[i])
+            is_named[list[i]] = true
+        }
+        let first: u64 = 0
+        for end in ends {
+            if end + 4 < count { fill_between(points, mut here, is_named, first, end) }
+            first = end + 1
+        }
+        for i in 0..count {
+            out[i].0 += here[i].0 * much
+            out[i].1 += here[i].1 * much
+        }
+    }
+    out
+}
+
+/// Points without a step of their own, in one outline.
+fn fill_between(points: Vec<(f64, f64)>, mut steps: Vec<(f64, f64)>, is_named: Vec<bool>, first: u64, end: u64) {
+    if first > end { return }
+    let n = end - first + 1
+    let begin: u64 = 0
+    while begin < n && !is_named[first + begin] { begin += 1 }
+    if begin == n { return }
+    let a = first + begin
+    let i: u64 = 1
+    while i <= n {
+        let b = first + (begin + i) % n
+        if !is_named[b] {
+            i += 1
+            continue
+        }
+        let k = first + (a - first + 1) % n
+        while k != b {
+            steps[k] = (step_between(points[k].0, points[a].0, points[b].0, steps[a].0, steps[b].0), step_between(points[k].1, points[a].1, points[b].1, steps[a].1, steps[b].1))
+            k = first + (k - first + 1) % n
+        }
+        a = b
+        i += 1
+    }
+}
+
+fn step_between(at: f64, a: f64, b: f64, step_a: f64, step_b: f64) -> f64 {
+    if a == b { return if step_a == step_b { step_a } else { 0.0 } }
+    let (low, high, step_low, step_high) = if a < b { (a, b, step_a, step_b) } else { (b, a, step_b, step_a) }
+    if at <= low { step_low } else if at >= high { step_high } else { step_low + (at - low) / (high - low) * (step_high - step_low) }
+}

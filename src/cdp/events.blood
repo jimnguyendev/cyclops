@@ -237,6 +237,11 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             if m.is_frame && b.target(if is_top { m.top } else { m.tab }) is .Some(k) && !visit.url.starts_with("file:") { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
         },
         .Post { document, window, tab: to, target, json, body } => b.mail.push_back(Letter { from: tab, document, window, tab: to, target, json, body }),
+        .Look { window, key, how } => match b.window(i, window) {
+            .Some(k) if !b.targets[k].tab.is_bare => b.targets[k].tab.want_picture(cyclops.cdp.with_asker(how, b.targets[i].tab.id, key)),
+            _ => b.targets[i].tab.answer(key, "fail", "{}", .None),
+        },
+        .Painted { tab, key, file } => if b.target(tab) is .Some(k) { b.targets[k].tab.answer(key, "end", "{}", .Some(move file)) },
         .Input { window, method, params } => b.pass_input(i, window, method, params),
         .Focused => b.pass_focus(i),
         .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),

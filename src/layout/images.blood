@@ -46,13 +46,13 @@ pub fn Layout.show_canvas(mut l: Layout, node: u64, c: cyclops.paint.Canvas) {
     l.shown_photos.insert(node, url)
 }
 
-/// Forgets what was on canvases, and the pictures if they take much memory.
+/// Forgets what was on canvases and in frames, and the pictures if they take much memory.
 pub fn Layout.tidy_photos(mut l: Layout) {
-    let drawn: Vec<u64> = []
-    l.shown_photos.for_each({ node, url => if url.starts_with("canvas:") { drawn.push(node) } })
-    for node in drawn {
-        let _ = l.shown_photos.remove(node)
-        let _ = l.photos.remove("canvas:${node}")
+    let drawn: Vec<(u64, str)> = []
+    l.shown_photos.for_each({ node, url => if url.starts_with("canvas:") { drawn.push((node, url.clone())) } })
+    for one in drawn {
+        let _ = l.shown_photos.remove(one.0)
+        let _ = l.photos.remove(one.1)
     }
     let sum: u64 = 0
     l.photos.for_each({ _, p => sum += p.picture.pixels.len() })

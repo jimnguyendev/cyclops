@@ -254,9 +254,9 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
                 "range" => (129.0, 16.0),
                 "color" => (44.0, 23.0),
                 "file" => (253.0, 21.0),
-                "submit" => (text_width(if value.is_empty() { "Submit" } else { value }, type), line),
-                "reset" => (text_width(if value.is_empty() { "Reset" } else { value }, type), line),
-                "button" => (text_width(value, type), line),
+                "submit" => (s.text_width(if value.is_empty() { "Submit" } else { value }, type), line),
+                "reset" => (s.text_width(if value.is_empty() { "Reset" } else { value }, type), line),
+                "button" => (s.text_width(value, type), line),
                 "image" => s.images.lookup(node) ?? (0.0, 0.0),
                 "date" => (type.size * 9.0, line),
                 _ => (rounded(size * 0.5) * s.attr_number(doc, node, "size", 20.0) + rounded(size * 0.385), line),
@@ -269,7 +269,7 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
                 if doc.nodes[at].name != "option" || !doc.is_element(at) { continue }
                 let label = doc.attr(at, "label") ?? ""
                 if label.is_empty() { label = collapsed(doc.text_content(at)).trim().clone() }
-                most = std.f64.max(most, text_width(label, type))
+                most = std.f64.max(most, s.text_width(label, type))
             }
             let rows = s.attr_number(doc, node, "size", if doc.has_attr(node, "multiple") { 4.0 } else { 1.0 })
             if rows > 1.0 { (most + 4.0, rows * (line + 2.0)) } else { (std.f64.ceil(most) + 20.0, line + 2.0) }

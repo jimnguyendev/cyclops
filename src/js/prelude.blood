@@ -2,7 +2,7 @@
 namespace cyclops.js
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 19] = [
+const PRELUDE: [(str, str); 20] = [
     ("00_core.js", r##"// Arrays, iterators, Object, Function, Symbol, errors and promises: the parts of the language
 // that are easier to write in JavaScript than in Blood.
 //
@@ -1104,7 +1104,7 @@ def(typedProto, {
   set(source) { len(this); const at = toInteger(arguments[1]); if (at < 0) throw new RangeError("offset is out of bounds"); host.typedSet(this, source, at); },
   subarray(from, to) { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); const a = place(from, i[2], 0), b = place(to, i[2], i[2]); return new (speciesOf(this, KINDS[i[4]]))(i[0], i[1] + a * i[3], max(b - a, 0)); },
   slice(from, to) { const n = len(this), a = place(from, n, 0), b = place(to, n, n), out = sameKind(this, max(b - a, 0)); if (b > a) { if (infoOf(out)[4] === infoOf(this)[4]) host.typedSet(out, this.subarray === typedProto.subarray ? new KINDS[infoOf(this)[4]](this.buffer, this.byteOffset + a * infoOf(this)[3], b - a) : this.subarray(a, b), 0); else for (let i = a; i < b; i++) out[i - a] = this[i]; } return out; },
-  fill(v) { const n = len(this); v = item(this, v); const a = place(arguments[1], n, 0), b = place(arguments[2], n, n); for (let i = a; i < b; i++) this[i] = v; return this; },
+  fill(v) { const n = len(this); v = item(this, v); const a = place(arguments[1], n, 0), b = place(arguments[2], n, n); host.typedFill(this, v, a, b); return this; },
   forEach(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) call(f, self, this[i], i, this); },
   map(f, self = undefined) { const n = len(this); need(f); const out = sameKind(this, n); for (let i = 0; i < n; i++) out[i] = call(f, self, this[i], i, this); return out; },
   filter(f, self = undefined) { const n = len(this); need(f); const kept = []; for (let i = 0; i < n; i++) { const v = this[i]; if (call(f, self, v, i, this)) kept.push(v); } const out = sameKind(this, kept.length); for (let i = 0; i < kept.length; i++) out[i] = kept[i]; return out; },
@@ -3246,7 +3246,7 @@ const { defineProperty } = Object;
 const { document, Element } = window;
 const attr = host.attr;
 
-const NAMES = ("accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size block-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-scheme column-count column-fill column-gap column-rule column-span column-width columns contain container container-name container-type content content-visibility counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font font-display font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering inline-size inset inset-block inset-inline isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-image mask-position mask-repeat mask-size max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding padding-block padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position quotes resize right rotate row-gap scale scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-snap-align scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-outside src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode z-index zoom").split(" ");
+const NAMES = ("accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size block-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-scheme column-count column-fill column-gap column-rule column-span column-width columns contain container container-name container-type content content-visibility counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font ascent-override descent-override line-gap-override size-adjust unicode-range font-display font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering inline-size inset inset-block inset-inline isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-image mask-position mask-repeat mask-size max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding padding-block padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position quotes resize right rotate row-gap scale scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-snap-align scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-outside src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode z-index zoom").split(" ");
 const PREFIXED = "animation animation-delay animation-duration animation-name appearance backdrop-filter box-orient box-shadow box-sizing filter flex font-smoothing line-clamp overflow-scrolling perspective tap-highlight-color text-fill-color text-size-adjust text-stroke touch-callout transform transform-origin transition transition-duration transition-property user-drag user-select".split(" ").map((n) => "-webkit-" + n);
 const KNOWN = new Set([...NAMES, ...PREFIXED]);
 const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
@@ -3516,6 +3516,7 @@ const ruleIndex = (root) => {
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets], key = sheetChanges;
   if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return index; }
   const id = host.startIndex(root); let order = 0;
+  const faces = []; let base;
   const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
   const walk = (rules, layer = "", outer = null) => { for (const r of rules) {
     if (r instanceof CSSStyleRule) {
@@ -3523,13 +3524,15 @@ const ruleIndex = (root) => {
       if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer), all); }
       if (a.rules) walk(a.rules, layer, { selector: all });
     }
+    else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
     else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSSupportsRule) { if (supports(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSContainerRule) { if (condition(RULE.get(r).condition.toLowerCase().replace(/^(?!not\b)[\w-]+\s*(?=\()/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"))) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer); }
   } };
-  for (const s of sheets) { const a = SHEET.get(s); if (!a.disabled && mediaMatches(a.media)) walk(sheetRules(s)); }
+  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media)) walk(sheetRules(s)); }
+  if (root === document) host.setFontRules?.(faces);
   INDEX.set(root, { key: sheetChanges, at: host.changes(), sheets });
 };
 /** Rules by the number they have on the other side, in `src/layout`. */
@@ -3752,8 +3755,6 @@ class Animation extends EventTarget {
 const running = new Set(); host.handlers(Animation.prototype, ["onfinish", "oncancel", "onremove"]); platform(Animation);
 class KeyframeEffect { #o; #f; constructor(target, frames, options = {}) { this.target = target; this.#f = frames; this.#o = typeof options === "number" ? { duration: options } : { ...options }; } getKeyframes() { return Array.isArray(this.#f) ? this.#f : [this.#f ?? {}]; } setKeyframes(f) { this.#f = f; } updateTiming(t) { Object.assign(this.#o, t); } getTiming() { return { delay: 0, direction: "normal", duration: "auto", easing: "linear", endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1, ...this.#o }; } getComputedTiming() { const t = this.getTiming(), d = t.duration === "auto" ? 0 : t.duration, a = d * t.iterations || 0; return { ...t, duration: d, fill: t.fill === "auto" ? "none" : t.fill, activeDuration: a, endTime: Math.max(0, t.delay + a + t.endDelay), localTime: null, progress: null, currentIteration: null }; } } platform(KeyframeEffect);
 def(window.Element.prototype, { animate(frames, options = {}) { const a = new Animation(new KeyframeEffect(this, frames, options)); if (isObject(options) && options.id !== undefined) a.id = String(options.id); a.play(); return a; }, getAnimations() { return [...running].filter((a) => a.effect?.target === this); } }); def(window.Document.prototype, { getAnimations() { return [...running]; } });
-host.fontSet = () => { const f = new EventTarget(); Object.assign(f, { status: "loaded", size: 0, load: () => Promise.resolve([]), check: () => true, add() { return f; }, delete: () => false, clear() {}, has: () => false, forEach() {}, [Symbol.iterator]: () => [][Symbol.iterator]() }); f.ready = Promise.resolve(f); return f; };
-class FontFace { constructor(family, source, d = {}) { this.family = family; this.source = source; this.status = "unloaded"; Object.assign(this, { style: "normal", weight: "normal", display: "auto" }, d); } load() { this.status = "loaded"; return Promise.resolve(this); } get loaded() { return Promise.resolve(this); } } platform(FontFace);
 })
 "#),
     ("56_geometry.js", r#"// Points and matrices: `DOMPoint`, `DOMMatrix` and their older names.
@@ -4221,8 +4222,8 @@ const UNITS = { px: 1, pt: 4 / 3, pc: 16, em: 16, rem: 16, "%": 0.16, ex: 8, ch:
 const sizeOf = (font) => { const m = /(?:^|\s)([\d.]+)(px|pt|pc|em|rem|%|ex|ch|in|cm|mm|q)(?=[\s/])/i.exec(font); return m === null ? /x-large/i.test(font) ? 24 : /large/i.test(font) ? 18 : /small/i.test(font) ? 13 : 16 : +m[1] * UNITS[m[2].toLowerCase()]; };
 /** A line of text: [text, size, width, how far it starts to the left, how far below `y` the letters stand]. */
 const typeset = (s, t) => {
-  const v = s.values, size = sizeOf(v.font); t = String(t).replace(/[\t\n\f\r\v]/g, " ");
-  const width = host.textWidth(t, size, v.font, /\b(bold|bolder|[6-9]00)\b/i.test(v.font)) + (parseFloat(v.letterSpacing) || 0) * t.length + (parseFloat(v.wordSpacing) || 0) * (t.split(" ").length - 1);
+  const v = s.values, size = sizeOf(v.font); t = String(t).replace(/[\t\n\f\r\v]/g, " "); host.wantFont(v.font, t);
+  const width = host.textWidth(t, size, v.font) + (parseFloat(v.letterSpacing) || 0) * t.length + (parseFloat(v.wordSpacing) || 0) * (t.split(" ").length - 1);
   const isBack = v.direction === "rtl", align = v.textAlign === "start" ? isBack ? "right" : "left" : v.textAlign === "end" ? isBack ? "left" : "right" : v.textAlign;
   const down = { top: 0.776, hanging: 0.62, middle: 0.276, alphabetic: 0, ideographic: -0.224, bottom: -0.224 }[v.textBaseline] * size;
   return [t, size, width, align === "right" ? width : align === "center" ? width / 2 : 0, down];
@@ -4699,6 +4700,129 @@ mix(window.Document, {
   createNSResolver(node) { return node; },
   evaluate(expression, contextNode, resolver = null, type = 0, result = null) { return xpath().evaluate(expression, contextNode, resolver, type, result); },
 });
+})
+"#),
+    ("58_fonts.js", r#"// Fonts of the page: `@font-face`, `FontFace` and `document.fonts`.
+//
+// A file is fetched when a script asks for it, when a canvas writes with it, or when somebody takes
+// a picture of the page. Reading a page needs none, and most pages would bring half a megabyte.
+// `src/paint/page_fonts.blood` decides which file has which letters.
+(function (host, window) {
+"use strict";
+const { fault, field, def, platform, handlers } = host;
+const { document, EventTarget } = window;
+const later = (f) => host.setTimer(f, 0, false);
+const FACE = field(), byNumber = new Map(); let last = 0;
+
+/** Only faces of a set are known to the layout, with their file. Others wait with theirs packed. */
+const rename = (face, name) => { const a = FACE.get(face), known = byNumber.has(a.number); if (name === "") { byNumber.delete(a.number); host.dropFont(a.number); } else if (known) host.renameFont(a.number, name); else { byNumber.set(a.number, face); tell(face, name); if (a.bytes !== undefined) host.giveFont(a.number, a.bytes); } };
+/** Whether these bytes are a font. If so, the face has it. */
+const take = (face, bytes) => { const a = FACE.get(face), known = byNumber.has(a.number); if (!known) tell(face, ""); const isGood = host.giveFont(a.number, bytes); if (isGood) a.bytes = bytes; if (!known) host.dropFont(a.number); return isGood; };
+
+/** `U+0-7F, U+4??` as first and last character by turns. */
+const rangesOf = (text) => { const out = []; for (const part of text.split(",")) { const m = /^\s*U\+([0-9a-f]{0,6})(\?{0,6})(?:-([0-9a-f]{1,6}))?\s*$/i.exec(part); if (m === null || m[1] + m[2] === "") continue; const from = parseInt(m[1] + m[2].replace(/\?/g, "0"), 16), to = m[3] !== undefined ? parseInt(m[3], 16) : parseInt(m[1] + m[2].replace(/\?/g, "f"), 16); if (from <= to) out.push(from, to); } return out; };
+const weightsOf = (text) => { const n = text.trim().split(/\s+/).map((w) => w === "bold" ? 700 : w === "normal" || w === "auto" ? 400 : parseFloat(w) || 400); return [n[0], n[1] ?? n[0]]; };
+const partOf = (text) => { const m = /^\s*([\d.]+)%\s*$/.exec(text ?? ""); return m === null ? -1 : m[1] / 100; };
+/** Where the files are, best first. Kinds that cannot be read are left out. */
+const sourcesOf = (text, base) => {
+  const out = [], re = /url\(\s*("[^"]*"|'[^']*'|[^)]*?)\s*\)(?:\s*format\(\s*["']?([^"')]*)["']?\s*\))?/gi;
+  for (let m; (m = re.exec(text)) !== null;) { const url = m[1].replace(/^["']|["']$/g, ""), kind = m[2]?.toLowerCase(); if (url === "" || kind !== undefined && !/^(woff2?|truetype|opentype|collection)(-variations)?$/.test(kind)) continue; try { out.push(new window.URL(url, base).href); } catch { /* Not an address. */ } }
+  return out;
+};
+const unquoted = (name) => String(name).trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
+
+class FontFace {
+  constructor(family, source, about = {}) {
+    if (arguments.length < 2) throw new TypeError(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
+    const a = { number: ++last, family: String(family), status: "unloaded", about: { style: "normal", weight: "normal", stretch: "normal", unicodeRange: "U+0-10FFFF", featureSettings: "normal", variationSettings: "normal", display: "auto", ascentOverride: "normal", descentOverride: "normal", lineGapOverride: "normal", sizeAdjust: "100%" }, sources: [], done: Promise.withResolvers(), fromSheet: false };
+    for (const k in a.about) if (about[k] !== undefined) a.about[k] = String(about[k]);
+    a.done.promise.catch(() => {}); FACE.set(this, a);
+    if (typeof source === "string") a.sources = sourcesOf(source, document.baseURI);
+    else { const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source); settle(this, take(this, bytes.slice()), "SyntaxError", "Invalid font data in ArrayBuffer."); }
+  }
+  get family() { return FACE.get(this).family; } set family(v) { const a = FACE.get(this); a.family = String(v); if (SET.has(this)) rename(this, unquoted(a.family)); }
+  get status() { return FACE.get(this).status; } get loaded() { return FACE.get(this).done.promise; }
+  load() { fetchFace(this); return this.loaded; }
+}
+for (const k of ["style", "weight", "stretch", "unicodeRange", "featureSettings", "variationSettings", "display", "ascentOverride", "descentOverride", "lineGapOverride", "sizeAdjust"])
+  Object.defineProperty(FontFace.prototype, k, { get() { return FACE.get(this).about[k]; }, set(v) { FACE.get(this).about[k] = String(v); }, enumerable: true, configurable: true });
+platform(FontFace);
+
+/** Makes a face known to the layout. Without a name nothing uses it. */
+const tell = (face, name) => { const { number, about: d } = FACE.get(face), size = partOf(d.sizeAdjust), ranges = rangesOf(d.unicodeRange); host.addFont(number, name, [...weightsOf(d.weight), size < 0 ? 1 : size, partOf(d.ascentOverride), partOf(d.descentOverride), partOf(d.lineGapOverride)], /^\s*(italic|oblique)/i.test(d.style), ranges.length === 2 && ranges[0] === 0 && ranges[1] === 0x10ffff ? [] : ranges); };
+const settle = (face, isGood, name, message) => { const a = FACE.get(face); a.status = isGood ? "loaded" : "error"; if (isGood) a.done.resolve(face); else a.done.reject(fault(name, message)); };
+
+/** Fetches the file of a face, from the first source that has a good one. */
+const fetchFace = (face) => {
+  const a = FACE.get(face); if (a.status !== "unloaded") return; a.status = "loading"; begin(face);
+  const over = (isGood) => { settle(face, isGood, "NetworkError", "A network error occurred."); end(face); };
+  const next = (i) => {
+    if (i >= a.sources.length) { over(false); return; }
+    let isRight = false;
+    host.send({ method: "GET", url: a.sources[i], headers: [], mode: "cors", credentials: "same-origin", redirect: "follow", referrer: "about:client", kind: "Font" }, (what, about, bytes) => {
+      if (what === "head") isRight = about.status >= 200 && about.status < 300;
+      else if (what === "end") { if (isRight && bytes !== undefined && take(face, bytes)) over(true); else next(i + 1); }
+      else if (what === "fail") next(i + 1);
+    });
+  };
+  next(0);
+};
+
+// The set of a document. Faces from style sheets come first, in the order of the sheets.
+const SET = new Set(); let sheetFaces = [], byRule = new WeakMap();
+let running = new Set(), finished = [], ready;
+const begin = (face) => { if (running.size === 0) { ready = Promise.withResolvers(); later(() => host.fire(fonts, "loading", { fontfaces: [face] }, FontFaceSetLoadEvent)); } running.add(face); };
+const end = (face) => { running.delete(face); finished.push(face); if (running.size > 0) return; const all = finished; finished = []; ready.resolve(fonts); const good = all.filter((f) => f.status === "loaded"), bad = all.filter((f) => f.status === "error"); host.fire(fonts, "loadingdone", { fontfaces: good }, FontFaceSetLoadEvent); if (bad.length > 0) host.fire(fonts, "loadingerror", { fontfaces: bad }, FontFaceSetLoadEvent); };
+class FontFaceSetLoadEvent extends window.Event { #faces; constructor(type, init = {}) { super(type, init); this.#faces = [...init.fontfaces ?? []]; } get fontfaces() { return this.#faces; } } platform(FontFaceSetLoadEvent);
+const everything = () => { host.indexStyles(); return [...sheetFaces, ...SET].filter((f, i, all) => all.indexOf(f) === i); };
+
+const SIZE = /^([\s\S]*?)(?:^|\s)((?:[\d.]+(?:px|pt|pc|em|rem|%|ex|ch|in|cm|mm|q|vw|vh))|(?:xx?-)?(?:small|large)|medium|smaller|larger)(?:\s*\/\s*\S+)?\s+(\S[\s\S]*)$/i;
+/** The faces that a `font` asks for, for some text: all of them, or those that are not here yet. */
+const facesFor = (font, text, all) => {
+  const m = SIZE.exec(String(font).trim()); if (m === null) throw fault("SyntaxError", `Failed to execute 'load' on 'FontFaceSet': Could not resolve '${font}' as a font.`);
+  const weight = /\b(bold|bolder|lighter|[1-9]\d{0,3})\b/i.exec(m[1])?.[1].toLowerCase() ?? "400";
+  const found = host.fontsFor(m[3], weight, /\b(italic|oblique)\b/i.test(m[1]), text, all);
+  return found === "" ? [] : found.split(" ").map((n) => byNumber.get(+n));
+};
+class FontFaceSet extends EventTarget {
+  get size() { return everything().length; } get status() { return running.size > 0 ? "loading" : "loaded"; } get ready() { if (ready === undefined) { ready = Promise.withResolvers(); ready.resolve(fonts); } return ready.promise; }
+  add(face) { if (!FACE.has(face)) throw new TypeError("Failed to execute 'add' on 'FontFaceSet': parameter 1 is not of type 'FontFace'."); const a = FACE.get(face); if (a.fromSheet) throw fault("InvalidModificationError", "Failed to execute 'add' on 'FontFaceSet': Cannot add a CSS-connected FontFace."); SET.add(face); rename(face, unquoted(a.family)); return this; }
+  delete(face) { if (!SET.delete(face)) return false; rename(face, ""); return true; } clear() { for (const f of [...SET]) this.delete(f); } has(face) { return everything().includes(face); }
+  forEach(f, self = undefined) { for (const face of everything()) f.call(self, face, face, this); } values() { return everything().values(); } keys() { return this.values(); } * entries() { for (const f of everything()) yield [f, f]; }
+  load(font, text = " ") { return new Promise((yes, no) => { host.indexStyles(); const faces = facesFor(font, String(text), true); for (const f of faces) fetchFace(f); Promise.all(faces.map((f) => f.loaded)).then(yes, no); }); }
+  check(font, text = " ") { host.indexStyles(); return facesFor(font, String(text), false).length === 0; }
+}
+FontFaceSet.prototype[Symbol.iterator] = FontFaceSet.prototype.values; handlers(FontFaceSet.prototype, ["onloading", "onloadingdone", "onloadingerror"]); platform(FontFaceSet);
+const fonts = new FontFaceSet();
+def(window.Document.prototype, {}); host.fontSet = () => fonts;
+
+/** Takes over the `@font-face` rules of all style sheets: pairs of the rule and the address of its sheet. */
+host.setFontRules = (rules) => {
+  if (rules.length === 0 && sheetFaces.length === 0) return;
+  const old = sheetFaces; sheetFaces = [];
+  for (const [rule, base] of rules) {
+    let face = byRule.get(rule);
+    if (face === undefined) {
+      const s = rule.style, get = (n) => s.getPropertyValue(n) || undefined, family = get("font-family"), src = get("src"); if (family === undefined || src === undefined) continue;
+      face = new FontFace(family, "", { style: get("font-style"), weight: get("font-weight"), stretch: get("font-stretch"), unicodeRange: get("unicode-range"), display: get("font-display"), ascentOverride: get("ascent-override"), descentOverride: get("descent-override"), lineGapOverride: get("line-gap-override"), sizeAdjust: get("size-adjust") });
+      const a = FACE.get(face); a.fromSheet = true; a.sources = sourcesOf(src, base ?? document.baseURI); byRule.set(rule, face);
+    }
+    sheetFaces.push(face);
+  }
+  for (const f of old) if (!sheetFaces.includes(f)) rename(f, "");
+  for (const f of sheetFaces) if (!old.includes(f)) rename(f, unquoted(f.family));
+};
+
+/** Fetches what the text of the page needs, then goes on. New files may show that others are needed. */
+host.loadFonts = (then, round = 0) => {
+  const missing = byNumber.size === 0 || round > 2 ? "" : host.askStyle(host.missingFonts) ?? "";
+  const faces = missing === "" ? [] : missing.split(" ").map((n) => byNumber.get(+n)).filter((f) => f.status === "unloaded" || f.status === "loading");
+  if (faces.length === 0) { then(); return; }
+  for (const f of faces) fetchFace(f);
+  Promise.allSettled(faces.map((f) => f.loaded)).then(() => { host.pageSize(); host.loadFonts(then, round + 1); });
+};
+/** A canvas writes with what is there, and fetches the rest for the next time. */
+host.wantFont = (font, text) => { if (byNumber.size === 0) return; try { for (const f of facesFor(font, text, false)) fetchFace(f); } catch { /* No font at all. */ } };
 })
 "#),
     ("58_wasm.js", r#"// WebAssembly. Modules, instances and the rest are numbers to the engine (`host.wasm...`, see
@@ -6469,6 +6593,8 @@ const windows = new Map(); let windowCount = 0; // the ones this page has made, 
 const MAX_WINDOWS = 200; // the browser itself stops earlier, but asking costs time
 
 const FRAME = field();
+/** The number of the window in a frame, if its page lives elsewhere. */
+host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
   const doc = host.newDocument(""), local = Object.create(null); f = { document: doc, url: "about:blank", element: e, number: ++windowCount, isFar: false, isAwaited: false };
@@ -6671,8 +6797,8 @@ const sourceOf = (e) => {
   const first = (attr(e, "srcset") ?? attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
-/** Brings every image that is in or near `area`, then goes on. */
-const gather = (area, then) => {
+/** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
+const gather = (area, scale, patience, then) => {
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
   for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
   for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
@@ -6681,32 +6807,41 @@ const gather = (area, then) => {
     want(sourceOf(e), e);
   }
   for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
-  let left = wanted.size + 1, isOver = false; const running = new Set();
+  const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
+  let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
   const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { ...known, done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
-  const timer = host.setTimer(finish, PATIENCE, false);
+  const timer = host.setTimer(finish, patience, false);
+  // The page in a frame paints itself, a little faster than this one waits.
+  for (const [e, number] of frames) {
+    const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
+    if (!(width >= 1 && height >= 1)) { left--; continue; }
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes.slice().buffer)) host.showPhoto(e, url); if (--left === 0) finish(); });
+  }
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
     let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
+  host.loadFonts(() => { if (--left === 0) finish(); });
   if (--left === 0) finish();
 };
 
 /** `want` is what `Page.captureScreenshot` takes. The answer goes to `ticket`, 0 is the command line. */
 host.takePicture = (want, ticket) => {
-  const scroll = host.scroll, view = host.view;
+  const scroll = host.scroll, view = host.view, { asker, key } = want, scale = want.scale ?? (want.clip?.scale || 1) * (view.scale || 1);
+  if (want.size && (view.width !== want.size.width || view.height !== want.size.height)) host.setView(want.size);
   const areaOf = () => {
     if (want.clip) return { x: want.clip.x, y: want.clip.y, width: want.clip.width, height: want.clip.height };
     if (want.captureBeyondViewport) { const s = host.pageSize(); return { x: 0, y: 0, width: s.width, height: s.height }; }
     return { x: scroll.x, y: scroll.y, width: view.width, height: view.height };
   };
   host.pageSize(); // Works out the layout.
-  gather(areaOf(), () => {
+  gather(areaOf(), scale, want.patience ?? PATIENCE, () => {
     host.pageSize(); host.askStyle(host.wantedImages);
-    const a = areaOf(), scale = (want.clip?.scale || 1) * (view.scale || 1);
+    const a = areaOf();
     a.width = Math.min(a.width, LONGEST / scale); a.height = Math.min(a.height, LONGEST / scale);
-    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? "white", ticket });
+    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? want.ground ?? "white", ticket, asker, key });
   });
 };
 host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
@@ -6821,8 +6956,8 @@ const sourceOf = (e) => {
   const first = (attr(e, "srcset") ?? attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
-/** Brings every image that is in or near `area`, then goes on. */
-const gather = (area, then) => {
+/** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
+const gather = (area, scale, patience, then) => {
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
   for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
   for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
@@ -6831,32 +6966,41 @@ const gather = (area, then) => {
     want(sourceOf(e), e);
   }
   for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
-  let left = wanted.size + 1, isOver = false; const running = new Set();
+  const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
+  let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
   const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { ...known, done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
-  const timer = host.setTimer(finish, PATIENCE, false);
+  const timer = host.setTimer(finish, patience, false);
+  // The page in a frame paints itself, a little faster than this one waits.
+  for (const [e, number] of frames) {
+    const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
+    if (!(width >= 1 && height >= 1)) { left--; continue; }
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes.slice().buffer)) host.showPhoto(e, url); if (--left === 0) finish(); });
+  }
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
     let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
+  host.loadFonts(() => { if (--left === 0) finish(); });
   if (--left === 0) finish();
 };
 
 /** `want` is what `Page.captureScreenshot` takes. The answer goes to `ticket`, 0 is the command line. */
 host.takePicture = (want, ticket) => {
-  const scroll = host.scroll, view = host.view;
+  const scroll = host.scroll, view = host.view, { asker, key } = want, scale = want.scale ?? (want.clip?.scale || 1) * (view.scale || 1);
+  if (want.size && (view.width !== want.size.width || view.height !== want.size.height)) host.setView(want.size);
   const areaOf = () => {
     if (want.clip) return { x: want.clip.x, y: want.clip.y, width: want.clip.width, height: want.clip.height };
     if (want.captureBeyondViewport) { const s = host.pageSize(); return { x: 0, y: 0, width: s.width, height: s.height }; }
     return { x: scroll.x, y: scroll.y, width: view.width, height: view.height };
   };
   host.pageSize(); // Works out the layout.
-  gather(areaOf(), () => {
+  gather(areaOf(), scale, want.patience ?? PATIENCE, () => {
     host.pageSize(); host.askStyle(host.wantedImages);
-    const a = areaOf(), scale = (want.clip?.scale || 1) * (view.scale || 1);
+    const a = areaOf();
     a.width = Math.min(a.width, LONGEST / scale); a.height = Math.min(a.height, LONGEST / scale);
-    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? "white", ticket });
+    ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? want.ground ?? "white", ticket, asker, key });
   });
 };
 host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
@@ -7267,4 +7411,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "9904451b94dec740"
+const STAMP: str = "d1f44fd3494c29be"

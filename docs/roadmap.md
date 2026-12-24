@@ -6,7 +6,7 @@ The browser is built like an operating system: first what isolates and schedules
 
 ## Next
 
-1. **The rest of painting.** Screenshots and canvases work. Missing are fonts that a page brings along, kerning, filters (`filter` in style sheets and of a canvas), iframes in the picture, and PDF.
+1. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and PDF.
 2. **Less memory per page.** A blank tab takes 7 MB. All of it is the page's own copy of the heap that the prelude leaves behind, and what its thread holds on to. The descriptions of the prelude's functions could be shared as its bytecode is, and objects could be smaller.
 3. **Layout of what changed.** Every change lays the whole page out again.
 
@@ -19,6 +19,7 @@ The browser is built like an operating system: first what isolates and schedules
 - `Tracing`, `Profiler` and `HeapProfiler`.
 - WebGL, audio and video.
 - Memory of a WebAssembly module is given back when the page goes, not when the module is no longer used.
+- An element that is gone leaves about 200 bytes behind, because its number is not used again. A page that makes and drops millions of them grows.
 - Creating many small objects costs two to three times what V8's interpreter needs.
 
 ## Waiting for Blood

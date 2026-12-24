@@ -143,6 +143,10 @@ pub enum Notice {
     Around { is_top: bool, visit: Visit }
     /// A message to a window the page has made, or to another tab. `target` is the origin it is for.
     Post { document: u64, window: Option<u64>, tab: u64, target: str, json: str, body: Vec<u8> }
+    /// The page wants a picture of what is in one of its windows, and the picture for whoever asked.
+    /// `key` is the number of the question.
+    Look { window: u64, key: u64, how: str }
+    Painted { tab: u64, key: u64, file: Vec<u8> }
     /// What a debugger does over a frame.
     Input { window: u64, method: str, params: str }
     Focused
@@ -429,13 +433,15 @@ priv fn Tab.paint(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.
     let area = cyclops.layout.Rect { x: real(about, "x"), y: real(about, "y"), width: real(about, "width"), height: real(about, "height") }
     let canvas = tab.vm.paint(mut fonts, area, real(about, "scale"), cyclops.css.color(text(about, "ground")) ?? cyclops.css.WHITE)
     let file = if text(about, "format") == "jpeg" { cyclops.paint.write_jpeg(canvas, number(about, "quality")) } else { cyclops.paint.write_png(canvas) }
+    if number(about, "asker") != 0 { return tab.notices.push(.Painted { tab: number(about, "asker"), key: number(about, "key"), file }) }
     let ticket = number(about, "ticket")
     if ticket == 0 { tab.picture = .Some(file) } else { tab.tell(.Reply { ticket, text: "{\"result\":{\"data\":\"${std.enc.base64_str(file, .Standard)}\"}}" }) }
 }
 
 priv fn real(about: std.json.Cursor, name: str) -> f64 { try { about.f64_or(name, 0.0)? } catch { std.json.Bad { .. } => 0.0 } }
 
-priv fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Option<Vec<u8>>) {
+/// Answers a question of the page. Only the page that has asked gets it.
+pub fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Option<Vec<u8>>) {
     // Whoever asked may be gone already.
     if key / 1_000_000 != tab.number { return }
     let args: Vec<cyclops.js.Value> = [.Number((key % 1_000_000).to_f64())]
@@ -576,6 +582,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
             tab.notices.push(.Post { document: tab.number, window: if to == 0 { .None } else { .Some(to) }, tab: number(about, "tab"), target: text(about, "target"), json: r.text.clone(), body: r.body.clone() })
         },
         "input" => tab.notices.push(.Input { window: number(about, "window"), method: text(about, "method"), params: try { std.text.from_utf8_lossy(about.field("params")?.raw()?) } catch { _ => "{}" } }),
+        "look" => tab.notices.push(.Look { window: number(about, "window"), key: tab.number * 1_000_000 + r.id, how: r.text.clone() }),
         "focused" => tab.notices.push(.Focused),
         "close" => tab.notices.push(.Close),
         "download" => tab.tell(.Download { url: text(about, "url"), name: text(about, "name") }),

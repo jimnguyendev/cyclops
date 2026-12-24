@@ -78,7 +78,8 @@ priv struct Conn {
     framing: Framing = .Nothing
     chunks: Dechunker = Dechunker {}
     left: u64 = 0
-    is_packed: bool = false
+    /// `gzip`, `br` and so on, empty for a body that comes as it is.
+    packing: str = ""
     keeps: bool = true
     /// When to give up, by the monotonic clock; 0 waits for ever.
     deadline: u64 = 0
@@ -306,7 +307,7 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
         if r.is_socket {
             let nonce = try { std.sys.Random.bytes(16)? } catch { _ => std.Vec.filled(16u64, 7u8) }
             text.push("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${std.enc.base64_str(nonce, .Standard)}\r\n")
-        } else { text.push("Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n") }
+        } else { text.push("Accept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\n") }
         if r.has_cookies {
             let is_own = r.site.is_empty() || site_of(r.site) == site_of(r.url.host)
             let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, is_own, false) }
@@ -705,7 +706,8 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     n.conns[i].left = match n.conns[i].framing { .Length(size) => size, _ => 0 }
     n.conns[i].chunks = Dechunker {}
     n.conns[i].body = []
-    n.conns[i].is_packed = (header(headers, "content-encoding") ?? "") is "gzip" | "x-gzip" | "deflate"
+    let packing = cyclops.html.lower(header(headers, "content-encoding") ?? "")
+    n.conns[i].packing = if packing is "gzip" | "x-gzip" | "deflate" | "br" { packing } else { "" }
     n.conns[i].keeps = cyclops.html.lower(header(headers, "connection") ?? "") != "close" && !head.starts_with("HTTP/1.0")
     n.conns[i].deadline = std.sys.Clock.now() + TIMEOUT_NS
     if is_preflight {
@@ -866,21 +868,22 @@ priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
     if has_grown { n.conns[i].deadline = if is_stream { 0 } else { std.sys.Clock.now() + TIMEOUT_NS } }
     if !is_done {
         if is_over { return n.lose(i, "net::ERR_CONTENT_LENGTH_MISMATCH") }
-        if is_stream && !n.conns[i].is_packed && !n.conns[i].body.is_empty() {
+        if is_stream && n.conns[i].packing.is_empty() && !n.conns[i].body.is_empty() {
             let data = std.mem.take(mut n.conns[i].body)
             if n.conns[i].request is .Some(r) { n.events.push(Event { owner: r.owner, id: r.id, kind: .Data(move data) }) }
         }
         return
     }
     let body = std.mem.take(mut n.conns[i].body)
-    if n.conns[i].is_packed && !body.is_empty() {
-        match unpack(body) { .Some(plain) => body = plain, .None => return n.lose(i, "net::ERR_CONTENT_DECODING_FAILED") }
+    if !n.conns[i].packing.is_empty() && !body.is_empty() {
+        match unpack(body, n.conns[i].packing) { .Some(plain) => body = plain, .None => return n.lose(i, "net::ERR_CONTENT_DECODING_FAILED") }
     }
     n.finish(i, .End(move body))
     if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
 }
 
-priv fn unpack(body: Vec<u8>) -> Option<Vec<u8>> {
+priv fn unpack(body: Vec<u8>, how: str) -> Option<Vec<u8>> {
+    if how == "br" { return cyclops.packing.unbrotli(body, MAX_BYTES) }
     if body.len() > 2 && body[0] == 0x1f && body[1] == 0x8b {
         return match (try std.compress.gzip.decompress(body, MAX_BYTES)) { .Ok(plain) => .Some(plain), .Err(_) => .None }
     }

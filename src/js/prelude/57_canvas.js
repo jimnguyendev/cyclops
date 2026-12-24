@@ -301,8 +301,8 @@ const UNITS = { px: 1, pt: 4 / 3, pc: 16, em: 16, rem: 16, "%": 0.16, ex: 8, ch:
 const sizeOf = (font) => { const m = /(?:^|\s)([\d.]+)(px|pt|pc|em|rem|%|ex|ch|in|cm|mm|q)(?=[\s/])/i.exec(font); return m === null ? /x-large/i.test(font) ? 24 : /large/i.test(font) ? 18 : /small/i.test(font) ? 13 : 16 : +m[1] * UNITS[m[2].toLowerCase()]; };
 /** A line of text: [text, size, width, how far it starts to the left, how far below `y` the letters stand]. */
 const typeset = (s, t) => {
-  const v = s.values, size = sizeOf(v.font); t = String(t).replace(/[\t\n\f\r\v]/g, " ");
-  const width = host.textWidth(t, size, v.font, /\b(bold|bolder|[6-9]00)\b/i.test(v.font)) + (parseFloat(v.letterSpacing) || 0) * t.length + (parseFloat(v.wordSpacing) || 0) * (t.split(" ").length - 1);
+  const v = s.values, size = sizeOf(v.font); t = String(t).replace(/[\t\n\f\r\v]/g, " "); host.wantFont(v.font, t);
+  const width = host.textWidth(t, size, v.font) + (parseFloat(v.letterSpacing) || 0) * t.length + (parseFloat(v.wordSpacing) || 0) * (t.split(" ").length - 1);
   const isBack = v.direction === "rtl", align = v.textAlign === "start" ? isBack ? "right" : "left" : v.textAlign === "end" ? isBack ? "left" : "right" : v.textAlign;
   const down = { top: 0.776, hanging: 0.62, middle: 0.276, alphabetic: 0, ideographic: -0.224, bottom: -0.224 }[v.textBaseline] * size;
   return [t, size, width, align === "right" ? width : align === "center" ? width / 2 : 0, down];

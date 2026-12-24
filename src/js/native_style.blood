@@ -5,14 +5,15 @@
 namespace cyclops.js
 
 @derive(Copy, Eq, bind.Pack)
-enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, TextWidth }
+enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent)
-        ("isInherited", .Inherits), ("initialOf", .Initial), ("textWidth", .TextWidth)
+        ("isInherited", .Inherits), ("initialOf", .Initial)
+        ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
     ]
 }
 
@@ -70,11 +71,44 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
             if vm.layout.run(mut vm.document, view, scroll) { return .Undefined }
             return vm.needs() ?? .Undefined
         },
-        // text, size of the text, names of fonts, whether it is bold
-        .TextWidth => {
-            let text = vm.to_utf8(a)?
-            let family = if c is .Undefined { "" } else { vm.to_utf8(c)? }
-            return .Number(cyclops.layout.text_width(text, cyclops.layout.plain_type(family, vm.truthy(d), vm.to_number(b)?)))
+        // number, family, weights, size-adjust and three measures, whether slanted, ranges of characters
+        .AddFont => {
+            let (id, family, n) = (vm.to_number(a)?.to_u64(), cyclops.html.lower(vm.to_utf8(b)?), vm.floats(c)?)
+            let limits = vm.floats(vm.arg(args, 4))?
+            let ranges: Vec<(u32, u32)> = [(limits[i * 2].to_u32(), limits[i * 2 + 1].to_u32()) for i in 0..limits.len() / 2]
+            if n.len() == 6 { vm.layout.styles.fonts.add(id, family, (n[0], n[1]), vm.truthy(d), ranges, n[2], (known_or_nan(n[3]), known_or_nan(n[4]), known_or_nan(n[5]))) }
+            vm.layout.styles.fonts_changed()
+            return .Undefined
+        },
+        .RenameFont => {
+            let (id, family) = (vm.to_number(a)?.to_u64(), cyclops.html.lower(vm.to_utf8(b)?))
+            vm.layout.styles.fonts.rename(id, family)
+            vm.layout.styles.fonts_changed()
+            return .Undefined
+        },
+        .DropFont => {
+            vm.layout.styles.fonts.remove(vm.to_number(a)?.to_u64())
+            vm.layout.styles.fonts_changed()
+            return .Undefined
+        },
+        // number, bytes; answers whether it is a font
+        .GiveFont => {
+            let id = vm.to_number(a)?.to_u64()
+            let .Some((buffer, start, len)) = vm.view_of(b) else { return .Bool(false) }
+            let is_good = vm.layout.styles.fonts.give(id, vm.buffers[buffer].slice(start, start + len))
+            vm.layout.styles.fonts_changed()
+            return .Bool(is_good)
+        },
+        // A list would be taken for needs, so the numbers come as a text.
+        .MissingFonts => {
+            let missing = vm.layout.missing_fonts(vm.document)
+            return vm.needs() ?? vm.str_(numbers_in_text(missing))
+        },
+        // families, weight, whether slanted, text, whether also those that are here
+        .FontsFor => {
+            let (families, weight, text) = (vm.to_utf8(a)?, vm.to_utf8(b)?, vm.to_utf8(d)?)
+            let letters: Vec<u32> = [c for c: u32 in text.chars()]
+            return vm.str_(numbers_in_text(vm.layout.styles.fonts_for(families, weight, vm.truthy(c), letters, vm.truthy(vm.arg(args, 4)))))
         },
         .HitAt => {
             let at = (vm.to_number(a)?, vm.to_number(b)?)
@@ -174,4 +208,12 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
         },
         _ => .Undefined,
     }
+}
+
+fn known_or_nan(n: f64) -> f64 { if n < 0.0 { std.f64.NAN } else { n } }
+
+fn numbers_in_text(numbers: Vec<u64>) -> str {
+    let out = ""
+    for n in numbers { out.push(if out.is_empty() { "${n}" } else { " ${n}" }) }
+    out
 }

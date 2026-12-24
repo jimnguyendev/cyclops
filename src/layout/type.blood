@@ -6,24 +6,58 @@
 namespace cyclops.layout
 
 @derive(Copy, Eq)
-pub enum Face { Sans, SansBold, Serif, SerifBold, Mono, MonoBold, Wide, WideBold, Book, BookBold }
+pub enum Face {
+    Sans, SansBold, Serif, SerifBold, Mono, MonoBold, Wide, WideBold, Book, BookBold
+    /// Files that the page brought, see `cyclops.paint.PageFonts`.
+    Page(u32)
+}
 
 /// The type of a piece of text.
 @derive(Copy)
-pub struct Type { pub face: Face, pub size: f64, pub spacing: f64, pub is_upper: bool }
+pub struct Type {
+    pub face: Face
+    pub size: f64
+    pub spacing: f64
+    pub is_upper: bool
+    /// Where the letters stand: how far they reach above the line they stand on, how far below, and
+    /// what the font leaves between lines. As parts of the size.
+    pub reach: (f64, f64, f64)
+}
 
-/// The first of a list of fonts that is known here. Fonts of the page itself are not loaded, and
-/// most of those look like Arial.
+/// The first of a list of fonts that is known here. Most others look like Arial.
 fn read_family(list: str) -> Face {
+    for name in names_of(list) { if known_family(name) is .Some(face) { return face } }
+    .Sans
+}
+
+/// The names in a `font-family`, in small letters and without quotes.
+fn names_of(list: str) -> Vec<str> {
+    let out: Vec<str> = []
     for part in cyclops.html.lower(list).split(",") {
         let name = part.trim()
-        if name.contains("mono") || name.contains("courier") || name.contains("consolas") || name.contains("menlo") || name.contains("monaco") { return .Mono }
-        if name.contains("verdana") || name.contains("geneva") { return .Wide }
-        if name.contains("georgia") { return .Book }
-        if name.contains("sans") || name.contains("arial") || name.contains("helvetica") || name.contains("system") || name.contains("segoe") || name.contains("roboto") { return .Sans }
-        if name.contains("serif") || name.contains("times") || name.contains("garamond") || name.contains("palatino") { return .Serif }
+        let end = name.len()
+        out.push(if end > 1 && (name.starts_with("\"") || name.starts_with("'")) { name[1..end - 1].trim().clone() } else { name.clone() })
     }
-    .Sans
+    out
+}
+
+/// Looks for the fonts of the page before those of the machine: the names up to the first that every
+/// machine has.
+fn page_names(fonts: cyclops.paint.PageFonts, list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names_of(list) {
+        if fonts.has_family(name) { out.push(name.clone()) } else if known_family(name).is_some() { break }
+    }
+    out
+}
+
+fn known_family(name: str) -> Option<Face> {
+    if name.contains("mono") || name.contains("courier") || name.contains("consolas") || name.contains("menlo") || name.contains("monaco") { return .Some(.Mono) }
+    if name.contains("verdana") || name.contains("geneva") { return .Some(.Wide) }
+    if name.contains("georgia") { return .Some(.Book) }
+    if name.contains("sans") || name.contains("arial") || name.contains("helvetica") || name.contains("system") || name.contains("segoe") || name.contains("roboto") { return .Some(.Sans) }
+    if name.contains("serif") || name.contains("times") || name.contains("garamond") || name.contains("palatino") { return .Some(.Serif) }
+    .None
 }
 
 fn made_bold(face: Face) -> Face { match face { .Sans => .SansBold, .Serif => .SerifBold, .Mono => .MonoBold, .Wide => .WideBold, .Book => .BookBold, _ => face } }
@@ -35,37 +69,70 @@ pub fn is_bold_weight(weight: str) -> bool { weight is "bold" | "bolder" || (std
 /// From the font's name in a `font` shorthand, for the canvas.
 pub fn plain_type(family: str, bold: bool, size: f64) -> Type {
     let face = read_family(family)
-    Type { face: if bold { made_bold(face) } else { face }, size, spacing: 0.0, is_upper: false }
+    if bold { face = made_bold(face) }
+    Type { face, size, spacing: 0.0, is_upper: false, reach: reach(face) }
+}
+
+/// The same for text that may use a font of the page. `weight` is a word or a number.
+pub fn Styles.named_type(mut s: Styles, list: str, weight: str, is_slanted: bool, size: f64) -> Type {
+    let plain = plain_type(list, is_bold_weight(weight), size)
+    s.page_type(plain, list, weight, is_slanted, "")
+}
+
+/// Which files of the page have letters of a text, see `PageFonts.wanted`.
+pub fn Styles.fonts_for(s: Styles, list: str, weight: str, is_slanted: bool, text: Vec<u32>, all: bool) -> Vec<u64> {
+    s.fonts.wanted(page_names(s.fonts, list), weight_number(weight), is_slanted, text, all)
+}
+
+/// Lets a font of the page write what `plain` would, if there is one.
+fn Styles.page_type(mut s: Styles, plain: Type, list: str, weight: str, is_slanted: bool, settings: str) -> Type {
+    let names = page_names(s.fonts, list)
+    if names.is_empty() { return plain }
+    let fallback = plain.face.number() + (if is_slanted { 1 } else { 0 })
+    let .Some(choice) = s.fonts.choose(names, weight_number(weight), is_slanted, read_settings(settings), fallback) else { return plain }
+    let out = plain
+    out.face = .Page(choice)
+    out.reach = s.fonts.reach(choice)
+    out
+}
+
+fn weight_number(weight: str) -> f64 { match weight { "bold" | "bolder" => 700.0, "lighter" => 300.0, _ => read_number(weight.clone()) ?? 400.0 } }
+
+/// `font-variation-settings: "FILL" 1, "wght" 300`
+fn read_settings(text: str) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    if text.is_empty() || text == "normal" { return out }
+    for part in text.split(",") {
+        let words = cyclops.css.split(part.trim().clone(), ' ')
+        if words.len() != 2 || words[0].len() != 6 { continue }
+        let letters: [u8] = words[0]
+        let name = letters[1].to_u64() << 24 | letters[2].to_u64() << 16 | letters[3].to_u64() << 8 | letters[4].to_u64()
+        out.push((name, read_number(words[1].clone()) ?? continue))
+    }
+    out
 }
 
 /// The number of a face for `cyclops.paint.Fonts`; the slanted one comes after it.
 pub fn Face.number(face: Face) -> u64 {
-    match face { .Sans => 0, .SansBold => 2, .Serif => 4, .SerifBold => 6, .Mono => 8, .MonoBold => 10, .Wide => 12, .WideBold => 14, .Book => 16, .BookBold => 18 }
+    match face { .Sans => 0, .SansBold => 2, .Serif => 4, .SerifBold => 6, .Mono => 8, .MonoBold => 10, .Wide => 12, .WideBold => 14, .Book => 16, .BookBold => 18, .Page(choice) => cyclops.paint.PAGE_FACES + choice.to_u64() * 1024 }
 }
 
-/// How far the letters of a face with this number reach up and down, as parts of the size.
-pub fn reach_of(number: u64) -> (f64, f64) {
-    let (up, down, _) = reach(match number / 4 { 0 => .Sans, 1 => .Serif, 2 => .Mono, 3 => .Wide, _ => .Book })
-    (up, down)
-}
-
-/// Where the letters stand: how far they reach above the line they stand on, how far below, and
-/// what the font leaves between lines. As parts of the size.
+/// `Type.reach` of the fonts of the machine.
 pub fn reach(face: Face) -> (f64, f64, f64) {
-    match face { .Sans | .SansBold => (0.905, 0.212, 0.033), .Serif | .SerifBold => (0.891, 0.216, 0.042), .Mono | .MonoBold => (0.833, 0.3, 0.0), .Wide | .WideBold => (1.005, 0.21, 0.0), .Book | .BookBold => (0.917, 0.219, 0.0) }
+    match face { .Sans | .SansBold => (0.905, 0.212, 0.033), .Serif | .SerifBold => (0.891, 0.216, 0.042), .Mono | .MonoBold => (0.833, 0.3, 0.0), .Wide | .WideBold => (1.005, 0.21, 0.0), .Book | .BookBold => (0.917, 0.219, 0.0), .Page(_) => (0.905, 0.212, 0.033) }
 }
 
 fn rounded(n: f64) -> f64 { std.f64.floor(n + 0.5) }
 
 /// The height of a line if the page does not say.
 fn normal_line(t: Type) -> f64 {
-    let (up, down, gap) = reach(t.face)
+    let (up, down, gap) = t.reach
     rounded(up * t.size) + rounded(down * t.size) + rounded(gap * t.size)
 }
 
 /// How far below the top of a line of this height the letters stand.
 pub fn baseline(t: Type, height: f64) -> f64 {
-    let (up, down, _) = reach(t.face)
+    let (up, down, _) = t.reach
     let (above, below) = (rounded(up * t.size), rounded(down * t.size))
     std.f64.floor((height - above - below) / 2.0) + above
 }
@@ -89,9 +156,17 @@ pub fn char_width(c: u32, face: Face) -> f64 {
 fn is_mark(c: u32) -> bool { c < 32 || (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xad || c == 0xfeff }
 
 /// Width of a text, and its length in UTF-16 units.
-fn measure(text: view str, t: Type) -> (f64, u64) {
-    let n: f64 = 0.0
+fn measure(mut fonts: cyclops.paint.PageFonts, text: view str, t: Type) -> (f64, u64) {
     let units: u64 = 0
+    if t.face is .Page(_) {
+        let letters: Vec<u32> = []
+        for c in text.chars() {
+            letters.push(if t.is_upper { capital(c) } else { c })
+            units += if c > 0xffff { 2 } else { 1 }
+        }
+        return (widths_of(mut fonts, letters, t), units)
+    }
+    let n: f64 = 0.0
     let letters: u64 = 0
     for c in text.chars() {
         n += char_width(if t.is_upper { capital(c) } else { c }, t.face)
@@ -100,6 +175,21 @@ fn measure(text: view str, t: Type) -> (f64, u64) {
     }
     (n * t.size + letters.to_f64() * t.spacing, units)
 }
+
+fn widths_of(mut fonts: cyclops.paint.PageFonts, letters: Vec<u32>, t: Type) -> f64 {
+    let n: f64 = 0.0
+    if t.face is .Page(choice) {
+        let other = face_numbered(fonts.fallback(choice))
+        for mark in fonts.run(choice, letters, t.spacing == 0.0) { n += if mark.glyph != 0 { mark.advance } else { char_width(mark.letter, other) } }
+        return n * t.size + letters.len().to_f64() * t.spacing
+    }
+    for c in letters { n += char_width(c, t.face) * t.size + t.spacing }
+    n
+}
+
+fn letter_width(mut fonts: cyclops.paint.PageFonts, c: u32, t: Type) -> f64 { if t.face is .Page(_) { widths_of(mut fonts, [c], t) - t.spacing } else { char_width(c, t.face) * t.size } }
+
+fn face_numbered(n: u64) -> Face { match n / 2 { 0 => .Sans, 1 => .SansBold, 2 => .Serif, 3 => .SerifBold, 4 => .Mono, 5 => .MonoBold, 6 => .Wide, 7 => .WideBold, 8 => .Book, _ => .BookBold } }
 
 /// The capital of a letter, for the alphabets that `text-transform` meets most.
 pub fn capital(c: u32) -> u32 {
@@ -110,7 +200,7 @@ pub fn capital(c: u32) -> u32 {
     c
 }
 
-pub fn text_width(text: str, t: Type) -> f64 { measure(text, t).0 }
+pub fn Styles.text_width(mut s: Styles, text: str, t: Type) -> f64 { measure(mut s.fonts, text, t).0 }
 
 /// The type of what stands in an element.
 pub fn Styles.type_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, size: f64) -> Type {
@@ -123,5 +213,22 @@ pub fn Styles.type_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, size:
     let weight = s.specified(doc, node, P_FONT_WEIGHT)
     if weight == V_700 || (weight != V_400 && is_bold_weight(s.words.texts[weight.to_u64()])) { face = made_bold(face) }
     let spacing = s.specified(doc, node, P_LETTER_SPACING)
-    Type { face, size, spacing: if spacing == V_NORMAL { 0.0 } else { either(s.pixels(doc, spacing, size, size), 0.0) }, is_upper: s.is_word(s.specified(doc, node, P_TEXT_TRANSFORM), "uppercase") }
+    let out = Type {
+        face, size, spacing: if spacing == V_NORMAL { 0.0 } else { either(s.pixels(doc, spacing, size, size), 0.0) }
+        is_upper: s.is_word(s.specified(doc, node, P_TEXT_TRANSFORM), "uppercase"), reach: reach(face)
+    }
+    if !s.fonts.is_ready { return out }
+    let style = s.specified(doc, node, P_FONT_STYLE)
+    let name = s.words.id("font-variation-settings")
+    let settings = s.specified(doc, node, name)
+    let key = (family, weight, style, settings)
+    if s.page_types.lookup(key) is .Some((page_face, page_reach)) {
+        out.face = page_face
+        out.reach = page_reach
+        return out
+    }
+    let is_slanted = style == V_ITALIC || s.is_word(style, "oblique")
+    out = s.page_type(out, s.words.text(family), s.words.text(weight), is_slanted, if settings == V_EMPTY { "" } else { s.words.text(settings) })
+    s.page_types.insert(key, (out.face, out.reach))
+    out
 }

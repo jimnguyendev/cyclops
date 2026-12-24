@@ -77,6 +77,10 @@ pub struct Styles {
     looks: Vec<Look>
     /// Goes up when blocks arrive: what was worked out without them is void.
     supplies: u64
+    /// What the page brought with `@font-face`, and which text uses it: by the family, the weight,
+    /// the slant and the places on the axes.
+    pub fonts: cyclops.paint.PageFonts
+    page_types: Map<(u32, u32, u32, u32), (Face, (f64, f64, f64))>
     families: Map<u32, Face>
     root_size: f64
     root_size_at: u64
@@ -88,7 +92,7 @@ pub struct Styles {
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
+        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
     }
 }
 
@@ -407,4 +411,10 @@ fn Styles.declared_pseudo(mut s: Styles, doc: cyclops.dom.Document, node: u64, p
     let merged = s.merge(s.in_order(hits), NONE)
     if merged == NONE { return NONE }
     s.merged[merged.to_u64()].values.lookup(name) ?? NONE
+}
+
+/// To be called after `fonts` has changed: everything is measured again.
+pub fn Styles.fonts_changed(mut s: Styles) {
+    s.page_types = Map.new()
+    s.supplies += 1
 }

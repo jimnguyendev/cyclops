@@ -1,0 +1,115 @@
+/// Bits and code tables, as Deflate, Brotli and lossless WebP have them.
+///
+/// Frequent symbols get short codes and rare ones long. A file only says how long the code of each
+/// symbol is. The codes follow from that: in order of length, then of the symbol, each is the next
+/// number.
+namespace cyclops.packing
+
+/// Bits come lowest first. Behind the end there are zeros, and `is_over` says so.
+pub struct Low { pub at: u64, pub end: u64, hold: u64, count: u64, pub is_over: bool }
+
+pub fn Low.new(from: u64, to: u64) -> Low { Low { at: from, end: to, hold: 0, count: 0, is_over: false } }
+
+@inline
+pub fn Low.fill(mut b: Low, d: [u8]) {
+    while b.count <= 48 {
+        if b.at < b.end { b.hold = b.hold | (d[b.at].to_u64() << b.count) } else if b.at > b.end + 16 { b.is_over = true }
+        b.at += 1
+        b.count += 8
+    }
+}
+
+@inline
+pub fn Low.take(mut b: Low, d: [u8], n: u64) -> u64 {
+    if b.count < n { b.fill(d) }
+    let out = b.hold & ((1u64 << n) - 1)
+    b.hold = b.hold >> n
+    b.count -= n
+    out
+}
+
+/// A code table. `quick` has the symbol for the next 8 bits, times 16, and the length of its code; 0
+/// stands for a longer code, which is then found bit by bit.
+pub struct Table { quick: Vec<u16>, counts: [u32; 16], symbols: Vec<u16>, only: Option<u64> }
+
+/// From the length of the code of each symbol.
+pub fn table_of(lengths: Vec<u8>) -> Option<Table> {
+    let counts: [u32; 16] = [0; 16]
+    let used: u64 = 0
+    let last: u64 = 0
+    for i in 0..lengths.len() {
+        if lengths[i] == 0 { continue }
+        counts[lengths[i].to_u64()] += 1
+        used += 1
+        last = i
+    }
+    if used <= 1 { return .Some(Table { quick: [], counts, symbols: [], only: .Some(last) }) }
+    // Each code must be the start of no other, and together they must cover everything.
+    let left: i64 = 1
+    let starts: [u64; 17] = [0; 17]
+    for n in 1..16u64 {
+        left = left * 2 - counts[n].to_i64()
+        if left < 0 { return .None }
+        starts[n + 1] = starts[n] + counts[n].to_u64()
+    }
+    if left != 0 { return .None }
+    let symbols: Vec<u16> = std.Vec.filled(used, 0)
+    for i in 0..lengths.len() {
+        let n = lengths[i].to_u64()
+        if n == 0 { continue }
+        symbols[starts[n]] = i.to_u16()
+        starts[n] += 1
+    }
+    let quick: Vec<u16> = std.Vec.filled(256, 0)
+    let (code, at): (u64, u64) = (0, 0)
+    for n in 1..9u64 {
+        for _ in 0..counts[n] {
+            // Codes are written highest bit first, but read from the low end.
+            let turned: u64 = 0
+            for i in 0..n { if code >> i & 1 != 0 { turned = turned | (1u64 << (n - 1 - i)) } }
+            while turned < 256 {
+                quick[turned] = symbols[at] * 16 + n.to_u16()
+                turned += 1u64 << n
+            }
+            code += 1
+            at += 1
+        }
+        code = code * 2
+    }
+    .Some(Table { quick, counts, symbols, only: .None })
+}
+
+@inline
+pub fn Low.symbol(mut b: Low, d: [u8], t: Table) -> u64 {
+    if t.only is .Some(s) { return s }
+    if b.count < 16 { b.fill(d) }
+    let found = t.quick[b.hold & 255].to_u64()
+    if found != 0 {
+        b.hold = b.hold >> (found & 15)
+        b.count -= found & 15
+        return found >> 4
+    }
+    let (code, first, at): (u64, u64, u64) = (0, 0, 0)
+    for n in 1..16u64 {
+        code = code * 2 + (b.hold >> (n - 1) & 1)
+        let count = t.counts[n].to_u64()
+        if code < first + count {
+            b.hold = b.hold >> n
+            b.count -= n
+            return t.symbols[at + code - first].to_u64()
+        }
+        at += count
+        first = (first + count) * 2
+    }
+    b.is_over = true
+    0
+}
+
+/// Goes on at the next whole byte and says where that is.
+pub fn Low.whole_byte(mut b: Low) -> u64 {
+    let left = b.count / 8
+    b.at = b.at - left
+    b.hold = 0
+    b.count = 0
+    b.at
+}

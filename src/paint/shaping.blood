@@ -1,0 +1,175 @@
+/// Letters that change when they stand together.
+///
+/// A font can say that "f" and "i" become one shape, and that "V" moves closer to "A". Fonts of
+/// icons use the first to turn a word like `home` into a picture. `GSUB` has the shapes and `GPOS`
+/// the distances, both as lists of lookups that belong to features. Only the features that a
+/// browser always uses are read here, and only what the alphabets from left to right need.
+namespace cyclops.paint
+
+/// The tables of a font that matter here, found once.
+struct Joins {
+    /// For each lookup its subtables.
+    ligatures: Vec<Vec<u64>>
+    pairs: Vec<Vec<u64>>
+    /// Pairs in the table `kern` of old fonts: where they begin and how many.
+    old: (u64, u64)
+}
+
+fn Font.joins(f: Font) -> Joins {
+    let d = f.data
+    let out = Joins {
+        ligatures: lookups(d, f.gsub, [0x63636d70, 0x6c696761, 0x726c6967, 0x636c6967], 4, 7)
+        pairs: lookups(d, f.gpos, [0x6b65726e], 2, 9), old: (0, 0)
+    }
+    if out.pairs.is_empty() && f.kern != 0 && half(d, f.kern) == 0 {
+        let at = f.kern + 4
+        for _ in 0..std.num.min(half(d, f.kern + 2), 8) {
+            if half(d, at + 4) & 0xff07 == 1 {
+                out.old = (at + 14, half(d, at + 6))
+                break
+            }
+            at += half(d, at + 2)
+        }
+    }
+    out
+}
+
+/// The subtables of kind `kind` that some features use. A lookup of kind `far` only says where the
+/// real one is.
+fn lookups(d: Vec<u8>, table: u64, wanted: [u64], kind: u64, far: u64) -> Vec<Vec<u64>> {
+    if table == 0 { return [] }
+    let scripts = table + half(d, table + 4)
+    let features = table + half(d, table + 6)
+    let list = table + half(d, table + 8)
+    let (script, rank): (u64, u64) = (0, 0)
+    for i in 0..half(d, scripts) {
+        let name = full(d, scripts + 2 + i * 6)
+        let r: u64 = match name { 0x6c61746e => 3, 0x44464c54 => 2, _ => 1 }
+        if r > rank {
+            rank = r
+            script = scripts + half(d, scripts + 6 + i * 6)
+        }
+    }
+    if script == 0 || half(d, script) == 0 { return [] }
+    let language = script + half(d, script)
+    let used: Vec<u64> = []
+    for i in 0..half(d, language + 4) {
+        let entry = features + 2 + half(d, language + 6 + i * 2) * 6
+        let is_wanted = false
+        for w in wanted { if full(d, entry) == w { is_wanted = true } }
+        if !is_wanted { continue }
+        let feature = features + half(d, entry + 4)
+        for k in 0..half(d, feature + 2) {
+            let number = half(d, feature + 4 + k * 2)
+            if !used.contains(number) && used.len() < 200 { used.push(number) }
+        }
+    }
+    used.sort_by({ a, b => a.cmp(b) })
+    let out: Vec<Vec<u64>> = []
+    for number in used {
+        if number >= half(d, list) { continue }
+        let lookup = list + half(d, list + 2 + number * 2)
+        let subtables: Vec<u64> = []
+        for i in 0..half(d, lookup + 4) {
+            let at = lookup + half(d, lookup + 6 + i * 2)
+            if half(d, lookup) == kind { subtables.push(at) } else if half(d, lookup) == far && half(d, at + 2) == kind { subtables.push(at + full(d, at + 4)) }
+        }
+        if !subtables.is_empty() { out.push(subtables) }
+    }
+    out
+}
+
+/// The place of a shape in a list of shapes.
+fn covered(d: Vec<u8>, at: u64, glyph: u64) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, half(d, at + 2))
+    let is_plain = half(d, at) == 1
+    while low < high {
+        let mid = (low + high) / 2
+        if is_plain {
+            let here = half(d, at + 4 + mid * 2)
+            if here == glyph { return .Some(mid) }
+            if here < glyph { low = mid + 1 } else { high = mid }
+        } else {
+            let entry = at + 4 + mid * 6
+            if glyph < half(d, entry) { high = mid } else if glyph > half(d, entry + 2) { low = mid + 1 } else { return .Some(half(d, entry + 4) + glyph - half(d, entry)) }
+        }
+    }
+    .None
+}
+
+fn class_of(d: Vec<u8>, at: u64, glyph: u64) -> u64 {
+    if half(d, at) == 1 {
+        let first = half(d, at + 2)
+        return if glyph >= first && glyph < first + half(d, at + 4) { half(d, at + 6 + (glyph - first) * 2) } else { 0 }
+    }
+    let (low, high): (u64, u64) = (0, half(d, at + 2))
+    while low < high {
+        let mid = (low + high) / 2
+        let entry = at + 4 + mid * 6
+        if glyph < half(d, entry) { high = mid } else if glyph > half(d, entry + 2) { low = mid + 1 } else { return half(d, entry + 4) }
+    }
+    0
+}
+
+/// The shape for the first letters of `rest`, and how many letters it takes.
+fn Joins.ligature(j: Joins, d: Vec<u8>, lookup: u64, rest: Vec<u64>, from: u64) -> Option<(u64, u64)> {
+    for at in j.ligatures[lookup] {
+        let .Some(set) = covered(d, at + half(d, at + 2), rest[from]) else { continue }
+        if set >= half(d, at + 4) { continue }
+        let list = at + half(d, at + 6 + set * 2)
+        for i in 0..half(d, list) {
+            let one = list + half(d, list + 2 + i * 2)
+            let count = half(d, one + 2)
+            if count < 1 || from + count > rest.len() { continue }
+            let k: u64 = 1
+            while k < count && half(d, one + 2 + k * 2) == rest[from + k] { k += 1 }
+            if k == count { return .Some((half(d, one), count)) }
+        }
+    }
+    .None
+}
+
+/// How much closer or further the letter after `a` stands if it is `b`, in units of the font.
+fn Joins.distance(j: Joins, d: Vec<u8>, a: u64, b: u64) -> i64 {
+    let out: i64 = 0
+    for subtables in j.pairs {
+        for at in subtables {
+            let .Some(set) = covered(d, at + half(d, at + 2), a) else { continue }
+            let (one, two) = (half(d, at + 4), half(d, at + 6))
+            let (size_one, size) = (one.popcount() * 2, (one.popcount() + two.popcount()) * 2)
+            // Before the width there may be a move to the side and one upwards.
+            let skip = (one & 3).popcount() * 2
+            let has_width = one & 4 != 0 && size_one > 0
+            if half(d, at) == 1 {
+                let list = at + half(d, at + 10 + set * 2)
+                let (low, high): (u64, u64) = (0, half(d, list))
+                let found: u64 = 0
+                while low < high && found == 0 {
+                    let mid = (low + high) / 2
+                    let entry = list + 2 + mid * (size + 2)
+                    let here = half(d, entry)
+                    if here == b { found = entry } else if here < b { low = mid + 1 } else { high = mid }
+                }
+                if found == 0 { continue }
+                if has_width { out += signed(half(d, found + 2 + skip)) }
+            } else {
+                let (first, second) = (class_of(d, at + half(d, at + 8), a), class_of(d, at + half(d, at + 10), b))
+                let (firsts, seconds) = (half(d, at + 12), half(d, at + 14))
+                if first >= firsts || second >= seconds { continue }
+                if has_width { out += signed(half(d, at + 16 + (first * seconds + second) * size + skip)) }
+            }
+            break
+        }
+    }
+    if j.old.1 > 0 {
+        let wanted = a << 16 | b
+        let (low, high): (u64, u64) = (0, j.old.1)
+        while low < high {
+            let mid = (low + high) / 2
+            let here = full(d, j.old.0 + mid * 6)
+            if here == wanted { return signed(half(d, j.old.0 + mid * 6 + 4)) }
+            if here < wanted { low = mid + 1 } else { high = mid }
+        }
+    }
+    out
+}

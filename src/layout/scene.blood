@@ -34,8 +34,13 @@ pub fn Layout.load_fonts(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cy
         let above = doc.above(node)
         if above == NIL { continue }
         let face = l.face_of(doc, above)
+        let own: Option<u32> = if l.look(doc, above).type.face is .Page(choice) { .Some(choice) } else { .None }
+        if own is .Some(choice) { face = l.styles.fonts.fallback(choice) }
         fonts.load(face)
-        for c: u32 in doc.nodes[node].text.chars() { if c > 0x24f && rare.len() < 5000 && !(c >= 0xe000 && c < 0xf900) { rare.push((face, c)) } }
+        for c: u32 in doc.nodes[node].text.chars() {
+            if own is .Some(choice) && l.styles.fonts.has(choice, c) { continue }
+            if c > 0x24f && rare.len() < 5000 && !(c >= 0xe000 && c < 0xf900) { rare.push((face, c)) }
+        }
     }
     // Fields and numbers of lists have no text of their own.
     for face in [0u64, 2, 4, 8] { fonts.load(face) }
@@ -47,9 +52,38 @@ pub fn Layout.load_fonts(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cy
     }
 }
 
+/// The files of the page that its text needs and that are not here yet.
+pub fn Layout.missing_fonts(mut l: Layout, doc: cyclops.dom.Document) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if l.styles.fonts.is_empty() { return out }
+    let kinds: Map<(u32, u32, u32), u64> = Map.new()
+    let letters: Vec<std.Set<u32>> = []
+    for node in 0..l.texts.len() {
+        if l.texts[node].0 != l.runs || node >= doc.nodes.len() { continue }
+        let above = doc.above(node)
+        if above == NIL { continue }
+        let kind = (l.styles.specified(doc, above, P_FONT_FAMILY), l.styles.specified(doc, above, P_FONT_WEIGHT), l.styles.specified(doc, above, P_FONT_STYLE))
+        let at = kinds.lookup(kind) ?? {
+            kinds.insert(kind, letters.len())
+            letters.push(std.Set.new())
+            letters.len() - 1
+        }
+        let is_upper = l.look(doc, above).type.is_upper
+        for c: u32 in doc.nodes[node].text.chars() { if c >= 32 { letters[at].insert(if is_upper { capital(c) } else { c }) } }
+    }
+    kinds.for_each({ kind, at => {
+        let text: Vec<u32> = []
+        letters[at].for_each({ c => text.push(c) })
+        let is_slanted = kind.2 == V_ITALIC || l.styles.is_word(kind.2, "oblique")
+        for id in l.styles.fonts_for(l.styles.words.text(kind.0), l.styles.words.text(kind.1), is_slanted, text, false) { if !out.contains(id) { out.push(id) } }
+    } })
+    out
+}
+
 /// The number of a face for `Fonts`.
 fn Layout.face_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> u64 {
     let face = l.look(doc, node).type.face
+    if face is .Page(_) { return face.number() }
     let style = l.styles.specified(doc, node, P_FONT_STYLE)
     if style == V_ITALIC || l.styles.is_word(style, "oblique") { face.number() + 1 } else { face.number() }
 }
@@ -337,30 +371,24 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
         let end = std.num.min(spot.at + spot.len, units.len())
         let letters: Vec<u32> = []
         for u in std.num.min(spot.at, end)..end { if units[u] != 0 { letters.push(units[u]) } }
-        let natural = l.widths_of(letters, look.type)
+        let natural = widths_of(mut l.styles.fonts, letters, look.type)
         // A space that is not shown takes no room.
-        if letters.len() > 0 && letters[0] == 32 && natural - spot.width > char_width(32, look.type.face) * look.size * 0.5 {
+        if letters.len() > 0 && letters[0] == 32 && natural - spot.width > letter_width(mut l.styles.fonts, 32, look.type) * 0.5 {
             letters = letters[1..letters.len()].to_vec()
         }
         let width = spot.width
         if is_known(s.ends) && spot.x + width > s.ends + 0.5 {
             // Cut where "…" still fits.
-            let dots = char_width(0x2026, look.type.face) * look.size
-            while letters.len() > 0 && spot.x + l.widths_of(letters, look.type) + dots > s.ends { let _ = letters.try_pop() }
+            let dots = letter_width(mut l.styles.fonts, 0x2026, look.type)
+            while letters.len() > 0 && spot.x + widths_of(mut l.styles.fonts, letters, look.type) + dots > s.ends { let _ = letters.try_pop() }
             letters.push(0x2026)
-            width = l.widths_of(letters, look.type)
+            width = widths_of(mut l.styles.fonts, letters, look.type)
         }
-        let base = y + rounded(reach(look.type.face).0 * look.size)
+        let base = y + rounded(look.type.reach.0 * look.size)
         for line in lines { if line.0 != 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
-        s.canvas.write(mut s.fonts, cyclops.paint.Line { letters, face, size: look.size, x: spot.x, y: base, width, color }, s.m)
+        s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
         for line in lines { if line.0 == 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
     }
-}
-
-fn Layout.widths_of(l: Layout, letters: Vec<u32>, t: Type) -> f64 {
-    let n: f64 = 0.0
-    for c in letters { n += char_width(c, t.face) * t.size + t.spacing }
-    n
 }
 
 fn small(c: u32) -> u32 { if (c >= 65 && c <= 90) || (c >= 0xc0 && c <= 0xde && c != 0xd7) { c + 32 } else if c >= 0x100 && c <= 0x1ef9 && capital(c + 1) == c { c + 1 } else { c } }

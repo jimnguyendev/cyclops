@@ -1,0 +1,227 @@
+/// WOFF and WOFF2: fonts as they come over the network.
+///
+/// Both are a TrueType or OpenType file with its tables packed. WOFF packs each table by itself.
+/// WOFF2 packs all of them together, and before that takes the outlines apart: all numbers of
+/// points in one row, all flags in another, all steps in a third. Like next to like packs better.
+/// Here the plain file is put together again, for `Font.read`.
+namespace cyclops.paint
+
+/// No font may unpack to more than this.
+const LARGEST_FONT: u64 = 64 << 20
+
+/// Names of tables that WOFF2 knows by number.
+const KNOWN_TABLES: str = "cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDTEBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUBEBSCJSTFMATHCBDTCBLCCOLRCPALSVG sbixacntavarbdatblocbslncvarfdscfeatfmtxfvargvarhstyjustlcarmortmorxopbdproptrakZapfSilfGlatGlocFeatSill"
+
+struct Part { name: u64, data: Vec<u8> }
+
+/// The plain font file, if `data` is one in any wrapping.
+pub fn unwrap_font(move data: Vec<u8>) -> Option<Vec<u8>> {
+    match full(data, 0) {
+        0x774f4646 => unwrap_first(data),
+        0x774f4632 => unwrap_second(data),
+        0x00010000 | 0x4f54544f | 0x74727565 | 0x74746366 => .Some(data),
+        _ => .None,
+    }
+}
+
+/// Puts the tables behind a list of them.
+fn joined(flavor: u64, parts: Vec<Part>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    write_full(mut out, flavor)
+    write_half(mut out, parts.len())
+    for _ in 0..3 { write_half(mut out, 0) }
+    let at = 12 + parts.len() * 16
+    for p in parts {
+        write_full(mut out, p.name)
+        write_full(mut out, 0)
+        write_full(mut out, at)
+        write_full(mut out, p.data.len())
+        at += p.data.len()
+    }
+    for p in parts { out.append_copy(p.data) }
+    out
+}
+
+fn write_half(mut out: Vec<u8>, n: u64) {
+    out.push((n >> 8 & 255).to_u8())
+    out.push((n & 255).to_u8())
+}
+
+fn write_full(mut out: Vec<u8>, n: u64) {
+    write_half(mut out, n >> 16)
+    write_half(mut out, n)
+}
+
+fn unwrap_first(d: Vec<u8>) -> Option<Vec<u8>> {
+    let parts: Vec<Part> = []
+    let total: u64 = 0
+    for i in 0..half(d, 12) {
+        let entry = 44 + i * 20
+        let (from, packed_, plain) = (full(d, entry + 4), full(d, entry + 8), full(d, entry + 12))
+        total += plain
+        if from + packed_ > d.len() || total > LARGEST_FONT { return .None }
+        let data = d[from..from + packed_].to_vec()
+        if packed_ < plain {
+            if packed_ < 6 { return .None }
+            data = match (try std.compress.deflate.inflate(d.view_of()[from + 2..from + packed_], std.compress.deflate.Options.default())) { .Ok(good) => good, .Err(_) => return .None }
+            if data.len() != plain { return .None }
+        }
+        parts.push(Part { name: full(d, entry), data })
+    }
+    .Some(joined(full(d, 4), parts))
+}
+
+/// A row of numbers in the outlines of WOFF2, read from the front.
+struct Row { at: u64, end: u64 }
+
+fn Row.byte(mut r: Row, d: Vec<u8>) -> u64 {
+    r.at += 1
+    if r.at <= r.end { d[r.at - 1].to_u64() } else { 0 }
+}
+
+fn Row.half(mut r: Row, d: Vec<u8>) -> u64 { r.byte(d) * 256 + r.byte(d) }
+
+/// One byte for small numbers, up to three for others.
+fn Row.short(mut r: Row, d: Vec<u8>) -> u64 {
+    match r.byte(d) { 253 => r.half(d), 254 => r.byte(d) + 506, 255 => r.byte(d) + 253, n => n }
+}
+
+/// Seven bits in each byte; the top one says that more follow.
+fn Row.long(mut r: Row, d: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for _ in 0..5 {
+        let b = r.byte(d)
+        n = n << 7 | (b & 127)
+        if b < 128 { break }
+    }
+    n
+}
+
+fn unwrap_second(d: Vec<u8>) -> Option<Vec<u8>> {
+    let flavor = full(d, 4)
+    if flavor == 0x74746366 { return .None }
+    let head = Row { at: 48, end: d.len() }
+    let list: Vec<(u64, u64, bool)> = []
+    let total: u64 = 0
+    let names: [u8] = KNOWN_TABLES
+    for _ in 0..half(d, 12) {
+        let flags = head.byte(d)
+        let name = if flags & 63 == 63 { head.half(d) << 16 | head.half(d) } else {
+            let k = (flags & 63) * 4
+            names[k].to_u64() << 24 | names[k + 1].to_u64() << 16 | names[k + 2].to_u64() << 8 | names[k + 3].to_u64()
+        }
+        let is_outline = name is 0x676c7966 | 0x6c6f6361
+        let is_changed = if is_outline { flags >> 6 != 3 } else { flags >> 6 != 0 }
+        let size = head.long(d)
+        if is_changed { size = head.long(d) }
+        total += size
+        if total > LARGEST_FONT { return .None }
+        list.push((name, size, is_changed))
+    }
+    let packed_ = full(d, 20)
+    if head.at + packed_ > d.len() { return .None }
+    let plain = cyclops.packing.unbrotli(d.view_of()[head.at..head.at + packed_], total)?
+    if plain.len() != total { return .None }
+    let parts: Vec<Part> = []
+    let offsets: Vec<u8> = []
+    let at: u64 = 0
+    let widths: u64 = 0
+    for (name, size, is_changed) in list {
+        if name == 0x68686561 { widths = half(plain, at + 34) }
+        if name == 0x676c7966 && is_changed {
+            let (outlines, places) = rebuilt(plain, at, at + size)?
+            offsets = places
+            parts.push(Part { name, data: outlines })
+        } else if name == 0x6c6f6361 && is_changed { parts.push(Part { name, data: std.mem.take(mut offsets) }) } else if name == 0x686d7478 && is_changed {
+            // Only the widths. Where a letter begins follows from its outline.
+            let data: Vec<u8> = []
+            for i in 0..widths {
+                write_half(mut data, half(plain, at + 1 + i * 2))
+                write_half(mut data, 0)
+            }
+            parts.push(Part { name, data })
+        } else { parts.push(Part { name, data: plain[at..at + size].to_vec() }) }
+        at += size
+    }
+    // `rebuilt` writes long offsets, and `head` must say so.
+    for i in 0..parts.len() { if parts[i].name == 0x68656164 && parts[i].data.len() > 51 && list_has_changed(list) { parts[i].data[51] = 1 } }
+    .Some(joined(flavor, parts))
+}
+
+fn list_has_changed(list: Vec<(u64, u64, bool)>) -> bool {
+    for l in list { if l.0 == 0x676c7966 && l.2 { return true } }
+    false
+}
+
+/// `glyf` and `loca` from the rows of WOFF2.
+fn rebuilt(d: Vec<u8>, from: u64, end: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+    let count = half(d, from + 4)
+    let rows: Vec<Row> = []
+    let at = from + 36
+    for i in 0..7u64 {
+        let size = full(d, from + 8 + i * 4)
+        if at + size > end { return .None }
+        rows.push(Row { at, end: at + size })
+        at += size
+    }
+    let out: Vec<u8> = []
+    let places: Vec<u8> = []
+    // Which outlines have their borders written down; nobody here needs those.
+    for _ in 0..count {
+        write_full(mut places, out.len())
+        let outlines = rows[0].half(d)
+        if outlines == 0 { continue }
+        if out.len() > LARGEST_FONT { return .None }
+        write_half(mut out, outlines)
+        for _ in 0..4 { write_half(mut out, 0) }
+        if outlines == 0xffff {
+            let flags: u64 = 0x20
+            let has_program = false
+            while flags & 0x20 != 0 {
+                if rows[4].at >= rows[4].end { return .None }
+                flags = rows[4].half(d)
+                write_half(mut out, flags)
+                if flags & 0x100 != 0 { has_program = true }
+                let more = 2 + (if flags & 1 != 0 { 4u64 } else { 2 }) + (if flags & 8 != 0 { 2u64 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 })
+                for _ in 0..more { out.push(rows[4].byte(d).to_u8()) }
+            }
+            if has_program { let _ = rows[3].short(d) }
+            continue
+        }
+        let points: u64 = 0
+        for _ in 0..outlines {
+            points += rows[1].short(d)
+            if points == 0 || points > 65535 || rows[1].at > rows[1].end { return .None }
+            write_half(mut out, points - 1)
+        }
+        // No program that fits the letter to the pixels.
+        write_half(mut out, 0)
+        let steps: Vec<(i64, i64)> = []
+        for _ in 0..points {
+            let flag = rows[2].byte(d)
+            out.push(if flag < 128 { 1 } else { 0 })
+            steps.push(rows[3].step(d, flag & 127))
+        }
+        if rows[2].at > rows[2].end || rows[3].at > rows[3].end { return .None }
+        for s in steps { write_half(mut out, (s.0 & 0xffff).to_u64()) }
+        for s in steps { write_half(mut out, (s.1 & 0xffff).to_u64()) }
+        let _ = rows[3].short(d)
+    }
+    write_full(mut places, out.len())
+    .Some((out, places))
+}
+
+/// The way from one point to the next. Seven bits say how many bytes follow, how they are shared
+/// between the two directions, and the signs.
+fn Row.step(mut r: Row, d: Vec<u8>, kind: u64) -> (i64, i64) {
+    let a = r.byte(d)
+    if kind < 10 { return (0, with_sign(kind, ((kind & 14) << 7) + a)) }
+    if kind < 20 { return (with_sign(kind, ((kind - 10 & 14) << 7) + a), 0) }
+    let (x, y) = if kind < 84 { (1 + (kind - 20 & 0x30) + (a >> 4), 1 + ((kind - 20 & 0x0c) << 2) + (a & 15)) } else if kind < 120 { (1 + ((kind - 84) / 12 << 8) + a, 1 + ((kind - 84) % 12 >> 2 << 8) + r.byte(d)) } else if kind < 124 {
+        let b = r.byte(d)
+        ((a << 4) + (b >> 4), ((b & 15) << 8) + r.byte(d))
+    } else { ((a << 8) + r.byte(d), r.half(d)) }
+    (with_sign(kind, x), with_sign(kind >> 1, y))
+}
+
+fn with_sign(flag: u64, n: u64) -> i64 { if flag & 1 != 0 { n.to_i64() } else { 0 - n.to_i64() } }

@@ -6,7 +6,7 @@ pub enum DataFn {
     NewMap, NewSet, MapGet, MapSet, MapHas, MapDelete, MapClear, MapSize, MapKeys, MapValues, MapEntries, SetAdd, SetHas, SetDelete, SetClear, SetSize, SetValues, SetEntries
     NewRegex, RegexExec, RegexSource, RegexFlags, RegexReplace, RegexSplit
     NewProxy, ProxyParts
-    NewBuffer, NewTyped(TypedKind), BufferSize, BufferSlice, TypedInfo, TypedSet, ReadBytes, WriteBytes, TextEncode, TextDecode
+    NewBuffer, NewTyped(TypedKind), BufferSize, BufferSlice, TypedInfo, TypedSet, TypedFill, ReadBytes, WriteBytes, TextEncode, TextDecode
     MakeDate, DateValue, SetDate
     JsonParse, JsonStringify
     PromiseThen, PromiseResolve, PromiseReject, PromiseState, QueueJob
@@ -23,7 +23,7 @@ fn data_table() -> Vec<(str, DataFn, u32)> {
         ("RegExp.prototype.exec", .RegexExec, 1), ("host.regexSource", .RegexSource, 1), ("host.regexFlags", .RegexFlags, 1)
         ("host.regexReplace", .RegexReplace, 3), ("host.regexSplit", .RegexSplit, 3), ("Proxy", .NewProxy, 2), ("host.proxyParts", .ProxyParts, 1)
         ("get ArrayBuffer.prototype.byteLength", .BufferSize, 0), ("ArrayBuffer.prototype.slice", .BufferSlice, 2)
-        ("host.typedInfo", .TypedInfo, 1), ("host.typedSet", .TypedSet, 3), ("host.readBytes", .ReadBytes, 4), ("host.writeBytes", .WriteBytes, 5)
+        ("host.typedInfo", .TypedInfo, 1), ("host.typedSet", .TypedSet, 3), ("host.typedFill", .TypedFill, 4), ("host.readBytes", .ReadBytes, 4), ("host.writeBytes", .WriteBytes, 5)
         ("host.encodeText", .TextEncode, 1), ("host.decodeText", .TextDecode, 2)
         ("host.makeDate", .MakeDate, 2), ("host.dateValue", .DateValue, 1), ("host.setDate", .SetDate, 2)
         ("JSON.parse", .JsonParse, 2), ("JSON.stringify", .JsonStringify, 3)
@@ -216,6 +216,15 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
                 let n = vm.typed_value(kind, values[i])?
                 vm.typed_set(kind, buffer, from, at.to_u32() + i.to_u32(), n)
             }
+            .Undefined
+        },
+        .TypedFill => {
+            // target, a value of its kind, from, to
+            let .Object(id) = a else { return .Undefined }
+            let .Typed { kind, buffer, from, .. } = vm.objects[id.to_u64()].class else { fail vm.type_error("this is not a typed array") }
+            let first = vm.to_integer(c)?.to_u32()
+            let last = vm.to_integer(vm.arg(args, 3))?.to_u32()
+            for i in first..last { vm.typed_set(kind, buffer, from, i, b) }
             .Undefined
         },
         .ReadBytes | .WriteBytes => {

@@ -13,13 +13,13 @@ const MOST_SURFACE: f64 = 67_108_864.0
 const FINE: f64 = 0.2
 
 @derive(Copy, Eq, bind.Pack)
-enum CanvasFn { NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, Holds, TextBounds, Show, MayDraw }
+enum CanvasFn { NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, Holds, TextBounds, TextWidth, Show, MayDraw }
 
 fn canvas_table() -> Vec<(str, CanvasFn)> {
     [
         ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
         ("writeText", .Write), ("drawPicture", .Draw), ("readPixels", .Read), ("putPixels", .Put), ("pictureFile", .File), ("readPicture", .ReadPicture)
-        ("pathHolds", .Holds), ("textBounds", .TextBounds), ("showSurface", .Show), ("mayDraw", .MayDraw)
+        ("pathHolds", .Holds), ("textBounds", .TextBounds), ("textWidth", .TextWidth), ("showSurface", .Show), ("mayDraw", .MayDraw)
     ]
 }
 
@@ -101,9 +101,9 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value fails { Throw 
             let s = vm.surface(a)?
             let text = vm.to_utf8(b)?
             let n = vm.floats(c)?
-            let face = vm.face(d)?
+            let face = vm.type_of_font(d)?.1
             let m = vm.matrix(e)?
-            let path = vm.fonts.trace(line_of(text, face, n), m)
+            let path = vm.fonts.trace(mut vm.layout.styles.fonts, line_of(text, face, n), m)
             let pencil = vm.arg(args, 7)
             if !(pencil is .Undefined) {
                 let back = m.inverse() ?? return .Undefined
@@ -170,11 +170,18 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value fails { Throw 
         .TextBounds => {
             let text = vm.to_utf8(a)?
             let n = vm.floats(b)?
-            let face = vm.face(c)?
-            let path = vm.fonts.trace(line_of(text, face, n), cyclops.paint.STILL)
+            let (type, face) = vm.type_of_font(c)?
+            let path = vm.fonts.trace(mut vm.layout.styles.fonts, line_of(text, face, n), cyclops.paint.STILL)
             let r = path.bounds() ?? cyclops.paint.Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
-            let (up, down) = cyclops.layout.reach_of(face)
+            let (up, down, _) = type.reach
             vm.array([.Number(r.x), .Number(r.y), .Number(r.x + r.width), .Number(r.y + r.height), .Number(up * n[0]), .Number(down * n[0])])
+        },
+        // text, size, font
+        .TextWidth => {
+            let (text, size) = (vm.to_utf8(a)?, vm.to_number(b)?)
+            let type = vm.type_of_font(c)?.0
+            type.size = size
+            .Number(vm.layout.styles.text_width(text, type))
         },
         // element, surface
         .Show => {
@@ -275,16 +282,25 @@ fn made_pattern(move picture: cyclops.paint.Picture, m: cyclops.paint.Matrix, ac
     .Some(cyclops.paint.Pattern { picture, back: m.inverse()?, repeats_x: across, repeats_y: down, is_sharp: true })
 }
 
-/// The face that the text of a `font` asks for.
-fn Vm.face(mut vm: Vm, font: Value) -> u64 fails { Throw } {
-    let text = cyclops.html.lower(vm.to_utf8(font)?)
-    let is_bold = false
-    let is_slanted = false
+/// What a `font` like `italic 600 16px Inter, sans-serif` asks for.
+fn Vm.type_of_font(mut vm: Vm, font: Value) -> (cyclops.layout.Type, u64) fails { Throw } {
+    let text = vm.to_utf8(font)?
+    let (families, weight, size, is_slanted) = ("", "400", 10.0f64, false)
+    let is_past_size = false
     for word in text.split(" ") {
-        if word is "italic" | "oblique" { is_slanted = true }
-        if word is "bold" | "bolder" | "600" | "700" | "800" | "900" { is_bold = true }
+        if is_past_size {
+            families.push(" ${word}")
+            continue
+        }
+        let end: u64 = 0
+        let letters: [u8] = word
+        while end < letters.len && (letters[end] == 46 || (letters[end] >= 48 && letters[end] <= 57)) { end += 1 }
+        if word is "italic" | "oblique" { is_slanted = true } else if word is "bold" | "bolder" | "lighter" || (end > 0 && end == letters.len) { weight = word.clone() } else if end > 0 { is_past_size = true }
     }
-    cyclops.layout.plain_type(text, is_bold, 10.0).face.number() + (if is_slanted { 1 } else { 0 })
+    if !is_past_size { families = text }
+    let type = vm.layout.styles.named_type(families, weight, is_slanted, size)
+    let face = type.face.number()
+    (type, if is_slanted && face < cyclops.paint.PAGE_FACES { face + 1 } else { face })
 }
 
 /// `n` is the size, where the line starts, and its width.

@@ -113,10 +113,10 @@ fn Layout.rule(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Look
     }
 }
 
-fn Layout.rule_text(l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, mut r: Ruler) {
+fn Layout.rule_text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, mut r: Ruler) {
     let text = if look.keeps_space { doc.nodes[node].text.clone() } else { collapsed(doc.nodes[node].text) }
     let src: [u8] = text
-    let space = char_width(32, look.type.face) * look.size + look.type.spacing
+    let space = letter_width(mut l.styles.fonts, 32, look.type) + look.type.spacing
     let i: u64 = 0
     while i < src.len {
         let from = i
@@ -127,7 +127,7 @@ fn Layout.rule_text(l: Layout, doc: cyclops.dom.Document, node: u64, look: Look,
         }
         i = next_break(src, from, look.breaks == Breaks.All)
         let begins = src[from] == ' '
-        let (width, _) = measure(text[from..i], look.type)
+        let (width, _) = measure(mut l.styles.fonts, text[from..i], look.type)
         if !look.keeps_space && begins && (r.line == 0.0 || is_known(r.tail)) { width -= space }
         if !look.never_wraps {
             // A piece begins with the space that the line may break at.

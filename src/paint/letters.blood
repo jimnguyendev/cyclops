@@ -74,32 +74,48 @@ pub fn Fonts.load_wanted(mut f: Fonts) needs { std.sys.Fs } {
 
 pub fn Fonts.is_empty(f: Fonts) -> bool { f.faces.len() == 0 }
 
+/// Where the letters of a line stand: a face, the shape there and how wide it is.
+fn Fonts.placed(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, f64)> {
+    if line.face >= PAGE_FACES {
+        let choice = ((line.face - PAGE_FACES) / PARTS).to_u32()
+        let fallback = own.fallback(choice)
+        return [if mark.glyph != 0 { (mark.face, mark.glyph, mark.advance) } else { f.placed_letter(fallback, mark.letter) } for mark in own.run(choice, line.letters, line.joins)]
+    }
+    [f.placed_letter(line.face, letter) for letter in line.letters]
+}
+
+fn Fonts.placed_letter(mut f: Fonts, face: u64, letter: u32) -> (u64, u64, f64) {
+    if letter < 32 || is_silent(letter) { return (0, 0, 0.0) }
+    if f.find(face, letter) is .Some(found) { return found }
+    if f.find(face % 4 / 2 * 2, letter) is .Some(found) { return found }
+    if !f.asked.contains(LAST_RESORT) { f.wanted.insert(LAST_RESORT) }
+    (0, 0, 0.55)
+}
+
+/// Adds the outline of a letter, from the fonts of the machine or of the page.
+fn Fonts.outline(f: Fonts, own: PageFonts, face: u64, glyph: u64, m: Matrix, mut p: Path) {
+    if face >= PAGE_FACES { return own.outline(face, glyph, m, mut p) }
+    if f.faces.get_view(face) is .Some(font) { font.outline(glyph, [], m, mut p) }
+}
+
 /// The shapes of a line of text on a canvas, which cannot wait for a file. Without the right font
 /// it is written with a plain one, and without any there is a bar where the text would be.
-pub fn Fonts.trace(mut f: Fonts, line: Line, m: Matrix) -> Path {
+pub fn Fonts.trace(mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) -> Path {
     let p = Path.new()
     if line.letters.is_empty() { return p }
-    if !f.asked.contains(line.face) { f.wanted.insert(line.face) }
-    if f.is_empty() {
+    let plain = if line.face >= PAGE_FACES { own.fallback(((line.face - PAGE_FACES) / PARTS).to_u32()) } else { line.face }
+    if !f.asked.contains(plain) { f.wanted.insert(plain) }
+    if f.is_empty() && line.face < PAGE_FACES {
         p.rect(Rect { x: line.x, y: line.y - line.size * 0.5, width: line.width, height: line.size * 0.5 }, SHARP, false, 0.3)
         return p.mapped(m)
     }
-    let found: Vec<(u64, u64, f64)> = []
+    let found = f.placed(mut own, line)
     let natural: f64 = 0.0
-    for letter in line.letters {
-        let one = if letter < 32 || is_silent(letter) { (0u64, 0u64, 0.0f64) } else {
-            f.find(line.face, letter) ?? f.find(line.face % 4 / 2 * 2, letter) ?? {
-                if !f.asked.contains(LAST_RESORT) { f.wanted.insert(LAST_RESORT) }
-                (0u64, 0u64, 0.55f64)
-            }
-        }
-        natural += one.2 * line.size
-        found.push(one)
-    }
+    for one in found { natural += one.2 * line.size }
     let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
     let x = line.x
     for (face, glyph, advance) in found {
-        if glyph != 0 && f.faces.get_view(face) is .Some(font) { font.outline(glyph, m.after(moved(x, line.y)).after(scaled(line.size, line.size)), mut p) }
+        if glyph != 0 { f.outline(own, face, glyph, m.after(moved(x, line.y)).after(scaled(line.size, line.size)), mut p) }
         x += advance * line.size + spread
     }
     p
@@ -131,6 +147,8 @@ fn Fonts.find(f: Fonts, face: u64, c: u32) -> Option<(u64, u64, f64)> {
 pub struct Line {
     pub letters: Vec<u32>
     pub face: u64
+    /// Whether letters may become one shape.
+    pub joins: bool = true
     pub size: f64
     /// Where it begins, the line that letters stand on, and how wide it is to be.
     pub x: f64
@@ -140,21 +158,17 @@ pub struct Line {
 }
 
 /// Writes a line. The space between letters gives or takes until it is as wide as asked.
-pub fn Canvas.write(mut c: Canvas, mut f: Fonts, line: Line, m: Matrix) {
-    let found: Vec<(u64, u64, f64)> = []
-    let natural: f64 = 0.0
-    for letter in line.letters {
-        let one = if letter < 32 || is_silent(letter) { (0u64, 0u64, 0.0f64) } else { f.find(line.face, letter) ?? (0u64, 0u64, 0.55f64) }
-        natural += one.2 * line.size
-        found.push(one)
-    }
+pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) {
+    let found = f.placed(mut own, line)
     if found.is_empty() { return }
+    let natural: f64 = 0.0
+    for one in found { natural += one.2 * line.size }
     let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
     let ink = packed(line.color)
     let area = c.area()
     let is_upright = m.is_upright() && std.f64.abs(m.a - m.d) < 0.0001
     let size = line.size * m.d
-    if f.faces.len() == 0 {
+    if f.faces.len() == 0 && line.face < PAGE_FACES {
         // No fonts on this machine: a bar shows where the text is.
         let bar = Rect { x: line.x, y: line.y - line.size * 0.5, width: line.width, height: line.size * 0.5 }
         let faint = line.color
@@ -172,7 +186,7 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, line: Line, m: Matrix) {
         if glyph == 0 { continue }
         if !is_upright || size > 160.0 {
             let p = Path.new()
-            if f.faces.get_view(face) is .Some(font) { font.outline(glyph, m.after(moved(here, line.y)).after(scaled(line.size, line.size)), mut p) }
+            f.outline(own, face, glyph, m.after(moved(here, line.y)).after(scaled(line.size, line.size)), mut p)
             c.fill(p, .Plain(line.color), false)
             continue
         }
@@ -180,7 +194,7 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, line: Line, m: Matrix) {
         if px > area.x + area.width || px + size * 2.0 < area.x { continue }
         let quarter = std.f64.floor(px * 4.0 + 0.5)
         let whole_x = std.f64.floor(quarter / 4.0)
-        let shape = f.shape(face, glyph, size, (quarter - whole_x * 4.0).to_u64())
+        let shape = f.shape(own, face, glyph, size, (quarter - whole_x * 4.0).to_u64())
         c.stamp(f.covers[shape], whole_x.to_i64(), std.f64.floor(py + 0.5).to_i64(), ink)
     }
 }
@@ -189,12 +203,12 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, line: Line, m: Matrix) {
 fn is_silent(c: u32) -> bool { (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xad || c == 0xfeff }
 
 /// The cover of a letter around the point it stands on, `quarter` fourths of a pixel to the right.
-fn Fonts.shape(mut f: Fonts, face: u64, glyph: u64, size: f64, quarter: u64) -> u64 {
-    let key = glyph + (face << 16) + (quarter << 22) + ((size * 16.0).to_u64() << 24)
+fn Fonts.shape(mut f: Fonts, own: PageFonts, face: u64, glyph: u64, size: f64, quarter: u64) -> u64 {
+    let key = glyph + (quarter << 16) + ((size * 16.0).to_u64() << 18) + (face << 32)
     if f.shapes.lookup(key) is .Some(at) { return at }
     let p = Path.new()
     let m = moved(quarter.to_f64() / 4.0, 0.0).after(scaled(size, size))
-    if f.faces.get_view(face) is .Some(font) { font.outline(glyph, m, mut p) }
+    f.outline(own, face, glyph, m, mut p)
     let cover = cover_of(p, Rect { x: -1000.0, y: -1000.0, width: 2000.0, height: 2000.0 }, false) ?? Cover { left: 0, top: 0, width: 0, height: 0, cells: [] }
     f.covers.push(cover)
     f.shapes.insert(key, f.covers.len() - 1)

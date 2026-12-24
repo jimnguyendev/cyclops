@@ -63,6 +63,8 @@ const windows = new Map(); let windowCount = 0; // the ones this page has made, 
 const MAX_WINDOWS = 200; // the browser itself stops earlier, but asking costs time
 
 const FRAME = field();
+/** The number of the window in a frame, if its page lives elsewhere. */
+host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
   const doc = host.newDocument(""), local = Object.create(null); f = { document: doc, url: "about:blank", element: e, number: ++windowCount, isFar: false, isAwaited: false };

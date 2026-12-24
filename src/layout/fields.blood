@@ -55,7 +55,7 @@ fn Layout.paint_replaced(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
         width: std.f64.max(0.0, r.width - look.border.left - look.border.right - p.left - p.right), height: std.f64.max(0.0, r.height - look.border.top - look.border.bottom - p.top - p.bottom)
     }
     match doc.nodes[node].name {
-        "img" | "canvas" => if l.shown_photos.lookup(node) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) },
+        "img" | "canvas" | "iframe" => if l.shown_photos.lookup(node) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) },
         "::before" | "::after" => {
             for one in cyclops.css.split(l.styles.words.text(l.styles.specified(doc, node, P_CONTENT)), ' ') { if url_of(one) is .Some(url) { l.paint_photo(doc, mut s, node, url, inner) } }
         },
@@ -127,12 +127,12 @@ fn Layout.paint_label(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     let look = l.look(doc, node)
     let color = if is_hint { grey(117.0) } else { l.color_of(doc, mut s, node, P_COLOR) }
     let letters: Vec<u32> = [if look.type.is_upper { capital(c) } else { c } for c: u32 in text.chars()]
-    let width = l.widths_of(letters, look.type)
+    let width = widths_of(mut l.styles.fonts, letters, look.type)
     let line = normal_line(look.type)
     let x = if is_centered || look.text_align == Align.Center { room.x + std.f64.max(0.0, (room.width - width) / 2.0) } else { room.x }
     let y = room.y + (room.height - line) / 2.0 + baseline(look.type, line)
     let face = l.face_of(doc, node)
-    s.canvas.write(mut s.fonts, cyclops.paint.Line { letters, face, size: look.size, x, y, width, color }, s.m)
+    s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x, y, width, color }, s.m)
 }
 
 /// A picture as `object-fit` puts it into its box.
@@ -162,7 +162,7 @@ fn Layout.paint_marker(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
     let r = l.placed[node].rect
     let p = l.edges(doc, look.padding, r.width, look.size)
     let x = r.x + look.border.left + p.left
-    let (up, _, _) = reach(look.type.face)
+    let (up, _, _) = look.type.reach
     let first = l.placed[node].first
     let base = if is_known(first) { r.y + first } else { r.y + look.border.top + p.top + baseline(look.type, look.line_height) }
     let color = l.color_of(doc, mut s, node, P_COLOR)
@@ -181,9 +181,9 @@ fn Layout.paint_marker(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
     }
     let text = if kind.starts_with("\"") || kind.starts_with("'") { unquoted(kind) } else { "${numeral(place_in_list(doc, node), kind)}. " }
     let letters: Vec<u32> = [c for c: u32 in text.chars()]
-    let width = l.widths_of(letters, look.type)
+    let width = widths_of(mut l.styles.fonts, letters, look.type)
     let face = l.face_of(doc, node)
-    s.canvas.write(mut s.fonts, cyclops.paint.Line { letters, face, size: look.size, x: x - width, y: base, width, color }, s.m)
+    s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x: x - width, y: base, width, color }, s.m)
 }
 
 fn whole(doc: cyclops.dom.Document, node: u64, name: str) -> Option<i64> { .Some(std.num.parse_i64((doc.attr(node, name) ?? "").trim().clone()) ?? return .None) }

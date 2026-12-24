@@ -1,4 +1,4 @@
-/// TrueType fonts: which shape a character has, and the shape itself.
+/// Fonts: which shape a character has, and the shape itself.
 ///
 /// A font file is a list of tables. `cmap` leads from characters to shapes, `loca` says where in
 /// `glyf` a shape begins, `hmtx` how far the next letter stands. A shape is made of points, some of
@@ -18,18 +18,37 @@ pub struct Font {
     cmap: u64
     /// 4 for the table of the first 65,536 characters, 12 for the one of all.
     format: u32
+    /// Characters are written from 0xf000 on, as old fonts of symbols do.
+    is_symbols: bool
+    /// Outlines of the other kind, see `cff.blood`.
+    postscript: Option<PostScript>
+    /// What a variable font has, see `vary.blood`.
+    axes: Vec<Axis>
+    avar: u64
+    gvar: u64
+    /// Tables about letters that stand together, see `shaping.blood`.
+    gsub: u64
+    gpos: u64
+    kern: u64
+    /// How far the letters reach up and down, and the room between lines, as parts of the size.
+    pub up: f64
+    pub down: f64
+    pub gap: f64
 }
 
 fn half(d: Vec<u8>, at: u64) -> u64 { if at + 1 < d.len() { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { 0 } }
 fn full(d: Vec<u8>, at: u64) -> u64 { half(d, at) * 65536 + half(d, at + 2) }
 fn signed(n: u64) -> i64 { if n >= 32768 { n.to_i64() - 65536 } else { n.to_i64() } }
 
-/// Reads a font. `None` for kinds that are not known here, such as those with outlines in `CFF`.
+/// Reads a font. `None` for kinds that are not known here.
 pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
     // A collection has several fonts.
     let start = if full(data, 0) == 0x74746366 { full(data, 12 + index * 4) } else { 0 }
-    let f = Font { data: [], units: 1000.0, glyf: 0, loca: 0, is_long: false, hmtx: 0, widths: 0, count: 0, cmap: 0, format: 0 }
-    let cmap: u64 = 0
+    let f = Font {
+        data: [], units: 1000.0, glyf: 0, loca: 0, is_long: false, hmtx: 0, widths: 0, count: 0, cmap: 0, format: 0, is_symbols: false
+        postscript: .None, axes: [], avar: 0, gvar: 0, gsub: 0, gpos: 0, kern: 0, up: 0.0, down: 0.0, gap: 0.0
+    }
+    let (cmap, hhea, about): (u64, u64, u64) = (0, 0, 0)
     for i in 0..half(data, start + 4) {
         let entry = start + 12 + i * 16
         let at = full(data, entry + 8)
@@ -41,21 +60,39 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
             0x676c7966 => f.glyf = at,
             0x6c6f6361 => f.loca = at,
             0x686d7478 => f.hmtx = at,
-            0x68686561 => f.widths = half(data, at + 34),
+            0x68686561 => {
+                hhea = at
+                f.widths = half(data, at + 34)
+            },
+            0x4f532f32 => about = at,
+            0x43464620 => f.postscript = read_postscript(data, at),
+            0x66766172 => f.axes = read_axes(data, at),
+            0x61766172 => f.avar = at,
+            0x67766172 => f.gvar = at,
+            0x47535542 => f.gsub = at,
+            0x47504f53 => f.gpos = at,
+            0x6b65726e => f.kern = at,
             0x6d617870 => f.count = half(data, at + 4),
             0x636d6170 => cmap = at,
             _ => {},
         }
     }
-    if f.glyf == 0 || f.loca == 0 || cmap == 0 || f.widths == 0 { return .None }
+    if ((f.glyf == 0 || f.loca == 0) && f.postscript.is_none()) || cmap == 0 || f.widths == 0 { return .None }
+    // The font says itself which of its measures it means.
+    let measures = if about != 0 && (half(data, about + 62) & 128 != 0 || (half(data, hhea + 4) == 0 && half(data, hhea + 6) == 0)) { about + 68 } else { hhea + 4 }
+    f.up = signed(half(data, measures)).to_f64() / f.units
+    f.down = 0.0 - signed(half(data, measures + 2)).to_f64() / f.units
+    f.gap = std.f64.max(0.0, signed(half(data, measures + 4)).to_f64() / f.units)
     for i in 0..half(data, cmap + 2) {
         let entry = cmap + 4 + i * 8
         let at = cmap + full(data, entry + 4)
         let format = half(data, at)
         let is_wide = format == 12
-        if is_wide || (format == 4 && f.format != 12 && (half(data, entry) == 0 || half(data, entry + 2) == 1)) {
+        let is_symbols = half(data, entry) == 3 && half(data, entry + 2) == 0
+        if is_wide || (format == 4 && (f.format == 0 || f.is_symbols) && (is_symbols || half(data, entry) == 0 || half(data, entry + 2) == 1)) {
             f.format = format.to_u32()
             f.cmap = at
+            f.is_symbols = is_symbols
         }
     }
     if f.format == 0 { return .None }
@@ -65,6 +102,11 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
 
 /// The shape of a character, 0 if the font has none.
 pub fn Font.glyph(f: Font, c: u32) -> u64 {
+    let found = f.look_up(c)
+    if found == 0 && f.is_symbols && c < 256 { f.look_up(c + 0xf000) } else { found }
+}
+
+fn Font.look_up(f: Font, c: u32) -> u64 {
     let code = c.to_u64()
     let d = f.data
     if f.format == 12 {
@@ -97,20 +139,44 @@ pub fn Font.glyph(f: Font, c: u32) -> u64 {
 /// How far the next letter stands, as a part of the size.
 pub fn Font.advance(f: Font, glyph: u64) -> f64 { half(f.data, f.hmtx + std.num.min(glyph, f.widths - 1) * 4).to_f64() / f.units }
 
-/// Adds a shape to `p`. `m` leads from the units of the font, with y upwards, to where it goes.
-pub fn Font.outline(f: Font, glyph: u64, m: Matrix, mut p: Path) {
-    let k = 1.0 / f.units
-    f.add(glyph, m.after(scaled(k, 0.0 - k)), mut p, 0)
+/// The same at a place on the axes of a variable font.
+pub fn Font.advance_at(f: Font, glyph: u64, spot: Vec<f64>) -> f64 {
+    let plain = f.advance(glyph)
+    if spot.is_empty() || f.postscript.is_some() { return plain }
+    let (from, to) = f.range_of(glyph)
+    let count: u64 = if to <= from { 0 } else {
+        let outlines = signed(half(f.data, from))
+        if outlines < 0 { f.parts(from + 10).len() } else if outlines == 0 { 0 } else { half(f.data, from + 8 + outlines.to_u64() * 2) + 1 }
+    }
+    let steps = f.steps(glyph, spot, std.Vec.filled(count + 4, (0.0, 0.0)), [])
+    plain + (steps[count + 1].0 - steps[count].0) / f.units
 }
 
-fn Font.add(f: Font, glyph: u64, m: Matrix, mut p: Path, depth: u64) {
-    if glyph >= f.count || depth > 6 { return }
+/// Adds a shape to `p`. `m` leads from the units of the font, with y upwards, to where it goes.
+/// `spot` is a place on the axes of a variable font, or empty.
+pub fn Font.outline(f: Font, glyph: u64, spot: Vec<f64>, m: Matrix, mut p: Path) {
+    let k = 1.0 / f.units
+    let to = m.after(scaled(k, 0.0 - k))
+    let room: u64 = 100
+    if f.postscript is .Some(letters) { letters.outline(f.data, glyph, to, mut p) } else { f.add(glyph, spot, to, mut p, mut room) }
+}
+
+fn Font.range_of(f: Font, glyph: u64) -> (u64, u64) {
     let d = f.data
+    if glyph >= f.count { return (0, 0) }
     let (from, to) = if f.is_long { (full(d, f.loca + glyph * 4), full(d, f.loca + glyph * 4 + 4)) } else { (half(d, f.loca + glyph * 2) * 2, half(d, f.loca + glyph * 2 + 2) * 2) }
-    if to <= from { return }
-    let at = f.glyf + from
+    (f.glyf + from, f.glyf + to)
+}
+
+fn Font.add(f: Font, glyph: u64, spot: Vec<f64>, m: Matrix, mut p: Path, mut room: u64) {
+    // Letters made of others, and those of others again, must come to an end.
+    if room == 0 { return }
+    room -= 1
+    let d = f.data
+    let (at, to) = f.range_of(glyph)
+    if to <= at { return }
     let outlines = signed(half(d, at))
-    if outlines < 0 { return f.add_parts(at + 10, m, mut p, depth) }
+    if outlines < 0 { return f.add_parts(at + 10, glyph, spot, m, mut p, mut room) }
     let ends: Vec<u64> = [half(d, at + 10 + i * 2) for i in 0..outlines.to_u64()]
     if ends.is_empty() { return }
     let count = ends[ends.len() - 1] + 1
@@ -138,6 +204,11 @@ fn Font.add(f: Font, glyph: u64, m: Matrix, mut p: Path, depth: u64) {
     for k in 0..count {
         y += f.step(mut i, flags[k], 4, 32)
         points[k].1 = y.to_f64()
+    }
+    if !spot.is_empty() {
+        for _ in 0..4 { points.push((0.0, 0.0)) }
+        let steps = f.steps(glyph, spot, points, ends)
+        for k in 0..count { points[k] = (points[k].0 + steps[k].0, points[k].1 + steps[k].1) }
     }
     let first: u64 = 0
     for end in ends {
@@ -190,10 +261,11 @@ fn trace(points: Vec<(f64, f64)>, flags: Vec<u8>, first: u64, end: u64, m: Matri
 
 fn middle(a: (f64, f64), b: (f64, f64)) -> (f64, f64) { ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) }
 
-/// A shape made of others: a letter and its accent.
-fn Font.add_parts(f: Font, from: u64, m: Matrix, mut p: Path, depth: u64) {
+/// A shape made of others: a letter and its accent. Which ones, and where each goes.
+fn Font.parts(f: Font, from: u64) -> Vec<(u64, Matrix)> {
     let d = f.data
     let i = from
+    let out: Vec<(u64, Matrix)> = []
     for _ in 0..32 {
         let flags = half(d, i)
         let glyph = half(d, i + 2)
@@ -228,8 +300,22 @@ fn Font.add_parts(f: Font, from: u64, m: Matrix, mut p: Path, depth: u64) {
             t.d = part(d, i + 6)
             i += 8
         }
-        f.add(glyph, m.after(t), mut p, depth + 1)
-        if flags & 0x20 == 0 { return }
+        out.push((glyph, t))
+        if flags & 0x20 == 0 { break }
+    }
+    out
+}
+
+fn Font.add_parts(f: Font, from: u64, glyph: u64, spot: Vec<f64>, m: Matrix, mut p: Path, mut room: u64) {
+    let parts = f.parts(from)
+    let steps: Vec<(f64, f64)> = if spot.is_empty() { [] } else { f.steps(glyph, spot, std.Vec.filled(parts.len() + 4, (0.0, 0.0)), []) }
+    for i in 0..parts.len() {
+        let (inner, t) = parts[i]
+        if !steps.is_empty() {
+            t.e += steps[i].0
+            t.f += steps[i].1
+        }
+        f.add(inner, spot, m.after(t), mut p, mut room)
     }
 }
 

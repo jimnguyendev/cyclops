@@ -534,6 +534,11 @@ fn Layout.close(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow) {
     let moves = std.mem.take(mut f.moves)
     let by = if spare <= 0.0 { 0.0 } else if f.align is .Center { spare / 2.0 } else if f.align is .End { spare } else { 0.0 }
     let height = f.up + f.down
+    if f.tail > 0.0 && moves.len() > 0 && moves[moves.len() - 1].what is .Spot(i, j) && l.spots[i][j].len > 0 {
+        // Nobody sees it, and it belongs to no box.
+        l.spots[i][j].width = std.f64.max(0.0, l.spots[i][j].width - f.tail)
+        l.spots[i][j].len -= 1
+    }
     for p in moves {
         let down = match p.hangs {
             .Line => f.up - p.up,
@@ -587,8 +592,8 @@ fn Layout.stand(mut l: Layout, doc: cyclops.dom.Document, c: u64, its: Look, aro
             hangs = .Bottom
             up = height
         },
-        "text-top" => up = reach(around.type.face).0 * around.size,
-        "text-bottom" => up = height - reach(around.type.face).1 * around.size,
+        "text-top" => up = around.type.reach.0 * around.size,
+        "text-bottom" => up = height - around.type.reach.1 * around.size,
         _ => up += l.lift(doc, c, its, around.size),
     }
     up += f.raise
@@ -815,9 +820,9 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
     up += f.raise
     down -= f.raise
     // The box of the text itself is as high as its letters.
-    let (above, below) = (rounded(reach(look.type.face).0 * look.size), rounded(reach(look.type.face).1 * look.size))
+    let (above, below) = (rounded(look.type.reach.0 * look.size), rounded(look.type.reach.1 * look.size))
     let height = above + below
-    let space = char_width(32, look.type.face) * look.size + look.type.spacing
+    let space = letter_width(mut l.styles.fonts, 32, look.type) + look.type.spacing
     let mine = l.spots.len()
     l.spots.push([])
     let src: [u8] = text
@@ -835,7 +840,7 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
         }
         if keeps && f.never_wraps { while i < src.len && src[i] != '\n' { i += 1 } } else { i = next_break(src, from, is_loose) }
         let begins = src[from] == ' ' && !keeps
-        let (width, units) = measure(text[from..i], look.type)
+        let (width, units) = measure(mut l.styles.fonts, text[from..i], look.type)
         // Of two spaces one is shown, and none at the start of a line.
         let is_first = !f.has_line || f.used == f.left
         let hides = begins && (is_first || f.is_spaced)
@@ -928,7 +933,7 @@ fn Layout.span_box(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: 
     let look = l.look(doc, e)
     let padding = l.edges(doc, look.padding, 0.0, size)
     padding = Sides { top: padding.top + look.border.top, right: padding.right + look.border.right, bottom: padding.bottom + look.border.bottom, left: padding.left + look.border.left }
-    let (up, down, _) = reach(look.type.face)
+    let (up, down, _) = look.type.reach
     let ends = Ends { left: std.f64.INFINITY, top: std.f64.INFINITY, right: 0.0 - std.f64.INFINITY, bottom: 0.0 - std.f64.INFINITY, foot: 0.0 - std.f64.INFINITY }
     l.spread(doc, e, mut ends, 0)
     let wide = padding.left + padding.right
@@ -982,7 +987,7 @@ pub fn Layout.box_of(l: Layout, node: u64) -> Option<(Rect, f64)> {
     if node < l.placed.len() && l.placed[node].run == l.runs { .Some((l.placed[node].rect, l.placed[node].scroll)) } else { .None }
 }
 
-pub fn Layout.spots_of(l: Layout, node: u64) -> Vec<Spot> { if node < l.texts.len() && l.texts[node].0 == l.runs { l.spots[l.texts[node].1].clone() } else { [] } }
+pub fn Layout.spots_of(l: Layout, node: u64) -> Vec<Spot> { if node < l.texts.len() && l.texts[node].0 == l.runs { [s for s in l.spots[l.texts[node].1] if s.len > 0] } else { [] } }
 
 /// The elements at a point of the page, the topmost first.
 pub fn Layout.hit(mut l: Layout, doc: cyclops.dom.Document, x: f64, y: f64) -> Vec<u64> {
