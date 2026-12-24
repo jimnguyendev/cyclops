@@ -8,6 +8,9 @@ const js = (code) => `<!doctype html><title>x</title><body><p id=p>text</p><scri
 /** Functions that recurse, loop and ask for memory until something stops them. */
 const EVIL = `const e = new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob("AGFzbQEAAAABDQNgAW8Bb2AAAGAAAX8CBwEBZQFmAAADBgUBAAECAgQEAW8AAQUDAQABBy8HAW0CAAF0AQAEZGVlcAABBGJhY2sAAgdmb3JldmVyAAMEZ3JvdwAEBHdpZGUABQo+BQQAEAELBgAgABAACwcAA0AMAAsLEQADQEHoB0AAQX9HDQALPwALFgADQNBvQcCEPfwPAEF/Rw0AC/wQAAs="), (c) => c.charCodeAt(0))), { e: { f: (x) => e.back(x) } }).exports;`;
 const PAGES = {
+  "frames in frames without end": js(`const f = document.createElement("iframe"), n = +location.search.slice(1) || 0; f.src = "http://" + (location.hostname === "localhost" ? "127.0.0.1" : "localhost") + ":" + location.port + location.pathname + "?" + (n + 1); document.body.append(f);`),
+  "very many frames": js(`for (let i = 0; i < 5000; i++) { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port + "/none?" + i; document.body.append(f); }`),
+  "frames that shout at each other": js(`if (parent === window) { for (let i = 0; i < 3; i++) { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port + location.pathname + "?" + i; document.body.append(f); } } onmessage = (e) => { for (let i = 0; i < 2; i++) e.source.postMessage("x".repeat(1000), "*"); }; if (parent !== window) parent.postMessage("a", "*");`),
   "prototype through a proxy to itself": js(`const o = {}, p = new Proxy(o, {}); Object.setPrototypeOf(o, p); for (const f of [() => o.x, () => { o.x = 1; }, () => "x" in o, () => { for (const k in o); }]) try { f(); } catch {}`),
   "proxies in proxies": js(`let p = () => 1; for (let i = 0; i < ${DEEP}; i++) p = new Proxy(p, {}); for (const f of [() => typeof p, () => p.x, () => p(), () => new p, () => Array.isArray(p), () => Object.keys(p), () => ({}) instanceof p, () => Object.freeze(p), () => delete p.x]) try { f(); } catch {}`),
   "bound functions in bound functions": js(`let f = function () {}; for (let i = 0; i < ${DEEP}; i++) f = f.bind(null); for (const g of [() => f(), () => new f, () => ({}) instanceof f, () => f.name]) try { g(); } catch {}`),
@@ -39,7 +42,7 @@ const server = createServer((request, response) => {
   const n = /^\/(\d+)/.exec(request.url)?.[1] ?? /\/(\d+)/.exec(request.headers.referer ?? "")?.[1] ?? 0;
   response.setHeader("content-type", "text/html");
   response.end(wanted[n]?.[1] ?? "");
-}).listen(0, "127.0.0.1");
+}).listen(0);
 await new Promise((done) => server.on("listening", done));
 let bad = 0, next = 0;
 await Promise.all(Array.from({ length: 2 }, async () => {

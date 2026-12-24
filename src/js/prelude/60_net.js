@@ -20,7 +20,7 @@ const ask = host.ask = (kind, about, body, on) => { let buffer; if (body !== und
 host.setHook("answer", (id, what, json, buffer) => { const on = waiting.get(id); if (on === undefined) return; if (what === "end" || what === "fail") waiting.delete(id); on(what, json === "" ? {} : JSON.parse(json), buffer === undefined ? undefined : new Uint8Array(buffer)); });
 const giveUp = host.giveUp = (id) => { if (waiting.delete(id) && !host.cancel(id)) ask("cancel", { id }); };
 /** Loads something for the page itself, like a script. `then(error, response, bytes)`. */
-host.loadFile = (url, type, then) => ask("fetch", { url, method: "GET", headers: [["Accept", "*/*"]], type, redirect: "follow" }, undefined, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
+host.loadFile = (url, type, then, { method = "GET", body, type: bodyType } = {}) => ask("fetch", { url, method, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
 
 // Streams
 
@@ -83,14 +83,14 @@ class FileList { constructor() { throw new TypeError("Illegal constructor"); } i
 defineProperty(FileList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 host.fileList = (files) => { const l = host.create(FileList.prototype); files.forEach((f, i) => { l[i] = f; }); defineProperty(l, "length", { value: files.length }); return l; };
 /** Files a debugger puts into `<input type=file>`: [{ name, type, data: base64 }]. */
-host.setHook("files", (node, json) => { const files = JSON.parse(json).map((f) => new File([Uint8Array.from(window.atob(f.data), (c) => c.charCodeAt(0))], f.name, { type: f.type })); host.FILES.set(node, host.fileList(files)); host.fire(node, "input", { bubbles: true, composed: true }); host.fire(node, "change", { bubbles: true }); });
+host.setHook("files", (node, json) => { const files = JSON.parse(json).map((f) => new File([new Uint8Array(host.bytesOfBase64(f.data))], f.name, { type: f.type })); host.FILES.set(node, host.fileList(files)); host.fire(node, "input", { bubbles: true, composed: true }); host.fire(node, "change", { bubbles: true }); });
 class FileReader extends EventTarget {
   #state = 0; #result = null; #error = null; #run = 0; get readyState() { return this.#state; } get result() { return this.#result; } get error() { return this.#error; }
   #read(b, make) { if (!host.isBlob(b)) throw new TypeError("Failed to execute 'readAs' on 'FileReader': parameter 1 is not of type 'Blob'."); if (this.#state === 1) throw fault("InvalidStateError", "The object is already busy reading Blobs."); this.#state = 1; this.#result = null; const run = ++this.#run, n = b.size; host.setTimer(() => { if (run !== this.#run) return; const P = window.ProgressEvent; host.fire(this, "loadstart", { loaded: 0, total: n, lengthComputable: true }, P); this.#result = make(BLOB.get(b).bytes); this.#state = 2; host.fire(this, "progress", { loaded: n, total: n, lengthComputable: true }, P); host.fire(this, "load", { loaded: n, total: n, lengthComputable: true }, P); host.fire(this, "loadend", { loaded: n, total: n, lengthComputable: true }, P); }, 0, false); }
   readAsText(b, label = "utf-8") { this.#read(b, (x) => decode(x, label)); } readAsArrayBuffer(b) { this.#read(b, (x) => x.slice().buffer); } readAsDataURL(b) { this.#read(b, (x) => `data:${b.type || "application/octet-stream"};base64,${base64(x)}`); } readAsBinaryString(b) { this.#read(b, binary); } abort() { if (this.#state !== 1) return; this.#run++; this.#state = 2; this.#result = null; host.fire(this, "abort", {}, window.ProgressEvent); host.fire(this, "loadend", {}, window.ProgressEvent); }
 }
 host.handlers(FileReader.prototype, ["onload", "onloadstart", "onloadend", "onprogress", "onerror", "onabort"]); platform(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
-const binary = (b) => { const out = []; for (let i = 0; i < b.length; i += 4096) out.push(String.fromCharCode(...b.subarray(i, i + 4096))); return out.join(""); }, base64 = (b) => window.btoa(binary(b));
+const binary = (b) => host.latinText(b.buffer, b.byteOffset, b.length), base64 = (b) => window.btoa(binary(b));
 
 // FormData
 
@@ -164,8 +164,8 @@ const local = host.localAnswer = (url) => {
   if (url.startsWith("blob:")) { const b = host.blobs.get(url.split("#")[0]); return b === undefined ? { error: "ERR_FILE_NOT_FOUND" } : { type: b.type, bytes: BLOB.get(b).bytes }; }
   const m = /^data:([^,]*?)(;base64)?,([\s\S]*)$/i.exec(url.split("#")[0]);
   if (m === null) return url.startsWith("data:") ? { error: "ERR_INVALID_URL" } : null;
-  const text = m[3].replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
-  try { return { type: m[1] || "text/plain;charset=US-ASCII", bytes: m[2] ? Uint8Array.from(window.atob(text), (c) => c.charCodeAt(0)) : /[^\x00-\xff]/.test(text) ? encode(text) : Uint8Array.from(text, (c) => c.charCodeAt(0)) }; } catch { return { error: "ERR_INVALID_URL" }; }
+  const text = m[3].includes("%") ? m[3].replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))) : m[3];
+  try { return { type: m[1] || "text/plain;charset=US-ASCII", bytes: new Uint8Array(m[2] ? host.bytesOfBase64(text) : host.latinBytes(text) ?? encode(text).buffer) }; } catch { return { error: "ERR_INVALID_URL" }; }
 };
 /** What goes over the wire: `on(what, about, bytes)`. Answers a function that stops it. */
 const send = (r, on) => {

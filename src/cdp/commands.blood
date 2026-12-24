@@ -91,9 +91,9 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
             }
             let rules = filter(params)
             b.sessions[s].discovers = .Some(rules)
-            if wants(b.sessions[s].discovers, .Browser) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${browser_info()}}") }
+            if wants(b.sessions[s].discovers, "browser") { b.event(s, "Target.targetCreated", "{\"targetInfo\":${browser_info()}}") }
             for i in 0..b.targets.len() {
-                for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
+                for kind in b.kinds(i) { if wants(b.sessions[s].discovers, b.type_of(i, kind)) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
             }
             DONE
         },
@@ -108,12 +108,14 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
             let client = b.sessions[s].client
             let tabs: Vec<u64> = [t.tab.id for t in b.targets]
             for tab in tabs {
-                // The browser's session finds tabs or pages, a tab's session its page.
-                let kinds: Vec<Kind> = match b.sessions[s].kind { .Browser => [.Tab, .Page], .Tab => if b.sessions[s].tab == tab { [.Page] } else { [] }, .Page => [] }
+                let .Some(i) = b.target(tab) else { continue }
+                // The browser's session finds tabs or pages, a tab's session its page, a page's session its frames.
+                let outer: u64 = if b.targets[i].tab.maker is .Some(m) && m.is_frame { m.tab } else { 0 }
+                let kinds: Vec<Kind> = match b.sessions[s].kind { .Browser => if outer == 0 { [.Tab, .Page] } else { [] }, .Tab => if b.sessions[s].tab == tab { [.Page] } else { [] }, .Page => if b.sessions[s].tab == outer { [.Page] } else { [] } }
                 for kind in kinds {
                     let is_there = b.sessions.any { x => x.client == client && x.parent == parent && x.tab == tab && x.kind == kind && !x.id.is_empty() }
-                    if wants(b.sessions[s].attaches, kind) && !is_there {
-                        let waits = b.target(tab) is .Some(i) && b.targets[i].first_visit.is_some()
+                    if wants(b.sessions[s].attaches, b.type_of(i, kind)) && !is_there {
+                        let waits = b.targets[i].first_visit.is_some()
                         let _ = b.attach(s, tab, kind, waits)
                     }
                 }
@@ -123,13 +125,15 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
         "Target.createTarget" => {
             let context = b.context(params)?
             let url = need(params, "url")?
-            let tab = b.open(context, 0, cyclops.page.Visit { url: address_of(url) })
-            "{\"targetId\":${q(page_name(tab))}}"
+            let tab = b.new_tab(context, .None)
+            let id = tab.id
+            b.open(move tab, cyclops.page.Visit { url: address_of(url) })
+            "{\"targetId\":${q(page_name(id))}}"
         },
         "Target.getTargets" => {
             let rules = Option.Some(filter(params))
             let list: Vec<str> = []
-            for i in 0..b.targets.len() { for kind in [Kind.Tab, Kind.Page] { if wants(rules, kind) { list.push(b.info(i, kind)) } } }
+            for i in 0..b.targets.len() { for kind in b.kinds(i) { if wants(rules, b.type_of(i, kind)) { list.push(b.info(i, kind)) } } }
             "{\"targetInfos\":[${std.text.join(list, ",")}]}"
         },
         "Target.getTargetInfo" => {
@@ -145,7 +149,8 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
             "{\"targetInfo\":${b.info(i, kind)}}"
         },
         "Target.attachToTarget" => {
-            let (tab, kind) = b.find(need(params, "targetId")?)?
+            let name = need(params, "targetId")?
+            let (tab, kind) = if name == "BR0W5E2" { (0u64, Kind.Browser) } else { b.find(name)? }
             "{\"sessionId\":${q(b.attach(s, tab, kind, false))}}"
         },
         "Target.attachToBrowserTarget" => "{\"sessionId\":${q(b.attach(s, 0, .Browser, false))}}",

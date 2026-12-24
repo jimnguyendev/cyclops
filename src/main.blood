@@ -52,35 +52,35 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 
 priv fn fetch(args: Vec<str>) -> u8
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
-    let opened: Result<cyclops.page.Shared, std.sys.IoError> = try cyclops.page.Shared.new()
+    let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.Browser.new()
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
         return 1
     }
-    let shared = move made
-    let tab = cyclops.page.Tab.new(1, 0)
+    let browser = move made
+    browser.is_single = true
     let settle = std.num.parse_u64(option(args, "--wait") ?? "") ?? 1000
     let limit = std.num.parse_u64(option(args, "--timeout") ?? "") ?? 30_000
-    let is_there = cyclops.page.load(mut shared, mut tab, cyclops.cdp.address_of(args[1]), settle.to_f64(), limit)
+    let trouble = load(mut browser, cyclops.cdp.address_of(args[1]), settle.to_f64(), limit)
     let code: u8 = 0
-    if !is_there {
-        std.sys.Stdio.eprintln("cyclops: ${args[1]}: ${tab.trouble}")
+    if !trouble.is_empty() {
+        std.sys.Stdio.eprintln("cyclops: ${args[1]}: ${trouble}")
         code = 1
     } else if option(args, "--eval") is .Some(script) {
-        let result: Result<cyclops.js.Value, cyclops.js.Throw> = try tab.vm.run(script, "eval")
+        let result: Result<cyclops.js.Value, cyclops.js.Throw> = try browser.targets[0].tab.vm.run(script, "eval")
         match result {
-            .Ok(value) => code = say("${tab.vm.inspect(value)}\n"),
+            .Ok(value) => code = say("${browser.targets[0].tab.vm.inspect(value)}\n"),
             .Err(thrown) => {
-                std.sys.Stdio.eprintln("Uncaught ${tab.vm.error_text(thrown.value)}")
+                std.sys.Stdio.eprintln("Uncaught ${browser.targets[0].tab.vm.error_text(thrown.value)}")
                 code = 1
             },
         }
     } else {
         let what = if args.contains("--markdown") { "markdown" } else if args.contains("--text") { "text" } else if args.contains("--links") { "links" } else { "html" }
-        code = say("${tab.extract(what)}\n")
+        code = say("${browser.targets[0].tab.extract(what)}\n")
     }
-    if args.contains("--console") { for line in tab.vm.console { std.sys.Stdio.eprintln("${line.kind}: ${line.text}") } }
-    shared.close()
+    if args.contains("--console") { for line in browser.targets[0].tab.vm.console { std.sys.Stdio.eprintln("${line.kind}: ${line.text}") } }
+    browser.close()
     code
 }
 

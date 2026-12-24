@@ -33,7 +33,8 @@ pub fn serve(port: u16, first: str)
     let browser = Browser.new()?
     defer browser.close()
     std.sys.Poll.register_fd(mut browser.shared.net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    let _ = browser.open(0, 0, cyclops.page.Visit { url: address_of(first) })
+    let tab = browser.new_tab(0, .None)
+    browser.open(move tab, cyclops.page.Visit { url: address_of(first) })
     std.sys.Stdio.eprintln("DevTools listening on ws://127.0.0.1:${actual}/devtools/browser")
     let clients: Vec<Client> = std.Vec.new_linear()
     defer std.Vec.drain_with(move clients) { move c => leave(move c) }
@@ -215,7 +216,9 @@ priv fn greet(mut c: Client, mut browser: Browser, port: u16)
     if plain == "/json/new" {
         let cut = path.find("?") ?? path.len()
         let url = if cut < path.len() { std.text.from_utf8_lossy(cyclops.page.unescape(path[cut + 1..path.len()].clone())) } else { "about:blank" }
-        let tab = browser.open(0, 0, cyclops.page.Visit { url: address_of(url) })
+        let made = browser.new_tab(0, .None)
+        let tab = made.id
+        browser.open(move made, cyclops.page.Visit { url: address_of(url) })
         return respond(mut c, "200 OK", listing(browser, browser.target(tab) ?? 0, base))
     }
     for t in browser.targets {

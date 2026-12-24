@@ -7,6 +7,7 @@ namespace cyclops.js
 pub enum HostFn {
     SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Defer
     UrlPage, SetUrl, FunctionInfo, Report, IsClass, Digest, RunJobs, Pack, Unpack, SplitCss, CssRules
+    BytesOf, TextOf, FromBase64, ToBase64
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
@@ -14,8 +15,29 @@ fn host_table() -> Vec<(str, HostFn)> {
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
         ("load", .Load), ("loadModule", .LoadModule), ("defer", .Defer), ("pageUrl", .UrlPage), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
-        ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules),
+        ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
+        ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
     ]
+}
+
+/// Reads base64 as web pages do: white space does not count, and the `=` at the end may be missing.
+fn base64_bytes(text: Vec<u8>) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = Vec.with_capacity<u8>(text.len())
+    for c in text { if !(c is 9 | 10 | 12 | 13 | 32) { digits.push(c) } }
+    if digits.len() % 4 == 0 { for _ in 0..2 { if !digits.is_empty() && digits[digits.len() - 1] == '=' { digits.truncate(digits.len() - 1) } } }
+    if digits.len() % 4 == 1 { return .None }
+    let out: Vec<u8> = Vec.with_capacity<u8>(digits.len() / 4 * 3 + 2)
+    let (bits, count): (u32, u32) = (0, 0)
+    for c in digits {
+        let value: u8 = if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= 'a' && c <= 'z' { c - 'a' + 26 } else if c >= '0' && c <= '9' { c - '0' + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { return .None }
+        bits = ((bits << 6) | value.to_u32()) & 0xffffff
+        count += 6
+        if count >= 8 {
+            count -= 8
+            out.push(((bits >> count) & 255).to_u8())
+        }
+    }
+    .Some(out)
 }
 
 fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
@@ -105,6 +127,25 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
                 _ => return .Undefined,
             }
             return .Object(vm.new_buffer(move out))
+        },
+        // Characters below 256 are bytes, and the other way round.
+        .BytesOf => {
+            let text = vm.strings[vm.to_string(a)?.to_u64()].text.clone()
+            return match text { .Narrow(bytes) => .Object(vm.new_buffer(move bytes)), .Wide(_) => .Undefined }
+        },
+        .FromBase64 => {
+            let text = vm.strings[vm.to_string(a)?.to_u64()].text.clone()
+            let .Narrow(bytes) = text else { return .Undefined }
+            let .Some(out) = base64_bytes(bytes) else { return .Undefined }
+            return .Object(vm.new_buffer(move out))
+        },
+        // a buffer, from where, how many
+        .TextOf | .ToBase64 => {
+            let buffer = vm.this_buffer(a)?
+            let (from, count) = (vm.to_number(b)?.to_u64(), vm.to_number(vm.arg(args, 2))?.to_u64())
+            let end = std.num.min(from + count, vm.buffers[buffer].len())
+            let part = vm.buffers[buffer][std.num.min(from, end)..end].to_vec()
+            return if f == HostFn.TextOf { vm.string(.Narrow(move part)) } else { vm.str_(std.enc.base64_str(part, .Standard)) }
         },
         .SplitCss => {
             // Splits CSS at a character (a space stands for any white space) outside brackets and quotes.

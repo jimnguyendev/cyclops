@@ -1,0 +1,130 @@
+/// The windows that pages make: frames, and windows of their own.
+///
+/// A frame with a page of another origin is a tab like any other, with a machine of its own, so
+/// that neither page can touch the other. This is where the two still meet: messages go from one to
+/// the other, the outer page is told when the inner one has loaded, and what a debugger does over
+/// the frame is done inside it. To a debugger such a frame is a target of the type "iframe", as it
+/// is in Chrome. (Frames of the same origin stay in the page, see `prelude/72_frames.js`.)
+namespace cyclops.cdp
+
+/// One page has no more frames than this, those inside its frames included.
+priv const MAX_FRAMES: u64 = 50
+
+/// The tab with the outermost page around this one.
+priv fn Browser.top_of(b: Browser, i: u64) -> u64 { if b.targets[i].tab.maker is .Some(m) && m.is_frame { m.top } else { b.targets[i].tab.id } }
+
+/// What the current page of tab `i` calls `window`.
+fn Browser.window(b: Browser, i: u64, window: u64) -> Option<u64> {
+    let (id, document) = (b.targets[i].tab.id, b.targets[i].tab.number)
+    for k in 0..b.targets.len() { if b.targets[k].tab.maker is .Some(m) && m.tab == id && m.document == document && m.window == window { return .Some(k) } }
+    .None
+}
+
+/// The outer page counts a frame as loaded, whatever became of it.
+priv fn Browser.end_wait(mut b: Browser, i: u64, window: u64) { b.targets[i].tab.vm.run_hook("frameLoaded", [.Number(window.to_f64())]) }
+
+/// Shows a page in a window of the page in tab `i`: in one that is there, or in a new frame.
+pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u64, u64), move visit: cyclops.page.Visit)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    // A page from the network must not read files of this machine.
+    if visit.url.starts_with("file:") && !b.targets[i].tab.url.starts_with("file:") { return b.end_wait(i, window) }
+    if b.window(i, window) is .Some(k) {
+        visit.replaces = true
+        b.targets[k].awaits_load = true
+        if b.targets[k].first_visit.is_some() { b.targets[k].first_visit = .Some(move visit) } else { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
+        return
+    }
+    let outer = b.targets[i].tab.id
+    let top = b.top_of(i)
+    let count: u64 = 0
+    for t in b.targets { if t.tab.maker is .Some(m) && m.is_frame && m.top == top { count += 1 } }
+    // A page inside itself would never end.
+    let is_loop = false
+    let at = Option.Some(i)
+    while at is .Some(k) {
+        let around: view cyclops.page.Tab = b.targets[k].tab
+        is_loop = is_loop || visit.url == around.url[0..around.url.find("#") ?? around.url.len()]
+        at = if around.maker is .Some(m) && m.is_frame { b.target(m.tab) } else { .None }
+    }
+    if is_loop || count >= MAX_FRAMES { return b.end_wait(i, window) }
+    let maker = cyclops.page.Maker { tab: outer, document: b.targets[i].tab.number, window, is_frame: true, top }
+    let tab = b.new_tab(b.targets[i].tab.context, .Some(maker))
+    tab.name = name.clone()
+    tab.width = size.0
+    tab.height = size.1
+    tab.ancestors = [b.targets[i].tab.origin()]
+    for origin in b.targets[i].tab.ancestors { tab.ancestors.push(origin.clone()) }
+    if b.target(top) is .Some(t) { tab.top_host = b.targets[t].tab.host() }
+    let id = tab.id
+    let frame = q(page_name(id))
+    b.emit(outer, .Page, "Page.frameAttached", "{\"frameId\":${frame},\"parentFrameId\":${q(page_name(outer))}}")
+    let told = b.targets[i].tab.vm.str_(page_name(id))
+    b.targets[i].tab.vm.run_hook("frameId", [.Number(window.to_f64()), told])
+    b.open(move tab, move visit)
+    // For the debugger of the outer page the frame is now somebody else's.
+    b.emit(outer, .Page, "Page.frameDetached", "{\"frameId\":${frame},\"reason\":\"swap\"}")
+}
+
+/// Closes the frames of tab `id` that belong to a document it does not show any more.
+pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let old: Vec<u64> = []
+    for t in b.targets { if t.tab.maker is .Some(m) && m.is_frame && m.tab == id && m.document != document { old.push(t.tab.id) } }
+    for frame in old { b.shut(frame) }
+}
+
+/// Tells the page around a frame that the page in it has loaded, once for each page.
+pub fn Browser.tell_loaded(mut b: Browser, i: u64) {
+    let .Some(m) = b.targets[i].tab.maker else { return }
+    if !m.is_frame || !(b.targets[i].awaits_load || b.targets[i].told_load != b.targets[i].tab.number) { return }
+    if !b.targets[i].tab.is_loaded || b.targets[i].tab.is_travelling() || b.targets[i].first_visit.is_some() { return }
+    b.targets[i].awaits_load = false
+    b.targets[i].told_load = b.targets[i].tab.number
+    if b.target(m.tab) is .Some(outer) && b.targets[outer].tab.number == m.document { b.end_wait(outer, m.window) }
+}
+
+pub fn Browser.is_mail_done(b: Browser) -> bool { b.mail.is_empty() }
+
+/// Two pages may talk if they are in one tab of the user, or if one has opened the other.
+priv fn Browser.may_talk(b: Browser, i: u64, k: u64) -> bool {
+    let (one, other) = (b.top_of(i), b.top_of(k))
+    if one == other { return true }
+    for (here, there) in [(one, other), (other, one)] {
+        if b.target(here) is .Some(t) && b.targets[t].tab.maker is .Some(m) && b.target(m.tab) is .Some(o) && b.top_of(o) == there { return true }
+    }
+    false
+}
+
+/// Brings a message to its page.
+pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Clock } {
+    let Letter { from: sender, document, window, tab, target, json, body } = move letter
+    let .Some(i) = b.target(sender) else { return }
+    if b.targets[i].tab.number != document { return }
+    let found = match window { .Some(w) => b.window(i, w), .None => b.target(tab) }
+    let .Some(k) = found else { return }
+    if b.targets[k].tab.is_bare || !b.may_talk(i, k) { return }
+    let from = b.targets[i].tab.origin()
+    let to = b.targets[k].tab.origin()
+    // Messages over a port have no target.
+    if !(target.is_empty() || target == "*" || to == (if target == "/" { from.clone() } else { target.clone() })) {
+        let text = "Failed to execute 'postMessage' on 'DOMWindow': The target origin provided ('${target}') does not match the recipient window's origin ('${to}')."
+        return b.targets[i].tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text, at_ms: cyclops.net.wall_ms() })
+    }
+    let at = "\"tab\":${b.targets[i].tab.id}"
+    if b.targets[i].tab.maker is .Some(m) && m.tab == b.targets[k].tab.id && m.document == b.targets[k].tab.number { at = "\"window\":${m.window}" }
+    b.targets[k].tab.hear("{\"origin\":${q(from)},\"at\":{${at}}}", json, move body)
+}
+
+/// Does over the page in a frame what a debugger did over the frame.
+pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, params: str) needs { std.sys.Clock, std.sys.Random } {
+    let .Some(k) = b.window(i, window) else { return }
+    b.watch(b.targets[k].tab.id)
+    let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(method), b.targets[k].tab.vm.str_(params), .Number(0.0)]
+    let _ = b.targets[k].tab.vm.ask("command", args)
+}
+
+/// Something inside a frame has the focus.
+pub fn Browser.pass_focus(mut b: Browser, i: u64) {
+    let .Some(m) = b.targets[i].tab.maker else { return }
+    if m.is_frame && b.target(m.tab) is .Some(outer) && b.targets[outer].tab.number == m.document { b.targets[outer].tab.vm.run_hook("frameFocused", [.Number(m.window.to_f64())]) }
+}

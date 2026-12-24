@@ -97,7 +97,7 @@ const canFocus = (e) => { const n = nameOf(e); if (host.space(e) !== 0) return f
 const focusOn = (e) => { if (focused.element === e || !host.isConnected(e) || !(canFocus(e) || has(e, "tabindex")) || isDisabled(e)) return; moveFocus(e); };
 const moveFocus = (next) => {
   const old = focused.element, F = window.FocusEvent;
-  focused.element = next;
+  focused.element = next; if (next !== null) host.onFocus?.();
   if (old !== null && host.isConnected(old)) { commit(old); host.fire(old, "blur", { relatedTarget: next, composed: true }, F); host.fire(old, "focusout", { relatedTarget: next, bubbles: true, composed: true }, F); }
   if (next !== null && focused.element === next) { BEFORE.set(next, valueOf(next)); host.fire(next, "focus", { relatedTarget: old, composed: true }, F); host.fire(next, "focusin", { relatedTarget: old, bubbles: true, composed: true }, F); }
 };
@@ -107,6 +107,8 @@ const commit = host.commit = (e) => { if (TYPED.get(e)) { TYPED.set(e, false); i
 const valueOf = (e) => isHtml(e, "input", "textarea", "select") ? e.value : undefined;
 host.focused = (doc) => { const e = focused.element; if (e !== null && host.isConnected(e) && host.ownerOf(e) === doc) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
 host.focusedElement = () => focused.element !== null && host.isConnected(focused.element) ? focused.element : null;
+/** Something inside a frame has the focus; the frame itself hears nothing of it. */
+host.setFocused = (e) => { if (focused.element !== e) { moveFocus(null); focused.element = e; host.onFocus?.(); } };
 host.moveFocus = moveFocus; host.canFocus = canFocus;
 
 // The classes

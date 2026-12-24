@@ -172,7 +172,7 @@ const describeNode = (n, depth, pierce) => {
   if (kind === 1) {
     out.attributes = host.attrNames(n).flatMap((k) => [k, attr(n, k)]);
     if (n === document.documentElement) out.frameId = setup.frame;
-    if (isHtml(n, "iframe")) { const d = n.contentDocument; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
+    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = n.contentDocument; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
     const shadow = host.SHADOW.get(n); if (shadow) out.shadowRoots = [{ ...describeNode(shadow, pierce ? depth : 0, pierce), shadowRootType: shadow.mode }];
     if (isHtml(n, "template")) out.templateContent = describeNode(host.content(n), 0, false);
   } else if (kind === 9) Object.assign(out, { documentURL: n.URL, baseURL: n.baseURI, xmlVersion: "", compatibilityMode: n.compatMode === "BackCompat" ? "QuirksMode" : "NoQuirksMode" });
@@ -214,7 +214,7 @@ const dom = {
   "DOM.getBoxModel"(p) { return boxModel(nodeOf(p)); },
   "DOM.getContentQuads"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n), r = host.rectOf(e); if (r.width === 0 && r.height === 0) refuse("Could not compute content quads."); return { quads: [quad(r.x, r.y, r.width, r.height)] }; },
   "DOM.getNodeForLocation"(p) { const e = host.elementsAt(document, p.x, p.y)[0] ?? refuse("No node found at given location"); return { backendNodeId: idOf(e), nodeId: idOf(e), frameId: setup.frame }; },
-  "DOM.getFrameOwner"() { refuse("Frame with the given id was not found."); },
+  "DOM.getFrameOwner"(p) { const e = host.farFrameById(p.frameId) ?? refuse("Frame with the given id was not found."); return { backendNodeId: idOf(e), nodeId: idOf(e) }; },
   "DOM.performSearch"(p) { const q = p.query, low = q.toLowerCase(), found = []; let bySelector = []; try { bySelector = [...document.querySelectorAll(q)]; } catch {} const walk = (n) => { const kind = host.kind(n); if (kind === 3 ? host.data(n).toLowerCase().includes(low) : kind === 1 && (host.name(n).includes(low) || host.attrNames(n).some((k) => attr(n, k).toLowerCase().includes(low)) || bySelector.includes(n))) found.push(n); for (const c of childrenOf(n)) walk(c); }; walk(document); const searchId = `search-${++searches}`; searchResults.set(searchId, found); return { searchId, resultCount: found.length }; },
   "DOM.getSearchResults"(p) { return { nodeIds: (searchResults.get(p.searchId) ?? refuse("No search session with given id found")).slice(p.fromIndex, p.toIndex).map(idOf) }; },
   "DOM.discardSearchResults"(p) { searchResults.delete(p.searchId); return {}; },
@@ -372,10 +372,20 @@ const accessibility = {
   "Accessibility.queryAXTree"(p) { const n = p.nodeId === undefined && p.backendNodeId === undefined && p.objectId === undefined ? document : nodeOf(p); return { nodes: axTree(n).filter((x) => !x.ignored && (p.role === undefined || x.role.value === p.role) && (p.accessibleName === undefined || x.name.value === p.accessibleName)) }; },
 };
 
+/** What is done over a frame of another origin, or typed while it has the focus, belongs to the page in it. */
+let touched;
+const passOn = (method, p) => {
+  const isTouch = method === "Input.dispatchTouchEvent", at = isTouch ? p.touchPoints[0] : p, isPointer = isTouch || p.x !== undefined;
+  if (at === undefined) { const f = touched; touched = undefined; if (f !== undefined) ask("input", { window: f.number, method, params: p }); return f !== undefined; }
+  const e = isPointer ? host.elementsAt(document, at.x, at.y)[0] ?? null : host.focusedElement(), f = host.farFrame(e); if (isTouch) touched = f; if (f === undefined) return false;
+  if (isPointer) { const r = host.rectOf(e), move = (q) => ({ ...q, x: q.x - r.x - e.clientLeft, y: q.y - r.y - e.clientTop }); p = isTouch ? { ...p, touchPoints: p.touchPoints.map(move) } : move(p); }
+  ask("input", { window: f.number, method, params: p }); return true;
+};
+
 const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessibility);
 host.setHook("command", (method, json, ticket) => {
   const run = COMMANDS[method]; if (run === undefined) return null;
-  try { const r = run(JSON.parse(json), ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
+  try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
   catch (e) { if (e instanceof Refused) return JSON.stringify({ error: { code: e.code, message: e.message } }); return JSON.stringify({ error: { code: -32000, message: String(e?.message ?? e) } }); }
 });
 host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); });

@@ -1,4 +1,4 @@
-// The window: where the page is, what the browser says about itself, frames, workers, and the
+// The window: where the page is, what the browser says about itself, workers, and the
 // order in which a page's scripts run.
 (function (host, window) {
 "use strict";
@@ -8,14 +8,14 @@ const { defineProperty, setPrototypeOf } = Object;
 const attr = host.attr, has = host.hasAttr;
 const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
 /** Properties of the window that a script may replace. Their functions are named and check `this`. */
-const getter = (names) => { for (const k of Object.keys(names)) { const own = (self) => { if (self !== window && self !== undefined && self !== null) throw new TypeError("Illegal invocation"); }, d = Object.getOwnPropertyDescriptor({ get v() { own(this); return names[k](); }, set v(v) { own(this); defineProperty(window, k, { value: v, writable: true, enumerable: true, configurable: true }); } }, "v"); for (const how of ["get", "set"]) defineProperty(d[how], "name", { value: `${how} ${k}`, configurable: true }); defineProperty(window, k, { ...d, enumerable: true, configurable: true }); } };
+const getter = host.windowGetters = (names) => { for (const k of Object.keys(names)) { const own = (self) => { if (self !== window && self !== undefined && self !== null) throw new TypeError("Illegal invocation"); }, d = Object.getOwnPropertyDescriptor({ get v() { own(this); return names[k](); }, set v(v) { own(this); defineProperty(window, k, { value: v, writable: true, enumerable: true, configurable: true }); } }, "v"); for (const how of ["get", "set"]) defineProperty(d[how], "name", { value: `${how} ${k}`, configurable: true }); defineProperty(window, k, { ...d, enumerable: true, configurable: true }); } };
 
 class Window extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(Window, { TEMPORARY: 0, PERSISTENT: 1 });
-/** `<div id="box">` is also the global `box`, as long as nothing else has that name. */
-const named = (k) => { if (typeof k !== "string" || k === "") return undefined; const e = document.getElementById(k) ?? (/["\\\n]/.test(k) ? null : document.querySelector(`:is(a,embed,form,iframe,img,object)[name="${k}"]`)); return e === null ? undefined : isHtml(e, "iframe") ? e.contentWindow ?? undefined : e; };
+/** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window. */
+const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
-for (const k of ["window", "self", "frames", "parent", "top"]) defineProperty(window, k, { value: window, writable: k !== "window" && k !== "top", enumerable: true, configurable: k !== "window" && k !== "top" });
+for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: k !== "window" });
 host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n), "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
 
 // Where the page is
@@ -36,7 +36,7 @@ const navigate = host.navigate = (url, options = {}) => {
 class Location {
   constructor() { throw new TypeError("Illegal constructor"); }
   get href() { return info.url; } set href(v) { navigate(v); } assign(v) { navigate(v); } replace(v) { navigate(v, { replace: true }); } reload() { ask("navigate", { url: info.url, reload: true, replace: true }); } toString() { return info.url; }
-  get origin() { return host.originOf(here()); } get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
+  get origin() { return host.originOf(here()); }
 }
 for (const k of ["protocol", "host", "hostname", "port", "pathname", "search"]) { const d = Object.getOwnPropertyDescriptor({ get [k]() { return new window.URL(info.url)[k]; }, set [k](v) { const u = new window.URL(info.url); u[k] = v; navigate(u.href); } }, k); defineProperty(Location.prototype, k, { ...d, enumerable: true, configurable: true }); }
 // Setting the same hash does nothing, and an empty one leaves the `#`, so that the page stays.
@@ -58,19 +58,19 @@ class History {
 }
 platform(History); own({ history: host.create(History.prototype) });
 host.setHook("go", (n) => { window.history.go(n); });
-host.followLink = (e, event) => { const target = attr(e, "target") ?? "", href = attr(e, "href"); if (href === null) return; if (has(e, "download")) { ask("download", { url: e.href, name: attr(e, "download") }); return; } if (/^(mailto|tel|sms|intent):/i.test(href)) return; if (target === "_blank" || event.ctrlKey || event.metaKey) { ask("open", { url: e.href, opener: false }); return; } const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined; if (frame) frame.src = e.href; else navigate(e.href); };
+host.followLink = (e, event) => { const target = attr(e, "target") ?? "", href = attr(e, "href"); if (href === null) return; if (has(e, "download")) { ask("download", { url: e.href, name: attr(e, "download") }); return; } if (/^(mailto|tel|sms|intent):/i.test(href)) return; if (target === "_blank" || event.ctrlKey || event.metaKey) { ask("open", { url: e.href, opener: false }); return; } const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined; if (frame) frame.src = e.href; else if (!event.isTrusted || !host.leaveTo(target, e.href)) navigate(e.href); };
 host.submitForm = (form, { method, action, target, encoding, data }) => {
   const list = host.PAIRS.get(data), u = new window.URL(action), plain = list.map(([k, v]) => [k, typeof v === "string" ? v.replace(/\r\n?|\n/g, "\r\n") : v.name]), query = new window.URLSearchParams(plain).toString();
-  if (method === "get") { u.search = query; navigate(u.href); return; }
+  const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined;
+  if (method === "get") { u.search = query; if (frame) host.visitFrame(frame, u.href); else if (!host.leaveTo(target ?? "", u.href)) navigate(u.href); return; }
   const [body, type] = encoding === "multipart/form-data" ? host.multipart(list) : encoding === "text/plain" ? [host.encode(plain.map(([k, v]) => `${k}=${v}\r\n`).join("")), encoding] : [host.encode(query), encoding];
-  navigate(u.href, { method: "POST", type, body });
+  if (frame) host.visitFrame(frame, u.href, { method: "POST", type, body }); else if (!host.leaveTo(target ?? "", u.href, { method: "POST", type, body })) navigate(u.href, { method: "POST", type, body });
 };
-const windowOf = (url) => { const w = { closed: false, opener: window, name: "", close() { w.closed = true; }, focus() {}, blur() {}, postMessage() {}, location: { href: url, assign(u) { ask("open", { url: host.resolve(String(u)), opener: true }); }, replace(u) { this.assign(u); }, toString: () => url }, document: null }; return w; };
 def(window, {
-  open(url = "", target = "_blank") { if (target === "_self" || target === "_top" || target === "_parent") { navigate(url); return window; } const to = url === "" ? "about:blank" : host.resolve(String(url)); ask("open", { url: to, opener: true }); return windowOf(to); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
+  open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { if (!host.leaveTo(target, to)) navigate(to); return window; } if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
   alert(m = "") { host.dialog("alert", String(m)); }, confirm(m = "") { return host.dialog("confirm", String(m)); }, prompt(m = "", d = "") { return host.dialog("prompt", String(m), String(d)); },
   scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); }, scrollBy(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(host.scroll.x + (+x || 0), host.scroll.y + (+y || 0)); },
-  postMessage(data, to = "/", transfer = undefined) { if (isObject(to)) { transfer = to.transfer; to = to.targetOrigin ?? "/"; } const v = host.clone(data), origin = location.origin; if (to !== "*" && to !== "/" && !host.sameOrigin(String(to), info.url)) return; host.setTimer(() => host.fire(window, "message", { data: v, origin, source: window, ports: Array.isArray(transfer) ? transfer.filter((p) => p instanceof window.MessagePort) : [] }, window.MessageEvent), 0, false); },
+  postMessage(data, to = "/", transfer = undefined) { if (isObject(to)) { transfer = to.transfer; to = to.targetOrigin ?? "/"; } const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports), origin = location.origin; if (to !== "*" && to !== "/" && !host.sameOrigin(String(to), info.url)) return; host.setTimer(() => host.fire(window, "message", { data: v, origin, source: window, ports }, window.MessageEvent), 0, false); },
   requestIdleCallback(f, o = {}) { return host.setTimer(() => { const from = host.now(); f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (host.now() - from)) }); }, 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); }, captureEvents() {}, releaseEvents() {}, find() { return false; },
   reportError(e) { host.report(e); },
 });
@@ -107,29 +107,7 @@ const held = new Map(), locks = { async request(name, options, f = options) { co
 own({ navigator: host.create(Navigator.prototype) }); own({ clientInformation: window.navigator });
 class Notification extends EventTarget { static get permission() { return "denied"; } static requestPermission(f) { f?.("denied"); return Promise.resolve("denied"); } constructor(title, o = {}) { super(); this.title = String(title); this.body = o.body ?? ""; host.setTimer(() => host.fire(this, "error", {}), 0, false); } close() {} } host.handlers(Notification.prototype, ["onclick", "onclose", "onerror", "onshow"]); platform(Notification);
 
-// Frames: a document of their own, in the same machine. Their scripts do not run.
-
-const FRAME = field();
-host.frameOf = (e) => {
-  let f = FRAME.get(e); if (f !== undefined) return f;
-  const doc = host.newDocument(""), local = Object.create(null); f = { document: doc, url: "about:blank", element: e };
-  const base = { get document() { return f.document; }, get location() { return f.location; }, set location(v) { e.src = v; }, get parent() { return window; }, get top() { return window; }, get frameElement() { return e; }, get name() { return attr(e, "name") ?? ""; }, get innerWidth() { return host.rectOf(e).width; }, get innerHeight() { return host.rectOf(e).height; }, get length() { return 0; }, get closed() { return !host.isConnected(e); }, opener: null, postMessage(data) { const v = host.clone(data); host.setTimer(() => host.fire(target, "message", { data: v, origin: location.origin, source: window }, window.MessageEvent), 0, false); }, eval: (t) => (0, eval)(String(t)) };
-  const target = new EventTarget();
-  f.location = { get href() { return f.url; }, set href(v) { e.src = v; }, assign(v) { e.src = v; }, replace(v) { e.src = v; }, reload() { loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return f.url.split(":")[0] + ":"; }, get hash() { return ""; }, get search() { return ""; }, get pathname() { return f.url === "about:blank" ? "blank" : new window.URL(f.url).pathname; }, get host() { return ""; }, get hostname() { return ""; }, get port() { return ""; } };
-  f.window = new Proxy(target, { get(t, k) { if (k === "window" || k === "self" || k === "frames" || k === "globalThis") return f.window; if (k in local) return local[k]; if (k in base) return base[k]; const v = k in EventTarget.prototype ? t[k] : window[k]; return v; }, set(t, k, v) { if (k === "location") base.location = v; else local[k] = v; return true; }, has: (t, k) => k in local || k in base || k in window, deleteProperty: (t, k) => delete local[k], getPrototypeOf: () => Window.prototype });
-  host.infoOf(doc).window = f.window; host.infoOf(doc).isFrame = true; FRAME.set(e, f); return f;
-};
-const loadFrame = (e) => {
-  const f = host.frameOf(e), done = () => { if (host.isConnected(e)) host.fire(e, "load", {}); };
-  const show = (html, url) => { const d = host.newDocument(html); f.document = d; f.url = url; host.infoOf(d).url = url; host.infoOf(d).window = f.window; done(); };
-  if (has(e, "srcdoc")) { const t = attr(e, "srcdoc"); later(() => show(t, "about:srcdoc")); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { later(done); return; }
-  const url = e.src; pendingLoad(1); const known = host.localAnswer(url); if (known !== null) { later(() => { show(host.decode(known.bytes ?? new Uint8Array()), url); pendingLoad(-1); }); return; }
-  host.loadFile(url, "Document", (error, head, bytes) => { const isHtml = head?.headers.some((h) => /^content-type$/i.test(h[0]) && /html/i.test(h[1])); if (error === null && isHtml) { show(host.decode(bytes), head.url); if (!host.sameOrigin(head.url, info.url)) { f.isOther = true; } } else done(); pendingLoad(-1); });
-};
 const later = (f) => host.setTimer(f, 0, false);
-const frameDocument = Object.getOwnPropertyDescriptor(window.HTMLIFrameElement.prototype, "contentDocument").get;
-defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { const d = frameDocument.call(this); return d !== null && FRAME.get(this).isOther ? null : d; }, enumerable: true, configurable: true });
 
 // Workers: the script runs in the same machine, in a scope of its own
 
@@ -159,7 +137,7 @@ const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter
 const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : host.decode(known.bytes), url)); return; } host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); else if (head.status >= 400) host.log("error", `Failed to load resource: the server responded with a status of ${head.status} (${head.statusText}) ${url}`); const bad = error !== null || head.status >= 400 || head.headers.some((h) => /^content-type$/i.test(h[0]) && /^(image|audio|video)\/|^text\/csv/i.test(h[1])); then(bad ? null : host.decode(bytes), head?.url ?? url); }); };
 const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } runScript(s, text, url, true); host.fire(s, "load", {}); };
 let loadBlockers = 0, isParsed = false, isLoaded = false;
-const pendingLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
+const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
 const inOrder = []; // scripts a page added with `async = false` wait for each other
 const drainOrder = () => { while (inOrder.length && inOrder[0].ready) { const { s, text, url } = inOrder.shift(); finish(s, text, url); pendingLoad(-1); } };
 const startScript = (s) => {
@@ -178,9 +156,9 @@ const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ??
 /** Pictures are not fetched. Pages that wait for one are told it is there. */
 const loadImage = (e, src) => { const token = {}; host.images.set(e, { done: false, token }); const url = host.resolve(src, e), known = host.localAnswer(url); later(() => { if (host.images.get(e)?.token !== token) return; const size = known?.bytes ? sizeOfImage(known.bytes) : null; if (known !== null && size === null) { host.images.set(e, { done: true, width: 0, height: 0 }); host.fire(e, "error", {}); return; } host.images.set(e, { done: true, width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) }); const own = host.images.get(e); host.setImage(e, own.width, own.height); host.fire(e, "load", {}); }); };
 const sizeOfImage = (b) => { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) return [v.getUint32(16), v.getUint32(20)]; if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49) return [v.getUint16(6, true), v.getUint16(8, true)]; if (b[0] === 0xff && b[1] === 0xd8) { let i = 2; while (i + 9 < b.length) { if (b[i] !== 0xff) { i++; continue; } if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc3) return [v.getUint16(i + 7), v.getUint16(i + 5)]; i += 2 + v.getUint16(i + 2); } return null; } const t = host.decode(b.subarray(0, 600)); if (/<svg/i.test(t)) return [+/width="([\d.]+)/.exec(t)?.[1] || 300, +/height="([\d.]+)/.exec(t)?.[1] || 150]; return b.length > 12 && /^RIFF....WEBP/s.test(host.binary(b.subarray(0, 12))) ? [1, 1] : null; };
-host.onSource = (e, name, value) => { if (name === "img") loadImage(e, value); else if (name === "iframe") { if (host.isConnected(e)) loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
-host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) loadFrame(e); });
-host.onInsert = (e) => { if (host.ownerOf(e) !== document) return; switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": loadFrame(e); break; case "img": if (has(e, "src") && !host.images.has(e)) loadImage(e, attr(e, "src")); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onSource = (e, name, value) => { if (name === "img") loadImage(e, value); else if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
+host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
+host.onInsert = (e) => { if (host.ownerOf(e) !== document) return; switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if (has(e, "src") && !host.images.has(e)) loadImage(e, attr(e, "src")); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
   const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
@@ -211,7 +189,7 @@ const start = () => {
   const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
   step();
 };
-host.setHook("start", (json) => { const c = JSON.parse(json); Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; });
+host.setHook("start", (json) => { const c = JSON.parse(json); Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

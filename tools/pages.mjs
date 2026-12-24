@@ -10,16 +10,32 @@ const PAGES = [
   { name: "WebAssembly over the network", html: `<script>WebAssembly.instantiateStreaming(fetch("/add.wasm")).then((r) => { window.sum = r.instance.exports.add(40, 2); });</script>`, ask: `sum`, want: 42 },
   { name: "measuring text on a canvas", html: `<canvas></canvas>`, ask: `(() => { const c = document.querySelector("canvas").getContext("2d"); c.font = "20px sans-serif"; const one = c.measureText("ab").width; c.font = "40px sans-serif"; return [one > 0, c.measureText("ab").width === 2 * one, c.measureText("").width]; })()`, want: [true, true, 0] },
   { name: "the items of a flex box are lines of innerText", html: `<div id="a" style="display:flex"><span>one</span><span>two</span></div><div id="b"><span>one</span><span>two</span></div>`, ask: `[a.innerText, b.innerText]`, want: ["one\ntwo", "onetwo"] },
+  { name: "a picture of three megabytes in its address", html: `<script>const i = new Image(); i.onload = () => { window.size = [i.width, i.src.length]; }; i.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUAAAAHCAYAAAA" + "A".repeat(3e6);</script>`, ask: `size`, want: [5, 3000061] },
+  { name: "messages to a frame of another origin", html: `<iframe id="f" src="http://localhost:PORT/echo"></iframe><script>const w = f.contentWindow; window.log = []; onmessage = (e) => { log.push(e.data === "ready" ? [e.data, e.source === w, e.origin === f.src.slice(0, -5)] : e.data); if (e.data === "ready") { w.postMessage({ n: -0, d: new Date(5), m: new Map([[1, new Uint8Array([7])]]), b: 10n }, "http://localhost:PORT"); w.postMessage("lost", "http://example.com"); } }; f.onload = () => log.push("load");</script>`, ask: `[log.length, log.find((x) => x[0] === "ready"), log.find((x) => x.got)?.kinds, log.find((x) => x.got)?.got.m.get(1)[0], Object.is(log.find((x) => x.got)?.got.n, -0), log.find((x) => x.got)?.from, log.find((x) => x.got)?.isParent, log.includes("load"), f.contentDocument]`, want: [3, ["ready", true, true], ["[object Number]", "[object Date]", "[object Map]", "[object BigInt]"], 7, true, true, true, true, null] },
+  { name: "a port to a frame of another origin", html: `<script>onmessage = (e) => { const c = new MessageChannel(); c.port1.onmessage = (m) => { window.said = m.data; }; e.source.postMessage({ port: true }, "*", [c.port2]); c.port1.postMessage({ a: [1, 2] }); };</script><iframe src="http://localhost:PORT/echo"></iframe>`, ask: `window.said`, want: ["over the port", { a: [1, 2] }] },
+  { name: "what a frame of another origin sees", html: `<script>onmessage = (e) => { window.said = e.data; };</script><iframe name="inside" width="200" src="http://localhost:PORT/around"></iframe>`, ask: `[said, (() => { try { frames[0].document; } catch (e) { return e.name; } })(), frames.inside === frames[0], frames.length]`, want: [["SecurityError", true, true, "inside", 1, 200, ""], "SecurityError", true, 1] },
+  { name: "frames in frames", html: `<script>window.all = []; onmessage = (e) => { all.push(e.data); };</script><iframe src="http://localhost:PORT/outer"></iframe>`, ask: `all`, want: [["deep", "127.0.0.1", false]] },
+  { name: "a frame that is taken out", html: `<iframe id="f" src="http://localhost:PORT/echo"></iframe><script>onmessage = () => { const w = f.contentWindow; f.remove(); window.gone = [w.closed, frames.length]; };</script>`, ask: `[gone, document.readyState]`, want: [[true, 0], "complete"] },
+  { name: "a form that is sent into a frame", html: `<iframe name="to" id="f"></iframe><form action="http://localhost:PORT/around" target="to"><input name="q" value="1"></form><script>onmessage = (e) => { window.said = e.data[3]; }; document.forms[0].submit();</script>`, ask: `said`, want: "to" },
 ];
 
+// Pages of another origin (the server also answers as "localhost"), for frames.
+const INNER = {
+  "/echo": `<p>inner</p><script>onmessage = (e) => { const v = e.data; if (v?.port) { e.ports[0].onmessage = (m) => e.ports[0].postMessage(["over the port", m.data]); return; } e.source.postMessage({ got: v, kinds: v instanceof Object && Object.values(v).map((x) => Object.prototype.toString.call(x)), from: e.origin === document.referrer.replace(/\\/[^/]*$/, "").replace(/\\/page$/, ""), isParent: e.source === parent }, e.origin); }; parent.postMessage("ready", "*");</script>`,
+  "/around": `<script>let kept; try { parent.document; } catch (e) { kept = e.name; } parent.postMessage([kept, window !== parent, parent === top, window.name, location.ancestorOrigins.length, innerWidth, document.cookie], "*");</script>`,
+  "/outer": `<iframe src="/deep"></iframe><iframe src="http://127.0.0.1:PORT/deep"></iframe>`,
+  "/deep": `<script>top.postMessage(["deep", location.hostname, parent === top], "*");</script>`,
+};
 const FILES = { "/add.wasm": ["application/wasm", Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")] };
 const wanted = PAGES.filter((p) => p.name.includes(process.argv[2] ?? ""));
 const server = createServer((request, response) => {
   const path = request.url.split("?")[0], n = /^\/page\/(\d+)$/.exec(path)?.[1], file = FILES[path];
+  const port = server.address().port, inner = INNER[path];
+  if (inner !== undefined) { response.setHeader("content-type", "text/html"); response.end(`<!doctype html><body>${inner.replaceAll("PORT", port)}`); return; }
   if (n === undefined && file === undefined) { response.statusCode = 404; response.end(); return; }
   response.setHeader("content-type", file?.[0] ?? "text/html");
-  response.end(file?.[1] ?? `<!doctype html><title>x</title><body>${wanted[n].html}`);
-}).listen(0, "127.0.0.1");
+  response.end(file?.[1] ?? `<!doctype html><title>x</title><body>${wanted[n].html.replaceAll("PORT", port)}`);
+}).listen(0);
 await new Promise((done) => server.on("listening", done));
 
 let bad = 0;

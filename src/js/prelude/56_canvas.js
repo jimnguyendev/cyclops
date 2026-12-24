@@ -342,7 +342,7 @@ const contextOf = (canvas, type, C) => {
 };
 // One transparent pixel.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
-const png = () => new window.Blob([Uint8Array.from(window.atob(PNG), (c) => c.charCodeAt(0))], { type: "image/png" });
+const png = () => new window.Blob([new Uint8Array(host.bytesOfBase64(PNG))], { type: "image/png" });
 const OFF = field();
 const side = (v) => { v = Math.trunc(+v); if (!(v >= 0 && v <= Number.MAX_SAFE_INTEGER)) throw new TypeError("Failed to construct 'OffscreenCanvas': Value is outside the 'unsigned long long' value range."); return v; };
 class OffscreenCanvas extends window.EventTarget {

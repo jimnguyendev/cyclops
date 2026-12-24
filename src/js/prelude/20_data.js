@@ -127,35 +127,12 @@ def(TypedArray, {
 
 // Base64 and hex on Uint8Array
 
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const toBase64 = host.toBase64 = (bytes, digits = B64, pad = true) => {
-  const parts = [], n = bytes.length;
-  let out = "";
-  for (let i = 0; i < n; i += 3) {
-    const a = bytes[i], b = i + 1 < n ? bytes[i + 1] : 0, c = i + 2 < n ? bytes[i + 2] : 0;
-    out += digits[a >> 2] + digits[((a & 3) << 4) | (b >> 4)] + (i + 1 < n ? digits[((b & 15) << 2) | (c >> 6)] : pad ? "=" : "") + (i + 2 < n ? digits[c & 63] : pad ? "=" : "");
-  }
-  return out;
-};
-const VALUE = new Map([...B64].map((c, i) => [c, i]));
+const toBase64 = (bytes) => { const [buffer, at, n] = host.typedInfo(bytes); return host.base64Of(buffer, at, n); };
 /** The bytes of a base64 text, or `undefined` if it is not one. */
-const fromBase64 = host.fromBase64 = (text) => {
-  text = text.replace(/[\t\n\f\r ]+/g, "");
-  if (text.length % 4 === 0) text = text.replace(/==?$/, "");
-  if (text.length % 4 === 1) return undefined;
-  const out = new Uint8(floor(text.length * 3 / 4));
-  let at = 0, bits = 0, count = 0;
-  for (let i = 0; i < text.length; i++) {
-    const v = VALUE.get(text[i]);
-    if (v === undefined) return undefined;
-    bits = ((bits << 6) | v) & 0xffffff; count += 6;
-    if (count >= 8) { count -= 8; out[at++] = (bits >> count) & 255; }
-  }
-  return out;
-};
+const fromBase64 = (text) => { const buffer = host.bytesOfBase64(text); return buffer === undefined ? undefined : new Uint8(buffer); };
 def(Uint8.prototype, {
   toHex() { let out = ""; for (let i = 0; i < len(this); i++) out += (this[i] < 16 ? "0" : "") + this[i].toString(16); return out; },
-  toBase64(options = undefined) { const url = options?.alphabet === "base64url", text = toBase64(this, url ? B64.slice(0, 62) + "-_" : B64, !options?.omitPadding); return text; },
+  toBase64(options = undefined) { let text = toBase64(this); if (options?.alphabet === "base64url") text = text.replace(/\+/g, "-").replace(/\//g, "_"); return options?.omitPadding ? text.replace(/=+$/, "") : text; },
 });
 def(Uint8, {
   fromBase64(text, options = undefined) { if (typeof text !== "string") throw new TypeError("expected a string"); if (options?.alphabet === "base64url") text = text.replace(/-/g, "+").replace(/_/g, "/"); const out = fromBase64(text); if (out === undefined) throw new SyntaxError("The string to be decoded is not correctly encoded"); return out; },

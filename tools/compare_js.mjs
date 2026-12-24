@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import vm from 'node:vm'
 
 const snippets = String.raw`
+["", "a", "ab", "\xff\x00\x80z"].map((t) => [btoa(t), atob(btoa(t)) === t]).join()
+[" YQ = =", "YQ", "Y", "YQ===", "Y*==", "\u0100", "YWI\n", "="].map((t) => { try { return atob(t); } catch (e) { return e.name; } }).join()
 1 + '2' * 3
 0.1 + 0.2
 1e21 + 1
@@ -191,7 +193,7 @@ const cyclops = async (files) => {
   try { return (await run(command[0], [...command.slice(1), '--records', ...files], { timeout: 20_000, maxBuffer: 1 << 28 })).stdout.split('\x1e').slice(0, files.length) }
   catch (e) { if (files.length > 1) { const out = []; for (const f of files) out.push(...await cyclops([f])); return out } return [`CRASH ${e.signal ?? e.code}`] }
 }
-const node = (s) => { try { return String(vm.runInNewContext(s, {}, { timeout: 2000 })) } catch (e) { return `Uncaught ${e}` } }
+const node = (s) => { try { return String(vm.runInNewContext(s, { atob, btoa }, { timeout: 2000 })) } catch (e) { return `Uncaught ${e}` } }
 const chunks = []
 for (let i = 0; i < files.length; i += 40) chunks.push(files.slice(i, i + 40))
 const answers = (await Promise.all(chunks.map(cyclops))).flat()

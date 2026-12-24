@@ -358,7 +358,8 @@ const clone = (value, seen) => {
   for (const k of Object.keys(value)) out[k] = clone(value[k], seen);
   return out;
 };
-host.clone = (v) => clone(v, new Map());
+/** `ports` go along as they are. */
+host.clone = (v, ports = []) => clone(v, new Map(ports.map((p) => [p, p])));
 def(window, { structuredClone(value, options) { return clone(value, new Map()); } });
 
 // Text and bytes
@@ -400,8 +401,8 @@ class TextDecoder {
 }
 platform(TextDecoder);
 def(window, {
-  btoa(text) { text = String(text); const bytes = new Uint8Array(text.length); for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); if (c > 255) throw fault("InvalidCharacterError", "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); bytes[i] = c; } return host.toBase64(bytes); },
-  atob(text) { const bytes = host.fromBase64(String(text)); if (bytes === undefined) throw fault("InvalidCharacterError", "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); const parts = []; for (let i = 0; i < bytes.length; i += 4096) parts.push(String.fromCharCode(...bytes.subarray(i, i + 4096))); return parts.join(""); },
+  btoa(text) { const buffer = host.latinBytes(String(text)); if (buffer === undefined) throw fault("InvalidCharacterError", "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); return host.base64Of(buffer, 0, buffer.byteLength); },
+  atob(text) { const buffer = host.bytesOfBase64(String(text)); if (buffer === undefined) throw fault("InvalidCharacterError", "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); return host.latinText(buffer, 0, buffer.byteLength); },
 });
 
 // Random numbers and hashes
@@ -457,17 +458,23 @@ platform(PerformanceObserver);
 // Message channels
 
 class MessagePort extends EventTarget {
-  #other = null; #open = false; #waiting = []; #closed = false;
+  #send = null; #relay = null; #open = false; #waiting = []; #closed = false; #handler = null;
   constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); super(); }
-  static tie(a, b) { a.#other = b; b.#other = a; }
-  #handler = null;
+  static ways = {
+    tie(a, b) { a.#send = (v, ports) => b.#take(v, ports); b.#send = (v, ports) => a.#take(v, ports); },
+    /** A port whose other end is in another machine: `send(value, ports)` brings it there. */
+    far(send) { const p = new MessagePort(STATE); p.#send = send; return p; },
+    take(p, v, ports) { p.#take(v, ports); }, send(p, v, ports) { p.#send?.(v, ports); },
+    /** The port has gone to another machine. What comes for it follows. */
+    bridge(p, relay) { p.#relay = relay; for (const [v, ports] of p.#waiting.splice(0)) relay(v, ports); },
+  };
   get onmessage() { return this.#handler; } set onmessage(f) { this.#handler = typeof f === "function" ? f : null; this.start(); }
-  #take(data) { if (this.#closed) return; if (!this.#open) { this.#waiting.push(data); return; } host.setTimer(() => { const e = host.trust(new MessageEvent("message", { data })); if (this.#handler) { try { call(this.#handler, this, e); } catch (x) { host.report(x); } } dispatch(this, e); }, 0, false); }
-  postMessage(data) { const v = host.clone(data); if (this.#other) this.#other.#take(v); }
-  start() { if (this.#open) return; this.#open = true; const w = this.#waiting; this.#waiting = []; for (const d of w) this.#take(d); }
-  close() { this.#closed = true; this.#other = null; }
+  #take(data, ports) { if (this.#closed) return; if (this.#relay) { this.#relay(data, ports); return; } if (!this.#open) { this.#waiting.push([data, ports]); return; } host.setTimer(() => { const e = host.trust(new MessageEvent("message", { data, ports })); if (this.#handler) { try { call(this.#handler, this, e); } catch (x) { host.report(x); } } dispatch(this, e); }, 0, false); }
+  postMessage(data, transfer = undefined) { const ports = [...(isArray(transfer) ? transfer : transfer?.transfer ?? [])].filter((p) => p instanceof MessagePort); this.#send?.(host.clone(data, ports), ports); }
+  start() { if (this.#open) return; this.#open = true; for (const [v, ports] of this.#waiting.splice(0)) this.#take(v, ports); }
+  close() { this.#closed = true; this.#send = null; }
 }
-const tie = MessagePort.tie; delete MessagePort.tie;
+const { tie } = MessagePort.ways; host.portFar = MessagePort.ways.far; host.portTake = MessagePort.ways.take; host.portSend = MessagePort.ways.send; host.portBridge = MessagePort.ways.bridge; delete MessagePort.ways;
 platform(MessagePort);
 class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
 platform(MessageChannel);

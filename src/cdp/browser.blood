@@ -15,7 +15,9 @@ pub struct Target {
     pub worlds: Vec<(u64, str)> = []
     /// Worlds that every new document gets.
     pub world_names: Vec<str> = []
-    pub opener: u64 = 0
+    /// A frame whose page is on its way, for the page around it; and the last document that one heard of.
+    pub awaits_load: bool = true
+    pub told_load: u64 = 0
     /// Waits with its first page until a debugger lets it go.
     pub first_visit: Option<cyclops.page.Visit> = .None
     /// The name and address that were last told.
@@ -50,6 +52,9 @@ priv struct Ticket { number: u64, session: str, client: u64, command: i64, tab: 
 /// A command that waits for a page to arrive.
 priv struct Journey { session: str, client: u64, command: i64, tab: u64, document: u64 }
 
+/// A message on its way from a page to another one.
+priv struct Letter { from: u64, document: u64, window: Option<u64>, tab: u64, target: str, json: str, body: Vec<u8> }
+
 pub struct Browser {
     pub shared: cyclops.page.Shared
     pub targets: Vec<Target>
@@ -58,10 +63,14 @@ pub struct Browser {
     pub contexts: Vec<u64>
     /// What to send, and to which client.
     pub outbox: Vec<(u64, str)>
+    /// Messages between pages. Two pages can answer each other forever, so only so many go at a time.
+    mail: std.VecDeque<Letter>
     priv tickets: Vec<Ticket>
     priv journeys: Vec<Journey>
     priv next: u64
     pub is_closing: bool
+    /// Loads one page for the command line: it opens no other tab, and it stays when it closes itself.
+    pub is_single: bool
 }
 
 pub struct Refused { pub code: i64, pub message: str }
@@ -71,7 +80,7 @@ pub const BAD_PARAMS: i64 = -32602
 pub const SERVER: i64 = -32000
 
 pub fn Browser.new() -> Browser needs { std.sys.Poll } fails { std.sys.IoError } {
-    Browser { shared: cyclops.page.Shared.new()?, targets: [], sessions: [], contexts: [], outbox: [], tickets: [], journeys: [], next: 1, is_closing: false }
+    Browser { shared: cyclops.page.Shared.new()?, targets: [], sessions: [], contexts: [], outbox: [], mail: std.VecDeque.new(), tickets: [], journeys: [], next: 1, is_closing: false, is_single: false }
 }
 
 pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Poll } {
@@ -117,7 +126,7 @@ priv fn Browser.unwatch(mut b: Browser) {
 }
 
 /// From now on the tab reports what happens in it.
-priv fn Browser.watch(mut b: Browser, tab: u64) needs { std.sys.Clock, std.sys.Random } {
+pub fn Browser.watch(mut b: Browser, tab: u64) needs { std.sys.Clock, std.sys.Random } {
     let .Some(i) = b.target(tab) else { return }
     if b.targets[i].tab.is_watched { return }
     b.targets[i].tab.wake()
@@ -230,34 +239,57 @@ pub fn Browser.end_journeys(mut b: Browser, tab: u64, document: u64, trouble: st
 
 // Tabs
 
-/// Opens a tab and tells everybody who wants to know. Answers its number.
-pub fn Browser.open(mut b: Browser, context: u64, opener: u64, move visit: cyclops.page.Visit) -> u64
+/// A tab that nobody knows of yet. It looks like the one that has made it.
+pub fn Browser.new_tab(mut b: Browser, context: u64, maker: Option<cyclops.page.Maker>) -> cyclops.page.Tab needs { std.sys.Clock } {
+    let tab = cyclops.page.Tab.new(b.fresh(), context)
+    tab.maker = maker
+    if maker is .Some(m) && b.target(m.tab) is .Some(o) {
+        let from: view cyclops.page.Tab = b.targets[o].tab
+        tab.user_agent = from.user_agent.clone()
+        tab.agent = from.agent.clone()
+        tab.view = from.view.clone()
+        if m.is_frame {
+            tab.headers = from.headers.clone()
+            tab.blocked = from.blocked.clone()
+            tab.is_offline = from.is_offline
+        }
+    }
+    tab
+}
+
+/// Opens a tab and tells everybody who wants to know.
+pub fn Browser.open(mut b: Browser, move tab: cyclops.page.Tab, move visit: cyclops.page.Visit)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
-    let id = b.fresh()
-    let target = Target { tab: cyclops.page.Tab.new(id, context), opener }
-    if opener != 0 && b.target(opener) is .Some(o) {
-        target.tab.user_agent = b.targets[o].tab.user_agent.clone()
-        target.tab.agent = b.targets[o].tab.agent.clone()
-        target.tab.view = b.targets[o].tab.view.clone()
-    }
-    b.targets.push(move target)
+    let id = tab.id
+    // The browser's own sessions hear of tabs, those of a page of its frames.
+    let around: u64 = if tab.maker is .Some(m) && m.is_frame { m.tab } else { 0 }
+    b.targets.push(Target { tab: move tab })
     let i = b.targets.len() - 1
-    for s in 0..b.sessions.len() {
-        for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
-    }
+    b.announce("Target.targetCreated", i)
     let waits = false
     for s in 0..b.sessions.len() {
-        if b.sessions[s].kind != Kind.Browser { continue }
-        for kind in [Kind.Tab, Kind.Page] {
-            if !wants(b.sessions[s].attaches, kind) { continue }
+        if b.sessions[s].tab != around || b.sessions[s].kind != (if around == 0 { Kind.Browser } else { Kind.Page }) { continue }
+        for kind in b.kinds(i) {
+            if !wants(b.sessions[s].attaches, b.type_of(i, kind)) { continue }
             let _ = b.attach(s, id, kind, b.sessions[s].makes_wait)
             waits = waits || b.sessions[s].makes_wait
         }
     }
     if visit.url != "about:blank" { b.targets[i].first_visit = .Some(move visit) }
     if !waits { b.release(id) }
-    id
 }
+
+/// Tells who watches the list of targets about one of them.
+pub fn Browser.announce(mut b: Browser, what: str, i: u64) {
+    for s in 0..b.sessions.len() {
+        for kind in b.kinds(i) { if wants(b.sessions[s].discovers, b.type_of(i, kind)) { b.event(s, what, "{\"targetInfo\":${b.info(i, kind)}}") } }
+    }
+}
+
+/// A tab is two targets, one around the other. A frame is only a page.
+pub fn Browser.kinds(b: Browser, i: u64) -> Vec<Kind> { if b.targets[i].tab.is_frame() { [.Page] } else { [.Tab, .Page] } }
+
+pub fn Browser.type_of(b: Browser, i: u64, kind: Kind) -> str { match kind { .Browser => "browser", .Tab => "tab", .Page => if b.targets[i].tab.is_frame() { "iframe" } else { "page" } } }
 
 /// Starts the first page of a tab that waited for its debugger.
 pub fn Browser.release(mut b: Browser, tab: u64)
@@ -266,14 +298,11 @@ pub fn Browser.release(mut b: Browser, tab: u64)
     if b.targets[i].first_visit.take() is .Some(visit) { let _ = b.targets[i].tab.visit(mut b.shared, visit) }
 }
 
-fn wants(filter: Option<Vec<(str, bool)>>, kind: Kind) -> bool {
+fn wants(filter: Option<Vec<(str, bool)>>, name: str) -> bool {
     let .Some(rules) = filter else { return false }
-    let name = kind_name(kind)
     for r in rules { if r.0.is_empty() || r.0 == name { return !r.1 } }
     false
 }
-
-fn kind_name(kind: Kind) -> str { match kind { .Browser => "browser", .Tab => "tab", .Page => "page" } }
 
 /// Opens a session on a target for the client of session `s`.
 pub fn Browser.attach(mut b: Browser, s: u64, tab: u64, kind: Kind, waits: bool) -> str needs { std.sys.Clock, std.sys.Random } {
@@ -305,9 +334,10 @@ pub fn Browser.detach(mut b: Browser, client: u64, id: str) {
     b.unwatch()
 }
 
-/// Closes a tab.
+/// Closes a tab, and the frames in it.
 pub fn Browser.shut(mut b: Browser, tab: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    b.drop_frames(tab, 0)
     let .Some(i) = b.target(tab) else { return }
     b.targets[i].tab.stop(mut b.shared)
     if !b.targets[i].tab.is_bare { b.targets[i].tab.vm.run_hook("leave", []) }
@@ -315,13 +345,20 @@ pub fn Browser.shut(mut b: Browser, tab: u64)
     b.shared.net.stop_all(tab)
     b.void_tickets(tab, 0)
     b.end_journeys(tab, 1_000_000_000, "net::ERR_ABORTED")
+    let kinds = b.kinds(i)
+    let types: Vec<str> = [b.type_of(i, kind) for kind in kinds]
+    let maker = b.targets[i].tab.maker
     let _ = b.targets.try_remove(i)
+    if maker is .Some(m) {
+        if m.is_frame { b.emit(m.tab, .Page, "Page.frameDetached", "{\"frameId\":${q(page_name(tab))},\"reason\":\"remove\"}") } else if b.target(m.tab) is .Some(o) && b.targets[o].tab.number == m.document { b.targets[o].tab.vm.run_hook("windowClosed", [.Number(m.window.to_f64())]) }
+    }
     let gone: Vec<(u64, str)> = []
     for s in b.sessions { if s.tab == tab && !s.id.is_empty() { gone.push((s.client, s.id.clone())) } }
     for g in gone { b.detach(g.0, g.1) }
     for s in 0..b.sessions.len() {
-        for kind in [Kind.Page, Kind.Tab] {
-            if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetDestroyed", "{\"targetId\":${q(if kind == Kind.Tab { tab_name(tab) } else { page_name(tab) })}}") }
+        for k in 0..kinds.len() {
+            let kind = kinds[k]
+            if wants(b.sessions[s].discovers, types[k]) { b.event(s, "Target.targetDestroyed", "{\"targetId\":${q(if kind == Kind.Tab { tab_name(tab) } else { page_name(tab) })}}") }
         }
     }
 }
@@ -334,15 +371,17 @@ pub fn Browser.info(b: Browser, i: u64, kind: Kind) -> str {
     let id = t.tab.id
     let is_attached = b.sessions.any { s => s.tab == id && s.kind == kind }
     let name = if kind == Kind.Tab { tab_name(id) } else { page_name(id) }
-    let opener = if t.opener == 0 { "" } else { ",\"openerId\":${q(if kind == Kind.Tab { tab_name(t.opener) } else { page_name(t.opener) })}" }
+    let opener: u64 = if t.tab.maker is .Some(m) && !m.is_frame { m.tab } else { 0 }
+    let link = if t.tab.maker is .Some(m) && m.is_frame { ",\"parentFrameId\":${q(page_name(m.tab))}" } else if opener == 0 { "" } else { ",\"openerId\":${q(if kind == Kind.Tab { tab_name(opener) } else { page_name(opener) })}" }
     let title = t.tab.title()
-    "{\"targetId\":${q(name)},\"type\":${q(kind_name(kind))},\"title\":${q(if title.is_empty() { t.tab.url.clone() } else { title })},\"url\":${q(t.tab.url)},\"attached\":${is_attached},\"canAccessOpener\":${t.opener != 0},\"browserContextId\":${q(context_name(t.tab.context))}${opener}}"
+    "{\"targetId\":${q(name)},\"type\":${q(b.type_of(i, kind))},\"title\":${q(if title.is_empty() { t.tab.url.clone() } else { title })},\"url\":${q(t.tab.url)},\"attached\":${is_attached},\"canAccessOpener\":${opener != 0},\"browserContextId\":${q(context_name(t.tab.context))}${link}}"
 }
 
 // The loop
 
 /// How long the loop may sleep, in nanoseconds.
 pub fn Browser.wait_ns(b: Browser, now: u64) -> u64 {
+    if !b.mail.is_empty() { return 0 }
     let wait: f64 = 1000.0
     for t in b.targets { wait = std.f64.min(wait, t.tab.wait_ms(now)) }
     (wait * 1.0e6).to_u64()

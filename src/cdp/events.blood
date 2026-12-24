@@ -2,7 +2,7 @@
 namespace cyclops.cdp
 
 @derive(Copy, Eq)
-priv enum Topic { Page, Life, Runtime, Network, Dom, Log, Fetch }
+enum Topic { Page, Life, Runtime, Network, Dom, Log, Fetch }
 
 /// Sends an event on one session.
 pub fn Browser.event(mut b: Browser, s: u64, method: str, params: str) {
@@ -12,7 +12,7 @@ pub fn Browser.event(mut b: Browser, s: u64, method: str, params: str) {
 }
 
 /// Sends an event to every session that watches this tab and has asked for the topic.
-priv fn Browser.emit(mut b: Browser, tab: u64, topic: Topic, method: str, params: str) {
+fn Browser.emit(mut b: Browser, tab: u64, topic: Topic, method: str, params: str) {
     for s in 0..b.sessions.len() {
         let x: view Session = b.sessions[s]
         if x.tab != tab || x.kind != Kind.Page { continue }
@@ -29,20 +29,32 @@ fn seconds() -> str needs { std.sys.Clock } {
     "${micros / 1_000_000}.${rest}"
 }
 
+/// So many messages between pages go in one turn.
+priv const MAX_LETTERS: u64 = 500
+
 /// Turns the notices of all tabs into events, until none is left.
 pub fn Browser.collect(mut b: Browser)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let letters: u64 = 0
     for _ in 0..50 {
         let has_any = false
+        while letters < MAX_LETTERS && b.mail.pop_front() is .Some(letter) {
+            letters += 1
+            has_any = true
+            b.deliver(move letter)
+        }
         let ids: Vec<u64> = [t.tab.id for t in b.targets]
         for id in ids {
             let .Some(i) = b.target(id) else { continue }
             b.targets[i].tab.pump(mut b.shared)
-            if !b.targets[i].tab.trouble.is_empty() && !b.targets[i].tab.is_travelling() {
+            b.drop_frames(id, b.targets[i].tab.number)
+            let .Some(i) = b.target(id) else { continue }
+            if (!b.is_single || b.targets[i].tab.is_frame()) && !b.targets[i].tab.trouble.is_empty() && !b.targets[i].tab.is_travelling() {
                 let why = std.mem.take(mut b.targets[i].tab.trouble)
                 b.end_journeys(id, 1_000_000_000, why)
                 b.emit(id, .Page, "Page.frameStoppedLoading", "{\"frameId\":${q(page_name(id))}}")
             }
+            b.tell_loaded(i)
             for notice in move std.mem.take(mut b.targets[i].tab.notices) {
                 has_any = true
                 b.report(id, move notice)
@@ -63,7 +75,8 @@ pub fn Browser.frame(b: Browser, i: u64) -> str {
     let is_safe = tab.url.starts_with("https:") || tab.url.starts_with("http://localhost") || tab.url.starts_with("http://127.0.0.1")
     let hash = tab.url.find("#") ?? tab.url.len()
     let fragment = if hash < tab.url.len() { ",\"urlFragment\":${q(tab.url[hash..tab.url.len()].clone())}" } else { "" }
-    "{\"id\":${q(page_name(tab.id))},\"loaderId\":${q(tab.loader(tab.number))},\"url\":${q(tab.url[0..hash].clone())}${fragment},\"domainAndRegistry\":\"\",\"securityOrigin\":${q(if origin == "null" { "://" } else { origin })},\"mimeType\":${q(tab.mime)},\"secureContextType\":\"${if is_safe { "Secure" } else { "InsecureScheme" }}\",\"crossOriginIsolatedContextType\":\"NotIsolated\",\"gatedAPIFeatures\":[]}"
+    let outer = if tab.maker is .Some(m) && m.is_frame { "\"parentId\":${q(page_name(m.tab))},\"name\":${q(tab.name)}," } else { "" }
+    "{\"id\":${q(page_name(tab.id))},${outer}\"loaderId\":${q(tab.loader(tab.number))},\"url\":${q(tab.url[0..hash].clone())}${fragment},\"domainAndRegistry\":\"\",\"securityOrigin\":${q(if origin == "null" { "://" } else { origin })},\"mimeType\":${q(tab.mime)},\"secureContextType\":\"${if is_safe { "Secure" } else { "InsecureScheme" }}\",\"crossOriginIsolatedContextType\":\"NotIsolated\",\"gatedAPIFeatures\":[]}"
 }
 
 pub fn Browser.world(b: Browser, i: u64, at: u64) -> str {
@@ -78,9 +91,7 @@ pub fn Browser.tell_change(mut b: Browser, i: u64) {
     let now = "${b.targets[i].tab.url} ${b.targets[i].tab.title()}"
     if b.targets[i].told == now { return }
     b.targets[i].told = now
-    for s in 0..b.sessions.len() {
-        for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetInfoChanged", "{\"targetInfo\":${b.info(i, kind)}}") } }
-    }
+    b.announce("Target.targetInfoChanged", i)
 }
 
 /// Headers as an object. One that comes more than once has its values on lines of their own.
@@ -208,12 +219,23 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
                 break
             }
         },
-        .Open { url, has_opener } => {
-            let context = b.targets[i].tab.context
+        .Open { url, window, has_opener } => {
             b.emit(tab, .Page, "Page.windowOpen", "{\"url\":${q(url)},\"windowName\":\"\",\"windowFeatures\":[],\"userGesture\":true}")
-            let _ = b.open(context, if has_opener { tab } else { 0 }, cyclops.page.Visit { url })
+            if b.is_single { return }
+            let maker = cyclops.page.Maker { tab, document: b.targets[i].tab.number, window, is_frame: false, top: tab }
+            let made = b.new_tab(b.targets[i].tab.context, if has_opener { .Some(maker) } else { .None })
+            b.open(move made, cyclops.page.Visit { url })
         },
-        .Close => b.shut(tab),
+        .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
+        .Frame { window, name, size, visit } => b.show_in(i, window, name, size, move visit),
+        .WindowGone(window) => if b.window(i, window) is .Some(k) { b.shut(b.targets[k].tab.id) },
+        .Around { is_top, visit } => {
+            let .Some(m) = b.targets[i].tab.maker else { return }
+            if m.is_frame && b.target(if is_top { m.top } else { m.tab }) is .Some(k) && !visit.url.starts_with("file:") { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
+        },
+        .Post { document, window, tab: to, target, json, body } => b.mail.push_back(Letter { from: tab, document, window, tab: to, target, json, body }),
+        .Input { window, method, params } => b.pass_input(i, window, method, params),
+        .Focused => b.pass_focus(i),
         .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),
         .Stored { origin, key, old, value } => {
             // Other tabs of the same origin hear about it.

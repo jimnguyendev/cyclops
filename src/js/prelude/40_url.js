@@ -26,7 +26,7 @@ const encoder = (extra) => {
 };
 const C0 = encoder(""), encodeFragment = encoder(" \"<>`"), encodeQuery = encoder(" \"#<>"), encodeSpecialQuery = encoder(" \"#<>'"), encodePath = encoder(" \"#<>?^`{}"), encodeUser = encoder(" \"#<>?^`{}/:;=@[\\]|");
 /** In a path without slashes a space stays; only control characters are encoded. */
-const encodeOpaque = (text) => { let out = ""; for (const c of text) out += c === " " ? " " : C0(c); return out; };
+const encodeOpaque = (text) => { if (/^[\x20-\x7e]*$/.test(text)) return text; let out = ""; for (const c of text) out += c === " " ? " " : C0(c); return out; };
 const decode = (text) => { if (!text.includes("%")) return new Uint8Array(host.encodeText(text)); const bytes = new Uint8Array(host.encodeText(text)), out = []; for (let i = 0; i < bytes.length; i++) { if (bytes[i] === 37 && i + 2 < bytes.length) { const h = String.fromCharCode(bytes[i + 1], bytes[i + 2]); if (/^[0-9a-fA-F]{2}$/.test(h)) { out.push(parseInt(h, 16)); i += 2; continue; } } out.push(bytes[i]); } return new Uint8Array(out); };
 const textOf = (bytes) => host.decodeText(bytes.buffer, bytes.byteOffset, bytes.length, false);
 
