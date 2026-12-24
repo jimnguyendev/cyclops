@@ -178,6 +178,7 @@ priv fn Network.share_idle(mut n: Network) needs { std.sys.Net, std.sys.Poll } {
         let p = Parked { origin: n.conns[i].origin.clone(), wire: std.mem.replace(mut n.wires[i], .Gone), fd: n.conns[i].fd, until: n.conns[i].deadline }
         n.conns[i].fd = -1
         n.conns[i].origin = ""
+        n.conns[i].deadline = 0
         let too_many = n.commons.with_mutex { mut c => c.park(move p) }
         if move too_many is .Some(old) { drop_parked(move old) }
     }
@@ -443,8 +444,10 @@ priv fn Network.hang_up(mut n: Network, i: u64) needs { std.sys.Net, std.sys.Pol
     n.conns[i].fd = -1
     n.conns[i].request = .None
     n.conns[i].phase = .Idle
-    // A place without a socket belongs to no server.
+    // A place without a socket belongs to no server and waits for nothing. With an old deadline
+    // left in it `poll` would never sleep again.
     n.conns[i].origin = ""
+    n.conns[i].deadline = 0
     close(std.mem.replace(mut n.wires[i], .Gone))
 }
 

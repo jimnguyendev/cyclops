@@ -1,9 +1,11 @@
-// Memory that scripts let go of must come back. Each script runs again and again, and the browser
+// What is no longer needed must be given back: the processor by a page that has nothing to do, and
+// the memory that scripts let go of. Each script runs again and again, and the browser
 // may not keep growing. An element leaves about 200 bytes behind for good, hence the room.
 //
 //   BIN=./cyclops node tools/leaks.mjs
 import { execSync } from "node:child_process";
-import { connect, start } from "./client.mjs";
+import { createServer } from "node:http";
+import { connect, pause, start } from "./client.mjs";
 
 const scripts = {
   "canvases": `for (let i = 0; i < 20; i++) document.createElement("canvas").getContext("2d").fillText("a", 1, 20)`,
@@ -12,6 +14,12 @@ const scripts = {
   "bytes": `for (let i = 0; i < 20; i++) new Uint8Array(200000).fill(1)`,
   "fonts": `(async () => { for (let i = 0; i < 20; i++) try { await new FontFace("X", new ArrayBuffer(200000)).loaded; } catch {} })()`,
 };
+// A page from a server sleeps, also once its connection has been idle for longer than it is kept.
+const server = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end(q.url === "/" ? "<title>x</title><script src=/a.js></script>" : ""); }).listen(0, "127.0.0.1");
+await new Promise((d) => server.on("listening", d));
+const seconds = (pid) => execSync(`ps -o time= -p ${pid}`).toString().trim().split(":").reduce((all, x) => all * 60 + +x, 0);
+const quiet = await start(), watcher = await connect(quiet.url), began = Date.now(); await watcher.page(`http://127.0.0.1:${server.address().port}/`);
+
 const b = await start(), c = await connect(b.url), megabytes = () => +execSync(`ps -o rss= -p ${b.child.pid}`) / 1024;
 let bad = 0;
 for (const [name, script] of Object.entries(scripts)) {
@@ -21,4 +29,10 @@ for (const [name, script] of Object.entries(scripts)) {
   console.log(`${ok ? "ok  " : "BAD "} ${name}: ${before.toFixed(0)} MB, and ${after.toFixed(0)} MB after three times as much`);
   await c.send("Target.closeTarget", { targetId: p.targetId });
 }
-c.raw("Browser.close"); await b.ended; process.exit(bad ? 1 : 0);
+c.raw("Browser.close"); await b.ended;
+
+await pause(Math.max(0, 33_000 - (Date.now() - began)));
+const used = seconds(quiet.child.pid); await pause(3000); const more = seconds(quiet.child.pid) - used;
+if (more > 0.1) bad++;
+console.log(`${more > 0.1 ? "BAD " : "ok  "} a quiet page takes ${more.toFixed(2)} s of the processor in 3 s`);
+watcher.raw("Browser.close"); await quiet.ended; server.close(); process.exit(bad ? 1 : 0);
