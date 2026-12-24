@@ -16,8 +16,9 @@ const args = process.argv.slice(2), option = (name, otherwise) => { const i = ar
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 && args.splice(i, 1).length > 0; };
 const bins = option("--bins", process.env.CYCLOPS ?? "./cyclops").split(","), seconds = Number(option("--seconds", 40)), every = Number(option("--every", 8)), regions = flag("--regions"), url = args[0];
 if (!url) { console.error("node tools/measure.mjs URL [--bins A,B] [--seconds 40] [--every 8] [--regions]"); process.exit(2); }
-const sh = (file, ...rest) => { try { return execFileSync(file, rest, { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
-const footprint = (pid) => { const m = /footprint: ([\d.]+) (KB|MB|GB)/i.exec(sh("footprint", String(pid))); if (m) return Number(m[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[m[2]]; return Number(sh("ps", "-o", "rss=", "-p", String(pid))) / 1024; };
+const sh = (file, ...rest) => { try { return execFileSync(file, rest, { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 }); } catch { return ""; } };
+// `top` and not `footprint`: the number is the same, and it does not wait for the symbols of the system.
+const footprint = (pid) => { const m = /^\s*\d+\s+([\d.]+)([KMG])/m.exec(sh("top", "-l", "1", "-pid", String(pid), "-stats", "pid,mem")); if (m) return Number(m[1]) * { K: 1 / 1024, M: 1, G: 1024 }[m[2]]; return Number(sh("ps", "-o", "rss=", "-p", String(pid))) / 1024; };
 const processor = (pid) => sh("ps", "-o", "time=", "-p", String(pid)).trim().split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
 
 async function measure(bin, n) {
