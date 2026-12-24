@@ -784,15 +784,24 @@ helperState = new WeakMap(); wrapped = new WeakMap();
 
 // JSON.parse with a second argument
 
-const revive = (holder, key, f) => {
+const parseJson = JSON.parse;
+
+/** Whether `value` is still what was read from the text `written`. */
+const isAsWritten = (value, written) => typeof value === "string" && value.length + 2 === written.length ? `"${value}"` === written : typeof value === "number" ? value === value && is(+written, value) : is(parseJson(written), value);
+
+/** `written` comes from `JsonReader`: a text, or a list of an object and the same for what is in it. */
+const revive = (holder, key, f, written) => {
   const value = holder[key];
   if (isObject(value)) {
-    const set = (k) => { const v = revive(value, k, f); if (v === undefined) Reflect.deleteProperty(value, k); else Reflect.defineProperty(value, k, { value: v, writable: true, enumerable: true, configurable: true }); };
-    if (isArray(value)) { const n = toLength(value.length); for (let i = 0; i < n; i++) set(String(i)); } else for (const k of Object.keys(value)) set(k);
+    // Nothing is known about an object that a function put here, or about what it added.
+    const inside = typeof written === "object" && written[0] === value ? written[1] : undefined, known = inside === undefined ? 0 : isArray(inside) ? inside.length : Infinity;
+    const set = (k, i) => { const v = revive(value, k, f, i < known ? inside[k] : undefined); if (v === undefined) Reflect.deleteProperty(value, k); else Reflect.defineProperty(value, k, { value: v, writable: true, enumerable: true, configurable: true }); };
+    if (isArray(value)) { const n = toLength(value.length); for (let i = 0; i < n; i++) set(String(i), i); } else for (const k of Object.keys(value)) set(k, 0);
+    return call(f, holder, key, value, {});
   }
-  return call(f, holder, key, value);
+  return call(f, holder, key, value, typeof written === "string" && isAsWritten(value, written) ? { source: written } : {});
 };
-host.setHook("json.revive", (value, f) => revive({ "": value }, "", f));
+host.setHook("json.revive", (value, f, written) => revive({ "": value }, "", f, written));
 
 defineProperty(window, "globalThis", { value: window, writable: true, enumerable: false, configurable: true });
 })

@@ -64,14 +64,15 @@ fn Vm.json_text(mut vm: Vm, value: Value, replacer: Value, space: Value) -> Opti
     if vm.is_function(replacer) { w.replacer = replacer } else if vm.is_array(replacer)? {
         let keys: Vec<u32> = []
         for item in vm.list_of(replacer)? {
-            let plain = vm.unboxed(item)
-            if !(plain is .String(_) | .Number(_)) { continue }
-            let key = vm.to_key(plain)?
+            if !(vm.unboxed(item) is .String(_) | .Number(_)) { continue }
+            let key = vm.to_key(.String(vm.to_string(item)?))?
             if !keys.contains(key) { keys.push(key) }
         }
         w.allowed = .Some(move keys)
     }
     let gap = vm.unboxed(space)
+    // `valueOf` and `toString` of the box may say something else than what is in it.
+    if gap is .Number(_) { gap = .Number(vm.to_number(space)?) } else if gap is .String(_) { gap = .String(vm.to_string(space)?) }
     if gap is .Number(n) { for _ in 0..std.f64.min(std.f64.max(n, 0.0), 10.0).to_u64() { w.out.push(' ') } } else if gap is .String(s) {
         vm.flatten(s)
         w.out.push_part(vm.text(s), 0, std.num.min(vm.text(s).len(), 10))
@@ -95,7 +96,7 @@ fn JsonWriter.new_line(mut w: JsonWriter) {
 /// Answers `false` if the value was left out.
 fn Vm.write_json(mut vm: Vm, holder: Value, key: u32, given: Value, mut w: JsonWriter) -> bool needs { Cpu } fails { Throw } {
     let value = given
-    if value is .Object(_) {
+    if value is .Object(_) | .Big(_) {
         let convert = vm.get(value, A_TO_JSON)?
         if vm.is_function(convert) {
             let name = vm.key_value(key)
@@ -105,6 +106,14 @@ fn Vm.write_json(mut vm: Vm, holder: Value, key: u32, given: Value, mut w: JsonW
     if !(w.replacer is .Undefined) {
         let name = vm.key_value(key)
         value = vm.call(w.replacer, holder, [name, value])?
+    }
+    if value is .Object(id) && vm.objects[id.to_u64()].class is .Raw {
+        let name = vm.atoms.key(Text.of_str("rawJSON"))
+        if vm.get(value, name)? is .String(s) {
+            vm.flatten(s)
+            w.out.push_text(vm.text(s))
+        }
+        return true
     }
     if value is .Object(id) && vm.objects[id.to_u64()].class is .Boxed {
         match vm.objects[id.to_u64()].items[0] {
@@ -181,15 +190,43 @@ fn Vm.write_json_object(mut vm: Vm, id: u32, mut w: JsonWriter) needs { Cpu } fa
     w.out.push('}')
 }
 
-struct JsonReader { text: Text, at: u64 }
+struct JsonReader {
+    text: Text
+    at: u64
+    /// Whether to remember how each value was written, for the function that is given to `JSON.parse`.
+    keeps: bool
+    /// How the last value was written: its text, or for an array or object a list of two, the thing
+    /// itself and the same for what is in it.
+    written: Value
+}
 
-pub fn Vm.from_json(mut vm: Vm, text: Text) -> Value fails { Throw } {
-    let r = JsonReader { text: text.clone(), at: 0 }
+pub fn Vm.from_json(mut vm: Vm, text: Text) -> Value fails { Throw } { vm.from_json_with(text, false)?.0 }
+
+/// The value, and how it was written if `keeps`.
+fn Vm.from_json_with(mut vm: Vm, text: Text, keeps: bool) -> (Value, Value) fails { Throw } {
+    let r = JsonReader { text: text.clone(), at: 0, keeps, written: .Undefined }
     let value = vm.read_json(mut r, 0)?
     r.spaces()
     if r.at < r.text.len() { fail vm.bad_json(r) }
-    value
+    (value, r.written)
 }
+
+/// `JSON.rawJSON`: an object that `JSON.stringify` writes as this text, which has to be JSON for
+/// something that is not an array or object.
+fn Vm.raw_json(mut vm: Vm, given: Value) -> Value needs { Cpu } fails { Throw } {
+    let s = vm.to_string(given)?
+    let text = vm.text(s).to_owned()
+    let len = text.len()
+    if len == 0 || is_json_edge(text.at(0)) || is_json_edge(text.at(len - 1)) || text.at(0) is '{' | '[' { fail vm.error(.SyntaxError, "Invalid value for JSON.rawJSON") }
+    let _ = vm.from_json(text)?
+    let id = vm.new_object(.Raw, NONE)
+    let name = vm.atoms.key(Text.of_str("rawJSON"))
+    vm.define(id, name, .String(s), ENUMERABLE)
+    vm.objects[id.to_u64()].is_extensible = false
+    .Object(id)
+}
+
+fn is_json_edge(c: u32) -> bool { c is 9 | 10 | 13 | 32 }
 
 fn Vm.bad_json(mut vm: Vm, r: JsonReader) -> Throw {
     if r.at >= r.text.len() { return vm.error(.SyntaxError, "Unexpected end of JSON input") }
@@ -267,33 +304,44 @@ fn Vm.read_json_text(mut vm: Vm, mut r: JsonReader) -> Text fails { Throw } {
 fn Vm.read_json(mut vm: Vm, mut r: JsonReader, depth: u64) -> Value fails { Throw } {
     r.spaces()
     if depth > 2000 { fail vm.error(.RangeError, "JSON is nested too deep") }
-    match r.now() {
+    let from = r.at
+    let value: Value = match r.now() {
         '{' => {
             r.at += 1
             let id = vm.plain()
-            if r.take('}') { return .Object(id) }
-            while true {
+            let inside = if r.keeps { vm.new_object(.Plain, NONE) } else { NONE }
+            let is_empty = r.take('}')
+            while !is_empty {
                 if !r.take('"') { fail vm.bad_json(r) }
                 let name = vm.read_json_text(mut r)?
                 let key = vm.atoms.key(name)
                 if !r.take(':') { fail vm.bad_json(r) }
                 let value = vm.read_json(mut r, depth + 1)?
                 vm.define(id, key, value, OPEN)
+                if r.keeps { vm.define(inside, key, r.written, OPEN) }
                 if r.take('}') { break }
                 if !r.take(',') { fail vm.bad_json(r) }
             }
-            .Object(id)
+            if r.keeps { r.written = vm.array([.Object(id), .Object(inside)]) }
+            return .Object(id)
         },
         '[' => {
             r.at += 1
             let items: Vec<Value> = []
-            if r.take(']') { return vm.array(move items) }
-            while true {
+            let inside: Vec<Value> = []
+            let is_empty = r.take(']')
+            while !is_empty {
                 items.push(vm.read_json(mut r, depth + 1)?)
+                if r.keeps { inside.push(r.written) }
                 if r.take(']') { break }
                 if !r.take(',') { fail vm.bad_json(r) }
             }
-            vm.array(move items)
+            let list = vm.array(move items)
+            if r.keeps {
+                let written = vm.array(move inside)
+                r.written = vm.array([list, written])
+            }
+            return list
         },
         '"' => {
             r.at += 1
@@ -304,6 +352,8 @@ fn Vm.read_json(mut vm: Vm, mut r: JsonReader, depth: u64) -> Value fails { Thro
         'n' => if r.word("null") { .Null } else { fail vm.bad_json(r) },
         _ => vm.read_json_number(mut r)?,
     }
+    if r.keeps { r.written = vm.string(r.text.slice(from, r.at)) }
+    value
 }
 
 fn Vm.read_json_number(mut vm: Vm, mut r: JsonReader) -> Value fails { Throw } {
