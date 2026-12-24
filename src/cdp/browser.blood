@@ -61,8 +61,11 @@ pub struct Browser {
     pub sessions: Vec<Session>
     /// Which house this is, see `kernel.blood`. 0 is the desk in front, or a browser with no kernel.
     pub house: u64
-    /// What pages of other houses should know.
-    pub abroad: Vec<Stored>
+    /// For other houses, by way of the kernel.
+    pub abroad: Vec<Up>
+    /// The workers of pages here that live in other houses, and what they were asked.
+    hired: Vec<cyclops.page.Maker>
+    inquiries: Vec<Inquiry>
     /// What to send, and to which client.
     pub outbox: Vec<(u64, str)>
     /// Messages between pages. Two pages can answer each other forever, so only so many go at a time.
@@ -95,7 +98,7 @@ pub enum Change {
 
 pub fn Browser.new(house: u64, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>>) -> Browser {
     let net = cyclops.net.Network.new(cyclops.USER_AGENT, move poller, move commons)
-    Browser { shared: cyclops.page.Shared { net: move net, fonts: cyclops.paint.Fonts.new(), is_live: house != 0 }, targets: [], sessions: [], house, abroad: [], outbox: [], mail: std.VecDeque.new(), tickets: [], journeys: [], worker_profiles: [], next: house * cyclops.page.HOUSE_SIZE + 1, is_closing: false, is_single: false }
+    Browser { shared: cyclops.page.Shared { net: move net, fonts: cyclops.paint.Fonts.new(), is_live: house != 0 }, targets: [], sessions: [], house, abroad: [], hired: [], inquiries: [], outbox: [], mail: std.VecDeque.new(), tickets: [], journeys: [], worker_profiles: [], next: house * cyclops.page.HOUSE_SIZE + 1, is_closing: false, is_single: false }
 }
 
 pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu } {
@@ -409,9 +412,10 @@ pub fn Browser.info(b: Browser, i: u64, kind: Kind) -> str {
 
 /// How long the loop may sleep, in nanoseconds.
 pub fn Browser.wait_ns(b: Browser, now: u64) -> u64 {
-    if !b.mail.is_empty() { return 0 }
+    if !b.mail.is_empty() || !b.abroad.is_empty() { return 0 }
     let wait: f64 = 1000.0
     for t in b.targets { wait = std.f64.min(wait, t.tab.wait_ms(now)) }
+    for q in b.inquiries { wait = std.f64.min(wait, if q.waits_for == 0 || q.until < now { 0.0 } else { (q.until - now).to_f64() / 1.0e6 }) }
     (wait * 1.0e6).to_u64()
 }
 
@@ -428,6 +432,7 @@ pub fn Browser.turn(mut b: Browser, move events: Vec<cyclops.net.Event>)
     let now = std.sys.Clock.now()
     for i in 0..b.targets.len() { b.targets[i].tab.tick(mut b.shared, now) }
     b.collect()
+    b.end_inquiries()
     let has_rested = false
     for i in 0..b.targets.len() { if b.targets[i].tab.rest(now) { has_rested = true } }
     // What was freed goes back to the system.

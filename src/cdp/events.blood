@@ -237,7 +237,11 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             let origin = b.targets[i].tab.origin()
             if origin != "null" { b.share(i, origin, .Broadcast { json, body }) }
         },
-        .WindowGone(window) => if b.window(i, window) is .Some(k) { b.shut(b.targets[k].tab.id) },
+        .WindowGone(window) => {
+            let document = b.targets[i].tab.number
+            b.dismiss([m for m in b.hired if m.tab == tab && m.document == document && m.window == window])
+            if b.window(i, window) is .Some(k) { b.shut(b.targets[k].tab.id) }
+        },
         .Around { is_top, visit } => {
             let .Some(m) = b.targets[i].tab.maker else { return }
             if m.is_frame && b.target(if is_top { m.top } else { m.tab }) is .Some(k) && !visit.url.starts_with("file:") { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
@@ -265,7 +269,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
 priv fn Browser.share(mut b: Browser, i: u64, origin: str, move what: Change) needs { cyclops.js.Cpu } {
     let news = Stored { context: b.targets[i].tab.context, origin: origin.clone(), what }
     b.pass_storage(b.targets[i].tab.id, news)
-    if b.house != 0 { b.abroad.push(news) }
+    if b.house != 0 { b.abroad.push(.News { house: b.house, what: news }) }
 }
 
 /// Tells every tab of the origin but `tab`.

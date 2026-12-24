@@ -2,6 +2,7 @@
 // still look like one browser, and a busy one must not hold up the others.
 //
 //   CYCLOPS=./cyclops node tools/houses.mjs [part of a name]
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { check, connect, pause, same, start, until } from "./client.mjs";
 
@@ -15,7 +16,47 @@ await new Promise((d) => server.on("listening", d));
 const site = `http://127.0.0.1:${server.address().port}`;
 const SPIN = (ms) => `(() => { const e = Date.now() + ${ms}; while (Date.now() < e); return "done"; })()`;
 
+/** For a page: starts a worker with this text and keeps what it says in `said`. */
+const HIRE = (text) => `(() => { globalThis.said ??= []; const w = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(text)}]))); w.onmessage = (e) => said.push(e.data); w.onerror = (e) => { said.push("error: " + e.message); e.preventDefault(); }; (globalThis.workers ??= []).push(w); return workers.length; })()`;
+/** The processor time a browser has used, in seconds. */
+const used = (b) => execFileSync("ps", ["-o", "time=", "-p", String(b.child.pid)], { encoding: "utf8" }).trim().split(":").reduce((a, x) => a * 60 + Number(x), 0);
+/** Makes sure that nothing runs any more. */
+const isStill = async (b, what) => { await pause(700); const before = used(b); await pause(1000); check(used(b) - before < 0.2, `${what}: it still works, ${(used(b) - before).toFixed(1)} s in one second`); };
+
 const cases = {
+  async "a busy worker holds up nobody"(b, c) {
+    const p = await c.page(site + "/"); await p.run(HIRE(`onmessage = (e) => { const t = Date.now() + e.data; let n = 0; while (Date.now() < t) n++; postMessage("done"); }`)); await p.run("workers[0].postMessage(1200)"); await pause(150);
+    let worst = 0; const end = Date.now() + 700; while (Date.now() < end) { const t = performance.now(); await p.run("1"); worst = Math.max(worst, performance.now() - t); await pause(5); }
+    check(worst < 150, `the page waited ${worst.toFixed(0)} ms`); same(await p.run("said"), [], "too early"); await until(() => p.run("said.length"), "the end of the work"); same(await p.run("said"), ["done"], "the message");
+  },
+  async "a worker's time is that of its page"(b, c) {
+    const p = await c.page(site + "/"); await p.run(HIRE(`onmessage = () => { let n = 0; for (let i = 0; i < 3e7; i++) n += i; postMessage(n); }; postMessage("ready")`)); await until(() => p.run("said.length"), "the worker");
+    const [ms, real] = await (async () => { const t = performance.now(); const ms = await p.run(`new Promise((d) => { const t = performance.now(); workers[0].onmessage = () => d(performance.now() - t); workers[0].postMessage(0); })`); return [ms, performance.now() - t]; })();
+    check(ms > real * 0.6 && ms <= real + 5, `${ms.toFixed(0)} ms for the page, ${real.toFixed(0)} ms in truth`);
+  },
+  async "a worker without end goes when it is told to"(b, c) { const p = await c.page(site + "/"); await p.run(HIRE("for (;;);")); await pause(300); await p.run("workers[0].terminate()"); await isStill(b, "after terminate"); same(await p.run("2"), 2, "the page"); },
+  async "it goes with its page"(b, c) {
+    const p = await c.page(site + "/"); await p.run(HIRE("for (;;) try { for (;;); } catch {}")); await pause(300); await p.send("Page.navigate", { url: site + "/other" }); await isStill(b, "after navigating");
+    await p.run(HIRE("for (;;);")); await pause(300); await c.send("Target.closeTarget", { targetId: p.targetId }); await isStill(b, "after closing");
+  },
+  async "a browser with such a worker closes"(b, c) { const p = await c.page(site + "/"); await p.run(HIRE("for (;;);")); await pause(300); await c.send("Browser.close"); same(await Promise.race([b.ended, pause(3000).then(() => "still there")]), 0, "the process"); },
+  async "machine code of WebAssembly stops too"(b, c) {
+    const p = await c.page(site + "/"), loop = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 9, 1, 7, 0, 3, 64, 12, 0, 11, 11];
+    await p.run(HIRE(`new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([${loop}]))).exports.f()`)); await pause(400); same(await p.run("said"), [], "the loop"); await p.run("workers[0].terminate()"); await isStill(b, "after terminate");
+  },
+  async "workers talk, load, hire and complain"(b, c) {
+    const p = await c.page(site + "/"); await p.send("Runtime.enable");
+    await p.run(HIRE(`console.log("from the worker"); importScripts("data:text/javascript,var x = 5"); const w = new Worker(URL.createObjectURL(new Blob(["postMessage([1, 2])"]))); w.onmessage = (e) => { postMessage([x, ...e.data]); const c = new MessageChannel(); c.port1.onmessage = (e) => postMessage("port " + e.data); postMessage(c.port2, [c.port2]); setTimeout(() => { throw new Error("oh"); }, 50); };`));
+    await p.run(`workers[0].addEventListener("message", (e) => { if (e.data instanceof MessagePort || e.ports.length) (e.ports[0] ?? e.data).postMessage("back"); }), said = [], workers[0].onmessage = (e) => said.push(Array.isArray(e.data) || typeof e.data === "string" ? e.data : "a port"), 0`);
+    await until(async () => (await p.run("said.length")) >= 4, "all it has to say"); const said = await p.run("said");
+    same(said.slice(0, 2), [[5, 1, 2], "a port"], "first"); check(said.includes("port back") && said.some((x) => /^error: .*oh/.test(x)), JSON.stringify(said));
+    check(c.events.some((e) => e.method === "Runtime.consoleAPICalled" && e.params.args[0].value === "from the worker"), "nothing on the console");
+  },
+  async "questions about workers do not wait for a busy one"(b, c) {
+    const p = await c.page(site + "/"); await p.run(HIRE("postMessage(0)")); await until(() => p.run("said.length"), "the worker"); same((await p.send("Cyclops.getMemory")).pages.map((x) => x.worker), [false, true], "memory of");
+    await p.send("Profiler.start"); await p.run(HIRE("let n = 0; for (let i = 0; i < 3e6; i++) n += i; postMessage(n)")); await until(async () => (await p.run("said.length")) === 2, "the second"); await p.run("workers[1].terminate()"); await pause(50);
+    check((await p.send("Profiler.stop")).workers.length >= 1, "no profile of a worker"); await p.run(HIRE("for (;;);")); await pause(100); const t = Date.now(); same((await p.send("Cyclops.getMemory")).pages.length, 2, "answers"); check(Date.now() - t < 1500, "it took too long");
+  },
   async "a busy tab holds up no other"(b, c) {
     const quiet = await c.page(), busy = await c.page(), work = busy.run(SPIN(700)); await pause(50);
     let worst = 0, count = 0; const end = Date.now() + 400;

@@ -382,14 +382,10 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         },
         // Our own: where the memory is, in numbers only.
         "Cyclops.getMemory" => {
-            let pages: Vec<str> = []
-            for k in b.with_workers(i) {
-                let list: Vec<str> = []
-                let parts = b.targets[k].tab.memory_parts()
-                for p in parts { list.push("{\"name\":${q(p.0)},\"count\":${p.1},\"bytes\":${p.2}}") }
-                pages.push("{\"worker\":${b.targets[k].tab.is_worker()},\"used\":${b.targets[k].tab.vm.memory},\"parts\":[${std.text.join(list, ",")}]}")
-            }
-            return .Yes("{\"pages\":[${std.text.join(pages, ",")}]}")
+            let pages: Vec<str> = [b.memory_json(k) for k in b.with_workers(i)]
+            let page = std.text.join(pages, ",")
+            if b.inquire(s, i, id, "memory", page.clone(), "", []) { return .Later }
+            return .Yes(findings("memory", page, "", []))
         },
         // Our own: what became machine code, and where it stops. A line for each, see `hot.blood`.
         "Cyclops.getMachine" => return .Yes("{\"report\":${q(b.targets[i].tab.vm.machine_report())}}"),
@@ -418,9 +414,12 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let files = b.targets[i].tab.vm.str_("[${std.text.join(parts, ",")}]")
             b.targets[i].tab.vm.run_hook("files", [node, files])
         },
-        "Profiler.start" => for k in b.with_workers(i) {
-            b.targets[k].tab.is_profiled = true
-            b.targets[k].tab.vm.start_profile()
+        "Profiler.start" => {
+            for k in b.with_workers(i) {
+                b.targets[k].tab.is_profiled = true
+                b.targets[k].tab.vm.start_profile()
+            }
+            let _ = b.inquire(s, i, id, "start profile", "", "", [])
         },
         "Profiler.stop" => {
             // Pages before this one, and workers, which have no target of their own, come along under
@@ -435,7 +434,9 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
                 if k != i { for profile in std.mem.take(mut b.targets[k].tab.past_profiles) { workers.push(profile.clone()) } }
             }
             let before = std.mem.take(mut b.targets[i].tab.past_profiles)
-            return .Yes("{\"profile\":${page},\"before\":[${std.text.join(before, ",")}],\"workers\":[${std.text.join(workers, ",")}]}")
+            let past = std.text.join(before, ",")
+            if b.inquire(s, i, id, "profile", page.clone(), past.clone(), workers.clone()) { return .Later }
+            return .Yes(findings("profile", page, past, workers))
         },
         "Performance.getMetrics" => {
             let vm: view cyclops.js.Vm = b.targets[i].tab.vm

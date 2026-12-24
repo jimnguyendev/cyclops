@@ -13,6 +13,8 @@ priv const MAX_HOUSES: u64 = 64
 priv const SPARE_HOUSES: u64 = 2
 /// A house that is busy with a script must not hold up a question to all houses for longer.
 priv const PATIENCE_NS: u64 = 1_000_000_000
+/// More workers than this share workshops.
+priv const MAX_WORKSHOPS: u64 = 64
 
 linear struct House {
     number: u64
@@ -22,6 +24,10 @@ linear struct House {
     /// How many tabs were asked for, and how many of these the house has opened.
     asked: u64
     opened: u64
+    /// Whose workers these are, if this is a workshop: a house with workers and no pages.
+    is_workshop: bool
+    jobs: Vec<cyclops.page.Maker>
+    leash: cyclops.js.Leash
 }
 
 /// A command that all houses work on.
@@ -42,11 +48,13 @@ pub linear struct Kernel {
     priv next: u64
     /// Houses that have a lease but no thread yet.
     pub unmanned: u64
+    /// Memory for the leashes of all houses.
+    priv leashes: u64
 }
 
 /// `bell` wakes the thread that sleeps on `poller`.
-pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock } {
-    Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons(setup)), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0 }
+pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Cpu } {
+    Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons(setup)), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, leashes: cyclops.js.new_leashes() }
 }
 
 pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu } {
@@ -58,9 +66,10 @@ pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.j
     desk.close()
 }
 
-/// Tells a house to stop. Its thread ends as soon as its scripts let it.
-priv fn vacate(move h: House) {
-    let House { inbox, bell, .. } = move h
+/// Tells a house to stop, and its scripts too if they do not come to an end.
+priv fn vacate(move h: House) needs { cyclops.js.Cpu } {
+    let House { inbox, bell, leash, .. } = move h
+    leash.pull()
     let _ = inbox.send(.Stop)
     bell.wake()
     bell.release()
@@ -78,7 +87,7 @@ pub fn tear_up(move lease: Lease) needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// Tells all houses to stop.
-pub fn Kernel.stop(mut k: Kernel) { while k.houses.try_pop() is .Some(h) { vacate(move h) } }
+pub fn Kernel.stop(mut k: Kernel) needs { cyclops.js.Cpu } { while k.houses.try_pop() is .Some(h) { vacate(move h) } }
 
 // Houses
 
@@ -96,33 +105,37 @@ priv fn Kernel.pass(k: Kernel, i: u64, move message: Down) {
 priv fn Kernel.room(mut k: Kernel) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Refused } {
     let best: Option<u64> = .None
     let least: u64 = 0
+    let count: u64 = 0
     for i in 0..k.houses.len() {
+        if k.houses[i].is_workshop { continue }
+        count += 1
         let load = k.houses[i].tabs.len() + k.houses[i].asked - k.houses[i].opened
         if best.is_none() || load < least {
             best = .Some(i)
             least = load
         }
     }
-    if best is .Some(i) && (least == 0 || k.houses.len() >= MAX_HOUSES) {
+    if best is .Some(i) && (least == 0 || count >= MAX_HOUSES) {
         k.houses[i].asked += 1
         return i
     }
-    let built: Result<(), std.sys.IoError> = try k.build()
+    let built: Result<(), std.sys.IoError> = try k.build(false)
     if built is .Err(e) { fail Refused { code: SERVER, message: "No more tabs: ${e.kind.message()}" } }
     let i = k.houses.len() - 1
     k.houses[i].asked = 1
     i
 }
 
-priv fn Kernel.build(mut k: Kernel) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn Kernel.build(mut k: Kernel, is_workshop: bool) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKER })?
     let inbox: std.sync.Channel<Down> = std.sync.Channel.new(0)
     let number = k.fresh()
-    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], asked: 0, opened: 0 })
+    let leash = cyclops.js.leash_of(k.leashes, number)
+    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], asked: 0, opened: 0, is_workshop, jobs: [], leash })
     // It answers to everybody who talks to the browser.
-    let sessions: Vec<Session> = [s.clone() for s in k.desk.sessions if s.kind == Kind.Browser]
-    let lease = Lease { house: number, poller: move poller, inbox: move inbox, up: k.up.sink(), bell: k.bell.share(), commons: k.desk.shared.net.commons.share(), sessions }
+    let sessions: Vec<Session> = [s.clone() for s in k.desk.sessions if s.kind == Kind.Browser && !is_workshop]
+    let lease = Lease { house: number, poller: move poller, inbox: move inbox, up: k.up.sink(), bell: k.bell.share(), commons: k.desk.shared.net.commons.share(), sessions, leash }
     match k.leases.send(move lease) {
         .Ok(_) => {},
         .Err(.Closed { item }) | .Err(.Full { item }) => tear_up(move item),
@@ -137,16 +150,61 @@ priv fn Kernel.fresh(mut k: Kernel) -> u64 {
 }
 
 /// Gives up houses that have been empty for no reason.
-priv fn Kernel.thin_out(mut k: Kernel) {
+priv fn Kernel.thin_out(mut k: Kernel) needs { cyclops.js.Cpu } {
     let spare: u64 = 0
     let i: u64 = 0
     while i < k.houses.len() {
-        let is_empty = k.houses[i].tabs.is_empty() && k.houses[i].asked == k.houses[i].opened
+        let is_empty = !k.houses[i].is_workshop && k.houses[i].tabs.is_empty() && k.houses[i].asked == k.houses[i].opened
         if is_empty { spare += 1 }
         if is_empty && spare > SPARE_HOUSES {
             if k.houses.try_remove(i) is .Some(h) { vacate(move h) }
         } else { i += 1 }
     }
+}
+
+// Workers
+
+/// Carries an errand between a page and its worker.
+priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu } {
+    if !is_for_worker {
+        if k.at(maker.tab / cyclops.page.HOUSE_SIZE) is .Some(i) { k.pass(i, .Work { maker, is_for_worker, errand }) }
+        return
+    }
+    if errand is .Hire(_) {
+        let .Some(i) = k.workshop() else { return }
+        k.houses[i].jobs.push(maker)
+        return k.pass(i, .Work { maker, is_for_worker, errand })
+    }
+    let is_over = errand is .Dismiss
+    for i in 0..k.houses.len() {
+        if !k.houses[i].jobs.any({ m => is_same_job(m, maker) }) { continue }
+        k.pass(i, .Work { maker, is_for_worker, errand })
+        if is_over { k.end_job(i, maker) }
+        return
+    }
+}
+
+/// A workshop nobody works in yet, or if there are too many the one with the fewest workers.
+priv fn Kernel.workshop(mut k: Kernel) -> Option<u64> needs { std.sys.Net, std.sys.Poll } {
+    let best: Option<u64> = .None
+    let count: u64 = 0
+    for i in 0..k.houses.len() {
+        if !k.houses[i].is_workshop { continue }
+        count += 1
+        if best is .Some(b) { if k.houses[b].jobs.len() <= k.houses[i].jobs.len() { continue } }
+        best = .Some(i)
+    }
+    if count < MAX_WORKSHOPS {
+        let built: Result<(), std.sys.IoError> = try k.build(true)
+        if built.is_ok() { return .Some(k.houses.len() - 1) }
+    }
+    best
+}
+
+/// A worker is gone. Its workshop goes too, unless others work there.
+priv fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs { cyclops.js.Cpu } {
+    k.houses[i].jobs.retain { m => !is_same_job(m, maker) }
+    if k.houses[i].jobs.is_empty() && k.houses.try_remove(i) is .Some(h) { vacate(move h) }
 }
 
 // Clients
@@ -166,7 +224,7 @@ pub fn Kernel.welcome(mut k: Kernel, client: u64, tab: u64) -> bool needs { std.
 
 /// Every house has the sessions that are about the browser: they say who hears of new tabs.
 priv fn Kernel.spread_last_session(k: Kernel) {
-    for i in 0..k.houses.len() { k.pass(i, .Joined(k.desk.sessions[k.desk.sessions.len() - 1].clone())) }
+    for i in 0..k.houses.len() { if !k.houses[i].is_workshop { k.pass(i, .Joined(k.desk.sessions[k.desk.sessions.len() - 1].clone())) } }
 }
 
 pub fn Kernel.goodbye(mut k: Kernel, client: u64) needs { std.sys.Net, std.sys.Poll } {
@@ -259,9 +317,9 @@ pub fn Kernel.command(mut k: Kernel, client: u64, message: str)
 /// Lets every house work on a command. Then the client gets `answer`, or the desk works on `last`.
 priv fn Kernel.ask_all(mut k: Kernel, client: u64, message: str, answer: str, last: str) needs { std.sys.Clock } {
     let number = k.fresh()
-    let waits_for: Vec<u64> = [h.number for h in k.houses]
+    let waits_for: Vec<u64> = [h.number for h in k.houses if !h.is_workshop]
     k.rounds.push(Round { number, client, answer: answer.clone(), waits_for, until: std.sys.Clock.now() + PATIENCE_NS, last: last.clone() })
-    for i in 0..k.houses.len() { k.pass(i, .Command { client, text: message.clone(), ticket: number, opens: false }) }
+    for i in 0..k.houses.len() { if !k.houses[i].is_workshop { k.pass(i, .Command { client, text: message.clone(), ticket: number, opens: false }) } }
 }
 
 priv fn Kernel.list(k: Kernel, params: std.json.Cursor) -> str {
@@ -316,6 +374,7 @@ pub fn Kernel.turn(mut k: Kernel)
             .Done { ticket, house } => for r in 0..k.rounds.len() { if k.rounds[r].number == ticket { k.rounds[r].waits_for.retain { h => h != house } } },
             .Opened { ticket, tab } => for o in 0..k.orders.len() { if k.orders[o].0 == ticket { k.orders[o].2 = tab } },
             .News { house, what } => k.spread(what, house),
+            .Work { maker, is_for_worker, errand } => k.carry(maker, is_for_worker, move errand),
         }
     }
     let now = std.sys.Clock.now()

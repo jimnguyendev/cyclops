@@ -71,6 +71,7 @@ pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
     let old: Vec<u64> = []
     for t in b.targets { if t.tab.maker is .Some(m) && (m.is_frame || m.is_worker) && m.tab == id && m.document != document { old.push(t.tab.id) } }
     for frame in old { b.shut(frame) }
+    b.dismiss([m for m in b.hired if m.tab == id && m.document != document])
 }
 
 /// Tells the page around a frame that the page in it has loaded, once for each page.
@@ -101,7 +102,10 @@ pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Cloc
     let .Some(i) = b.target(sender) else { return }
     if b.targets[i].tab.number != document { return }
     let found = match window { .Some(w) => b.window(i, w), .None => b.target(tab) }
-    let .Some(k) = found else { return }
+    let .Some(k) = found else {
+        if b.house != 0 { let _ = b.mail_abroad(i, window, tab, move json, move body) }
+        return
+    }
     if b.targets[k].tab.is_bare || !b.may_talk(i, k) { return }
     let from = b.targets[i].tab.origin()
     let to = b.targets[k].tab.origin()

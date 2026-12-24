@@ -1,0 +1,204 @@
+/// What pages and their workers have to do with each other when they live in different houses.
+///
+/// Behind a kernel every worker gets a house of its own, a workshop: it may compute for minutes, and
+/// meanwhile its page answers, and the kernel can still end it. Neither side can touch the other.
+/// All they do is send errands, which the kernel carries. What it goes by is the `Maker`: the tab,
+/// the document and the number that this document has given its worker. (Without a kernel, for the
+/// command line, a worker is one more tab beside its page, see `workers.blood`.)
+namespace cyclops.cdp
+
+pub enum Errand {
+    /// The page wants a worker.
+    Hire(Hired)
+    /// Nobody needs it any more.
+    Dismiss
+    /// What the scripts of the two say to each other.
+    Letter { origin: str, json: str, body: Vec<u8> }
+    /// The page has new rules for requests, see `Browser.pass_rules`.
+    Rules(Rules)
+    /// The worker has written to its console: kinds and texts.
+    Said(Vec<(str, str)>)
+    /// A debugger wants to know something of the page and its workers: "memory", "profile" or
+    /// "start profile", which has no answer. The number is for the answer.
+    Ask { number: u64, what: str }
+    Told { number: u64, text: str }
+    /// What the profiler has seen of a worker that is gone.
+    Profile { top: u64, text: str }
+}
+
+/// All that a workshop needs to know to begin.
+pub struct Hired {
+    pub context: u64
+    pub visit: cyclops.page.Visit
+    pub agent: str
+    pub view: str
+    pub top_host: str
+    pub is_profiled: bool
+    pub rules: Rules
+}
+
+pub struct Rules { pub user_agent: str, pub headers: Vec<(str, str)>, pub blocked: Vec<str>, pub is_offline: bool }
+
+/// A question that waits for the workers. `parts` is what is known so far.
+priv struct Inquiry { number: u64, client: u64, session: str, command: i64, what: str, page: str, before: str, parts: Vec<str>, waits_for: u64, until: u64 }
+
+/// A worker that computes answers nothing. Nobody waits longer for it, in nanoseconds.
+priv const MANNERS_NS: u64 = 1_000_000_000
+
+pub fn is_same_job(a: cyclops.page.Maker, b: cyclops.page.Maker) -> bool { a.tab == b.tab && a.document == b.document && a.window == b.window }
+
+/// The rules of the page in tab `i`.
+fn Browser.rules(b: Browser, i: u64) -> Rules {
+    let tab: view cyclops.page.Tab = b.targets[i].tab
+    Rules { user_agent: tab.user_agent.clone(), headers: tab.headers.clone(), blocked: tab.blocked.clone(), is_offline: tab.is_offline }
+}
+
+fn Browser.take_rules(mut b: Browser, i: u64, rules: Rules) {
+    b.targets[i].tab.user_agent = rules.user_agent.clone()
+    b.targets[i].tab.headers = rules.headers.clone()
+    b.targets[i].tab.blocked = rules.blocked.clone()
+    b.targets[i].tab.is_offline = rules.is_offline
+}
+
+/// Sends an errand to a worker, or back to the page that has it.
+fn Browser.run_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) { b.abroad.push(.Work { maker, is_for_worker, errand }) }
+
+/// Has a workshop built for a worker of the page in tab `i`.
+fn Browser.hire_abroad(mut b: Browser, i: u64, maker: cyclops.page.Maker, move visit: cyclops.page.Visit) {
+    let tab: view cyclops.page.Tab = b.targets[i].tab
+    let hired = Hired {
+        context: tab.context, visit, agent: tab.agent.clone(), view: tab.view.clone(), is_profiled: tab.is_profiled, rules: b.rules(i)
+        top_host: if b.target(maker.top) is .Some(t) { b.targets[t].tab.host() } else { tab.top_host.clone() }
+    }
+    b.hired.push(maker)
+    b.run_errand(maker, true, .Hire(hired))
+}
+
+/// Ends workers in other houses.
+fn Browser.dismiss(mut b: Browser, over: Vec<cyclops.page.Maker>) {
+    for m in over {
+        b.hired.retain { h => !is_same_job(h, m) }
+        b.run_errand(m, true, .Dismiss)
+    }
+}
+
+/// A letter whose other end is in no tab here. Answers whether there was somebody to send it to.
+fn Browser.mail_abroad(mut b: Browser, i: u64, window: Option<u64>, tab: u64, move json: str, move body: Vec<u8>) -> bool {
+    let id = b.targets[i].tab.id
+    let number = b.targets[i].tab.number
+    let origin = b.targets[i].tab.origin()
+    if window is .Some(w) {
+        for m in b.hired {
+            if m.tab != id || m.document != number || m.window != w { continue }
+            b.run_errand(m, true, .Letter { origin, json, body })
+            return true
+        }
+        return false
+    }
+    let .Some(m) = b.targets[i].tab.maker else { return false }
+    if !m.is_worker || m.tab != tab { return false }
+    b.run_errand(m, false, .Letter { origin, json, body })
+    true
+}
+
+/// Does what came from the other side.
+pub fn Browser.do_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    let found: Option<u64> = .None
+    for i in 0..b.targets.len() {
+        let is_it = if !is_for_worker { b.targets[i].tab.id == maker.tab && b.targets[i].tab.number == maker.document }
+            else if b.targets[i].tab.maker is .Some(m) { is_same_job(m, maker) } else { false }
+        if is_it { found = .Some(i) }
+    }
+    match move errand {
+        .Hire(hired) => {
+            let tab = b.new_tab(hired.context, .Some(maker))
+            tab.agent = hired.agent.clone()
+            tab.view = hired.view.clone()
+            tab.top_host = hired.top_host.clone()
+            tab.is_profiled = hired.is_profiled
+            let id = tab.id
+            b.open(move tab, hired.visit.clone())
+            // Its first page starts with the next turn, so there is still time for this.
+            if b.target(id) is .Some(i) { b.take_rules(i, hired.rules) }
+        },
+        .Dismiss => {
+            let top = maker.top
+            if found is .Some(i) { b.shut(b.targets[i].tab.id) }
+            for p in move std.mem.take(mut b.worker_profiles) { b.run_errand(maker, false, .Profile { top, text: p.1 }) }
+        },
+        .Letter { origin, json, body } => {
+            let .Some(i) = found else { return }
+            let at = if is_for_worker { "\"tab\":${maker.tab}" } else { "\"window\":${maker.window}" }
+            b.targets[i].tab.wind(std.sys.Clock.now())
+            b.targets[i].tab.hear("{\"origin\":${q(origin)},\"at\":{${at}}}", json, move body)
+        },
+        .Rules(rules) => if found is .Some(i) {
+            b.take_rules(i, rules)
+            b.pass_rules(i)
+        },
+        .Said(lines) => if found is .Some(i) { for line in lines { b.worker_says(i, line.0, line.1) } },
+        .Ask { number, what } => {
+            let .Some(i) = found else { return }
+            let text = match what {
+                "memory" => b.memory_json(i),
+                "start profile" => {
+                    b.targets[i].tab.is_profiled = true
+                    b.targets[i].tab.vm.start_profile()
+                    return
+                },
+                _ => {
+                    b.targets[i].tab.end_profile()
+                    b.targets[i].tab.is_profiled = false
+                    std.text.join(std.mem.take(mut b.targets[i].tab.past_profiles), ",")
+                },
+            }
+            b.run_errand(maker, false, .Told { number, text })
+        },
+        .Told { number, text } => for q in 0..b.inquiries.len() {
+            if b.inquiries[q].number != number { continue }
+            if !text.is_empty() { b.inquiries[q].parts.push(text.clone()) }
+            b.inquiries[q].waits_for -= 1
+        },
+        // The document may be gone as well. The profile belongs to the tab.
+        .Profile { top, text } => b.worker_profiles.push((top, text)),
+    }
+}
+
+/// Asks the workers of the page in tab `i` that live elsewhere, those of its frames included but not
+/// those of the workers themselves. `page` is what the page has to say. Answers whether anybody was asked.
+fn Browser.inquire(mut b: Browser, s: u64, i: u64, command: i64, move what: str, move page: str, move before: str, move parts: Vec<str>) -> bool needs { std.sys.Clock } {
+    let top = b.top_of(i)
+    let asked: Vec<cyclops.page.Maker> = [m for m in b.hired if m.top == top]
+    if asked.is_empty() { return false }
+    let number = b.fresh()
+    for m in asked { b.run_errand(m, true, .Ask { number, what: what.clone() }) }
+    if what == "start profile" { return true }
+    b.inquiries.push(Inquiry { number, client: b.sessions[s].client, session: b.sessions[s].id.clone(), command, what, page, before, parts, waits_for: asked.len(), until: std.sys.Clock.now() + MANNERS_NS })
+    true
+}
+
+/// Answers the questions that everybody has answered, or should have.
+fn Browser.end_inquiries(mut b: Browser) needs { std.sys.Clock } {
+    if b.inquiries.is_empty() { return }
+    let now = std.sys.Clock.now()
+    for q in move std.mem.take(mut b.inquiries) {
+        if q.waits_for > 0 && now < q.until { b.inquiries.push(move q) } else {
+            b.send(q.client, q.session, "\"id\":${q.command},\"result\":${findings(q.what, q.page, q.before, q.parts)}")
+        }
+    }
+}
+
+/// The answer to a question about a page and its workers.
+fn findings(what: str, page: str, before: str, parts: Vec<str>) -> str {
+    let workers = std.text.join(parts, ",")
+    if what == "memory" { return "{\"pages\":[${page}${if parts.is_empty() { "" } else { "," }}${workers}]}" }
+    "{\"profile\":${page},\"before\":[${before}],\"workers\":[${workers}]}"
+}
+
+/// Where the memory of tab `k` is.
+fn Browser.memory_json(b: Browser, k: u64) -> str {
+    let parts = b.targets[k].tab.memory_parts()
+    let list: Vec<str> = ["{\"name\":${q(p.0)},\"count\":${p.1},\"bytes\":${p.2}}" for p in parts]
+    "{\"worker\":${b.targets[k].tab.is_worker()},\"used\":${b.targets[k].tab.vm.memory},\"parts\":[${std.text.join(list, ",")}]}"
+}

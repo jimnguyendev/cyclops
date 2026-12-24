@@ -22,6 +22,8 @@ pub enum Down {
     Shut { tab: u64 }
     /// Something that all pages share has changed.
     News(Stored)
+    /// See `errands.blood`.
+    Work { maker: cyclops.page.Maker, is_for_worker: bool, errand: Errand }
     Stop
 }
 
@@ -32,6 +34,7 @@ pub enum Up {
     Done { ticket: u64, house: u64 }
     Opened { ticket: u64, tab: u64 }
     News { house: u64, what: Stored }
+    Work { maker: cyclops.page.Maker, is_for_worker: bool, errand: Errand }
 }
 
 /// What the kernel knows of a tab. `infos` has a type and a `Target.TargetInfo` for each of its targets.
@@ -47,6 +50,8 @@ pub linear struct Lease {
     pub bell: std.sys.Waker
     pub commons: std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>>
     pub sessions: Vec<Session>
+    /// With this the kernel stops a house that does not listen.
+    pub leash: cyclops.js.Leash
 }
 
 /// A browser without a kernel, for the command line.
@@ -64,9 +69,10 @@ pub fn move_in(leases: std.sync.Channel<Lease>)
 
 priv fn live(move lease: Lease)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
-    let Lease { house, poller, inbox, up, bell, commons, sessions } = move lease
+    let Lease { house, poller, inbox, up, bell, commons, sessions, leash } = move lease
     let b = Browser.new(house, move poller, move commons)
     b.sessions = sessions
+    b.shared.leash = leash
     let known = ""
     let opened: u64 = 0
     let ready: Vec<u64> = []
@@ -96,7 +102,7 @@ priv fn live(move lease: Lease)
 
 /// Tells the kernel what is new. `known` is the list of tabs it has; answers the one it has now.
 priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, opened: u64) -> str {
-    for what in move std.mem.take(mut b.abroad) { let _ = up.send(.News { house: b.house, what }) }
+    for message in move std.mem.take(mut b.abroad) { let _ = up.send(move message) }
     let key = "${opened}"
     let tabs: Vec<Listed> = []
     for i in 0..b.targets.len() {
@@ -140,6 +146,7 @@ priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
             b.collect()
         },
         .News(what) => b.pass_storage(0, what),
+        .Work { maker, is_for_worker, errand } => b.do_errand(maker, is_for_worker, move errand),
         .Stop => b.is_closing = true,
     }
 }
