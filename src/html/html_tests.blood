@@ -61,3 +61,38 @@ test "doctype and SVG names" {
     let doc = parse("<!DOCTYPE html><svg viewbox='0 0 1 1'><clippath/><g></g></svg>")
     assert doc.outer_html(0) == "<!DOCTYPE html><html><head></head><body><svg viewBox=\"0 0 1 1\"><clipPath></clipPath><g></g></svg></body></html>"
 }
+
+test "the parser never cuts a character in two" {
+    for piece in ["<!é>", "<é", "</é>", "<a é=é", "<!--é", "<!doctype é", "&é;", "&#xé", "<?é", "<title>é</titlé", "<svg><![CDATA[é"] {
+        for end in 0..=piece.len() { if piece.is_char_boundary(end) { let _ = parse(piece[0..end]) } }
+    }
+}
+
+test "misnested formatting and what is lost in a table" {
+    assert body_of("<b>1<p>2</b>3</p>") == "<b>1</b><p><b>2</b>3</p>"
+    assert body_of("<p><b>1<p>2") == "<p><b>1</b></p><p><b>2</b></p>"
+    assert body_of("<table>a<tr><td>1</table>") == "a<table><tbody><tr><td>1</td></tr></tbody></table>"
+}
+
+test "entities with and without an end" {
+    assert decode_entities("&notit; &notin; &NotEqualTilde; &#150;") == "\u{ac}it; \u{2209} \u{2242}\u{338} \u{2013}"
+    assert body_of("<a href='?a=1&copy=2&lt'>x</a>") == "<a href=\"?a=1&amp;copy=2<\">x</a>"
+}
+
+test "comments around the page stay where they were" {
+    let doc = parse("<!--a--><!doctype html><!--b--><html></html><!--c-->")
+    assert doc.outer_html(0) == "<!--a--><!DOCTYPE html><!--b--><html><head></head><body></body></html><!--c-->"
+}
+
+test "very deep pages end up flat" {
+    let source = ""
+    for _ in 0..20000u32 { source.push("<div>") }
+    let doc = parse(source)
+    let deepest: u64 = 0
+    let at = doc.nodes.len() - 1
+    while doc.nodes[at].parent != cyclops.dom.NIL {
+        at = doc.nodes[at].parent
+        deepest += 1
+    }
+    assert deepest < 600
+}

@@ -1,0 +1,143 @@
+/// The names of elements that the parser has rules for, as numbers.
+namespace cyclops.html
+
+@derive(Copy, Eq)
+enum Tag {
+    Other
+    A, Abbr, Address, Applet, Area, Article, Aside, B, Base, Basefont, Bgsound, Big, Blockquote, Body, Br, Button, Caption, Center, Code, Col, Colgroup,
+    Dd, Details, Dialog, Dir, Div, Dl, Dt, Em, Embed, Fieldset, Figcaption, Figure, Font, Footer, Form, Frame, Frameset, H1, H2, H3, H4, H5, H6, Head,
+    Header, Hgroup, Hr, Html, I, Iframe, Image, Img, Input, Keygen, Li, Link, Listing, Main, Marquee, Math, Menu, Meta, Nav, Nobr, Noembed, Noframes,
+    Noscript, Object, Ol, Optgroup, Option, P, Param, Plaintext, Pre, Rb, Rp, Rt, Rtc, Ruby, S, Script, Search, Section, Select, Small, Source, Span,
+    Strike, Strong, Style, Sub, Summary, Sup, Svg, Table, Tbody, Td, Template, Textarea, Tfoot, Th, Thead, Title, Tr, Track, Tt, U, Ul, Var, Wbr, Xmp, Mi,
+    Mo, Mn, Ms, Mtext, AnnotationXml, Mglyph, Malignmark, ForeignObject, Desc
+}
+
+fn tag_of(name: str) -> Tag {
+    match name.len() {
+        1 => match name {
+            "a" => .A, "b" => .B, "i" => .I, "p" => .P, "s" => .S, "u" => .U,
+            _ => .Other,
+        },
+        2 => match name {
+            "br" => .Br, "dd" => .Dd, "dl" => .Dl, "dt" => .Dt, "em" => .Em, "h1" => .H1, "h2" => .H2, "h3" => .H3, "h4" => .H4, "h5" => .H5, "h6" => .H6,
+            "hr" => .Hr, "li" => .Li, "ol" => .Ol, "rb" => .Rb, "rp" => .Rp, "rt" => .Rt, "td" => .Td, "th" => .Th, "tr" => .Tr, "tt" => .Tt, "ul" => .Ul,
+            "mi" => .Mi, "mo" => .Mo, "mn" => .Mn, "ms" => .Ms,
+            _ => .Other,
+        },
+        3 => match name {
+            "big" => .Big, "col" => .Col, "dir" => .Dir, "div" => .Div, "img" => .Img, "nav" => .Nav, "pre" => .Pre, "rtc" => .Rtc, "sub" => .Sub, "sup" => .Sup,
+            "svg" => .Svg, "var" => .Var, "wbr" => .Wbr, "xmp" => .Xmp,
+            _ => .Other,
+        },
+        4 => match name {
+            "abbr" => .Abbr, "area" => .Area, "base" => .Base, "body" => .Body, "code" => .Code, "font" => .Font, "form" => .Form, "head" => .Head,
+            "html" => .Html, "link" => .Link, "main" => .Main, "math" => .Math, "menu" => .Menu, "meta" => .Meta, "nobr" => .Nobr, "ruby" => .Ruby,
+            "span" => .Span, "desc" => .Desc,
+            _ => .Other,
+        },
+        5 => match name {
+            "aside" => .Aside, "embed" => .Embed, "frame" => .Frame, "image" => .Image, "input" => .Input, "param" => .Param, "small" => .Small,
+            "style" => .Style, "table" => .Table, "tbody" => .Tbody, "tfoot" => .Tfoot, "thead" => .Thead, "title" => .Title, "track" => .Track,
+            "mtext" => .Mtext,
+            _ => .Other,
+        },
+        6 => match name {
+            "applet" => .Applet, "button" => .Button, "center" => .Center, "dialog" => .Dialog, "figure" => .Figure, "footer" => .Footer, "header" => .Header,
+            "hgroup" => .Hgroup, "iframe" => .Iframe, "keygen" => .Keygen, "object" => .Object, "option" => .Option, "script" => .Script, "search" => .Search,
+            "select" => .Select, "source" => .Source, "strike" => .Strike, "strong" => .Strong, "mglyph" => .Mglyph,
+            _ => .Other,
+        },
+        7 => match name {
+            "address" => .Address, "article" => .Article, "bgsound" => .Bgsound, "caption" => .Caption, "details" => .Details, "listing" => .Listing,
+            "marquee" => .Marquee, "noembed" => .Noembed, "section" => .Section, "summary" => .Summary,
+            _ => .Other,
+        },
+        8 => match name {
+            "basefont" => .Basefont, "colgroup" => .Colgroup, "fieldset" => .Fieldset, "frameset" => .Frameset, "noframes" => .Noframes, "noscript" => .Noscript,
+            "optgroup" => .Optgroup, "template" => .Template, "textarea" => .Textarea,
+            _ => .Other,
+        },
+        9 => match name {
+            "plaintext" => .Plaintext,
+            _ => .Other,
+        },
+        10 => match name {
+            "blockquote" => .Blockquote, "figcaption" => .Figcaption, "malignmark" => .Malignmark,
+            _ => .Other,
+        },
+        13 => match name {
+            "foreignobject" => .ForeignObject,
+            _ => .Other,
+        },
+        14 => match name {
+            "annotation-xml" => .AnnotationXml,
+            _ => .Other,
+        },
+        _ => .Other,
+    }
+}
+
+/// Elements that the standard calls special: end tags of other elements do not reach past them.
+fn is_special(tag: Tag) -> bool {
+    match tag {
+        .Address | .Applet | .Area | .Article | .Aside | .Base | .Basefont | .Bgsound | .Blockquote | .Body | .Br | .Button | .Caption | .Center | .Col |
+        .Colgroup | .Dd | .Details | .Dir | .Div | .Dl | .Dt | .Embed | .Fieldset | .Figcaption | .Figure | .Footer | .Form | .Frame | .Frameset | .H1 | .H2 |
+        .H3 | .H4 | .H5 | .H6 | .Head | .Header | .Hgroup | .Hr | .Html | .Iframe | .Img | .Input | .Keygen | .Li | .Link | .Listing | .Main | .Marquee |
+        .Menu | .Meta | .Nav | .Noembed | .Noframes | .Noscript | .Object | .Ol | .P | .Param | .Plaintext | .Pre | .Script | .Search | .Section | .Select |
+        .Source | .Style | .Summary | .Table | .Tbody | .Td | .Template | .Textarea | .Tfoot | .Th | .Thead | .Title | .Tr | .Track | .Ul | .Wbr | .Xmp => true,
+        _ => false,
+    }
+}
+
+/// Elements that end with the next one of a kind, such as `<li>`: nobody writes their end tags.
+fn is_implied(tag: Tag) -> bool { tag is .Dd | .Dt | .Li | .Optgroup | .Option | .P | .Rb | .Rp | .Rt | .Rtc }
+
+fn is_heading(tag: Tag) -> bool { tag is .H1 | .H2 | .H3 | .H4 | .H5 | .H6 }
+
+/// HTML elements that a page only writes when it has left the picture or the formula it was in.
+fn leaves_foreign(tag: Tag) -> bool {
+    match tag {
+        .B | .Big | .Blockquote | .Body | .Br | .Center | .Code | .Dd | .Div | .Dl | .Dt | .Em | .Embed | .H1 | .H2 | .H3 | .H4 | .H5 | .H6 | .Head | .Hr | .I
+        | .Img | .Li | .Listing | .Menu | .Meta | .Nobr | .Ol | .P | .Pre | .Ruby | .S | .Small | .Span | .Strong | .Strike | .Sub | .Sup | .Table | .Tt | .U
+        | .Ul | .Var => true,
+        _ => false,
+    }
+}
+
+// SVG and MathML have capital letters, which the tokenizer has made small.
+
+fn svg_name(name: str) -> str {
+    match name {
+        "altglyph" => "altGlyph", "altglyphdef" => "altGlyphDef", "altglyphitem" => "altGlyphItem", "animatecolor" => "animateColor",
+        "animatemotion" => "animateMotion", "animatetransform" => "animateTransform", "clippath" => "clipPath", "feblend" => "feBlend",
+        "fecolormatrix" => "feColorMatrix", "fecomponenttransfer" => "feComponentTransfer", "fecomposite" => "feComposite",
+        "feconvolvematrix" => "feConvolveMatrix", "fediffuselighting" => "feDiffuseLighting", "fedisplacementmap" => "feDisplacementMap",
+        "fedistantlight" => "feDistantLight", "fedropshadow" => "feDropShadow", "feflood" => "feFlood", "fefunca" => "feFuncA", "fefuncb" => "feFuncB",
+        "fefuncg" => "feFuncG", "fefuncr" => "feFuncR", "fegaussianblur" => "feGaussianBlur", "feimage" => "feImage", "femerge" => "feMerge",
+        "femergenode" => "feMergeNode", "femorphology" => "feMorphology", "feoffset" => "feOffset", "fepointlight" => "fePointLight",
+        "fespecularlighting" => "feSpecularLighting", "fespotlight" => "feSpotLight", "fetile" => "feTile", "feturbulence" => "feTurbulence",
+        "foreignobject" => "foreignObject", "glyphref" => "glyphRef", "lineargradient" => "linearGradient", "radialgradient" => "radialGradient",
+        "textpath" => "textPath",
+        _ => name.clone(),
+    }
+}
+
+fn svg_attr(name: str) -> str {
+    match name {
+        "attributename" => "attributeName", "attributetype" => "attributeType", "basefrequency" => "baseFrequency", "baseprofile" => "baseProfile",
+        "calcmode" => "calcMode", "clippathunits" => "clipPathUnits", "diffuseconstant" => "diffuseConstant", "edgemode" => "edgeMode",
+        "filterunits" => "filterUnits", "glyphref" => "glyphRef", "gradienttransform" => "gradientTransform", "gradientunits" => "gradientUnits",
+        "kernelmatrix" => "kernelMatrix", "kernelunitlength" => "kernelUnitLength", "keypoints" => "keyPoints", "keysplines" => "keySplines",
+        "keytimes" => "keyTimes", "lengthadjust" => "lengthAdjust", "limitingconeangle" => "limitingConeAngle", "markerheight" => "markerHeight",
+        "markerunits" => "markerUnits", "markerwidth" => "markerWidth", "maskcontentunits" => "maskContentUnits", "maskunits" => "maskUnits",
+        "numoctaves" => "numOctaves", "pathlength" => "pathLength", "patterncontentunits" => "patternContentUnits", "patterntransform" => "patternTransform",
+        "patternunits" => "patternUnits", "pointsatx" => "pointsAtX", "pointsaty" => "pointsAtY", "pointsatz" => "pointsAtZ", "preservealpha" => "preserveAlpha",
+        "preserveaspectratio" => "preserveAspectRatio", "primitiveunits" => "primitiveUnits", "refx" => "refX", "refy" => "refY", "repeatcount" => "repeatCount",
+        "repeatdur" => "repeatDur", "requiredextensions" => "requiredExtensions", "requiredfeatures" => "requiredFeatures",
+        "specularconstant" => "specularConstant", "specularexponent" => "specularExponent", "spreadmethod" => "spreadMethod", "startoffset" => "startOffset",
+        "stddeviation" => "stdDeviation", "stitchtiles" => "stitchTiles", "surfacescale" => "surfaceScale", "systemlanguage" => "systemLanguage",
+        "tablevalues" => "tableValues", "targetx" => "targetX", "targety" => "targetY", "textlength" => "textLength", "viewbox" => "viewBox",
+        "viewtarget" => "viewTarget", "xchannelselector" => "xChannelSelector", "ychannelselector" => "yChannelSelector", "zoomandpan" => "zoomAndPan",
+        _ => name.clone(),
+    }
+}

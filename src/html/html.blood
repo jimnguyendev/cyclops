@@ -1,20 +1,57 @@
-/// HTML text in, DOM tree out.
+/// The second half of the parser: tags and texts to a DOM tree.
 ///
-/// A browser never rejects a page, so this parser has no error type: a missing `</li>`, a stray
-/// `</div>` or a lone `<` all have an answer. The HTML standard describes 23 insertion modes for
-/// that; the handful of rules here cover pages that are roughly well formed.
+/// A browser never rejects a page. The HTML standard says for every mistake what the tree looks
+/// like, and pages depend on it: rows without a `<table>`, a `<div>` in a `<p>`, `<b><i></b></i>`.
+/// It does so with modes: what a tag does depends on where the parser is. The functions here are
+/// those modes, in the order of the standard, and each answers whether the token is to be looked
+/// at once more in the mode it has switched to.
+/// See https://html.spec.whatwg.org/multipage/parsing.html#tree-construction
 namespace cyclops.html
 
-struct Parser {
-    at: u64
-    /// Open elements, outermost first. New nodes go into the last one.
-    open: Vec<u64>
-    /// `None` when parsing a fragment for `innerHTML`, which gets no head or body of its own.
-    shell: Option<Shell>
+@derive(Copy, Eq)
+enum Mode {
+    Initial, BeforeHtml, BeforeHead, InHead, InHeadNoscript, AfterHead, InBody, Text, InTable, InCaption, InColumnGroup, InTableBody, InRow, InCell
+    InTemplate, AfterBody, InFrameset, AfterFrameset, AfterAfterBody, AfterAfterFrameset
 }
 
+/// An element whose end tag has not come yet.
 @derive(Copy)
-struct Shell { root: u64, html: u64, head: u64, body: u64, in_body: bool }
+struct Open { id: u64, tag: Tag, space: cyclops.dom.Space }
+
+struct Builder {
+    z: Tokenizer
+    /// The document, or the element that `innerHTML` was set of.
+    root: u64
+    /// Outermost first.
+    open: Vec<Open>
+    /// `<b>`, `<a>` and their like, which go on in the next paragraph if nobody closed them. A
+    /// `NIL` divides the ones in a table cell from those around the table.
+    formatting: Vec<Open>
+    mode: Mode
+    /// The mode to go back to after the text of a `<script>` or a `<title>`.
+    back_to: Mode
+    /// For each open `<template>` the mode its content is in.
+    templates: Vec<Mode>
+    /// What a fragment is parsed as the content of.
+    context: Option<Open>
+    head: u64
+    form: u64
+    /// Nothing has been seen that rules out a `<frameset>`.
+    frames_fit: bool
+    /// What does not belong into a table is put in front of it.
+    fosters: bool
+    /// Whether scripts run in the page. If so, `<noscript>` is text.
+    runs_scripts: bool
+    /// A page without a proper doctype lets a table be in a paragraph.
+    is_quirky: bool
+    /// The line break after `<pre>` does not count.
+    skips_break: bool
+}
+
+/// Chrome does not nest elements deeper than this, and nobody misses it.
+const DEEPEST: u64 = 512
+const MOST_OPEN: u64 = 4096
+const MOST_FORMATTING: u64 = 256
 
 pub fn parse(source: str) -> cyclops.dom.Document {
     let doc = cyclops.dom.Document.new()
@@ -23,467 +60,475 @@ pub fn parse(source: str) -> cyclops.dom.Document {
     let tags: u64 = 64
     for i in 0..bytes.len { if bytes[i] == '<' { tags += 1 } }
     doc.nodes.reserve(tags + tags / 8)
-    parse_page(mut doc, cyclops.dom.ROOT, source)
+    parse_page(mut doc, cyclops.dom.ROOT, source, true)
     doc
 }
 
 /// Fills an empty document node with a whole page.
-pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str) {
-    let html = doc.create_element("html")
-    let head = doc.create_element("head")
-    let body = doc.create_element("body")
-    let _ = doc.append(root, html)
-    let _ = doc.append(html, head)
-    let _ = doc.append(html, body)
-    let p = Parser { at: 0, open: [head], shell: .Some(Shell { root, html, head, body, in_body: false }) }
-    run(mut p, source, mut doc)
-}
-
-/// Keeps the quoted names of `<!DOCTYPE html PUBLIC "-//W3C//..." "http://...">`.
-fn doctype_ids(mut doc: cyclops.dom.Document, id: u64, text: str, is_system: bool) {
-    let quoted: Vec<str> = []
-    let at: u64 = 0
-    while at < text.len() {
-        let quote = text.byte(at)
-        at += 1
-        if quote != '"' && quote != '\'' { continue }
-        let start = at
-        while at < text.len() && text.byte(at) != quote { at += 1 }
-        quoted.push(text[start..at].clone())
-        at += 1
-    }
-    if quoted.is_empty() { return }
-    doc.set_attr(id, if is_system { "system" } else { "public" }, quoted[0])
-    if quoted.len() > 1 { doc.set_attr(id, "system", quoted[1]) }
+pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str, runs_scripts: bool) {
+    let b = Builder.new(root, .Initial, runs_scripts)
+    b.run(source, mut doc)
 }
 
 /// Replaces the children of `parent` with the parsed `source`.
 pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
-    doc.clear_children(parent)
-    let p = Parser { at: 0, open: [parent], shell: .None }
-    run(mut p, source, mut doc)
-}
-
-fn run(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
-    while p.at < s.len() {
-        if s.byte(p.at) != '<' {
-            text(mut p, s, mut doc)
-        } else if starts_at(s, p.at, "<!--") {
-            comment(mut p, s, mut doc)
-        } else if starts_at(s, p.at, "<!") || starts_at(s, p.at, "<?") {
-            let from = p.at + 2
-            p.at = after(s, p.at, ">")
-            if p.shell is .Some(shell) && p.at > from + 8 && lower(s[from..from + 7]) == "doctype" && doc.nodes[shell.html].prev == cyclops.dom.NIL {
-                let rest = lower(s[from + 7..p.at - 1]).trim().clone()
-                let id = doc.add(.Doctype, rest[0..rest.find(" ") ?? rest.len()], "")
-                doctype_ids(mut doc, id, s[from + 7..p.at - 1], rest.contains(" system"))
-                let _ = doc.insert_before(shell.root, id, shell.html)
-            }
-        } else if starts_at(s, p.at, "</") {
-            end_tag(mut p, s, mut doc)
-        } else if p.at + 1 < s.len() && is_letter(s.byte(p.at + 1)) {
-            start_tag(mut p, s, mut doc)
-        } else {
-            text(mut p, s, mut doc)
+    let into = if doc.nodes[parent].content != cyclops.dom.NIL { doc.nodes[parent].content } else { parent }
+    doc.clear_children(into)
+    let b = Builder.new(into, .InBody, true)
+    let context = Open { id: parent, tag: tag_of(lower(doc.nodes[parent].name)), space: doc.nodes[parent].space }
+    b.context = .Some(context)
+    // `into` plays the part of `<html>`, so that everything ends up in it.
+    b.open.push(Open { id: into, tag: .Html, space: .Html })
+    if context.space == cyclops.dom.Space.Html {
+        if context.tag == Tag.Template { b.templates.push(.InTemplate) }
+        match context.tag {
+            .Title | .Textarea => b.read_text(.Title, ""),
+            .Script | .Style | .Xmp | .Iframe | .Noembed | .Noframes | .Noscript => b.read_text(.Raw, ""),
+            .Plaintext => b.z.reading = .Plain,
+            _ => {},
         }
     }
+    b.reset_mode()
+    let at = parent
+    while at != cyclops.dom.NIL && b.form == cyclops.dom.NIL {
+        if doc.nodes[at].name == "form" { b.form = at }
+        at = doc.nodes[at].parent
+    }
+    b.run(source, mut doc)
 }
 
-fn current(p: Parser) -> u64 { p.open[p.open.len() - 1] }
-
-/// What goes into a `<template>` goes into its content instead.
-fn insert(p: Parser, mut doc: cyclops.dom.Document, id: u64) {
-    let holder = current(p)
-    if doc.nodes[holder].content != cyclops.dom.NIL && p.open.len() > 1 { holder = doc.nodes[holder].content }
-    let _ = doc.append(holder, id)
+fn Builder.new(root: u64, mode: Mode, runs_scripts: bool) -> Builder {
+    Builder {
+        z: Tokenizer {}, root, open: [], formatting: [], mode, back_to: mode, templates: [], context: .None, head: cyclops.dom.NIL, form: cyclops.dom.NIL
+        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false
+    }
 }
 
-/// The first thing that cannot be in the head opens the body.
-fn enter_body(mut p: Parser) {
-    if p.shell is .Some(shell) {
-        // A `<template>` in the head keeps what follows until it ends.
-        if !shell.in_body && p.open.len() == 1 {
-            p.open = [shell.body]
-            p.shell = .Some(Shell { in_body: true, ..shell })
+fn Builder.run(mut b: Builder, source: str, mut doc: cyclops.dom.Document) {
+    // Every way to end a line becomes one.
+    if source.contains("\r") { return b.run_lines(source.replace("\r\n", "\n").replace("\r", "\n"), mut doc) }
+    b.run_lines(source, mut doc)
+}
+
+fn Builder.run_lines(mut b: Builder, source: str, mut doc: cyclops.dom.Document) {
+    while true {
+        b.z.in_foreign = b.adjusted() is .Some(at) && at.space != cyclops.dom.Space.Html
+        let token = b.z.next(source)
+        if b.skips_break {
+            b.skips_break = false
+            if token.kind == TokenKind.Text && token.text.starts_with("\n") { token.text = token.text[1..token.text.len()].clone() }
+            if token.kind == TokenKind.Text && token.text.is_empty() { continue }
         }
+        let is_last = token.kind == TokenKind.End_of_file
+        while b.step(mut doc, mut token) {}
+        if is_last { return }
     }
 }
 
-fn text(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
-    let end = find(s, p.at + 1, "<")
-    let content: view str = s[p.at..end]
-    p.at = end
-    if p.shell is .Some(shell) {
-        if !shell.in_body {
-            if content.trim().is_empty() { return }
-            enter_body(mut p)
-        }
-    }
-    let id = doc.create_text(decode_entities(content))
-    insert(p, mut doc, id)
+/// The current element, or what a fragment is in as long as nothing else is open.
+fn Builder.adjusted(b: Builder) -> Option<Open> {
+    if b.open.is_empty() { return .None }
+    if b.open.len() == 1 && b.context is .Some(c) { return .Some(c) }
+    .Some(b.open[b.open.len() - 1])
 }
 
-fn comment(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
-    let start = p.at + 4
-    let end = find(s, start, "-->")
-    let id = doc.create_comment(s[start..end])
-    insert(p, mut doc, id)
-    p.at = std.num.min(end + 3, s.len())
+fn Builder.step(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    let .Some(at) = b.adjusted() else { return b.by_mode(mut doc, mut t) }
+    if at.space == cyclops.dom.Space.Html || t.kind == TokenKind.End_of_file { return b.by_mode(mut doc, mut t) }
+    let is_start = t.kind == TokenKind.Start
+    let is_text = t.kind == TokenKind.Text
+    let is_html = (is_math_text(at) && (is_text || (is_start && !(t.tag is .Mglyph | .Malignmark)))) || (at.space == cyclops.dom.Space.Math && at.tag == Tag.AnnotationXml && is_start && t.tag == Tag.Svg) || (holds_html(doc, at) && (is_start || is_text))
+    if is_html { b.by_mode(mut doc, mut t) } else { b.in_foreign(mut doc, mut t) }
 }
 
-fn end_tag(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
-    let start = p.at + 2
-    let end = name_end(s, start)
-    let name = lower(s[start..end])
-    p.at = after(s, end, ">")
-    if name == "head" {
-        enter_body(mut p)
-        return
+fn Builder.by_mode(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match b.mode {
+        .Initial => b.initial(mut doc, mut t), .BeforeHtml => b.before_html(mut doc, mut t), .BeforeHead => b.before_head(mut doc, mut t)
+        .InHead => b.in_head(mut doc, mut t), .InHeadNoscript => b.in_head_noscript(mut doc, mut t), .AfterHead => b.after_head(mut doc, mut t)
+        .InBody => b.in_body(mut doc, mut t), .Text => b.in_text(mut doc, mut t), .InTable => b.in_table(mut doc, mut t), .InCaption => b.in_caption(mut doc, mut t)
+        .InColumnGroup => b.in_column_group(mut doc, mut t), .InTableBody => b.in_table_body(mut doc, mut t), .InRow => b.in_row(mut doc, mut t)
+        .InCell => b.in_cell(mut doc, mut t), .InTemplate => b.in_template(mut doc, mut t), .AfterBody => b.after_body(mut doc, mut t)
+        .InFrameset => b.in_frameset(mut doc, mut t), .AfterFrameset => b.after_frameset(mut doc, mut t)
+        .AfterAfterBody => b.after_after_body(mut doc, mut t), .AfterAfterFrameset => b.after_after_frameset(mut doc, mut t)
     }
-    if name == "body" || name == "html" { return }
-    // Index 0 is the element the parser started in; only what it opened itself may be closed.
-    let i = p.open.len()
-    while i > 1 {
+}
+
+// What is open
+
+fn is_math_text(e: Open) -> bool { e.space == cyclops.dom.Space.Math && (e.tag is .Mi | .Mo | .Mn | .Ms | .Mtext) }
+
+/// Places in a picture or a formula where HTML goes on.
+fn holds_html(doc: cyclops.dom.Document, e: Open) -> bool {
+    match e.space {
+        .Html => false,
+        .Svg => e.tag is .ForeignObject | .Desc | .Title,
+        .Math => e.tag == Tag.AnnotationXml && lower(doc.attr(e.id, "encoding") ?? "") is "text/html" | "application/xhtml+xml",
+    }
+}
+
+fn Open.is_html(e: Open, tag: Tag) -> bool { e.tag == tag && e.space == cyclops.dom.Space.Html }
+
+fn Open.is_barrier(e: Open) -> bool {
+    match e.space {
+        .Html => is_special(e.tag),
+        .Svg => e.tag is .ForeignObject | .Desc | .Title,
+        .Math => is_math_text(e) || e.tag == Tag.AnnotationXml,
+    }
+}
+
+fn Builder.current(b: Builder) -> Tag {
+    if b.open.is_empty() || b.open[b.open.len() - 1].space != cyclops.dom.Space.Html { return .Other }
+    b.open[b.open.len() - 1].tag
+}
+
+fn Builder.pop(mut b: Builder) { let _ = b.open.try_pop() }
+
+/// How far an end tag looks for its start.
+@derive(Copy, Eq)
+enum Scope { Usual, Item, Button, Table }
+
+fn Open.ends_scope(e: Open, scope: Scope) -> bool {
+    if e.space != cyclops.dom.Space.Html { return scope != Scope.Table && e.is_barrier() }
+    if scope == Scope.Table { return e.tag is .Html | .Table | .Template }
+    if e.tag is .Applet | .Caption | .Html | .Table | .Td | .Th | .Marquee | .Object | .Select | .Template { return true }
+    (scope == Scope.Item && (e.tag is .Ol | .Ul)) || (scope == Scope.Button && e.tag == Tag.Button)
+}
+
+fn Builder.has(b: Builder, tag: Tag, scope: Scope) -> bool {
+    let i = b.open.len()
+    while i > 0 {
         i -= 1
-        if lower(doc.nodes[p.open[i]].name) == name {
-            p.open.truncate(i)
-            return
-        }
-    }
-    // Two end tags that mean something without a start.
-    if name is "p" | "br" {
-        enter_body(mut p)
-        let id = doc.create_element(name)
-        insert(p, mut doc, id)
-    }
-}
-
-fn start_tag(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
-    let name_from = p.at + 1
-    let name_to = name_end(s, name_from)
-    let name = lower(s[name_from..name_to])
-    p.at = name_to
-    let attrs: Vec<cyclops.dom.Attr> = []
-    let self_closing = attributes(mut p, s, mut attrs)
-
-    if p.shell is .Some(shell) {
-        let existing: Option<u64> = match name {
-            "html" => .Some(shell.html),
-            "head" => .Some(shell.head),
-            "body" => .Some(shell.body),
-            _ => .None,
-        }
-        if existing is .Some(id) {
-            if name == "body" { enter_body(mut p) }
-            for attr in attrs { doc.set_attr(id, attr.name, attr.value) }
-            return
-        }
-        if !is_head_element(name) { enter_body(mut p) }
-    }
-
-    close_implied(mut p, doc, name)
-    // Rows live in a `tbody`, whether the page says so or not.
-    if name == "tr" && doc.nodes[current(p)].name == "table" {
-        let body = doc.create_element("tbody")
-        insert(p, mut doc, body)
-        p.open.push(body)
-    }
-    let space = space_of(p, doc, name)
-    let id = doc.create_element(if space == cyclops.dom.Space.Svg { svg_name(name) } else { name })
-    if name == "template" && space == cyclops.dom.Space.Html {
-        let content = doc.add(.Fragment, "", "")
-        doc.nodes[id].content = content
-    }
-    doc.nodes[id].space = space
-    if space == cyclops.dom.Space.Svg { for i in 0..attrs.len() { attrs[i].name = svg_attr(attrs[i].name) } }
-    if !attrs.is_empty() { doc.nodes[id].attrs = Vec.with_capacity(attrs.len()) }
-    for attr in attrs { doc.set_attr(id, attr.name, attr.value) }
-    insert(p, mut doc, id)
-    if is_raw_text(name) && space == cyclops.dom.Space.Html {
-        let end = find_end_tag(s, p.at, name)
-        if end > p.at {
-            let content: view str = s[p.at..end]
-            let decoded = if name == "title" || name == "textarea" { decode_entities(content) } else { content.to_owned() }
-            let child = doc.create_text(decoded)
-            let _ = doc.append(id, child)
-        }
-        p.at = after(s, end, ">")
-        return
-    }
-    // Only foreign elements such as `<path/>` close themselves; `<div/>` is an open div.
-    if cyclops.dom.is_void(name) || (self_closing && space != cyclops.dom.Space.Html) { return }
-    p.open.push(id)
-}
-
-fn space_of(p: Parser, doc: cyclops.dom.Document, name: str) -> cyclops.dom.Space {
-    if name == "svg" { return .Svg }
-    if name == "math" { return .Math }
-    let holder = current(p)
-    if doc.nodes[holder].name is "foreignObject" | "desc" { return .Html }
-    if doc.nodes[holder].name == "title" { return .Html }
-    doc.nodes[holder].space
-}
-
-/// SVG names have capital letters, which the parser has made small.
-fn svg_name(name: str) -> str {
-    match name {
-        "foreignobject" => "foreignObject", "lineargradient" => "linearGradient", "radialgradient" => "radialGradient", "clippath" => "clipPath"
-        "textpath" => "textPath", "animatetransform" => "animateTransform", "animatemotion" => "animateMotion", "fegaussianblur" => "feGaussianBlur"
-        "feoffset" => "feOffset", "feblend" => "feBlend", "fecolormatrix" => "feColorMatrix", "fecomposite" => "feComposite", "feflood" => "feFlood"
-        "femerge" => "feMerge", "femergenode" => "feMergeNode", "fedropshadow" => "feDropShadow", "feimage" => "feImage"
-        _ => name.clone(),
-    }
-}
-
-fn svg_attr(name: str) -> str {
-    match name {
-        "viewbox" => "viewBox", "preserveaspectratio" => "preserveAspectRatio", "gradientunits" => "gradientUnits", "gradienttransform" => "gradientTransform"
-        "patternunits" => "patternUnits", "patterntransform" => "patternTransform", "clippathunits" => "clipPathUnits", "maskunits" => "maskUnits"
-        "stddeviation" => "stdDeviation", "filterunits" => "filterUnits", "markerwidth" => "markerWidth", "markerheight" => "markerHeight"
-        "refx" => "refX", "refy" => "refY", "pathlength" => "pathLength", "textlength" => "textLength", "attributename" => "attributeName"
-        "repeatcount" => "repeatCount", "tablevalues" => "tableValues", "startoffset" => "startOffset", "spreadmethod" => "spreadMethod"
-        _ => name.clone(),
-    }
-}
-
-/// `<li>` ends an open `<li>`, a block ends an open `<p>`, and so on.
-fn close_implied(mut p: Parser, doc: cyclops.dom.Document, name: str) {
-    while p.open.len() > 1 {
-        let inner: view str = doc.nodes[current(p)].name
-        let closes = match inner {
-            "li" => name == "li",
-            "option" => name is "option" | "optgroup",
-            "dt" | "dd" => name == "dt" || name == "dd",
-            "td" | "th" => name == "td" || name == "th" || name == "tr",
-            "tr" => name is "tr" | "tbody" | "thead" | "tfoot",
-            "tbody" | "thead" | "tfoot" => name is "tbody" | "thead" | "tfoot",
-            "optgroup" => name == "optgroup",
-            "p" => is_block(name),
-            _ => false,
-        }
-        if !closes { return }
-        p.open.truncate(p.open.len() - 1)
-    }
-}
-
-/// Reads up to and including the closing `>`. Returns whether the tag ended in `/>`.
-fn attributes(mut p: Parser, s: str, mut attrs: Vec<cyclops.dom.Attr>) -> bool {
-    let slash = false
-    while p.at < s.len() {
-        let c = s.byte(p.at)
-        if c == '>' {
-            p.at += 1
-            return slash
-        }
-        if is_space(c) || c == '/' {
-            slash = c == '/'
-            p.at += 1
-            continue
-        }
-        slash = false
-        let from = p.at
-        // An attribute may start with `=`; stepping over one byte keeps the loop moving.
-        p.at += 1
-        while p.at < s.len() && !ends_attr_name(s.byte(p.at)) { p.at += 1 }
-        let name = lower(s[from..p.at])
-        skip_spaces(mut p, s)
-        let value = ""
-        if p.at < s.len() && s.byte(p.at) == '=' {
-            p.at += 1
-            skip_spaces(mut p, s)
-            value = attr_value(mut p, s)
-        }
-        let seen = attrs.filter { attr => attr.name == name }
-        if seen.is_empty() { attrs.push(cyclops.dom.Attr { name, value }) }
+        if b.open[i].is_html(tag) { return true }
+        if b.open[i].ends_scope(scope) { return false }
     }
     false
 }
 
-fn attr_value(mut p: Parser, s: str) -> str {
-    if p.at >= s.len() { return "" }
-    let quote = s.byte(p.at)
-    if quote == '"' || quote == '\'' {
-        let from = p.at + 1
-        let end = find(s, from, if quote == '"' { "\"" } else { "'" })
-        p.at = std.num.min(end + 1, s.len())
-        return decode_entities(s[from..end])
+fn Builder.has_heading(b: Builder) -> bool {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        if is_heading(b.open[i].tag) && b.open[i].space == cyclops.dom.Space.Html { return true }
+        if b.open[i].ends_scope(.Usual) { return false }
     }
-    let from = p.at
-    while p.at < s.len() && !is_space(s.byte(p.at)) && s.byte(p.at) != '>' { p.at += 1 }
-    decode_entities(s[from..p.at])
+    false
 }
 
-fn skip_spaces(mut p: Parser, s: str) {
-    while p.at < s.len() && is_space(s.byte(p.at)) { p.at += 1 }
+/// The place of the innermost open element of this kind.
+fn Builder.place_of_tag(b: Builder, tag: Tag) -> Option<u64> {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        if b.open[i].is_html(tag) { return .Some(i) }
+    }
+    .None
 }
 
-fn ends_attr_name(c: u8) -> bool { is_space(c) || c == '=' || c == '>' || c == '/' }
-fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
-fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+/// In a `<template>`, or in what a script gives one.
+fn Builder.in_a_template(b: Builder) -> bool { !b.templates.is_empty() }
 
-fn name_end(s: str, from: u64) -> u64 {
-    let i = from
-    while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' { i += 1 }
-    i
+fn Builder.pop_through(mut b: Builder, tag: Tag) { if b.place_of_tag(tag) is .Some(i) { b.open.truncate(i) } }
+
+fn Builder.close_implied(mut b: Builder, but: Tag) { while is_implied(b.current()) && b.current() != but { b.pop() } }
+
+fn Builder.close(mut b: Builder, tag: Tag) {
+    b.close_implied(tag)
+    b.pop_through(tag)
 }
 
-/// Where `needle` starts at or after `from`, or the end of the text.
-fn find(s: str, from: u64, needle: str) -> u64 {
-    if from >= s.len() { return s.len() }
-    s.find_from(needle, from) ?? s.len()
+fn Builder.close_paragraph(mut b: Builder) { if b.has(.P, .Button) { b.close(.P) } }
+
+/// The mode that fits what is open now.
+fn Builder.reset_mode(mut b: Builder) {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        let is_last = i == 0
+        let e = if is_last { b.context ?? b.open[i] } else { b.open[i] }
+        if e.space == cyclops.dom.Space.Html {
+            let found: Option<Mode> = match e.tag {
+                .Td | .Th => if is_last { .None } else { .Some(.InCell) },
+                .Tr => .Some(.InRow), .Tbody | .Thead | .Tfoot => .Some(.InTableBody), .Caption => .Some(.InCaption), .Colgroup => .Some(.InColumnGroup)
+                .Table => .Some(.InTable),
+                .Template => if b.templates.is_empty() { .None } else { .Some(b.templates[b.templates.len() - 1]) },
+                .Head => if is_last { .None } else { .Some(.InHead) },
+                .Body => .Some(.InBody), .Frameset => .Some(.InFrameset)
+                .Html => .Some(if b.head == cyclops.dom.NIL { .BeforeHead } else { .AfterHead }),
+                _ => .None,
+            }
+            if found is .Some(mode) {
+                b.mode = mode
+                return
+            }
+        }
+    }
+    b.mode = .InBody
 }
 
-fn after(s: str, from: u64, needle: str) -> u64 {
-    std.num.min(find(s, from, needle) + needle.len(), s.len())
+// Putting nodes into the tree
+
+/// Where the next node goes: before this one, or at the end if it is `NIL`.
+@derive(Copy)
+struct Spot { parent: u64, before: u64 }
+
+fn Builder.spot(b: Builder, doc: cyclops.dom.Document, target: Open) -> Spot {
+    let spot = Spot { parent: target.id, before: cyclops.dom.NIL }
+    if b.fosters && target.space == cyclops.dom.Space.Html && (target.tag is .Table | .Tbody | .Tfoot | .Thead | .Tr) {
+        let table = b.place_of_tag(.Table)
+        let template = b.place_of_tag(.Template)
+        if template is .Some(i) && (table is .None || i > (table ?? 0)) { spot.parent = b.open[i].id } else if table is .Some(i) {
+            let id = b.open[i].id
+            let parent = doc.nodes[id].parent
+            spot = if parent != cyclops.dom.NIL { Spot { parent, before: id } } else { Spot { parent: b.open[i - 1].id, before: cyclops.dom.NIL } }
+        } else { spot.parent = b.open[0].id }
+    }
+    if doc.nodes[spot.parent].content != cyclops.dom.NIL { spot = Spot { parent: doc.nodes[spot.parent].content, before: cyclops.dom.NIL } }
+    spot
 }
 
-fn starts_at(s: str, at: u64, prefix: str) -> bool {
-    if at + prefix.len() > s.len() { return false }
-    for i in 0..prefix.len() {
-        if s.byte(at + i) != prefix.byte(i) { return false }
+fn Builder.next_spot(b: Builder, doc: cyclops.dom.Document) -> Spot {
+    if b.open.is_empty() { return Spot { parent: b.root, before: cyclops.dom.NIL } }
+    let spot = b.spot(doc, b.open[b.open.len() - 1])
+    if b.open.len() > DEEPEST && doc.nodes[spot.parent].parent != cyclops.dom.NIL { return Spot { parent: doc.nodes[spot.parent].parent, before: cyclops.dom.NIL } }
+    spot
+}
+
+fn make(mut doc: cyclops.dom.Document, name: view str, space: cyclops.dom.Space, move attrs: Vec<cyclops.dom.Attr>) -> u64 {
+    let id = doc.create_element(name)
+    doc.nodes[id].space = space
+    if name == "template" && space == cyclops.dom.Space.Html {
+        let content = doc.add(.Fragment, "", "")
+        doc.nodes[id].content = content
+    }
+    doc.set_attrs(id, move attrs)
+    id
+}
+
+/// Makes the element of a start tag and opens it.
+fn Builder.insert(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> u64 { b.insert_in(mut doc, mut t, .Html) }
+
+fn Builder.insert_in(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token, space: cyclops.dom.Space) -> u64 {
+    let spot = b.next_spot(doc)
+    let id = make(mut doc, t.name, space, std.mem.take(mut t.attrs))
+    let _ = doc.insert_before(spot.parent, id, spot.before)
+    if b.open.len() >= MOST_OPEN { b.pop() }
+    b.open.push(Open { id, tag: t.tag, space })
+    id
+}
+
+/// An element that is over as soon as it begins.
+fn Builder.insert_void(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) {
+    let _ = b.insert(mut doc, mut t)
+    b.pop()
+}
+
+/// An element that the page left out.
+fn Builder.insert_missing(mut b: Builder, mut doc: cyclops.dom.Document, tag: Tag, name: str) -> u64 {
+    let t = Token { kind: .Start, name: name.clone(), tag }
+    b.insert(mut doc, mut t)
+}
+
+fn Builder.insert_text(mut b: Builder, mut doc: cyclops.dom.Document, text: view str) {
+    if text.len() == 0 { return }
+    let spot = b.next_spot(doc)
+    if doc.nodes[spot.parent].kind == cyclops.dom.Kind.Document { return }
+    let before = if spot.before == cyclops.dom.NIL { doc.nodes[spot.parent].last } else { doc.nodes[spot.before].prev }
+    if before != cyclops.dom.NIL && doc.nodes[before].kind == cyclops.dom.Kind.Text {
+        doc.nodes[before].text.push(text)
+        return
+    }
+    let id = doc.create_text(text)
+    let _ = doc.insert_before(spot.parent, id, spot.before)
+}
+
+fn Builder.insert_comment(mut b: Builder, mut doc: cyclops.dom.Document, t: Token) {
+    let spot = b.next_spot(doc)
+    let id = doc.create_comment(t.text)
+    let _ = doc.insert_before(spot.parent, id, spot.before)
+}
+
+fn comment_in(mut doc: cyclops.dom.Document, parent: u64, t: Token) {
+    let id = doc.create_comment(t.text)
+    let _ = doc.append(parent, id)
+}
+
+/// `<html>` and `<body>` may come more than once. What later ones bring along is added.
+fn add_missing_attrs(mut doc: cyclops.dom.Document, id: u64, t: Token) { for a in t.attrs { if !doc.has_attr(id, a.name) { doc.set_attr(id, a.name, a.value) } } }
+
+/// What comes next is text up to the end tag.
+fn Builder.read_text(mut b: Builder, reading: Reading, name: str) {
+    b.z.reading = reading
+    b.z.inside = name.clone()
+}
+
+fn Builder.insert_with_text(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token, reading: Reading) {
+    b.read_text(reading, t.name)
+    let _ = b.insert(mut doc, mut t)
+    b.back_to = b.mode
+    b.mode = .Text
+}
+
+/// Takes the spaces off the front of a text.
+fn take_spaces(mut t: Token) -> str {
+    let end = skip_spaces(t.text, 0)
+    if end == 0 { return "" }
+    let spaces = t.text[0..end].clone()
+    t.text = t.text[end..t.text.len()].clone()
+    spaces
+}
+
+/// The spaces of a text, wherever they are.
+fn only_spaces(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() { if is_space(text.byte(i)) { out.push(text[i..i + 1]) } }
+    out
+}
+
+// Formatting
+
+fn Builder.formatting_place(b: Builder, tag: Tag) -> Option<u64> {
+    let i = b.formatting.len()
+    while i > 0 {
+        i -= 1
+        if b.formatting[i].id == cyclops.dom.NIL { return .None }
+        if b.formatting[i].tag == tag { return .Some(i) }
+    }
+    .None
+}
+
+fn Builder.mark_formatting(mut b: Builder) { b.formatting.push(Open { id: cyclops.dom.NIL, tag: .Other, space: .Html }) }
+
+fn Builder.clear_formatting(mut b: Builder) { while b.formatting.try_pop() is .Some(e) { if e.id == cyclops.dom.NIL { return } } }
+
+/// Remembers an element. Of more than three that are alike the first is forgotten.
+fn Builder.remember(mut b: Builder, doc: cyclops.dom.Document, id: u64, tag: Tag) {
+    let alike = 0u32
+    let first: u64 = 0
+    let i = b.formatting.len()
+    while i > 0 {
+        i -= 1
+        let e = b.formatting[i]
+        if e.id == cyclops.dom.NIL { break }
+        if e.tag == tag && same_attrs(doc, e.id, id) {
+            alike += 1
+            first = i
+        }
+    }
+    if alike >= 3 { let _ = b.formatting.try_remove(first) } else if b.formatting.len() >= MOST_FORMATTING { let _ = b.formatting.try_remove(0) }
+    b.formatting.push(Open { id, tag, space: .Html })
+}
+
+fn same_attrs(doc: cyclops.dom.Document, a: u64, b: u64) -> bool {
+    if doc.nodes[a].attrs.len() != doc.nodes[b].attrs.len() { return false }
+    for x in doc.nodes[a].attrs {
+        let same = false
+        for y in doc.nodes[b].attrs { if x.name == y.name && x.value == y.value { same = true } }
+        if !same { return false }
     }
     true
 }
 
-/// `</script` in any case, so that `"</b>"` inside a script does not end it.
-fn find_end_tag(s: str, from: u64, name: str) -> u64 {
-    let at = from
-    while true {
-        at = find(s, at, "</")
-        if at >= s.len() { return s.len() }
-        let end = std.num.min(at + 2 + name.len(), s.len())
-        let same = true
-        for i in at + 2..end {
-            if lower_byte(s.byte(i)) != name.byte(i - at - 2) { same = false }
+fn Builder.is_open(b: Builder, id: u64) -> bool {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        if b.open[i].id == id { return true }
+    }
+    false
+}
+
+/// Opens again what was closed only because something around it ended.
+fn Builder.reconstruct(mut b: Builder, mut doc: cyclops.dom.Document) {
+    let i = b.formatting.len()
+    while i > 0 && b.formatting[i - 1].id != cyclops.dom.NIL && !b.is_open(b.formatting[i - 1].id) { i -= 1 }
+    while i < b.formatting.len() {
+        let e = b.formatting[i]
+        let t = Token { kind: .Start, name: doc.nodes[e.id].name.clone(), tag: e.tag, attrs: doc.nodes[e.id].attrs.clone() }
+        let id = b.insert(mut doc, mut t)
+        b.formatting[i].id = id
+        i += 1
+    }
+}
+
+/// The end tag of a formatting element that may not be the innermost one: `<b>1<p>2</b>3</p>`. The
+/// standard calls this the adoption agency. Answers whether the tag is to be treated like others.
+fn Builder.adopt(mut b: Builder, mut doc: cyclops.dom.Document, tag: Tag) -> bool {
+    let top = b.open[b.open.len() - 1]
+    if top.is_html(tag) && !b.formatting.any({ e => e.id == top.id }) {
+        b.pop()
+        return false
+    }
+    for round in 0..8u32 {
+        let .Some(place) = b.formatting_place(tag) else { return round == 0 }
+        let subject = b.formatting[place]
+        let found: Option<u64> = .None
+        let in_scope = true
+        let i = b.open.len()
+        while i > 0 && found.is_none() {
+            i -= 1
+            if b.open[i].id == subject.id { found = .Some(i) } else if b.open[i].ends_scope(.Usual) { in_scope = false }
         }
-        if same && end - at - 2 == name.len() { return at }
-        at += 2
-    }
-    s.len()
-}
-
-pub fn lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
-
-pub fn lower(s: view str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() { out.push_byte(lower_byte(s.byte(i))) }
-    out.to_str() ?? s.to_owned()
-}
-
-fn is_raw_text(name: str) -> bool {
-    match name { "script" | "style" | "title" | "textarea" | "noscript" | "iframe" | "xmp" | "noembed" | "noframes" => true, _ => false }
-}
-
-fn is_head_element(name: str) -> bool {
-    match name {
-        "title" | "meta" | "link" | "script" | "style" | "base" | "noscript" | "template" => true,
-        _ => false,
-    }
-}
-
-fn is_block(name: str) -> bool {
-    match name {
-        "address" | "article" | "aside" | "blockquote" | "div" | "dl" | "fieldset" | "footer" | "form" => true,
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "main" | "nav" | "ol" | "p" | "pre" => true,
-        "section" | "table" | "ul" => true,
-        _ => false,
-    }
-}
-
-/// `&lt;` and `&#225;` become the characters they stand for. An unknown name stays as written.
-pub fn decode_entities(s: str) -> str {
-    let out = ""
-    let start: u64 = 0
-    while true {
-        let amp = find(s, start, "&")
-        out.push(s[start..amp])
-        if amp >= s.len() { break }
-        let end = find(s, amp, ";")
-        let char = if end < s.len() && end - amp <= 10 { entity(s[amp + 1..end]) } else { "" }
-        if char.is_empty() {
-            out.push("&")
-            start = amp + 1
-        } else {
-            out.push(char)
-            start = end + 1
+        let .Some(at) = found else {
+            let _ = b.formatting.try_remove(place)
+            return false
+        }
+        if !in_scope { return false }
+        let far = at + 1
+        while far < b.open.len() && !b.open[far].is_barrier() { far += 1 }
+        if far >= b.open.len() {
+            b.open.truncate(at)
+            let _ = b.formatting.try_remove(place)
+            return false
+        }
+        let block = b.open[far]
+        let around = b.open[at - 1]
+        let bookmark = place
+        let last = block.id
+        let k = far
+        let inner = 0u32
+        while true {
+            inner += 1
+            k -= 1
+            let node = b.open[k]
+            if node.id == subject.id { break }
+            let listed: Option<u64> = .None
+            for j in 0..b.formatting.len() { if b.formatting[j].id == node.id { listed = .Some(j) } }
+            if inner > 3 && listed is .Some(j) {
+                let _ = b.formatting.try_remove(j)
+                if j < bookmark { bookmark -= 1 }
+                listed = .None
+            }
+            let .Some(j) = listed else {
+                let _ = b.open.try_remove(k)
+                continue
+            }
+            let copy = make(mut doc, doc.nodes[node.id].name.clone(), .Html, doc.nodes[node.id].attrs.clone())
+            b.formatting[j].id = copy
+            b.open[k].id = copy
+            if last == block.id { bookmark = j + 1 }
+            let _ = doc.append(copy, last)
+            last = copy
+        }
+        let spot = b.spot(doc, around)
+        let _ = doc.insert_before(spot.parent, last, spot.before)
+        let copy = make(mut doc, doc.nodes[subject.id].name.clone(), .Html, doc.nodes[subject.id].attrs.clone())
+        for child in doc.children(block.id) { let _ = doc.append(copy, child) }
+        let _ = doc.append(block.id, copy)
+        for j in 0..b.formatting.len() {
+            if b.formatting[j].id == subject.id {
+                let _ = b.formatting.try_remove(j)
+                if j < bookmark { bookmark -= 1 }
+                break
+            }
+        }
+        let _ = try b.formatting.insert(std.num.min(bookmark, b.formatting.len()), Open { id: copy, ..subject })
+        b.open.retain { e => e.id != subject.id }
+        for j in 0..b.open.len() {
+            if b.open[j].id == block.id {
+                let _ = try b.open.insert(j + 1, Open { id: copy, ..subject })
+                break
+            }
         }
     }
-    out
-}
-
-fn entity(name: str) -> str {
-    if name.len() > 1 && name.byte(0) == '#' {
-        let hex = name.len() > 2 && lower_byte(name.byte(1)) == 'x'
-        let code = if hex { parse_digits(name, 2, 16) } else { parse_digits(name, 1, 10) }
-        return match code { .Some(c) => char_str(c), .None => "" }
-    }
-    let low: u64 = 0
-    let high = ENTITIES.len
-    while low < high {
-        let middle = (low + high) / 2
-        if ENTITIES[middle].0 < name { low = middle + 1 } else { high = middle }
-    }
-    if low < ENTITIES.len && ENTITIES[low].0 == name { char_str(ENTITIES[low].1) } else { "" }
-}
-
-pub fn parse_digits(s: str, from: u64, base: u32) -> Option<u32> {
-    if from >= s.len() { return .None }
-    let value: u32 = 0
-    for i in from..s.len() {
-        let c = lower_byte(s.byte(i))
-        let digit: u32 = if c >= '0' && c <= '9' {
-            (c - '0').to_u32()
-        } else if c >= 'a' && c <= 'f' {
-            (c - 'a').to_u32() + 10
-        } else {
-            99
-        }
-        if digit >= base || value > 0x10ffff { return .None }
-        value = value * base + digit
-    }
-    .Some(value)
-}
-
-/// A code point as UTF-8 text; U+FFFD for the ones UTF-8 cannot hold.
-pub fn char_str(code: u32) -> str {
-    let c = if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) || code == 0 { 0xfffd } else { code }
-    let out = std.bytes.Bytes.new()
-    if c < 0x80 {
-        out.push_byte(c.to_u8())
-    } else if c < 0x800 {
-        out.push_byte((0xc0 | (c >> 6)).to_u8())
-        out.push_byte((0x80 | (c & 63)).to_u8())
-    } else if c < 0x10000 {
-        out.push_byte((0xe0 | (c >> 12)).to_u8())
-        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
-        out.push_byte((0x80 | (c & 63)).to_u8())
-    } else {
-        out.push_byte((0xf0 | (c >> 18)).to_u8())
-        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
-        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
-        out.push_byte((0x80 | (c & 63)).to_u8())
-    }
-    out.to_str() ?? ""
-}
-
-/// Bytes to text. Bytes that are not UTF-8 become U+FFFD instead of losing the page.
-pub fn decode_utf8(body: [u8]) -> str {
-    let whole: Option<str> = try { Option.Some(std.text.from_utf8_slice(body)?) } catch { std.Malformed { .. } => .None }
-    if whole is .Some(text) { return text.clone() }
-    let out = ""
-    let start: u64 = 0
-    let at: u64 = 0
-    while at < body.len {
-        let size: u64 = match body[at] { c if c < 0x80 => 1, c if c < 0xe0 => 2, c if c < 0xf0 => 3, _ => 4 }
-        let end = std.num.min(at + size, body.len)
-        let good = (try std.text.from_utf8_slice(body[at..end])).is_ok()
-        if !good {
-            out.push(std.text.from_utf8_slice(body[start..at]) ?? "")
-            out.push("\u{fffd}")
-            start = at + 1
-        }
-        at = if good { end } else { at + 1 }
-    }
-    out.push(std.text.from_utf8_slice(body[start..body.len]) ?? "")
-    out
+    false
 }

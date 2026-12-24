@@ -19,7 +19,7 @@ pub fn decode(body: Vec<u8>, content_type: str) -> str {
     if charset.is_empty() { charset = charset_in(cyclops.html.lower(std.text.from_utf8_lossy(body.view_of()[0..std.num.min(body.len(), 2048u64)]))) }
     if charset is "iso-8859-1" | "windows-1252" | "latin1" | "us-ascii" {
         let out = ""
-        for b in body { out.push(cyclops.html.char_str(if b >= 0x80 && b < 0xa0 { WINDOWS_1252[(b - 0x80).to_u64()] } else { b.to_u32() })) }
+        for b in body { out.push(cyclops.html.char_str(if b >= 0x80 && b < 0xa0 { cyclops.html.WINDOWS_1252[(b - 0x80).to_u64()] } else { b.to_u32() })) }
         return out
     }
     let start: u64 = if body.len() >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf { 3 } else { 0 }
@@ -37,8 +37,6 @@ priv fn charset_in(text: str) -> str {
     }
     out
 }
-
-priv const WINDOWS_1252: [u32; 32] = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178]
 
 /// What a file is, by its name.
 pub fn type_of(path: str) -> str {

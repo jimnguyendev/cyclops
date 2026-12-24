@@ -179,10 +179,11 @@ const replaceAll = (parent, node) => {
   if (connected) for (const n of added) if (host.kind(n) === ELEMENT) inserted(n);
   host.onChildren?.(parent);
 };
-const setInner = (node, html) => {
+/** `context` says what the text is parsed inside of, which for the content of a template is the template. */
+const setInner = (node, html, context = node) => {
   const old = watchers.size || customs.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
   if (old.length) { for (const c of old) { host.detach(c); if (connected) removed(c); } }
-  host.setInner(node, html);
+  host.setInner(context, html);
   // Scripts that came in as text never run, by the standard.
   if (/<script/i.test(html)) for (const s of host.byTag(node, "script")) STARTED.set(s, true);
   if (watchers.size) { const added = childrenOf(node); if (old.length || added.length) record("childList", node, () => ({ addedNodes: list(added), removedNodes: list(old) })); }
@@ -309,7 +310,7 @@ platform(ShadowRoot);
 class Attr extends Node {
   constructor() { illegal(); }
   get nodeType() { return 2; } get nodeName() { return this.name; } get name() { return ATTR.get(this).name; } get localName() { const n = this.name; return n.slice(n.indexOf(":") + 1); } get prefix() { const n = this.name, i = n.indexOf(":"); return i < 0 ? null : n.slice(0, i); }
-  get namespaceURI() { const a = ATTR.get(this); return (a.element ? NS.get(a.element)?.get(a.name) : a.ns) ?? (this.prefix === "xlink" ? "http://www.w3.org/1999/xlink" : this.prefix === "xml" ? "http://www.w3.org/XML/1998/namespace" : null); } get specified() { return true; }
+  get namespaceURI() { const a = ATTR.get(this); return (a.element ? NS.get(a.element)?.get(a.name) : a.ns) ?? (a.element && host.space(a.element) === 0 ? null : this.prefix === "xlink" ? "http://www.w3.org/1999/xlink" : this.prefix === "xml" ? "http://www.w3.org/XML/1998/namespace" : null); } get specified() { return true; }
   get ownerElement() { return ATTR.get(this).element; } get ownerDocument() { const a = ATTR.get(this); return a.element ? ownerOf(a.element) : a.doc; } getRootNode() { return this; } get parentNode() { return null; } get parentElement() { return null; } get childNodes() { return list([]); } get firstChild() { return null; } get isConnected() { return false; }
   get value() { const a = ATTR.get(this); return a.element ? host.attr(a.element, a.name) ?? "" : a.value; }
   set value(v) { const a = ATTR.get(this); if (a.element) setAttr(a.element, a.name, String(v)); else a.value = String(v); }
@@ -392,7 +393,7 @@ const TOKENS = field();
 const serialize = (e) => host.outer(e);
 class Element extends Node {
   get tagName() { const n = host.name(this); return host.space(this) === 0 && host.isHtmlDocument(ownerOf(this)) ? n.toUpperCase() : n; }
-  get localName() { const n = host.name(this); return n.slice(n.indexOf(":") + 1); } get prefix() { const n = host.name(this), i = n.indexOf(":"); return i < 0 ? null : n.slice(0, i); }
+  get localName() { const n = host.name(this); return host.prefixes ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this), i = host.prefixes ? n.indexOf(":") : -1; return i < 0 ? null : n.slice(0, i); }
   get namespaceURI() { return NAMESPACE.has(this) ? NAMESPACE.get(this) : [HTML, SVG, MATH][host.space(this)]; }
   get id() { return host.attr(this, "id") ?? ""; } set id(v) { setAttr(this, "id", String(v)); }
   get className() { return host.attr(this, "class") ?? ""; } set className(v) { setAttr(this, "class", String(v)); }
@@ -412,7 +413,7 @@ class Element extends Node {
   setAttributeNode(a) { const s = ATTR.get(a); if (s.element && s.element !== this) throw fault("InUseAttributeError", "The node provided is an attribute node that is already an attribute of another Element"); const old = attrOf(this, s.name), value = a.value; if (old === a) return a; if (old) removeAttr(this, s.name); ATTR.set(a, { name: s.name, element: this }); (ATTRS.get(this) ?? ATTRS.set(this, new Map())).set(s.name, a); setAttr(this, s.name, value); return old; }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); } removeAttributeNode(a) { if (ATTR.get(a)?.element !== this) throw fault("NotFoundError", "The attribute is not on this element"); removeAttr(this, a.name); return a; }
   get innerHTML() { return host.inner(this); }
-  set innerHTML(v) { setInner(host.content(this) ?? this, v === null ? "" : String(v)); }
+  set innerHTML(v) { setInner(host.content(this) ?? this, v === null ? "" : String(v), this); }
   get outerHTML() { return serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
   getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
@@ -531,7 +532,7 @@ class Document extends Node {
   get title() { const t = host.query(this, "title", false); return t === null ? "" : host.text(t).replace(/[\t\n\f\r ]+/g, " ").trim(); }
   set title(v) { let t = host.query(this, "title", false); if (t === null) { if (!this.head) return; t = this.createElement("title"); this.head.appendChild(t); } t.textContent = v; }
   createElement(name, options = undefined) { name = String(name); if (!/^[A-Za-z_:\u0080-\u{10ffff}][^\0\t\n\f\r />]*$/u.test(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); return make(this, infoOf(this).isHtml ? name.toLowerCase() : name, 0, options); }
-  createElementNS(ns, name, options = undefined) { name = String(name); if (!/^[A-Za-z_:\u0080-\u{10ffff}][^\0\t\n\f\r />]*$/u.test(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElementNS' on 'Document': The qualified name provided ('${name}') contains the invalid character.`); ns = ns === "" || ns === null || ns === undefined ? null : String(ns); const e = make(this, name, ns === SVG ? 1 : ns === MATH ? 2 : 0, options); if (ns !== HTML && ns !== SVG && ns !== MATH) { host.foreign = true; NAMESPACE.set(e, ns); setPrototypeOf(e, Element.prototype); } return e; }
+  createElementNS(ns, name, options = undefined) { name = String(name); if (!/^[A-Za-z_:\u0080-\u{10ffff}][^\0\t\n\f\r />]*$/u.test(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElementNS' on 'Document': The qualified name provided ('${name}') contains the invalid character.`); ns = ns === "" || ns === null || ns === undefined ? null : String(ns); if (name.includes(":")) host.prefixes = true; const e = make(this, name, ns === SVG ? 1 : ns === MATH ? 2 : 0, options); if (ns !== HTML && ns !== SVG && ns !== MATH) { host.foreign = true; NAMESPACE.set(e, ns); setPrototypeOf(e, Element.prototype); } return e; }
   createTextNode(data) { const n = host.createNode(TEXT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
   createComment(data) { const n = host.createNode(COMMENT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
   createCDATASection(data) { return this.createTextNode(data); } createProcessingInstruction(target, data) { return this.createComment(`?${target} ${data}`); }
@@ -566,7 +567,7 @@ class Document extends Node {
 mix(Document, Parent); platform(Document);
 class HTMLDocument extends Document { constructor() { illegal(); } } platform(HTMLDocument);
 class XMLDocument extends Document { constructor() { illegal(); } } platform(XMLDocument);
-const newDocument = host.newDocument = (html, type = "text/html") => { const d = setPrototypeOf(host.parsePage(html), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml" }); for (const s of host.byTag(d, "script")) STARTED.set(s, true); return d; };
+const newDocument = host.newDocument = (html, type = "text/html", isDead = false) => { const d = setPrototypeOf(host.parsePage(html, isDead), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml" }); for (const s of host.byTag(d, "script")) STARTED.set(s, true); return d; };
 class DOMImplementation {
   constructor() { illegal(); }
   createHTMLDocument(title = undefined) { const d = newDocument(`<!DOCTYPE html><html><head>${title === undefined ? "" : "<title></title>"}</head><body></body></html>`); if (title !== undefined) d.title = title; return d; }
@@ -575,10 +576,11 @@ class DOMImplementation {
   hasFeature() { return true; }
 }
 platform(DOMImplementation);
-class DOMParser { parseFromString(text, type) { type = String(type); if (!/^(text\/html|text\/xml|application\/xml|application\/xhtml\+xml|image\/svg\+xml)$/.test(type)) throw new TypeError(`Failed to execute 'parseFromString' on 'DOMParser': The provided value '${type}' is not a valid enum value of type SupportedType.`); return type === "text/html" ? newDocument(String(text)) : host.parseXml(String(text), type); } }
+class DOMParser { parseFromString(text, type) { type = String(type); if (!/^(text\/html|text\/xml|application\/xml|application\/xhtml\+xml|image\/svg\+xml)$/.test(type)) throw new TypeError(`Failed to execute 'parseFromString' on 'DOMParser': The provided value '${type}' is not a valid enum value of type SupportedType.`); return type === "text/html" ? newDocument(String(text), type, true) : host.parseXml(String(text), type); } }
 platform(DOMParser);
 /** XML, read strictly: names keep their case and every element has to be closed. */
 host.parseXml = (text, type) => {
+  host.prefixes = true;
   const d = new Document(); setPrototypeOf(d, XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: false });
   const names = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" }, plain = (s) => s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (m, h, n, w) => h ? String.fromCodePoint(parseInt(h, 16)) : n ? String.fromCodePoint(+n) : names[w] ?? m);
   const bad = (why) => { for (const c of childrenOf(d)) host.detach(c); const e = d.createElementNS("http://www.mozilla.org/newlayout/xml/parsererror.xml", "parsererror"); e.appendChild(d.createTextNode(why)); host.insert(d, e, null); return d; };

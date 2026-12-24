@@ -1,0 +1,499 @@
+/// The first half of the parser: HTML text to tags, texts and comments.
+///
+/// The standard describes this as a machine with 80 states that looks at one character at a time.
+/// Here each kind of token has a function that reads it whole. What comes out is the same.
+namespace cyclops.html
+
+@derive(Copy, Eq)
+enum TokenKind { Start, End, Text, Comment, Doctype, End_of_file }
+
+struct Token {
+    kind: TokenKind = .End_of_file
+    /// Of a tag or a doctype, in lower case.
+    name: str = ""
+    tag: Tag = .Other
+    attrs: Vec<cyclops.dom.Attr> = []
+    closes_itself: bool = false
+    /// Of a text or a comment.
+    text: str = ""
+    public: Option<str> = .None
+    system: Option<str> = .None
+    /// A doctype that is not written as it should be.
+    is_broken: bool = false
+}
+
+/// What the text after some start tags is made of. `Raw` ends at the end tag and has no entities,
+/// `Title` has them, `Script` has its own idea of comments, and `Plain` never ends.
+@derive(Copy, Eq)
+enum Reading { Markup, Raw, Title, Script, Plain }
+
+struct Tokenizer {
+    at: u64 = 0
+    reading: Reading = .Markup
+    /// The element whose end tag ends the text.
+    inside: str = ""
+    /// `<![CDATA[` only means something in SVG and MathML.
+    in_foreign: bool = false
+}
+
+fn Tokenizer.next(mut z: Tokenizer, s: str) -> Token {
+    if z.reading != Reading.Markup {
+        let end = match z.reading { .Plain => s.len(), .Script => end_of_script(s, z.at), _ => find_end_tag(s, z.at, z.inside) }
+        let content: view str = s[z.at..end]
+        let text = if z.reading == Reading.Title { decode_entities(content) } else { content.to_owned() }
+        z.reading = .Markup
+        z.at = end
+        if !text.is_empty() { return Token { kind: .Text, text: without_zeros(text) } }
+    }
+    if z.at >= s.len() { return Token {} }
+    let token = z.text(s)
+    if !token.text.is_empty() { return token }
+    if z.at >= s.len() { return Token {} }
+    let c = if z.at + 1 < s.len() { s.byte(z.at + 1) } else { 0 }
+    if is_letter(c) { return z.tag(s, .Start, z.at + 1) }
+    if c == '/' {
+        if is_letter(s.byte(z.at + 2)) { return z.tag(s, .End, z.at + 2) }
+        return z.odd_comment(s, z.at + 2)
+    }
+    if c == '?' { return z.odd_comment(s, z.at + 1) }
+    if starts_at(s, z.at, "<!--") { return z.comment(s) }
+    if z.at + 9 <= s.len() && same_word(s, z.at + 2, "doctype") { return z.doctype(s) }
+    if z.in_foreign && starts_at(s, z.at, "<![CDATA[") {
+        let from = z.at + 9
+        let end = find(s, from, "]]>")
+        z.at = std.num.min(end + 3, s.len())
+        return Token { kind: .Text, text: s[from..end].clone() }
+    }
+    z.odd_comment(s, z.at + 2)
+}
+
+/// Everything up to the next `<` that begins something. `</>` is nothing and does not end a text.
+fn Tokenizer.text(mut z: Tokenizer, s: str) -> Token {
+    let out = ""
+    let from = z.at
+    let at = z.at
+    while true {
+        at = find(s, at, "<")
+        if at + 1 >= s.len() {
+            at = s.len()
+            break
+        }
+        let c = s.byte(at + 1)
+        if c == '/' {
+            if at + 2 >= s.len() {
+                at = s.len()
+                break
+            }
+            if s.byte(at + 2) != '>' { break }
+            out.push(s[from..at])
+            at += 3
+            from = at
+            continue
+        }
+        if is_letter(c) || c == '!' || c == '?' { break }
+        at += 1
+    }
+    out.push(s[from..at])
+    z.at = at
+    Token { kind: .Text, text: decode_entities(out) }
+}
+
+/// From the name to the `>`. A tag that the page ends in is not a tag at all.
+fn Tokenizer.tag(mut z: Tokenizer, s: str, kind: TokenKind, from: u64) -> Token {
+    let end = name_end(s, from)
+    let name = without_zeros(lower(s[from..end]))
+    let tag = tag_of(name)
+    let token = Token { kind, name, tag }
+    let at = end
+    let seen: Set<str> = Set.new()
+    while true {
+        while at < s.len() && (is_space(s.byte(at)) || s.byte(at) == '/') { at += 1 }
+        if at >= s.len() { break }
+        if s.byte(at) == '>' {
+            z.at = at + 1
+            token.closes_itself = at > end && s.byte(at - 1) == '/'
+            return token
+        }
+        let start = at
+        // An attribute may start with `=`; stepping over one byte keeps the loop moving.
+        at += 1
+        while at < s.len() && !ends_attr_name(s.byte(at)) { at += 1 }
+        let key = without_zeros(lower(s[start..at]))
+        while at < s.len() && is_space(s.byte(at)) { at += 1 }
+        let value = ""
+        if at < s.len() && s.byte(at) == '=' {
+            at += 1
+            while at < s.len() && is_space(s.byte(at)) { at += 1 }
+            if at >= s.len() { break }
+            let quote = s.byte(at)
+            let value_from = at
+            if quote == '"' || quote == '\'' {
+                value_from = at + 1
+                at = find(s, value_from, if quote == '"' { "\"" } else { "'" })
+                if at >= s.len() { break }
+                value = attr_text(s[value_from..at])
+                at += 1
+            } else {
+                while at < s.len() && !is_space(s.byte(at)) && s.byte(at) != '>' { at += 1 }
+                value = attr_text(s[value_from..at])
+                // The slash of `a=b/>` is in the value, so this tag does not close itself.
+                if at < s.len() && s.byte(at) == '>' {
+                    z.at = at + 1
+                    push_attr(mut token.attrs, mut seen, move key, move value)
+                    return token
+                }
+            }
+        }
+        push_attr(mut token.attrs, mut seen, move key, move value)
+    }
+    z.at = s.len()
+    Token {}
+}
+
+/// The first attribute of a name counts. A tag with very many keeps a list of the names.
+fn push_attr(mut attrs: Vec<cyclops.dom.Attr>, mut seen: Set<str>, move name: str, move value: str) {
+    if attrs.len() < 24 { for a in attrs { if a.name == name { return } } } else {
+        if seen.is_empty() { for a in attrs { seen.insert(a.name.clone()) } }
+        if seen.contains(name) { return }
+        seen.insert(name.clone())
+    }
+    attrs.push(cyclops.dom.Attr { name: move name, value: move value })
+}
+
+fn attr_text(value: view str) -> str { without_zeros(decoded(value, true)) }
+
+fn Tokenizer.comment(mut z: Tokenizer, s: str) -> Token {
+    let from = z.at + 4
+    // `<!-->` and `<!--->` are over before they begin.
+    for short in [">", "->"] {
+        if starts_at(s, from, short) {
+            z.at = from + short.len()
+            return Token { kind: .Comment }
+        }
+    }
+    let at = from
+    while true {
+        at = find(s, at, "--")
+        if at >= s.len() { break }
+        let size: u64 = if starts_at(s, at, "-->") { 3 } else if starts_at(s, at, "--!>") { 4 } else { 0 }
+        if size > 0 {
+            z.at = at + size
+            return Token { kind: .Comment, text: without_zeros(s[from..at].clone()) }
+        }
+        at += 1
+    }
+    z.at = s.len()
+    let text: view str = s[std.num.min(from, s.len())..s.len()]
+    for end in ["--!", "--", "-"] { if text.ends_with(end) { return Token { kind: .Comment, text: without_zeros(text[0..text.len() - end.len()].clone()) } } }
+    Token { kind: .Comment, text: without_zeros(text.to_owned()) }
+}
+
+/// `<?xml ...>`, `<!x>` and `</ x>` are comments too.
+fn Tokenizer.odd_comment(mut z: Tokenizer, s: str, from: u64) -> Token {
+    let end = find(s, from, ">")
+    z.at = std.num.min(end + 1, s.len())
+    Token { kind: .Comment, text: without_zeros(s[from..end].clone()) }
+}
+
+/// `<!DOCTYPE html PUBLIC "-//W3C//..." "http://...">`
+fn Tokenizer.doctype(mut z: Tokenizer, s: str) -> Token {
+    let end = find(s, z.at, ">")
+    let token = Token { kind: .Doctype, is_broken: end >= s.len() }
+    let at = skip_spaces(s, z.at + 9)
+    let name_to = at
+    while name_to < end && !is_space(s.byte(name_to)) { name_to += 1 }
+    token.name = without_zeros(lower(s[std.num.min(at, end)..name_to]))
+    if token.name.is_empty() { token.is_broken = true }
+    at = std.num.min(skip_spaces(s, name_to), end)
+    z.at = std.num.min(end + 1, s.len())
+    if at >= end { return token }
+    if at + 6 <= end && same_word(s, at, "public") {
+        at += 6
+        token.public = quoted(s, mut at, end, mut token.is_broken)
+        if token.public.is_none() { token.is_broken = true } else { token.system = quoted(s, mut at, end, mut token.is_broken) }
+    } else if at + 6 <= end && same_word(s, at, "system") {
+        at += 6
+        token.system = quoted(s, mut at, end, mut token.is_broken)
+        if token.system.is_none() { token.is_broken = true }
+    } else { token.is_broken = true }
+    token
+}
+
+/// The next name in quotes. The `>` at `end` stops it, quote or not.
+fn quoted(s: str, mut at: u64, end: u64, mut is_broken: bool) -> Option<str> {
+    at = std.num.min(skip_spaces(s, at), end)
+    if at >= end { return .None }
+    let quote = s.byte(at)
+    if quote != '"' && quote != '\'' {
+        is_broken = true
+        return .None
+    }
+    let from = at + 1
+    at = from
+    while at < end && s.byte(at) != quote { at += 1 }
+    if at >= end { is_broken = true }
+    let found = without_zeros(s[from..at].clone())
+    at += 1
+    .Some(move found)
+}
+
+// Texts
+
+/// Where the text of a script ends. In `<!-- <script> </script> -->` the first end tag does not count.
+fn end_of_script(s: str, from: u64) -> u64 {
+    let at = from
+    // 0: as usual, 1: after `<!--`, 2: after a `<script` in there.
+    let depth = 0u32
+    while at < s.len() {
+        at = if depth == 0 { find(s, at, "<") } else { next_mark(s, at) }
+        if at >= s.len() { break }
+        if s.byte(at) == '-' {
+            if starts_at(s, at, "-->") { depth = 0 }
+            at += 1
+            continue
+        }
+        if depth == 0 && starts_at(s, at, "<!--") {
+            depth = 1
+            at += 2
+            continue
+        }
+        if is_end_tag(s, at, "script") {
+            if depth < 2 { return at }
+            depth = 1
+        } else if depth == 1 && at + 8 <= s.len() && same_word(s, at + 1, "script") && ends_name(s.byte(at + 7)) {
+            depth = 2
+        }
+        at += 1
+    }
+    s.len()
+}
+
+fn next_mark(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && s.byte(at) != '<' && s.byte(at) != '-' { at += 1 }
+    at
+}
+
+/// Whether `</name` begins at `at`, in any case, and the name ends there.
+fn is_end_tag(s: str, at: u64, name: str) -> bool {
+    let end = at + 2 + name.len()
+    end < s.len() && s.byte(at) == '<' && s.byte(at + 1) == '/' && same_word(s, at + 2, name) && ends_name(s.byte(end))
+}
+
+fn find_end_tag(s: str, from: u64, name: str) -> u64 {
+    // What `innerHTML` gives a `<title>` has no start tag that anything could end.
+    if name.is_empty() { return s.len() }
+    let at = from
+    while true {
+        at = find(s, at, "</")
+        if at >= s.len() || is_end_tag(s, at, name) { return at }
+        at += 2
+    }
+    s.len()
+}
+
+/// `word`, which is in lower case, at `at` in any case. The caller checks the length.
+fn same_word(s: str, at: u64, word: str) -> bool {
+    for i in 0..word.len() { if lower_byte(s.byte(at + i)) != word.byte(i) { return false } }
+    true
+}
+
+/// The character 0 has no place in a page.
+fn without_zeros(move text: str) -> str { if text.contains("\u{0}") { text.replace("\u{0}", "\u{fffd}") } else { text } }
+
+fn skip_spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && is_space(s.byte(at)) { at += 1 }
+    at
+}
+
+fn ends_name(c: u8) -> bool { is_space(c) || c == '>' || c == '/' }
+fn ends_attr_name(c: u8) -> bool { ends_name(c) || c == '=' }
+fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn is_letter_or_digit(c: u8) -> bool { is_letter(c) || (c >= '0' && c <= '9') }
+
+fn name_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && !ends_name(s.byte(i)) { i += 1 }
+    i
+}
+
+/// Where `needle` starts at or after `from`, or the end of the text.
+fn find(s: str, from: u64, needle: str) -> u64 {
+    if from >= s.len() { return s.len() }
+    s.find_from(needle, from) ?? s.len()
+}
+
+fn starts_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() { return false }
+    for i in 0..prefix.len() { if s.byte(at + i) != prefix.byte(i) { return false } }
+    true
+}
+
+pub fn lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+pub fn lower(s: view str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(lower_byte(s.byte(i))) }
+    out.to_str() ?? s.to_owned()
+}
+
+// Entities
+
+/// `&lt;` and `&#225;` become the characters they stand for. An unknown name stays as written.
+pub fn decode_entities(s: view str) -> str { decoded(s, false) }
+
+fn decoded(s: view str, in_attr: bool) -> str {
+    let amp = find(s, 0, "&")
+    if amp >= s.len() { return s.to_owned() }
+    let out = ""
+    let start: u64 = 0
+    while amp < s.len() {
+        let (char, end) = entity(s, amp + 1, in_attr)
+        if end > amp + 1 {
+            out.push(s[start..amp])
+            out.push(char)
+            start = end
+        }
+        amp = find(s, std.num.max(end, amp + 1), "&")
+    }
+    out.push(s[start..s.len()])
+    out
+}
+
+/// The character for what comes after a `&`, and where that ends; an end at `from` says there is none.
+fn entity(s: str, from: u64, in_attr: bool) -> (str, u64) {
+    if from < s.len() && s.byte(from) == '#' { return number_entity(s, from + 1) }
+    let end = from
+    while end < s.len() && end - from < 32 && is_letter_or_digit(s.byte(end)) { end += 1 }
+    if end < s.len() && s.byte(end) == ';' {
+        let chars = chars_of(s[from..end])
+        if !chars.is_empty() { return (chars, end + 1) }
+    }
+    // `&amp` may lack its `;`, and more may follow, as in `&notit`. But `?a=1&copy=2` is an address.
+    let size = std.num.min(end - from, 6u64)
+    while size >= 2 {
+        let name = s[from..from + size].clone()
+        if WITHOUT_END.contains(" ${name} ") {
+            let next = from + size
+            if in_attr && next < s.len() && (s.byte(next) == '=' || is_letter_or_digit(s.byte(next))) { return ("", from) }
+            return (chars_of(name), next)
+        }
+        size -= 1
+    }
+    ("", from)
+}
+
+/// The characters a name stands for, or nothing.
+fn chars_of(name: str) -> str {
+    let table: view str = ENTITIES
+    let low: u64 = 0
+    let high = table.len() - 1
+    // Entries look like ` name=1+2 `. `low` and `high` are at the space before one.
+    while low < high {
+        let start = (low + high) / 2
+        while table.byte(start) != ' ' { start -= 1 }
+        let end = start + 1
+        while table.byte(end) != '=' { end += 1 }
+        let here: view str = table[start + 1..end]
+        if here == name {
+            let out = ""
+            let code = 0u32
+            while table.byte(end) != ' ' {
+                end += 1
+                let c = table.byte(end)
+                if c >= '0' && c <= '9' { code = code * 10 + (c - '0').to_u32() } else {
+                    out.push(char_str(code))
+                    code = 0
+                }
+            }
+            return out
+        }
+        if here < name {
+            while table.byte(end) != ' ' { end += 1 }
+            low = end
+        } else { high = start }
+    }
+    ""
+}
+
+fn number_entity(s: str, from: u64) -> (str, u64) {
+    let is_hex = from < s.len() && lower_byte(s.byte(from)) == 'x'
+    let start = if is_hex { from + 1 } else { from }
+    let at = start
+    let code = 0u32
+    while at < s.len() {
+        let c = lower_byte(s.byte(at))
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_hex && c >= 'a' && c <= 'f' { c - 'a' + 10 } else { break }
+        code = std.num.min(code * (if is_hex { 16 } else { 10 }) + digit.to_u32(), 0x110000)
+        at += 1
+    }
+    if at == start { return ("", from - 1) }
+    if at < s.len() && s.byte(at) == ';' { at += 1 }
+    // Pages that say `&#150;` mean the character that Windows had there.
+    if code >= 0x80 && code < 0xa0 { code = WINDOWS_1252[(code - 0x80).to_u64()] }
+    (char_str(code), at)
+}
+
+/// What the bytes from 0x80 to 0x9f mean in the encoding that most old pages use.
+pub const WINDOWS_1252: [u32; 32] = [
+    0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f
+    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178
+]
+
+pub fn parse_digits(s: str, from: u64, base: u32) -> Option<u32> {
+    if from >= s.len() { return .None }
+    let value: u32 = 0
+    for i in from..s.len() {
+        let c = lower_byte(s.byte(i))
+        let digit: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else { 99 }
+        if digit >= base || value > 0x10ffff { return .None }
+        value = value * base + digit
+    }
+    .Some(value)
+}
+
+/// A code point as UTF-8 text; U+FFFD for the ones UTF-8 cannot hold.
+pub fn char_str(code: u32) -> str {
+    let c = if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) || code == 0 { 0xfffd } else { code }
+    let out = std.bytes.Bytes.new()
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+    out.to_str() ?? ""
+}
+
+/// Bytes to text. Bytes that are not UTF-8 become U+FFFD instead of losing the page.
+pub fn decode_utf8(body: [u8]) -> str {
+    let whole: Option<str> = try { Option.Some(std.text.from_utf8_slice(body)?) } catch { std.Malformed { .. } => .None }
+    if whole is .Some(text) { return text.clone() }
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < body.len {
+        let size: u64 = match body[at] { c if c < 0x80 => 1, c if c < 0xe0 => 2, c if c < 0xf0 => 3, _ => 4 }
+        let end = std.num.min(at + size, body.len)
+        let good = (try std.text.from_utf8_slice(body[at..end])).is_ok()
+        if !good {
+            out.push(std.text.from_utf8_slice(body[start..at]) ?? "")
+            out.push("\u{fffd}")
+            start = at + 1
+        }
+        at = if good { end } else { at + 1 }
+    }
+    out.push(std.text.from_utf8_slice(body[start..body.len]) ?? "")
+    out
+}

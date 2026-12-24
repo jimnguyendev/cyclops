@@ -282,6 +282,12 @@ pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view
     doc.nodes[id].attrs.push(Attr { name: name.to_owned(), value: value.to_owned() })
 }
 
+/// All attributes of an element that is not in the tree yet. The names are known to differ.
+pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
+    for a in attrs { if a.name == "id" { doc.ids.insert(a.value.clone(), id) } }
+    doc.nodes[id].attrs = move attrs
+}
+
 pub fn Document.remove_attr(mut doc: Document, id: u64, name: str) {
     doc.touch(id, name)
     doc.nodes[id].attrs.retain { attr => attr.name != name }

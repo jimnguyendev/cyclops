@@ -11,10 +11,10 @@ if (!checkout) { console.error("usage: node tools/html_spec.mjs <checkout> [part
 const folder = join(checkout, "html/syntax/parsing/resources");
 
 /** A file is a list of tests; a test is a list of parts that begin with `#name`. */
-const testsOf = (text) => text.split(/(?:^|\n\n)#data\n/).slice(1).map((test) => {
-  const out = { data: "", document: "", fragment: null, isOff: false }, lines = test.split("\n"); let at = "data"; const parts = { data: [] };
-  for (const line of lines) { const m = /^#(errors|new-errors|document-fragment|document|script-off|script-on)$/.exec(line); if (m) { at = m[1]; parts[at] = []; } else parts[at].push(line); }
-  out.data = parts.data.join("\n"); out.document = parts.document.join("\n").replace(/\n+$/, ""); out.fragment = parts["document-fragment"]?.[0] ?? null; out.isOff = "script-off" in parts;
+const testsOf = (text) => text.split(/(?:^|\n)#data\n/).slice(1).map((test) => {
+  const out = { data: "", document: "", fragment: null, isOff: false, isOn: false }, lines = test.split("\n"); let at = "data"; const parts = { data: [] };
+  for (const line of lines) { const m = /^#(errors|new-errors|document-fragment|document|script-off|script-on|description)$/.exec(line); if (m) { at = m[1]; parts[at] = []; } else parts[at].push(line); }
+  out.data = parts.data.join("\n"); out.document = parts.document.join("\n").replace(/\n+$/, ""); out.fragment = parts["document-fragment"]?.[0] ?? null; out.isOff = "script-off" in parts; out.isOn = "script-on" in parts;
   return out;
 });
 
@@ -37,7 +37,7 @@ const inside = (tests) => {
   };
   return tests.map((t) => {
     try {
-      if (t.fragment === null) { const out = []; for (const c of new DOMParser().parseFromString(t.data, "text/html").childNodes) show(c, 0, out); return out.join("\n"); }
+      if (t.fragment === null) { const out = [], d = t.isOn ? document.implementation.createHTMLDocument() : new DOMParser().parseFromString(t.data, "text/html"); if (t.isOn) { d.open(); d.write(t.data); d.close(); } for (const c of d.childNodes) show(c, 0, out); return out.join("\n"); }
       const [space, name] = t.fragment.includes(" ") ? t.fragment.split(" ") : ["", t.fragment];
       const e = space ? document.createElementNS(space === "svg" ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1998/Math/MathML", name) : document.createElement(name);
       e.innerHTML = t.data; const out = []; for (const c of (e.content ?? e).childNodes) show(c, 0, out); return out.join("\n");
@@ -48,8 +48,8 @@ const inside = (tests) => {
 const dir = mkdtempSync(join(tmpdir(), "cyclops-html-"));
 let good = 0, all = 0;
 for (const name of readdirSync(folder).filter((n) => n.endsWith(".dat") && n.includes(part)).sort()) {
-  // What a page looks like without scripts is of no use here.
-  const tests = testsOf(readFileSync(join(folder, name), "utf8")).filter((t) => !t.isOff), file = join(dir, `${name}.js`);
+  // `DOMParser` runs no scripts, a document that is written to and `innerHTML` do.
+  const tests = testsOf(readFileSync(join(folder, name), "utf8")).filter((t) => !(t.isOff && t.fragment !== null)), file = join(dir, `${name}.js`);
   writeFileSync(file, `console.log(JSON.stringify((${inside})(${JSON.stringify(tests)})));`);
   const out = await new Promise((done) => execFile(process.env.CYCLOPS ?? "./cyclops", ["js", file], { encoding: "utf8", timeout: 30_000, maxBuffer: 1 << 28 }, (_, a, b) => done(a + b)));
   let got = []; try { got = JSON.parse(out.split("\n")[0]); } catch { console.log(`${name} broke: ${out.slice(0, 200)}`); }

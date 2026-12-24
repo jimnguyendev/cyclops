@@ -1,0 +1,911 @@
+/// The modes of the parser, one function each. See `html.blood`.
+namespace cyclops.html
+
+// Before the body
+
+fn Builder.initial(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => {
+            let _ = take_spaces(mut t)
+            if t.text.is_empty() { return false }
+        },
+        .Comment => {
+            comment_in(mut doc, b.root, t)
+            return false
+        },
+        .Doctype => {
+            let id = doc.add(.Doctype, t.name, "")
+            if t.public is .Some(name) { doc.set_attr(id, "public", name) }
+            if t.system is .Some(name) { doc.set_attr(id, "system", name) }
+            let _ = doc.append(b.root, id)
+            b.is_quirky = t.is_broken || t.name != "html" || is_old(t)
+            b.mode = .BeforeHtml
+            return false
+        },
+        _ => {},
+    }
+    b.is_quirky = true
+    b.mode = .BeforeHtml
+    true
+}
+
+/// Doctypes of the time when browsers had their own idea of a box.
+fn is_old(t: Token) -> bool {
+    let public = lower(t.public ?? "")
+    let system = lower(t.system ?? "")
+    if public is "-//w3o//dtd w3 html strict 3.0//en//" | "-/w3c/dtd html 4.0 transitional/en" | "html" { return true }
+    if system == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd" { return true }
+    let old = [
+        "+//silmaril//", "-//as//", "-//advasoft ltd//", "-//ietf//", "-//metrius//", "-//microsoft//", "-//netscape comm. corp.//", "-//o'reilly and associates//"
+        "-//sq//", "-//softquad", "-//spyglass//", "-//sun microsystems corp.//", "-//w3c//dtd html 3", "-//w3c//dtd html 4.0 frameset//"
+        "-//w3c//dtd html 4.0 transitional//", "-//w3c//dtd html experimental", "-//w3c//dtd w3 html", "-//w3o//", "-//webtechs//"
+    ]
+    for start in old { if public.starts_with(start) { return true } }
+    t.system.is_none() && (public.starts_with("-//w3c//dtd html 4.01 frameset//") || public.starts_with("-//w3c//dtd html 4.01 transitional//"))
+}
+
+fn Builder.before_html(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => return false,
+        .Comment => {
+            comment_in(mut doc, b.root, t)
+            return false
+        },
+        .Text => {
+            let _ = take_spaces(mut t)
+            if t.text.is_empty() { return false }
+        },
+        .Start if t.tag == Tag.Html => {
+            let _ = b.insert(mut doc, mut t)
+            b.mode = .BeforeHead
+            return false
+        },
+        .End if !(t.tag is .Head | .Body | .Html | .Br) => return false,
+        _ => {},
+    }
+    let _ = b.insert_missing(mut doc, .Html, "html")
+    b.mode = .BeforeHead
+    true
+}
+
+fn Builder.before_head(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => return false,
+        .Comment => {
+            b.insert_comment(mut doc, t)
+            return false
+        },
+        .Text => {
+            let _ = take_spaces(mut t)
+            if t.text.is_empty() { return false }
+        },
+        .Start if t.tag == Tag.Html => return b.in_body(mut doc, mut t),
+        .Start if t.tag == Tag.Head => {
+            b.head = b.insert(mut doc, mut t)
+            b.mode = .InHead
+            return false
+        },
+        .End if !(t.tag is .Head | .Body | .Html | .Br) => return false,
+        _ => {},
+    }
+    b.head = b.insert_missing(mut doc, .Head, "head")
+    b.mode = .InHead
+    true
+}
+
+fn Builder.in_head(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => return false,
+        .Comment => {
+            b.insert_comment(mut doc, t)
+            return false
+        },
+        .Text => {
+            b.insert_text(mut doc, take_spaces(mut t))
+            if t.text.is_empty() { return false }
+        },
+        .Start => match t.tag {
+            .Html => return b.in_body(mut doc, mut t),
+            .Base | .Basefont | .Bgsound | .Link | .Meta => {
+                b.insert_void(mut doc, mut t)
+                return false
+            },
+            .Title => {
+                b.insert_with_text(mut doc, mut t, .Title)
+                return false
+            },
+            .Style | .Noframes => {
+                b.insert_with_text(mut doc, mut t, .Raw)
+                return false
+            },
+            .Noscript => {
+                if b.runs_scripts { b.insert_with_text(mut doc, mut t, .Raw) } else {
+                    let _ = b.insert(mut doc, mut t)
+                    b.mode = .InHeadNoscript
+                }
+                return false
+            },
+            .Script => {
+                b.insert_with_text(mut doc, mut t, .Script)
+                return false
+            },
+            .Template => {
+                let _ = b.insert(mut doc, mut t)
+                b.mark_formatting()
+                b.frames_fit = false
+                b.mode = .InTemplate
+                b.templates.push(.InTemplate)
+                return false
+            },
+            .Head => return false,
+            _ => {},
+        },
+        .End => match t.tag {
+            .Head => {
+                b.pop()
+                b.mode = .AfterHead
+                return false
+            },
+            .Template => {
+                b.end_template()
+                return false
+            },
+            .Body | .Html | .Br => {},
+            _ => return false,
+        },
+        .End_of_file => {},
+    }
+    b.pop()
+    b.mode = .AfterHead
+    true
+}
+
+fn Builder.end_template(mut b: Builder) {
+    if b.place_of_tag(.Template).is_none() { return }
+    while is_implied(b.current()) || (b.current() is .Caption | .Colgroup | .Tbody | .Td | .Tfoot | .Th | .Thead | .Tr) { b.pop() }
+    b.pop_through(.Template)
+    b.clear_formatting()
+    let _ = b.templates.try_pop()
+    b.reset_mode()
+}
+
+fn Builder.in_head_noscript(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => return false,
+        .Comment => return b.in_head(mut doc, mut t),
+        .Text => {
+            b.insert_text(mut doc, take_spaces(mut t))
+            if t.text.is_empty() { return false }
+        },
+        .Start => match t.tag {
+            .Html => return b.in_body(mut doc, mut t),
+            .Basefont | .Bgsound | .Link | .Meta | .Noframes | .Style => return b.in_head(mut doc, mut t),
+            .Head | .Noscript => return false,
+            _ => {},
+        },
+        .End => match t.tag {
+            .Noscript => {
+                b.pop()
+                b.mode = .InHead
+                return false
+            },
+            .Br => {},
+            _ => return false,
+        },
+        .End_of_file => {},
+    }
+    b.pop()
+    b.mode = .InHead
+    true
+}
+
+fn Builder.after_head(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => return false,
+        .Comment => {
+            b.insert_comment(mut doc, t)
+            return false
+        },
+        .Text => {
+            b.insert_text(mut doc, take_spaces(mut t))
+            if t.text.is_empty() { return false }
+        },
+        .Start => match t.tag {
+            .Html => return b.in_body(mut doc, mut t),
+            .Body => {
+                let _ = b.insert(mut doc, mut t)
+                b.frames_fit = false
+                b.mode = .InBody
+                return false
+            },
+            .Frameset => {
+                let _ = b.insert(mut doc, mut t)
+                b.mode = .InFrameset
+                return false
+            },
+            .Base | .Basefont | .Bgsound | .Link | .Meta | .Noframes | .Script | .Style | .Template | .Title => {
+                // It still goes into the head.
+                let head = b.head
+                b.open.push(Open { id: head, tag: .Head, space: .Html })
+                let _ = b.in_head(mut doc, mut t)
+                b.open.retain { e => e.id != head }
+                return false
+            },
+            .Head => return false,
+            _ => {},
+        },
+        .End => match t.tag {
+            .Template => return b.in_head(mut doc, mut t),
+            .Body | .Html | .Br => {},
+            _ => return false,
+        },
+        .End_of_file => {},
+    }
+    let _ = b.insert_missing(mut doc, .Body, "body")
+    b.frames_fit = true
+    b.mode = .InBody
+    true
+}
+
+// The body
+
+fn Builder.in_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Doctype => {},
+        .Comment => b.insert_comment(mut doc, t),
+        .Text => {
+            if t.text.contains("\u{0}") { t.text = t.text.replace("\u{0}", "") }
+            if t.text.is_empty() { return false }
+            b.reconstruct(mut doc)
+            b.insert_text(mut doc, t.text)
+            if b.frames_fit && skip_spaces(t.text, 0) < t.text.len() { b.frames_fit = false }
+        },
+        .Start => return b.start_in_body(mut doc, mut t),
+        .End => return b.end_in_body(mut doc, mut t),
+        .End_of_file => if !b.templates.is_empty() { return b.in_template(mut doc, mut t) },
+    }
+    false
+}
+
+fn Builder.start_in_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.tag {
+        .Html => if !b.in_a_template() && b.context.is_none() { add_missing_attrs(mut doc, b.open[0].id, t) },
+        .Base | .Basefont | .Bgsound | .Link | .Meta | .Noframes | .Script | .Style | .Template | .Title => return b.in_head(mut doc, mut t),
+        .Body => if b.open.len() > 1 && b.open[1].is_html(.Body) && !b.in_a_template() {
+            b.frames_fit = false
+            add_missing_attrs(mut doc, b.open[1].id, t)
+        },
+        .Frameset => if b.open.len() > 1 && b.open[1].is_html(.Body) && b.frames_fit {
+            doc.detach(b.open[1].id)
+            b.open.truncate(1)
+            let _ = b.insert(mut doc, mut t)
+            b.mode = .InFrameset
+        },
+        .Address | .Article | .Aside | .Blockquote | .Center | .Details | .Dialog | .Dir | .Div | .Dl | .Fieldset | .Figcaption | .Figure | .Footer | .Header | .Hgroup | .Main | .Menu | .Nav | .Ol | .P | .Search | .Section | .Summary | .Ul => {
+            b.close_paragraph()
+            let _ = b.insert(mut doc, mut t)
+        },
+        .H1 | .H2 | .H3 | .H4 | .H5 | .H6 => {
+            b.close_paragraph()
+            if is_heading(b.current()) { b.pop() }
+            let _ = b.insert(mut doc, mut t)
+        },
+        .Pre | .Listing => {
+            b.close_paragraph()
+            let _ = b.insert(mut doc, mut t)
+            b.skips_break = true
+            b.frames_fit = false
+        },
+        .Form => {
+            let in_template = b.in_a_template()
+            if b.form != cyclops.dom.NIL && !in_template { return false }
+            b.close_paragraph()
+            let id = b.insert(mut doc, mut t)
+            if !in_template { b.form = id }
+        },
+        .Li | .Dd | .Dt => {
+            b.frames_fit = false
+            let i = b.open.len()
+            while i > 0 {
+                i -= 1
+                let e = b.open[i]
+                let ends = e.space == cyclops.dom.Space.Html && if t.tag == Tag.Li { e.tag == Tag.Li } else { e.tag is .Dd | .Dt }
+                if ends {
+                    b.close(e.tag)
+                    break
+                }
+                if e.is_barrier() && !(e.space == cyclops.dom.Space.Html && (e.tag is .Address | .Div | .P)) { break }
+            }
+            b.close_paragraph()
+            let _ = b.insert(mut doc, mut t)
+        },
+        .Plaintext => {
+            b.close_paragraph()
+            let _ = b.insert(mut doc, mut t)
+            b.z.reading = .Plain
+        },
+        .Button => {
+            if b.has(.Button, .Usual) { b.close(.Button) }
+            b.reconstruct(mut doc)
+            let _ = b.insert(mut doc, mut t)
+            b.frames_fit = false
+        },
+        .A => {
+            if b.formatting_place(.A) is .Some(i) {
+                let old = b.formatting[i].id
+                let _ = b.adopt(mut doc, .A)
+                b.formatting.retain { e => e.id != old }
+                b.open.retain { e => e.id != old }
+            }
+            b.insert_formatting(mut doc, mut t)
+        },
+        .B | .Big | .Code | .Em | .Font | .I | .S | .Small | .Strike | .Strong | .Tt | .U => b.insert_formatting(mut doc, mut t),
+        .Nobr => {
+            b.reconstruct(mut doc)
+            if b.has(.Nobr, .Usual) && b.adopt(mut doc, .Nobr) { b.end_other(doc, t) }
+            b.insert_formatting(mut doc, mut t)
+        },
+        .Applet | .Marquee | .Object => {
+            b.reconstruct(mut doc)
+            let _ = b.insert(mut doc, mut t)
+            b.mark_formatting()
+            b.frames_fit = false
+        },
+        .Table => {
+            if !b.is_quirky { b.close_paragraph() }
+            let _ = b.insert(mut doc, mut t)
+            b.frames_fit = false
+            b.mode = .InTable
+        },
+        .Area | .Br | .Embed | .Img | .Keygen | .Wbr | .Input => {
+            if t.tag == Tag.Input {
+                if b.context is .Some(c) && c.is_html(.Select) { return false }
+                if b.has(.Select, .Usual) { b.pop_through(.Select) }
+            }
+            b.reconstruct(mut doc)
+            if t.tag != Tag.Input || !is_hidden(t) { b.frames_fit = false }
+            b.insert_void(mut doc, mut t)
+        },
+        .Param | .Source | .Track => b.insert_void(mut doc, mut t),
+        .Hr => {
+            b.close_paragraph()
+            if b.has(.Select, .Usual) { b.close_implied(.Other) }
+            b.insert_void(mut doc, mut t)
+            b.frames_fit = false
+        },
+        .Image => {
+            t.name = "img"
+            t.tag = .Img
+            return true
+        },
+        .Textarea => {
+            b.insert_with_text(mut doc, mut t, .Title)
+            b.skips_break = true
+            b.frames_fit = false
+        },
+        .Xmp => {
+            b.close_paragraph()
+            b.reconstruct(mut doc)
+            b.frames_fit = false
+            b.insert_with_text(mut doc, mut t, .Raw)
+        },
+        .Iframe => {
+            b.frames_fit = false
+            b.insert_with_text(mut doc, mut t, .Raw)
+        },
+        .Noembed => b.insert_with_text(mut doc, mut t, .Raw),
+        .Noscript if b.runs_scripts => b.insert_with_text(mut doc, mut t, .Raw),
+        .Select => {
+            if b.context is .Some(c) && c.is_html(.Select) { return false }
+            // A second start tag is taken for the end tag that somebody mistyped.
+            if b.has(.Select, .Usual) {
+                b.pop_through(.Select)
+                return false
+            }
+            b.reconstruct(mut doc)
+            let _ = b.insert(mut doc, mut t)
+            b.frames_fit = false
+        },
+        .Option | .Optgroup => {
+            if b.has(.Select, .Usual) { b.close_implied(if t.tag == Tag.Option { .Optgroup } else { .Other }) } else if b.current() == Tag.Option { b.pop() }
+            b.reconstruct(mut doc)
+            let _ = b.insert(mut doc, mut t)
+        },
+        .Rb | .Rtc | .Rp | .Rt => {
+            if b.has(.Ruby, .Usual) { b.close_implied(if t.tag is .Rp | .Rt { .Rtc } else { .Other }) }
+            let _ = b.insert(mut doc, mut t)
+        },
+        .Math | .Svg => {
+            b.reconstruct(mut doc)
+            b.insert_foreign(mut doc, mut t, if t.tag == Tag.Svg { .Svg } else { .Math })
+        },
+        .Caption | .Col | .Colgroup | .Frame | .Head | .Tbody | .Td | .Tfoot | .Th | .Thead | .Tr => {},
+        _ => {
+            b.reconstruct(mut doc)
+            let _ = b.insert(mut doc, mut t)
+        },
+    }
+    false
+}
+
+fn is_hidden(t: Token) -> bool {
+    for a in t.attrs { if a.name == "type" { return lower(a.value) == "hidden" } }
+    false
+}
+
+fn Builder.insert_formatting(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) {
+    b.reconstruct(mut doc)
+    let tag = t.tag
+    let id = b.insert(mut doc, mut t)
+    b.remember(doc, id, tag)
+}
+
+fn Builder.end_in_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.tag {
+        .Template => return b.in_head(mut doc, mut t),
+        .Body | .Html => if b.has(.Body, .Usual) {
+            b.mode = .AfterBody
+            return t.tag == Tag.Html
+        },
+        .Address | .Article | .Aside | .Blockquote | .Button | .Center | .Details | .Dialog | .Dir | .Div | .Dl | .Fieldset | .Figcaption | .Figure | .Footer | .Header | .Hgroup | .Listing | .Main | .Menu | .Nav | .Ol | .Pre | .Search | .Section | .Select | .Summary | .Ul => if b.has(t.tag, .Usual) {
+            b.close_implied(.Other)
+            b.pop_through(t.tag)
+        },
+        .Form => {
+            if b.in_a_template() {
+                if b.has(.Form, .Usual) {
+                    b.close_implied(.Other)
+                    b.pop_through(.Form)
+                }
+                return false
+            }
+            let form = b.form
+            b.form = cyclops.dom.NIL
+            if form == cyclops.dom.NIL || !b.is_open(form) || !b.has(.Form, .Usual) { return false }
+            b.close_implied(.Other)
+            b.open.retain { e => e.id != form }
+        },
+        .P => {
+            if !b.has(.P, .Button) { let _ = b.insert_missing(mut doc, .P, "p") }
+            b.close(.P)
+        },
+        .Li => if b.has(.Li, .Item) { b.close(.Li) },
+        .Dd | .Dt => if b.has(t.tag, .Usual) { b.close(t.tag) },
+        .H1 | .H2 | .H3 | .H4 | .H5 | .H6 => if b.has_heading() {
+            b.close_implied(.Other)
+            while !is_heading(b.current()) { b.pop() }
+            b.pop()
+        },
+        .A | .B | .Big | .Code | .Em | .Font | .I | .Nobr | .S | .Small | .Strike | .Strong | .Tt | .U => if b.adopt(mut doc, t.tag) { b.end_other(doc, t) },
+        .Applet | .Marquee | .Object => if b.has(t.tag, .Usual) {
+            b.close_implied(.Other)
+            b.pop_through(t.tag)
+            b.clear_formatting()
+        },
+        .Br => {
+            let start = Token { kind: .Start, name: "br", tag: .Br }
+            return b.start_in_body(mut doc, mut start)
+        },
+        _ => b.end_other(doc, t),
+    }
+    false
+}
+
+/// Closes the innermost element of the name, unless something is in between that end tags respect.
+fn Builder.end_other(mut b: Builder, doc: cyclops.dom.Document, t: Token) {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        let e = b.open[i]
+        if e.is_html(t.tag) && (t.tag != Tag.Other || doc.nodes[e.id].name == t.name) {
+            b.close_implied(t.tag)
+            b.open.truncate(std.num.min(i, b.open.len()))
+            return
+        }
+        if e.is_barrier() { return }
+    }
+}
+
+fn Builder.in_text(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    if t.kind == TokenKind.Text {
+        b.insert_text(mut doc, t.text)
+        return false
+    }
+    b.pop()
+    b.mode = b.back_to
+    t.kind == TokenKind.End_of_file
+}
+
+// Tables
+
+/// Closes everything that is not one of the elements a new row, cell or group can be in.
+fn Builder.clear_to(mut b: Builder, mode: Mode) {
+    while true {
+        let tag = b.current()
+        if tag is .Html | .Template { return }
+        let fits = match mode { .InTable => tag == Tag.Table, .InTableBody => tag is .Tbody | .Tfoot | .Thead, _ => tag == Tag.Tr }
+        if fits { return }
+        b.pop()
+    }
+}
+
+/// The usual rules, but what they insert is put in front of the table.
+fn Builder.foster(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    b.fosters = true
+    let again = b.in_body(mut doc, mut t)
+    b.fosters = false
+    again
+}
+
+fn Builder.in_table(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => {
+            if !(b.current() is .Table | .Tbody | .Template | .Tfoot | .Thead | .Tr) { return b.foster(mut doc, mut t) }
+            if t.text.contains("\u{0}") { t.text = t.text.replace("\u{0}", "") }
+            if skip_spaces(t.text, 0) < t.text.len() { return b.foster(mut doc, mut t) }
+            b.insert_text(mut doc, t.text)
+            return false
+        },
+        .Doctype => return false,
+        .Comment => {
+            b.insert_comment(mut doc, t)
+            return false
+        },
+        .Start => match t.tag {
+            .Caption => {
+                b.clear_to(.InTable)
+                b.mark_formatting()
+                let _ = b.insert(mut doc, mut t)
+                b.mode = .InCaption
+                return false
+            },
+            .Colgroup => {
+                b.clear_to(.InTable)
+                let _ = b.insert(mut doc, mut t)
+                b.mode = .InColumnGroup
+                return false
+            },
+            .Col => {
+                b.clear_to(.InTable)
+                let _ = b.insert_missing(mut doc, .Colgroup, "colgroup")
+                b.mode = .InColumnGroup
+                return true
+            },
+            .Tbody | .Tfoot | .Thead => {
+                b.clear_to(.InTable)
+                let _ = b.insert(mut doc, mut t)
+                b.mode = .InTableBody
+                return false
+            },
+            .Td | .Th | .Tr => {
+                b.clear_to(.InTable)
+                let _ = b.insert_missing(mut doc, .Tbody, "tbody")
+                b.mode = .InTableBody
+                return true
+            },
+            .Table => {
+                if !b.has(.Table, .Table) { return false }
+                b.pop_through(.Table)
+                b.reset_mode()
+                return true
+            },
+            .Style | .Script | .Template => return b.in_head(mut doc, mut t),
+            .Input if is_hidden(t) => {
+                b.insert_void(mut doc, mut t)
+                return false
+            },
+            .Form => {
+                if b.form != cyclops.dom.NIL && !b.in_a_template() { return false }
+                let id = b.insert(mut doc, mut t)
+                if !b.in_a_template() { b.form = id }
+                b.pop()
+                return false
+            },
+            _ => {},
+        },
+        .End => match t.tag {
+            .Table => {
+                if b.has(.Table, .Table) {
+                    b.pop_through(.Table)
+                    b.reset_mode()
+                }
+                return false
+            },
+            .Body | .Caption | .Col | .Colgroup | .Html | .Tbody | .Td | .Tfoot | .Th | .Thead | .Tr => return false,
+            .Template => return b.in_head(mut doc, mut t),
+            _ => {},
+        },
+        .End_of_file => return b.in_body(mut doc, mut t),
+    }
+    b.foster(mut doc, mut t)
+}
+
+fn is_table_part(tag: Tag) -> bool { tag is .Caption | .Col | .Colgroup | .Tbody | .Td | .Tfoot | .Th | .Thead | .Tr }
+
+fn Builder.in_caption(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    let is_end = t.kind == TokenKind.End
+    if (is_end && (t.tag is .Caption | .Table)) || (t.kind == TokenKind.Start && is_table_part(t.tag)) {
+        if !b.has(.Caption, .Table) { return false }
+        b.close_implied(.Other)
+        b.pop_through(.Caption)
+        b.clear_formatting()
+        b.mode = .InTable
+        return !(is_end && t.tag == Tag.Caption)
+    }
+    if is_end && (t.tag is .Body | .Col | .Colgroup | .Html | .Tbody | .Td | .Tfoot | .Th | .Thead | .Tr) { return false }
+    b.in_body(mut doc, mut t)
+}
+
+fn Builder.in_column_group(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => {
+            b.insert_text(mut doc, take_spaces(mut t))
+            if t.text.is_empty() { return false }
+        },
+        .Comment => {
+            b.insert_comment(mut doc, t)
+            return false
+        },
+        .Doctype => return false,
+        .Start => match t.tag {
+            .Html => return b.in_body(mut doc, mut t),
+            .Col => {
+                b.insert_void(mut doc, mut t)
+                return false
+            },
+            .Template => return b.in_head(mut doc, mut t),
+            _ => {},
+        },
+        .End => match t.tag {
+            .Colgroup => {
+                if b.current() == Tag.Colgroup {
+                    b.pop()
+                    b.mode = .InTable
+                }
+                return false
+            },
+            .Col => return false,
+            .Template => return b.in_head(mut doc, mut t),
+            _ => {},
+        },
+        .End_of_file => return b.in_body(mut doc, mut t),
+    }
+    if b.current() != Tag.Colgroup { return false }
+    b.pop()
+    b.mode = .InTable
+    true
+}
+
+fn Builder.in_table_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    let is_start = t.kind == TokenKind.Start
+    let is_end = t.kind == TokenKind.End
+    if is_start && t.tag == Tag.Tr {
+        b.clear_to(.InTableBody)
+        let _ = b.insert(mut doc, mut t)
+        b.mode = .InRow
+        return false
+    }
+    if is_start && (t.tag is .Th | .Td) {
+        b.clear_to(.InTableBody)
+        let _ = b.insert_missing(mut doc, .Tr, "tr")
+        b.mode = .InRow
+        return true
+    }
+    if is_end && (t.tag is .Tbody | .Tfoot | .Thead) {
+        if !b.has(t.tag, .Table) { return false }
+        b.clear_to(.InTableBody)
+        b.pop()
+        b.mode = .InTable
+        return false
+    }
+    if (is_start && (t.tag is .Caption | .Col | .Colgroup | .Tbody | .Tfoot | .Thead)) || (is_end && t.tag == Tag.Table) {
+        if !b.has(.Tbody, .Table) && !b.has(.Thead, .Table) && !b.has(.Tfoot, .Table) { return false }
+        b.clear_to(.InTableBody)
+        b.pop()
+        b.mode = .InTable
+        return true
+    }
+    if is_end && (t.tag is .Body | .Caption | .Col | .Colgroup | .Html | .Td | .Th | .Tr) { return false }
+    b.in_table(mut doc, mut t)
+}
+
+fn Builder.in_row(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    let is_start = t.kind == TokenKind.Start
+    let is_end = t.kind == TokenKind.End
+    if is_start && (t.tag is .Th | .Td) {
+        b.clear_to(.InRow)
+        let _ = b.insert(mut doc, mut t)
+        b.mode = .InCell
+        b.mark_formatting()
+        return false
+    }
+    let ends_group = is_end && (t.tag is .Tbody | .Tfoot | .Thead)
+    if (is_end && (t.tag is .Tr | .Table)) || ends_group || (is_start && is_table_part(t.tag)) {
+        if (ends_group && !b.has(t.tag, .Table)) || !b.has(.Tr, .Table) { return false }
+        b.clear_to(.InRow)
+        b.pop()
+        b.mode = .InTableBody
+        return !(is_end && t.tag == Tag.Tr)
+    }
+    if is_end && (t.tag is .Body | .Caption | .Col | .Colgroup | .Html | .Td | .Th) { return false }
+    b.in_table(mut doc, mut t)
+}
+
+fn Builder.in_cell(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    let is_end = t.kind == TokenKind.End
+    if is_end && (t.tag is .Td | .Th) {
+        if b.has(t.tag, .Table) { b.close_cell(t.tag) }
+        return false
+    }
+    if (t.kind == TokenKind.Start && is_table_part(t.tag)) || (is_end && (t.tag is .Table | .Tbody | .Tfoot | .Thead | .Tr)) {
+        if is_end && !b.has(t.tag, .Table) { return false }
+        if b.has(.Td, .Table) { b.close_cell(.Td) } else if b.has(.Th, .Table) { b.close_cell(.Th) } else { return false }
+        return true
+    }
+    if is_end && (t.tag is .Body | .Caption | .Col | .Colgroup | .Html) { return false }
+    b.in_body(mut doc, mut t)
+}
+
+fn Builder.close_cell(mut b: Builder, tag: Tag) {
+    b.close_implied(.Other)
+    b.pop_through(tag)
+    b.clear_formatting()
+    b.mode = .InRow
+}
+
+// Templates, frames, and what comes after the end
+
+fn Builder.in_template(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text | .Comment | .Doctype => return b.in_body(mut doc, mut t),
+        .Start => {
+            let mode: Mode = match t.tag {
+                .Base | .Basefont | .Bgsound | .Link | .Meta | .Noframes | .Script | .Style | .Template | .Title => return b.in_head(mut doc, mut t),
+                .Caption | .Colgroup | .Tbody | .Tfoot | .Thead => .InTable, .Col => .InColumnGroup, .Tr => .InTableBody, .Td | .Th => .InRow, _ => .InBody
+            }
+            let _ = b.templates.try_pop()
+            b.templates.push(mode)
+            b.mode = mode
+            true
+        },
+        .End => if t.tag == Tag.Template { b.in_head(mut doc, mut t) } else { false },
+        .End_of_file => {
+            if b.place_of_tag(.Template).is_none() { return false }
+            b.pop_through(.Template)
+            b.clear_formatting()
+            let _ = b.templates.try_pop()
+            b.reset_mode()
+            true
+        },
+    }
+}
+
+fn Builder.after_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text if skip_spaces(t.text, 0) == t.text.len() => return b.in_body(mut doc, mut t),
+        .Comment => {
+            comment_in(mut doc, b.open[0].id, t)
+            return false
+        },
+        .Doctype | .End_of_file => return false,
+        .Start if t.tag == Tag.Html => return b.in_body(mut doc, mut t),
+        .End if t.tag == Tag.Html => {
+            if b.context.is_none() { b.mode = .AfterAfterBody }
+            return false
+        },
+        _ => {},
+    }
+    b.mode = .InBody
+    true
+}
+
+fn Builder.after_after_body(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Comment => {
+            comment_in(mut doc, b.root, t)
+            return false
+        },
+        .End_of_file => return false,
+        .Doctype => return b.in_body(mut doc, mut t),
+        .Text if skip_spaces(t.text, 0) == t.text.len() => return b.in_body(mut doc, mut t),
+        .Start if t.tag == Tag.Html => return b.in_body(mut doc, mut t),
+        _ => {},
+    }
+    b.mode = .InBody
+    true
+}
+
+fn Builder.in_frameset(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => b.insert_text(mut doc, only_spaces(t.text)),
+        .Comment => b.insert_comment(mut doc, t),
+        .Start => match t.tag {
+            .Html => return b.in_body(mut doc, mut t),
+            .Frameset => { let _ = b.insert(mut doc, mut t) },
+            .Frame => b.insert_void(mut doc, mut t),
+            .Noframes => return b.in_head(mut doc, mut t),
+            _ => {},
+        },
+        .End if t.tag == Tag.Frameset && b.open.len() > 1 => {
+            b.pop()
+            if b.context.is_none() && b.current() != Tag.Frameset { b.mode = .AfterFrameset }
+        },
+        _ => {},
+    }
+    false
+}
+
+fn Builder.after_frameset(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => b.insert_text(mut doc, only_spaces(t.text)),
+        .Comment => b.insert_comment(mut doc, t),
+        .Start if t.tag == Tag.Html => return b.in_body(mut doc, mut t),
+        .Start if t.tag == Tag.Noframes => return b.in_head(mut doc, mut t),
+        .End if t.tag == Tag.Html => b.mode = .AfterAfterFrameset,
+        _ => {},
+    }
+    false
+}
+
+fn Builder.after_after_frameset(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Comment => comment_in(mut doc, b.root, t),
+        .Text => {
+            t.text = only_spaces(t.text)
+            return b.in_body(mut doc, mut t)
+        },
+        .Start if t.tag == Tag.Html => return b.in_body(mut doc, mut t),
+        .Start if t.tag == Tag.Noframes => return b.in_head(mut doc, mut t),
+        _ => {},
+    }
+    false
+}
+
+// SVG and MathML
+
+fn Builder.insert_foreign(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token, space: cyclops.dom.Space) {
+    if space == cyclops.dom.Space.Svg {
+        t.name = svg_name(t.name)
+        for i in 0..t.attrs.len() { t.attrs[i].name = svg_attr(t.attrs[i].name) }
+    } else { for i in 0..t.attrs.len() { if t.attrs[i].name == "definitionurl" { t.attrs[i].name = "definitionURL" } } }
+    let _ = b.insert_in(mut doc, mut t, space)
+    if t.closes_itself { b.pop() }
+}
+
+fn Builder.in_foreign(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    match t.kind {
+        .Text => {
+            for i in 0..t.text.len() { if t.text.byte(i) != 0 && !is_space(t.text.byte(i)) { b.frames_fit = false } }
+            b.insert_text(mut doc, without_zeros(std.mem.take(mut t.text)))
+        },
+        .Comment => b.insert_comment(mut doc, t),
+        .Start => {
+            if leaves_foreign(t.tag) || (t.tag == Tag.Font && t.attrs.any({ a => a.name is "color" | "face" | "size" })) { return b.leave_foreign(mut doc, mut t) }
+            let .Some(at) = b.adjusted() else { return false }
+            b.insert_foreign(mut doc, mut t, at.space)
+        },
+        .End => {
+            if t.tag is .Br | .P { return b.leave_foreign(mut doc, mut t) }
+            let i = b.open.len()
+            while i > 1 {
+                i -= 1
+                if b.open[i].space == cyclops.dom.Space.Html { return b.by_mode(mut doc, mut t) }
+                if lower(doc.nodes[b.open[i].id].name) == t.name {
+                    b.open.truncate(i)
+                    return false
+                }
+            }
+        },
+        _ => {},
+    }
+    false
+}
+
+fn Builder.leave_foreign(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) -> bool {
+    while b.open.len() > 1 {
+        let e = b.open[b.open.len() - 1]
+        if e.space == cyclops.dom.Space.Html || is_math_text(e) || holds_html(doc, e) { break }
+        b.pop()
+    }
+    b.by_mode(mut doc, mut t)
+}

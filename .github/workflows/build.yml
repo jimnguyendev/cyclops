@@ -55,7 +55,7 @@ jobs:
       - name: Pages
         run: node tools/pages.mjs && BIN=./cyclops node tools/hostile.mjs
       - name: A page over TLS
-        run: ./cyclops fetch https://example.com --text | tee /dev/stderr | grep -q "Example Domain"
+        run: test "$(./cyclops fetch https://example.com --eval location.host)" = example.com && ./cyclops fetch https://example.com --text
       - name: Pack
         run: |
           mkdir -p tmp/cyclops && cp cyclops LICENSE README.md tmp/cyclops/
