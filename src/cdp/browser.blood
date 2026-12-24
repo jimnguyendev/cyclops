@@ -82,11 +82,13 @@ pub const BAD_PARAMS: i64 = -32602
 pub const SERVER: i64 = -32000
 
 
-/// A page has changed what all pages of its origin share: `localStorage`, or a database.
+/// News for all pages of an origin: `localStorage` or a database has changed, or one of them speaks.
 pub struct Stored { pub context: u64, pub origin: str, pub what: Change }
 pub enum Change {
     Pair { key: Option<str>, old: Option<str>, value: Option<str> }
     Database { name: str, count: u64, change: Vec<u8> }
+    /// Something said on a `BroadcastChannel`, which nobody keeps.
+    Broadcast { json: str, body: Vec<u8> }
 }
 
 pub fn Browser.new(house: u64, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>>) -> Browser {
@@ -265,7 +267,7 @@ pub fn Browser.new_tab(mut b: Browser, context: u64, maker: Option<cyclops.page.
         tab.user_agent = from.user_agent.clone()
         tab.agent = from.agent.clone()
         tab.view = from.view.clone()
-        if m.is_frame {
+        if m.is_frame || m.is_worker {
             tab.headers = from.headers.clone()
             tab.blocked = from.blocked.clone()
             tab.is_offline = from.is_offline
@@ -303,8 +305,8 @@ pub fn Browser.announce(mut b: Browser, what: str, i: u64) {
     }
 }
 
-/// A tab is two targets, one around the other. A frame is only a page.
-pub fn Browser.kinds(b: Browser, i: u64) -> Vec<Kind> { if b.targets[i].tab.is_frame() { [.Page] } else { [.Tab, .Page] } }
+/// A tab is two targets, one around the other. A frame is only a page, and workers are not shown.
+pub fn Browser.kinds(b: Browser, i: u64) -> Vec<Kind> { if b.targets[i].tab.is_worker() { [] } else if b.targets[i].tab.is_frame() { [.Page] } else { [.Tab, .Page] } }
 
 pub fn Browser.type_of(b: Browser, i: u64, kind: Kind) -> str { match kind { .Browser => "browser", .Tab => "tab", .Page => if b.targets[i].tab.is_frame() { "iframe" } else { "page" } } }
 
@@ -357,7 +359,7 @@ pub fn Browser.shut(mut b: Browser, tab: u64)
     b.drop_frames(tab, 0)
     let .Some(i) = b.target(tab) else { return }
     b.targets[i].tab.stop(mut b.shared)
-    if !b.targets[i].tab.is_bare { b.targets[i].tab.vm.run_hook("leave", []) }
+    if !b.targets[i].tab.is_bare && !b.targets[i].tab.is_worker() { b.targets[i].tab.vm.run_hook("leave", []) }
     b.targets[i].tab.pump(mut b.shared)
     b.shared.net.stop_all(tab)
     b.void_tickets(tab, 0)

@@ -11,7 +11,7 @@ namespace cyclops.cdp
 priv const MAX_FRAMES: u64 = 50
 
 /// The tab with the outermost page around this one.
-priv fn Browser.top_of(b: Browser, i: u64) -> u64 { if b.targets[i].tab.maker is .Some(m) && m.is_frame { m.top } else { b.targets[i].tab.id } }
+fn Browser.top_of(b: Browser, i: u64) -> u64 { if b.targets[i].tab.maker is .Some(m) && (m.is_frame || m.is_worker) { m.top } else { b.targets[i].tab.id } }
 
 /// What the current page of tab `i` calls `window`.
 fn Browser.window(b: Browser, i: u64, window: u64) -> Option<u64> {
@@ -47,7 +47,7 @@ pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u6
         at = if around.maker is .Some(m) && m.is_frame { b.target(m.tab) } else { .None }
     }
     if is_loop || count >= MAX_FRAMES { return b.end_wait(i, window) }
-    let maker = cyclops.page.Maker { tab: outer, document: b.targets[i].tab.number, window, is_frame: true, top }
+    let maker = cyclops.page.Maker { tab: outer, document: b.targets[i].tab.number, window, is_frame: true, is_worker: false, top }
     let tab = b.new_tab(b.targets[i].tab.context, .Some(maker))
     tab.name = name.clone()
     tab.width = size.0
@@ -65,11 +65,11 @@ pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u6
     b.emit(outer, .Page, "Page.frameDetached", "{\"frameId\":${frame},\"reason\":\"swap\"}")
 }
 
-/// Closes the frames of tab `id` that belong to a document it does not show any more.
+/// Closes the frames and workers of tab `id` that belong to a document it does not show any more.
 pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let old: Vec<u64> = []
-    for t in b.targets { if t.tab.maker is .Some(m) && m.is_frame && m.tab == id && m.document != document { old.push(t.tab.id) } }
+    for t in b.targets { if t.tab.maker is .Some(m) && (m.is_frame || m.is_worker) && m.tab == id && m.document != document { old.push(t.tab.id) } }
     for frame in old { b.shut(frame) }
 }
 

@@ -327,7 +327,7 @@ host.setHook("report", (error) => {
     // `onerror` of the window gets the parts one by one and returns true to say "handled".
     if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, error) === true) return true; } finally { window.onerror = f; } }
     const handled = !host.fire(window, "error", init, window.ErrorEvent);
-    if (!handled) host.onUncaught?.(error);
+    if (!handled) { host.onError?.(init); host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }
 });
@@ -479,7 +479,9 @@ platform(MessagePort);
 class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
 platform(MessageChannel);
 const channels = new Map();
-class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); } close() { channels.get(this.#name)?.delete(this); } }
+class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, bytes } = host.freeze(v); host.ask("broadcast", { name: this.#name, root, items }, bytes.length ? bytes : undefined); } close() { channels.get(this.#name)?.delete(this); } }
+/** Another page of this origin, or a worker, has said something. */
+host.setHook("broadcast", (json, buffer) => { const m = JSON.parse(json), all = channels.get(m.name); if (all === undefined || all.size === 0) return; const data = host.thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer)); for (const c of [...all]) if (all.has(c)) host.fire(c, "message", { data, origin: window.origin }, MessageEvent); });
 host.handlers(BroadcastChannel.prototype, ["onmessage", "onmessageerror"]);
 platform(BroadcastChannel);
 

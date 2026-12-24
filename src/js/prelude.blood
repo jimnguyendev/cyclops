@@ -2,7 +2,7 @@
 namespace cyclops.js
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 20] = [
+const PRELUDE: [(str, str); 21] = [
     ("00_core.js", r##"// Arrays, iterators, Object, Function, Symbol, errors and promises: the parts of the language
 // that are easier to write in JavaScript than in Blood.
 //
@@ -1739,7 +1739,7 @@ host.setHook("report", (error) => {
     // `onerror` of the window gets the parts one by one and returns true to say "handled".
     if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, error) === true) return true; } finally { window.onerror = f; } }
     const handled = !host.fire(window, "error", init, window.ErrorEvent);
-    if (!handled) host.onUncaught?.(error);
+    if (!handled) { host.onError?.(init); host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }
 });
@@ -1891,7 +1891,9 @@ platform(MessagePort);
 class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
 platform(MessageChannel);
 const channels = new Map();
-class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); } close() { channels.get(this.#name)?.delete(this); } }
+class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, bytes } = host.freeze(v); host.ask("broadcast", { name: this.#name, root, items }, bytes.length ? bytes : undefined); } close() { channels.get(this.#name)?.delete(this); } }
+/** Another page of this origin, or a worker, has said something. */
+host.setHook("broadcast", (json, buffer) => { const m = JSON.parse(json), all = channels.get(m.name); if (all === undefined || all.size === 0) return; const data = host.thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer)); for (const c of [...all]) if (all.has(c)) host.fire(c, "message", { data, origin: window.origin }, MessageEvent); });
 host.handlers(BroadcastChannel.prototype, ["onmessage", "onmessageerror"]);
 platform(BroadcastChannel);
 
@@ -2791,7 +2793,7 @@ host.eventParent = (node, event) => {
 };
 host.describeNode = (n) => { const k = host.kind(n); return k === ELEMENT ? host.outer(n).slice(0, 300) : k === TEXT ? JSON.stringify(host.data(n)) : k === DOCUMENT ? "#document" : n.nodeName; };
 host.expose({ document });
-defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: false });
+defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: true });
 Object.assign(host, { own, NAMESPACE, insertNode: insert, childrenOf, elementsIn, HTML, SVG, isNode, setAttr2: setAttr, ownerOf, HTMLCollection, NodeList, Element, Document, live, cachedLive, SHADOW, HOST, infoOf, replaceAll });
 })
 "##),
@@ -6303,7 +6305,7 @@ host.setHook("database", () => {}); // until this page has databases of its own
 host.lazy("indexedDB IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBDatabase IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue DOMStringList".split(" "), build);
 })
 "#),
-    ("70_window.js", r##"// The window: where the page is, what the browser says about itself, workers, and the
+    ("70_window.js", r##"// The window: where the page is, what the browser says about itself, and the
 // order in which a page's scripts run.
 (function (host, window) {
 "use strict";
@@ -6320,7 +6322,7 @@ class Window extends EventTarget { constructor() { throw new TypeError("Illegal 
 const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
-for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: k !== "window" });
+for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });
 host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n), "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
 
 // Where the page is
@@ -6349,7 +6351,7 @@ defineProperty(Location.prototype, "hash", { get() { return new window.URL(info.
 platform(Location);
 const location = host.create(Location.prototype);
 defineProperty(window, "location", { get() { return location; }, set(v) { navigate(v); }, enumerable: true, configurable: false });
-getter({ origin: () => location.origin, isSecureContext: () => /^(https|file|about):/.test(info.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), crossOriginIsolated: () => false, originAgentCluster: () => false });
+getter({ origin: () => location.origin, isSecureContext: () => /^(blob:)?((https|file|about):|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:\/]|$))/.test(info.url), crossOriginIsolated: () => false, originAgentCluster: () => false });
 
 const entries = [{ state: null, url: info.url }]; let at = 0;
 const push = (state, url) => { entries.splice(++at); entries.push({ state, url }); };
@@ -6413,23 +6415,6 @@ own({ navigator: host.create(Navigator.prototype) }); own({ clientInformation: w
 class Notification extends EventTarget { static get permission() { return "denied"; } static requestPermission(f) { f?.("denied"); return Promise.resolve("denied"); } constructor(title, o = {}) { super(); this.title = String(title); this.body = o.body ?? ""; host.setTimer(() => host.fire(this, "error", {}), 0, false); } close() {} } host.handlers(Notification.prototype, ["onclick", "onclose", "onerror", "onshow"]); platform(Notification);
 
 const later = (f) => host.setTimer(f, 0, false);
-
-// Workers: the script runs in the same machine, in a scope of its own
-
-class Worker extends EventTarget {
-  #inner; #off = false; #queue = [];
-  constructor(url, options = {}) {
-    super(); const to = host.resolve(String(url)), inner = this.#inner = new EventTarget(), post = (data) => { const v = host.clone(data); later(() => { if (!this.#off) host.fire(this, "message", { data: v }, window.MessageEvent); }); };
-    const scope = { postMessage: post, close: () => this.terminate(), importScripts: (...all) => { for (const u of all) { const k = host.localAnswer(host.resolve(String(u))); if (k?.bytes) run(host.decode(k.bytes)); else throw fault("NetworkError", `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${u}' failed to load.`); } }, name: options.name ?? "", location: new window.URL(to), addEventListener: (...a) => inner.addEventListener(...a), removeEventListener: (...a) => inner.removeEventListener(...a), dispatchEvent: (e) => inner.dispatchEvent(e), onmessage: null, onerror: null, document: undefined, window: undefined, parent: undefined, frames: undefined, WorkerGlobalScope: Worker, DedicatedWorkerGlobalScope: Worker };
-    scope.self = scope.globalThis = new Proxy(scope, { get: (t, k) => k in t ? t[k] : typeof window[k] === "function" && !/^[A-Z]/.test(String(k)) ? window[k].bind(window) : window[k], has: () => true, set: (t, k, v) => { t[k] = v; return true; } });
-    inner.addEventListener("message", (e) => { scope.onmessage?.call(scope.self, e); });
-    const names = ["self", "globalThis", "postMessage", "importScripts", "close", "location", "addEventListener", "removeEventListener", "name", "document", "window"], run = (text) => { new Function(...names, `${text}\n;if (typeof onmessage === "function" && !self.onmessage) self.onmessage = onmessage;`)(...names.map((n) => scope[n])); };
-    const start = (text) => { if (this.#off) return; try { run(text); } catch (e) { host.fire(this, "error", { message: String(e), error: e }, window.ErrorEvent); } const q = this.#queue; this.#queue = null; for (const v of q) this.#give(v); };
-    const known = host.localAnswer(to); if (known !== null) later(() => start(host.decode(known.bytes ?? new Uint8Array()))); else host.loadFile(to, "Script", (error, head, bytes) => { if (error !== null || head.status >= 400) host.fire(this, "error", {}, window.ErrorEvent); else start(host.decode(bytes)); });
-  }
-  #give(v) { later(() => { if (!this.#off) host.fire(this.#inner, "message", { data: v }, window.MessageEvent); }); } postMessage(data) { const v = host.clone(data); if (this.#queue === null) this.#give(v); else this.#queue.push(v); } terminate() { this.#off = true; }
-}
-host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); platform(Worker);
 
 // Running scripts
 
@@ -6522,7 +6507,7 @@ const start = () => {
   const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
   step();
 };
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });
@@ -6548,9 +6533,10 @@ const later = (f) => host.setTimer(f, 0, false);
 // ends call it by the number it got from the page that sent the port.
 
 const lines = new Map(), addressOf = (to) => to.window !== undefined ? `w${to.window}` : `t${to.tab}`; let lineCount = 0;
-const send = (to, data, ports, more) => {
+const send = host.sendTo = (to, data, ports, more, before = undefined) => {
   const value = host.clone(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
   const { root, items, bytes } = freeze(value, ports);
+  if (before !== undefined && host.blobs.size > 0) before(JSON.stringify(items) + (typeof root === "string" ? root : ""));
   ask("post", { ...to, ...more, root, items, ports: names }, bytes.length ? bytes : undefined);
 };
 host.setHook("message", (sender, json, buffer) => {
@@ -6558,6 +6544,8 @@ host.setHook("message", (sender, json, buffer) => {
   const ports = m.ports.map((line) => { const p = host.portFar((v, more) => send(from.at, v, more, { line, isMine: false })); lines.set(`${addressOf(from.at)} theirs ${line}`, (v, more) => host.portTake(p, v, more)); return p; });
   const data = thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer), ports);
   if (m.line !== undefined) { lines.get(`${addressOf(from.at)} ${m.isMine ? "theirs" : "mine"} ${m.line}`)?.(data, ports); return; }
+  if (m.isWorker && from.at.window !== undefined) { windows.get(from.at.window)?.take?.(m, data, ports); return; }
+  if (host.onLetter !== undefined) { host.onLetter(m, data, ports); return; }
   host.fire(window, "message", { data, origin: from.origin, source: windowAt(from.at), ports }, window.MessageEvent);
 });
 const post = (to, data, target = "/", transfer = undefined) => {
@@ -6587,7 +6575,8 @@ const farTraps = (to, go, facts) => {
 const others = new Map(); // number of a tab -> its window
 const tabWindow = (tab, facts = {}) => { let w = others.get(tab); if (w === undefined) { w = new Proxy({}, farTraps({ tab }, () => { host.log("error", "Unsafe attempt to initiate navigation for frame: it belongs to another origin."); }, { window: () => w, self: () => w, frames: () => w, parent: () => w, top: () => w, ...facts })); others.set(tab, w); } return w; };
 const windowAt = (at) => at.window !== undefined ? windows.get(at.window)?.window ?? null : tabWindow(at.tab);
-const windows = new Map(); let windowCount = 0; // the ones this page has made, by their numbers
+const windows = host.windows = new Map(); let windowCount = 0; // the ones this page has made, by their numbers. Workers are among them.
+host.newWindow = () => ++windowCount;
 
 // Frames
 
@@ -6671,7 +6660,7 @@ host.setHook("windowClosed", (n) => { const w = windows.get(n); if (w !== undefi
 // When this page is in a frame, or was opened by another one
 
 const around = { parent: window, top: window, ancestors: [], isFrame: false };
-defineProperty(window, "top", { get: () => around.top, set: undefined, enumerable: true, configurable: false });
+defineProperty(window, "top", { get: () => around.top, set: undefined, enumerable: true, configurable: true });
 host.windowGetters({ parent: () => around.parent });
 defineProperty(window.Location.prototype, "ancestorOrigins", { get() { const list = around.ancestors; return Object.assign(Object.create({ item: (i) => list[i] ?? null, contains: (o) => list.includes(o) }), { ...list, length: list.length }); }, enumerable: true, configurable: true });
 host.join = (c) => {
@@ -6685,6 +6674,116 @@ host.join = (c) => {
 host.leaveTo = (target, url, options = {}) => { if (!around.isFrame || !/^_(top|parent)$/i.test(target)) return false; const { body, ...rest } = options; ask("visitAround", { isTop: /top/i.test(target), url, referrer: info.url.split("#")[0], ...rest }, body); return true; };
 })
 "##),
+    ("74_workers.js", r#"// Workers.
+//
+// A worker has a machine of its own, a tab that nobody sees (see `cdp/workers.blood`), so nothing it
+// does to its globals reaches the page. The two only send messages, as pages in frames do. Besides
+// what the scripts say, there are notes: "ready" when the worker listens, "error" and "close", and
+// "needs" for scripts that it wants to import. `importScripts` must answer at once, and nothing
+// here can wait for the network. So the worker gives up, the page loads those scripts, and the
+// worker starts again from nothing in a new machine, with the scripts at hand.
+(function (host, window) {
+"use strict";
+const { platform, fault, ask, windows } = host;
+const { EventTarget, document, MessagePort } = window;
+const { defineProperty, setPrototypeOf } = Object;
+const info = host.infoOf(document), later = (f) => host.setTimer(f, 0, false);
+const portsIn = (transfer) => { const list = Array.isArray(transfer) ? transfer : transfer?.transfer; return list === undefined ? [] : [...list].filter((p) => p instanceof MessagePort); };
+
+/** An address of a blob means something only in the machine that has made it. So those that a text names go along with it. */
+const blobsIn = (text, sent) => { const out = []; if (host.blobs.size > 0) for (const [url] of text.matchAll(/blob:[^\s"'`\\)]+/g)) { const b = host.blobs.get(url); if (b !== undefined && !sent.has(url)) { sent.add(url); out.push([url, b]); } } return out; };
+const keepBlobs = (list, sent) => { for (const [url, b] of list) { sent.add(url); host.blobs.set(url, b); } };
+/** Sends to the other side; `note` is for what the scripts do not see. */
+const tell = (to, note, data, ports, sent) => {
+  host.sendTo(to, data, ports, { note, isWorker: true }, (items) => { const blobs = blobsIn(items, sent); if (blobs.length) host.sendTo(to, blobs, [], { note: "blobs", isWorker: true }); });
+};
+
+// The page's side
+
+const MOST_STARTS = 30; // a script whose address is another one each time would never be there
+class Worker extends EventTarget {
+  #link;
+  constructor(url, options = undefined) {
+    host.need(1, arguments.length, "Worker"); super();
+    const to = host.resolve(String(url)), link = this.#link = { number: host.newWindow(), queue: [], sent: new Set(), starts: 0, files: {}, to, name: String(options?.name ?? ""), type: options?.type === "module" ? "module" : "classic" };
+    if (host.parseUrl(to) === null) throw fault("SyntaxError", `Failed to construct 'Worker': The URL '${url}' is invalid.`);
+    if (/^https?:/.test(to) && !host.sameOrigin(to, info.url)) throw fault("SecurityError", `Failed to construct 'Worker': Script at '${to}' cannot be accessed from origin '${window.origin}'.`);
+    link.take = (m, data, ports) => this.#take(m, data, ports); windows.set(link.number, link);
+    this.#load(to, (text, at) => { if (text === null) { this.#end(); this.#fail("", at); } else { link.to = at; this.#start(text); } });
+  }
+  #load(url, then) {
+    const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : host.decode(known.bytes), url)); return; }
+    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : host.decode(bytes), head?.url ?? url); });
+  }
+  #start(text) { const w = this.#link; if (windows.get(w.number) !== w) return; if (text !== undefined) w.text = text; const { files, name, type } = w, sent = new Set(), blobs = blobsIn([w.text, ...Object.values(files)].join("\n"), sent); w.sent = sent; w.starts++; ask("worker", { window: w.number, url: w.to }, host.toBytes({ text: w.text, files, blobs, name, type, isLast: w.starts >= MOST_STARTS })); }
+  #fail(message, filename = "", lineno = 0, colno = 0) { host.fire(this, "error", { message, filename, lineno, colno, cancelable: true }, window.ErrorEvent); }
+  #end() { const w = this.#link; if (windows.get(w.number) !== w) return false; windows.delete(w.number); w.queue = w.text = undefined; return true; }
+  #take(m, data, ports) {
+    const w = this.#link;
+    switch (m.note) {
+      case undefined: host.fire(this, "message", { data, ports }, window.MessageEvent); break;
+      case "blobs": keepBlobs(data, w.sent); break;
+      case "ready": { const q = w.queue; w.queue = null; for (const send of q ?? []) send(); break; }
+      case "error": this.#fail(...data); break;
+      case "close": this.terminate(); break;
+      case "needs": { let left = data.length; for (const url of data) this.#load(url, (text) => { w.files[url] = text; if (--left === 0) this.#start(); }); break; }
+    }
+  }
+  postMessage(data, transfer = undefined) {
+    const w = this.#link, ports = portsIn(transfer); if (windows.get(w.number) !== w) return;
+    if (w.queue === null) { tell({ window: w.number }, undefined, data, ports, w.sent); return; }
+    const copy = host.clone(data, ports); w.queue.push(() => tell({ window: w.number }, undefined, copy, ports, w.sent));
+  }
+  terminate() { if (this.#end()) ask("frameGone", { window: this.#link.number }); }
+}
+host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); platform(Worker);
+
+/** What a worker writes to its console shows in that of its page. */
+host.setHook("workerSays", (kind, text) => { host.log(kind, text, [text]); });
+
+// The worker's side
+
+const NOT_HERE = /^(HTML|SVG|CSS(?!StyleSheet)|XPath|Mouse|Wheel|Pointer|Drag|Keyboard|Input|Composition|Focus|Touch|Media|Mutation|WebKitMut|Intersection|Resize|Range$|Static|Abstract|Caret|Selection|Node|Tree|Named|Character|Document|DOMImpl|DOMParser|DOMToken|DOMStringMap|Style|Shadow|Element|Custom(?!Event)|Radio|Validity|TextTrack|Clipboard|Submit|Toggle|Animation|Transition|Keyframe|PageTransition|PopState|HashChange|BeforeUnload|Screen|Visual|Window$|Location$|History$|Storage$|MathML|Attr$|Text$|Comment$|CDATA|Processing|XML(?!HttpRequest)|Image$|Audio$|Option$|UIEvent$|CanvasRenderingContext2D$|PerformanceNavigation|(moveTo|moveBy|resizeTo|resizeBy|alert|confirm|prompt|open|stop|focus|blur|print|find|history|screen.*|scroll.*|inner.*|outer.*|page.Offset|length|status|closed|opener|external|frame.*|.*bar|.*bars|visualViewport|clientInformation|parent|top|window|document|localStorage|sessionStorage|customElements|matchMedia|getComputedStyle|getSelection|request?IdleCallback|requestIdleCallback|cancelIdleCallback|captureEvents|releaseEvents|devicePixelRatio|originAgentCluster)$)/;
+const HANDLERS = /^on(message|messageerror|error|languagechange|offline|online|rejectionhandled|unhandledrejection)$/;
+const GIVEN_UP = {};
+/** Turns this machine, made for a page, into the scope of a worker that belongs to the tab `owner`. */
+host.beWorker = (owner) => {
+  const to = { tab: owner }, sent = new Set(), note = (name, data) => tell(to, name, data, [], sent); let files = {}, isLast = false, needs = null, isOver = false;
+  class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(WorkerGlobalScope);
+  class DedicatedWorkerGlobalScope extends WorkerGlobalScope {} platform(DedicatedWorkerGlobalScope);
+  for (const k of Object.getOwnPropertyNames(window)) if (/^on/.test(k) ? !HANDLERS.test(k) : NOT_HERE.test(k)) delete window[k];
+  setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
+  const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
+  const textAt = (url) => { const known = host.localAnswer(url); return known !== null ? known.error ? undefined : host.decode(known.bytes) : files[url]; };
+  const { postMessage, close, importScripts } = {
+    postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent); },
+    close() { if (!isOver) { note("close"); isOver = true; } },
+    importScripts(...urls) {
+      const all = urls.map((u) => host.resolve(String(u))), missing = all.filter((url) => textAt(url) === undefined);
+      // Only while it starts can a worker start again.
+      if (missing.length && host.isStarting && !isLast) { needs = [...new Set([...needs ?? [], ...missing])]; throw GIVEN_UP; }
+      for (const url of all) { const text = textAt(url); if (text === undefined || text === null) throw fault("NetworkError", `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${url}' failed to load.`); host.load(text, url); }
+    },
+  };
+  own({ postMessage, close, importScripts, WorkerGlobalScope, DedicatedWorkerGlobalScope });
+  host.onError = ({ message, filename, lineno, colno }) => note("error", [message, filename, lineno, colno]);
+  host.onLetter = (m, data, ports) => { if (m.note === "blobs") keepBlobs(data, sent); else host.fire(window, "message", { data, ports }, window.MessageEvent); };
+  const ready = () => {
+    // `function onmessage() {}` takes the place of the handler, and means to be it.
+    for (const k of ["onmessage", "onerror"]) { const d = Object.getOwnPropertyDescriptor(window, k); if (d !== undefined && typeof d.value === "function") { host.handlers(window, [k]); window[k] = d.value; } }
+    note("ready");
+  };
+  /** Runs the script. Answers "again" if it must start over. */
+  host.setHook("work", (buffer) => {
+    const job = host.fromBytes(new Uint8Array(buffer)); keepBlobs(job.blobs, sent); files = job.files; isLast = job.isLast; own({ name: job.name });
+    if (job.type === "module") { host.runModuleScript(null, job.text, (e) => { if (e !== undefined) host.report(e.reason); ready(); }, (e) => host.report(e.reason)); return ""; }
+    host.isStarting = true; try { host.load(job.text, info.url); } catch (e) { if (needs === null) host.report(e); } host.isStarting = false;
+    if (needs !== null) return "again"; ready(); return "";
+  });
+  host.setHook("needs", () => { note("needs", needs); });
+};
+})
+"#),
 ]
 
 /// Text, links and Markdown.
@@ -7482,4 +7581,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "8d49223947d4f662"
+const STAMP: str = "b81ff471dc38a417"

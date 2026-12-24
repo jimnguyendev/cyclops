@@ -57,7 +57,11 @@ pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.jso
     }
     let .Some(i) = b.target(b.sessions[s].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
     let answer = if method.starts_with("Page.") { b.run_page(s, i, id, method, params)? }
-        else if method.starts_with("Network.") { b.run_network(s, i, method, params)? }
+        else if method.starts_with("Network.") {
+            let answer = b.run_network(s, i, method, params)?
+            b.pass_rules(i)
+            answer
+        }
         else if method.starts_with("Fetch.") { b.run_fetch(s, i, method, params)? }
         else if method.starts_with("Emulation.") { b.run_emulation(i, method, params)? }
         else { b.run_rest(s, i, id, method, params)? }

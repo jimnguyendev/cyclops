@@ -36,6 +36,8 @@ pub struct Maker {
     pub document: u64
     pub window: u64
     pub is_frame: bool
+    /// It is not a page at all but a worker of that page, see `cdp/workers.blood`.
+    pub is_worker: bool
     /// The tab with the outermost page.
     pub top: u64
 }
@@ -141,6 +143,8 @@ pub enum Notice {
     Open { url: str, window: u64, has_opener: bool }
     /// The page wants another page in one of its windows, a frame for the most part.
     Frame { window: u64, name: str, size: (u64, u64), visit: Visit }
+    /// The page wants a worker to run what the visit brings.
+    Worker { window: u64, visit: Visit }
     WindowGone(u64)
     /// The page wants another page around it: outermost, or just outside.
     Around { is_top: bool, visit: Visit }
@@ -158,6 +162,8 @@ pub enum Notice {
     Stored { origin: str, key: Option<str>, old: Option<str>, value: Option<str> }
     /// A transaction has changed a database. Without a change the database is gone.
     Written { origin: str, name: str, count: u64, change: Vec<u8> }
+    /// What a page says on a `BroadcastChannel`.
+    Broadcast { json: str, body: Vec<u8> }
     SocketCreated { id: str, url: str }
     SocketOpen { id: str, status: u64, headers: Vec<(str, str)> }
     SocketSent { id: str, is_text: bool, data: Vec<u8> }
@@ -214,6 +220,8 @@ pub fn Tab.loader(tab: Tab, number: u64) -> str { "LOADER${tab.id}.${number}" }
 pub fn Tab.origin(tab: Tab) -> str { origin_of(tab.url) }
 
 pub fn origin_of(url: str) -> str {
+    // A blob belongs to the page that has made it.
+    if url.starts_with("blob:") { return origin_of(url[5..url.len()].clone()) }
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(url)
     match parsed { .Ok(u) => if u.scheme == "file" { "file://" } else { u.origin() }, .Err(_) => "null" }
 }
@@ -288,6 +296,9 @@ pub fn Tab.stop(mut tab: Tab, mut shared: Shared) needs { std.sys.Net, std.sys.P
 
 pub fn Tab.is_travelling(tab: Tab) -> bool { tab.arrival.is_some() }
 
+/// The next page is here in full and only has to be shown.
+pub fn Tab.has_arrived(tab: Tab) -> bool { if tab.arrival is .Some(a) { a.is_done } else { false } }
+
 /// Shows the page that has arrived.
 priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
@@ -306,9 +317,9 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let kind = cyclops.net.header(arrival.headers, "content-type") ?? ""
     let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
     if mime.is_empty() { mime = "text/html" }
-    let source = page_source(mime, kind, arrival.body, arrival.url)
+    let source = if tab.is_worker() { BLANK } else { page_source(mime, kind, arrival.body, arrival.url) }
     tab.vm = machine(source, arrival.url)
-    if tab.is_frame() { tab.vm.memory_limit = FRAME_MEMORY }
+    if tab.is_frame() || tab.is_worker() { tab.vm.memory_limit = FRAME_MEMORY }
     tab.look_for_canvas(arrival.body)
     tab.started = std.sys.Clock.now()
     tab.url = arrival.url.clone()
@@ -338,21 +349,38 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
     tab.hook("start", ["{\"userAgent\":${cyclops.js.quote(cyclops.USER_AGENT)},\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
+    if tab.is_worker() { return tab.work(move arrival.body) }
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }
     tab.vm.run_hook("run", [])
 }
 
+/// Runs the script of a worker. One that wants other scripts first gets a new machine once they are
+/// there: whatever it has begun is forgotten, and only that wish goes out.
+priv fn Tab.work(mut tab: Tab, move body: Vec<u8>) {
+    tab.is_ready = true
+    tab.is_loaded = true
+    let job = tab.vm.new_buffer(move body)
+    if (tab.vm.ask("work", [.Object(job)]) ?? "") != "again" { return }
+    tab.vm.requests.clear()
+    tab.vm.timers.clear()
+    tab.vm.console.clear()
+    tab.vm.run_hook("needs", [])
+    tab.is_bare = true
+}
+
 /// For the page: who is around it, or who has opened it.
 priv fn Tab.surroundings(tab: Tab) -> str {
     let .Some(m) = tab.maker else { return "\"parent\":0" }
+    if m.is_worker { return "\"worker\":${m.tab}" }
     if !m.is_frame { return "\"opener\":${m.tab}" }
     let origins: Vec<str> = [cyclops.js.quote(o) for o in tab.ancestors]
     "\"parent\":${m.tab},\"top\":${m.top},\"name\":${cyclops.js.quote(tab.name)},\"ancestors\":[${std.text.join(origins, ",")}],\"width\":${tab.width},\"height\":${tab.height}"
 }
 
 pub fn Tab.is_frame(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_frame } else { false } }
+pub fn Tab.is_worker(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_worker } else { false } }
 
 /// Numbers of tabs and sessions say in which house they are, see `cdp/house.blood`.
 pub const HOUSE_SIZE: u64 = 10_000_000_000
@@ -547,6 +575,8 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
     let bytes = std.bytes.of_str(r.text)
     let about = std.json.Cursor.new(bytes)
     let key = key_of(tab.number, r.id)
+    // A worker cannot go anywhere, and has nothing to show.
+    if tab.is_worker() && (r.kind is "navigate" | "sameDocument" | "history" | "open" | "frame" | "visitAround" | "close" | "download" | "dialog" | "focused") { return }
     match r.kind {
         "fetch" => tab.fetch(mut shared, about, key, r.body),
         "ws" => {
@@ -611,6 +641,8 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
         },
         "open" => tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }),
         "frame" => tab.notices.push(.Frame { window: number(about, "window"), name: text(about, "name"), size: (number(about, "width"), number(about, "height")), visit: visit_of(about, r.body) }),
+        "worker" => tab.notices.push(.Worker { window: number(about, "window"), visit: Visit { url: text(about, "url"), is_given: true, body: r.body.clone(), content_type: "text/javascript" } }),
+        "broadcast" => tab.notices.push(.Broadcast { json: r.text.clone(), body: r.body.clone() }),
         "frameGone" => tab.notices.push(.WindowGone(number(about, "window"))),
         "visitAround" => tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: visit_of(about, r.body) }),
         "post" => {
@@ -916,8 +948,7 @@ pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
 /// Shows the page that has arrived, if one has.
 pub fn Tab.settle_arrival(mut tab: Tab, mut shared: Shared)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
-    let is_here = if tab.arrival is .Some(a) { a.is_done } else { false }
-    if !is_here { return }
+    if !tab.has_arrived() { return }
     if tab.arrival.take() is .Some(arrival) {
         tab.commit(mut shared, arrival)
         tab.pump(mut shared)
@@ -946,7 +977,7 @@ pub fn Tab.run_timers(mut tab: Tab, mut shared: Shared)
 /// How long until something is to be done here, in milliseconds.
 pub fn Tab.wait_ms(tab: Tab, now: u64) -> f64 {
     if !tab.vm.requests.is_empty() || !tab.notices.is_empty() { return 0.0 }
-    if tab.arrival is .Some(a) { if a.is_done { return 0.0 } }
+    if tab.has_arrived() { return 0.0 }
     let time = std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6)
     let wait: f64 = if tab.is_quiet_told || tab.quiet_since.is_none() { 1000.0 } else { std.f64.max(0.0, (tab.quiet_since ?? 0.0) + QUIET_MS - time) }
     if tab.next_due() is .Some(due) { wait = std.f64.min(wait, std.f64.max(0.0, due - time)) }

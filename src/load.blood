@@ -21,6 +21,8 @@ fn load(mut b: cyclops.cdp.Browser, url: str, settle_ms: f64, limit_ms: u64) -> 
     let end = std.sys.Clock.now() + limit_ms * 1_000_000
     let first = b.new_tab(0, .None)
     b.open(move first, cyclops.page.Visit { url: url.clone() })
+    // Nothing is fetched for the blank page, but scripts may run in it.
+    if url == "about:blank" { b.targets[0].tab.wake() }
     let number: u64 = 0
     // Time of the pages since the start, and when they have had enough of it.
     let time: f64 = 0.0
@@ -67,7 +69,10 @@ fn load(mut b: cyclops.cdp.Browser, url: str, settle_ms: f64, limit_ms: u64) -> 
         let is_there = !page.is_travelling()
         pass(mut b, 0.0)
         let before = std.sys.Clock.now()
-        for event in move b.shared.net.poll(if b.is_mail_done() { (std.f64.min(50.0, due ?? 50.0) * 1.0e6).to_u64() } else { 0 }, mut others) {
+        // A page or a worker that is here already waits for nobody.
+        let has_arrived = false
+        for t in b.targets { has_arrived = has_arrived || t.tab.has_arrived() }
+        for event in move b.shared.net.poll(if b.is_mail_done() && !has_arrived { (std.f64.min(50.0, due ?? 50.0) * 1.0e6).to_u64() } else { 0 }, mut others) {
             heard_at = std.sys.Clock.now()
             if b.target(event.owner) is .Some(i) { b.targets[i].tab.take(mut b.shared, move event) }
         }

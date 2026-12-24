@@ -17,9 +17,10 @@ const later = (f) => host.setTimer(f, 0, false);
 // ends call it by the number it got from the page that sent the port.
 
 const lines = new Map(), addressOf = (to) => to.window !== undefined ? `w${to.window}` : `t${to.tab}`; let lineCount = 0;
-const send = (to, data, ports, more) => {
+const send = host.sendTo = (to, data, ports, more, before = undefined) => {
   const value = host.clone(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
   const { root, items, bytes } = freeze(value, ports);
+  if (before !== undefined && host.blobs.size > 0) before(JSON.stringify(items) + (typeof root === "string" ? root : ""));
   ask("post", { ...to, ...more, root, items, ports: names }, bytes.length ? bytes : undefined);
 };
 host.setHook("message", (sender, json, buffer) => {
@@ -27,6 +28,8 @@ host.setHook("message", (sender, json, buffer) => {
   const ports = m.ports.map((line) => { const p = host.portFar((v, more) => send(from.at, v, more, { line, isMine: false })); lines.set(`${addressOf(from.at)} theirs ${line}`, (v, more) => host.portTake(p, v, more)); return p; });
   const data = thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer), ports);
   if (m.line !== undefined) { lines.get(`${addressOf(from.at)} ${m.isMine ? "theirs" : "mine"} ${m.line}`)?.(data, ports); return; }
+  if (m.isWorker && from.at.window !== undefined) { windows.get(from.at.window)?.take?.(m, data, ports); return; }
+  if (host.onLetter !== undefined) { host.onLetter(m, data, ports); return; }
   host.fire(window, "message", { data, origin: from.origin, source: windowAt(from.at), ports }, window.MessageEvent);
 });
 const post = (to, data, target = "/", transfer = undefined) => {
@@ -56,7 +59,8 @@ const farTraps = (to, go, facts) => {
 const others = new Map(); // number of a tab -> its window
 const tabWindow = (tab, facts = {}) => { let w = others.get(tab); if (w === undefined) { w = new Proxy({}, farTraps({ tab }, () => { host.log("error", "Unsafe attempt to initiate navigation for frame: it belongs to another origin."); }, { window: () => w, self: () => w, frames: () => w, parent: () => w, top: () => w, ...facts })); others.set(tab, w); } return w; };
 const windowAt = (at) => at.window !== undefined ? windows.get(at.window)?.window ?? null : tabWindow(at.tab);
-const windows = new Map(); let windowCount = 0; // the ones this page has made, by their numbers
+const windows = host.windows = new Map(); let windowCount = 0; // the ones this page has made, by their numbers. Workers are among them.
+host.newWindow = () => ++windowCount;
 
 // Frames
 
@@ -140,7 +144,7 @@ host.setHook("windowClosed", (n) => { const w = windows.get(n); if (w !== undefi
 // When this page is in a frame, or was opened by another one
 
 const around = { parent: window, top: window, ancestors: [], isFrame: false };
-defineProperty(window, "top", { get: () => around.top, set: undefined, enumerable: true, configurable: false });
+defineProperty(window, "top", { get: () => around.top, set: undefined, enumerable: true, configurable: true });
 host.windowGetters({ parent: () => around.parent });
 defineProperty(window.Location.prototype, "ancestorOrigins", { get() { const list = around.ancestors; return Object.assign(Object.create({ item: (i) => list[i] ?? null, contains: (o) => list.includes(o) }), { ...list, length: list.length }); }, enumerable: true, configurable: true });
 host.join = (c) => {

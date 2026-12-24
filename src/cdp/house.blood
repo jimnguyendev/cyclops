@@ -100,6 +100,7 @@ priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, ope
     let key = "${opened}"
     let tabs: Vec<Listed> = []
     for i in 0..b.targets.len() {
+        if b.targets[i].tab.is_worker() { continue }
         let infos: Vec<(str, str)> = [(b.type_of(i, kind), b.info(i, kind)) for kind in b.kinds(i)]
         key.push(infos[0].1)
         let tab: view cyclops.page.Tab = b.targets[i].tab

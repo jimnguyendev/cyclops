@@ -626,6 +626,6 @@ host.eventParent = (node, event) => {
 };
 host.describeNode = (n) => { const k = host.kind(n); return k === ELEMENT ? host.outer(n).slice(0, 300) : k === TEXT ? JSON.stringify(host.data(n)) : k === DOCUMENT ? "#document" : n.nodeName; };
 host.expose({ document });
-defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: false });
+defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: true });
 Object.assign(host, { own, NAMESPACE, insertNode: insert, childrenOf, elementsIn, HTML, SVG, isNode, setAttr2: setAttr, ownerOf, HTMLCollection, NodeList, Element, Document, live, cachedLive, SHADOW, HOST, infoOf, replaceAll });
 })

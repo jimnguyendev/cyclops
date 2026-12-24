@@ -58,6 +58,7 @@ pub fn Browser.collect(mut b: Browser)
                 b.emit(id, .Page, "Page.frameStoppedLoading", "{\"frameId\":${q(page_name(id))}}")
             }
             b.tell_loaded(i)
+            b.pass_console(i)
             for notice in move std.mem.take(mut b.targets[i].tab.notices) {
                 has_any = true
                 b.report(id, move notice)
@@ -225,12 +226,17 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
         .Open { url, window, has_opener } => {
             b.emit(tab, .Page, "Page.windowOpen", "{\"url\":${q(url)},\"windowName\":\"\",\"windowFeatures\":[],\"userGesture\":true}")
             if b.is_single { return }
-            let maker = cyclops.page.Maker { tab, document: b.targets[i].tab.number, window, is_frame: false, top: tab }
+            let maker = cyclops.page.Maker { tab, document: b.targets[i].tab.number, window, is_frame: false, is_worker: false, top: tab }
             let made = b.new_tab(b.targets[i].tab.context, if has_opener { .Some(maker) } else { .None })
             b.open(move made, cyclops.page.Visit { url })
         },
         .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
         .Frame { window, name, size, visit } => b.show_in(i, window, name, size, move visit),
+        .Worker { window, visit } => b.hire(i, window, move visit),
+        .Broadcast { json, body } => {
+            let origin = b.targets[i].tab.origin()
+            if origin != "null" { b.share(i, origin, .Broadcast { json, body }) }
+        },
         .WindowGone(window) => if b.window(i, window) is .Some(k) { b.shut(b.targets[k].tab.id) },
         .Around { is_top, visit } => {
             let .Some(m) = b.targets[i].tab.maker else { return }
@@ -268,6 +274,11 @@ pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) {
         if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != news.context || b.targets[k].tab.origin() != news.origin { continue }
         let args: Vec<cyclops.js.Value> = []
         match news.what {
+            .Broadcast { json, body } => {
+                args.push(b.targets[k].tab.vm.str_(json))
+                if !body.is_empty() { args.push(.Object(b.targets[k].tab.vm.new_buffer(body.clone()))) }
+                b.targets[k].tab.vm.run_hook("broadcast", args)
+            },
             .Pair { key, old, value } => {
                 for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
                 b.targets[k].tab.vm.run_hook("storage", args)

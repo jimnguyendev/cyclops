@@ -1,4 +1,4 @@
-// The window: where the page is, what the browser says about itself, workers, and the
+// The window: where the page is, what the browser says about itself, and the
 // order in which a page's scripts run.
 (function (host, window) {
 "use strict";
@@ -15,7 +15,7 @@ class Window extends EventTarget { constructor() { throw new TypeError("Illegal 
 const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
-for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: k !== "window" });
+for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });
 host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n), "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
 
 // Where the page is
@@ -44,7 +44,7 @@ defineProperty(Location.prototype, "hash", { get() { return new window.URL(info.
 platform(Location);
 const location = host.create(Location.prototype);
 defineProperty(window, "location", { get() { return location; }, set(v) { navigate(v); }, enumerable: true, configurable: false });
-getter({ origin: () => location.origin, isSecureContext: () => /^(https|file|about):/.test(info.url) || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), crossOriginIsolated: () => false, originAgentCluster: () => false });
+getter({ origin: () => location.origin, isSecureContext: () => /^(blob:)?((https|file|about):|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:\/]|$))/.test(info.url), crossOriginIsolated: () => false, originAgentCluster: () => false });
 
 const entries = [{ state: null, url: info.url }]; let at = 0;
 const push = (state, url) => { entries.splice(++at); entries.push({ state, url }); };
@@ -108,23 +108,6 @@ own({ navigator: host.create(Navigator.prototype) }); own({ clientInformation: w
 class Notification extends EventTarget { static get permission() { return "denied"; } static requestPermission(f) { f?.("denied"); return Promise.resolve("denied"); } constructor(title, o = {}) { super(); this.title = String(title); this.body = o.body ?? ""; host.setTimer(() => host.fire(this, "error", {}), 0, false); } close() {} } host.handlers(Notification.prototype, ["onclick", "onclose", "onerror", "onshow"]); platform(Notification);
 
 const later = (f) => host.setTimer(f, 0, false);
-
-// Workers: the script runs in the same machine, in a scope of its own
-
-class Worker extends EventTarget {
-  #inner; #off = false; #queue = [];
-  constructor(url, options = {}) {
-    super(); const to = host.resolve(String(url)), inner = this.#inner = new EventTarget(), post = (data) => { const v = host.clone(data); later(() => { if (!this.#off) host.fire(this, "message", { data: v }, window.MessageEvent); }); };
-    const scope = { postMessage: post, close: () => this.terminate(), importScripts: (...all) => { for (const u of all) { const k = host.localAnswer(host.resolve(String(u))); if (k?.bytes) run(host.decode(k.bytes)); else throw fault("NetworkError", `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${u}' failed to load.`); } }, name: options.name ?? "", location: new window.URL(to), addEventListener: (...a) => inner.addEventListener(...a), removeEventListener: (...a) => inner.removeEventListener(...a), dispatchEvent: (e) => inner.dispatchEvent(e), onmessage: null, onerror: null, document: undefined, window: undefined, parent: undefined, frames: undefined, WorkerGlobalScope: Worker, DedicatedWorkerGlobalScope: Worker };
-    scope.self = scope.globalThis = new Proxy(scope, { get: (t, k) => k in t ? t[k] : typeof window[k] === "function" && !/^[A-Z]/.test(String(k)) ? window[k].bind(window) : window[k], has: () => true, set: (t, k, v) => { t[k] = v; return true; } });
-    inner.addEventListener("message", (e) => { scope.onmessage?.call(scope.self, e); });
-    const names = ["self", "globalThis", "postMessage", "importScripts", "close", "location", "addEventListener", "removeEventListener", "name", "document", "window"], run = (text) => { new Function(...names, `${text}\n;if (typeof onmessage === "function" && !self.onmessage) self.onmessage = onmessage;`)(...names.map((n) => scope[n])); };
-    const start = (text) => { if (this.#off) return; try { run(text); } catch (e) { host.fire(this, "error", { message: String(e), error: e }, window.ErrorEvent); } const q = this.#queue; this.#queue = null; for (const v of q) this.#give(v); };
-    const known = host.localAnswer(to); if (known !== null) later(() => start(host.decode(known.bytes ?? new Uint8Array()))); else host.loadFile(to, "Script", (error, head, bytes) => { if (error !== null || head.status >= 400) host.fire(this, "error", {}, window.ErrorEvent); else start(host.decode(bytes)); });
-  }
-  #give(v) { later(() => { if (!this.#off) host.fire(this.#inner, "message", { data: v }, window.MessageEvent); }); } postMessage(data) { const v = host.clone(data); if (this.#queue === null) this.#give(v); else this.#queue.push(v); } terminate() { this.#off = true; }
-}
-host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); platform(Worker);
 
 // Running scripts
 
@@ -217,7 +200,7 @@ const start = () => {
   const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
   step();
 };
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

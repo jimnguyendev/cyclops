@@ -1,0 +1,54 @@
+/// Workers: scripts beside a page, in a machine of their own.
+///
+/// To the browser a worker is one more tab that the page has made. It has no document to speak of,
+/// no debugger hears of it, and it goes when its page goes. Messages take the way that those between
+/// frames take. All of them run on one thread: a worker that computes for long holds up its page.
+/// (What scripts see of it is in `prelude/74_workers.js`.)
+namespace cyclops.cdp
+
+/// One page has no more workers than this, those of its frames and its workers included.
+priv const MAX_WORKERS: u64 = 64
+
+/// Has the page in tab `i` begin a worker, or begin one again that wanted other scripts first.
+pub fn Browser.hire(mut b: Browser, i: u64, window: u64, move visit: cyclops.page.Visit)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if b.window(i, window) is .Some(k) {
+        let _ = b.targets[k].tab.visit(mut b.shared, visit)
+        return
+    }
+    let top = b.top_of(i)
+    let count: u64 = 0
+    for t in b.targets { if t.tab.maker is .Some(m) && m.is_worker && m.top == top { count += 1 } }
+    if count >= MAX_WORKERS {
+        return b.targets[i].tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Too many workers", at_ms: cyclops.net.wall_ms() })
+    }
+    let maker = cyclops.page.Maker { tab: b.targets[i].tab.id, document: b.targets[i].tab.number, window, is_frame: false, is_worker: true, top }
+    let tab = b.new_tab(b.targets[i].tab.context, .Some(maker))
+    if b.target(top) is .Some(t) { tab.top_host = b.targets[t].tab.host() }
+    b.open(move tab, move visit)
+}
+
+/// What a worker has written to its console goes to that of its page.
+pub fn Browser.pass_console(mut b: Browser, i: u64) {
+    let .Some(m) = b.targets[i].tab.maker else { return }
+    if !m.is_worker || b.targets[i].tab.vm.console.is_empty() { return }
+    let .Some(k) = b.target(m.tab) else { return }
+    for line in move std.mem.take(mut b.targets[i].tab.vm.console) {
+        let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(line.kind), b.targets[k].tab.vm.str_(line.text)]
+        b.targets[k].tab.vm.run_hook("workerSays", args)
+    }
+}
+
+/// Workers follow the rules that a debugger makes for the requests of their page.
+pub fn Browser.pass_rules(mut b: Browser, i: u64) {
+    let id = b.targets[i].tab.id
+    for k in 0..b.targets.len() {
+        let is_own = if b.targets[k].tab.maker is .Some(m) { m.is_worker && m.tab == id } else { false }
+        if !is_own { continue }
+        b.targets[k].tab.user_agent = b.targets[i].tab.user_agent.clone()
+        b.targets[k].tab.headers = b.targets[i].tab.headers.clone()
+        b.targets[k].tab.blocked = b.targets[i].tab.blocked.clone()
+        b.targets[k].tab.is_offline = b.targets[i].tab.is_offline
+        b.pass_rules(k)
+    }
+}
