@@ -1,0 +1,144 @@
+/// A house: some tabs with a browser of their own, on a thread of their own.
+///
+/// A script that computes for a second holds up its house, and nobody else. What belongs together
+/// lives together: the frames of a page and the windows it opens can reach each other without
+/// leaving the house. All else goes through the kernel in front, as messages.
+namespace cyclops.cdp
+
+pub const WAKER: u64 = 2
+
+/// From the kernel to a house.
+pub enum Down {
+    /// A command as the client wrote it. `ticket` is 0, or the kernel wants to know when it is done
+    /// and sends the answer itself.
+    Command { client: u64, text: str, ticket: u64, opens: bool }
+    /// A client that talks to one tab only.
+    Welcome { client: u64, tab: u64 }
+    Goodbye { client: u64 }
+    /// The browser has one more session that is not about a tab.
+    Joined(Session)
+    Left { client: u64, id: str }
+    Open { url: str, ticket: u64 }
+    Shut { tab: u64 }
+    /// Something that all pages share has changed.
+    News(Stored)
+    Stop
+}
+
+/// From a house to the kernel.
+pub enum Up {
+    Say(Vec<(u64, str)>)
+    Tabs { house: u64, tabs: Vec<Listed>, opened: u64 }
+    Done { ticket: u64, house: u64 }
+    Opened { ticket: u64, tab: u64 }
+    News { house: u64, what: Stored }
+}
+
+/// What the kernel knows of a tab. `infos` has a type and a `Target.TargetInfo` for each of its targets.
+pub struct Listed { pub tab: u64, pub url: str, pub title: str, pub is_frame: bool, pub infos: Vec<(str, str)> }
+
+/// All that a new house needs.
+pub linear struct Lease {
+    pub house: u64
+    pub poller: std.sys.Poller
+    pub inbox: std.sync.Channel<Down>
+    pub up: std.sync.Sink<Up>
+    /// Wakes the kernel.
+    pub bell: std.sys.Waker
+    pub commons: std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>>
+    pub sessions: Vec<Session>
+}
+
+/// A browser without a kernel, for the command line.
+pub fn alone() -> Browser needs { std.sys.Poll } fails { std.sys.IoError } { Browser.new(0, std.sys.Poll.open()?, cyclops.net.new_commons()) }
+
+/// The thread of a house: waits for a lease and lives until it is told to stop.
+pub fn move_in(leases: std.sync.Channel<Lease>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let got: Result<Lease, std.sync.ChannelClosed> = try leases.recv()
+    match move got {
+        .Ok(lease) => live(move lease),
+        .Err(_) => {},
+    }
+}
+
+priv fn live(move lease: Lease)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let Lease { house, poller, inbox, up, bell, commons, sessions } = move lease
+    let b = Browser.new(house, move poller, move commons)
+    b.sessions = sessions
+    let known = ""
+    let opened: u64 = 0
+    let ready: Vec<u64> = []
+    while !b.is_closing {
+        while inbox.try_recv() is .Ok(message) {
+            if message is .Command { opens, .. } { if opens { opened += 1 } }
+            if message is .Open { .. } { opened += 1 }
+            b.obey(message, up)
+            known = b.report_to(up, known, opened)
+            bell.wake()
+            if b.is_closing { break }
+        }
+        if b.is_closing { break }
+        ready.clear()
+        let events = b.shared.net.poll(b.wait_ns(std.sys.Clock.now()), mut ready)
+        b.turn(move events)
+        let before = b.outbox.len() + b.abroad.len()
+        let now_known = b.report_to(up, known, opened)
+        if before > 0 || now_known != known { bell.wake() }
+        known = now_known
+    }
+    b.close()
+    bell.release()
+    up.release()
+    inbox.release()
+}
+
+/// Tells the kernel what is new. `known` is the list of tabs it has; answers the one it has now.
+priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, opened: u64) -> str {
+    for what in move std.mem.take(mut b.abroad) { let _ = up.send(.News { house: b.house, what }) }
+    let key = "${opened}"
+    let tabs: Vec<Listed> = []
+    for i in 0..b.targets.len() {
+        let infos: Vec<(str, str)> = [(b.type_of(i, kind), b.info(i, kind)) for kind in b.kinds(i)]
+        key.push(infos[0].1)
+        let tab: view cyclops.page.Tab = b.targets[i].tab
+        tabs.push(Listed { tab: tab.id, url: tab.url.clone(), title: tab.title(), is_frame: tab.is_frame(), infos })
+    }
+    // The list goes first, so that whoever hears of a tab can ask for it.
+    if key != known { let _ = up.send(.Tabs { house: b.house, tabs, opened }) }
+    if !b.outbox.is_empty() { let _ = up.send(.Say(std.mem.take(mut b.outbox))) }
+    key
+}
+
+priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    match move message {
+        .Command { client, text, ticket, .. } => {
+            b.command(client, text)
+            if ticket == 0 { return }
+            // The answer comes last. All houses give the same one, and the kernel's desk does too.
+            let _ = b.outbox.try_pop()
+            if !b.outbox.is_empty() { let _ = up.send(.Say(std.mem.take(mut b.outbox))) }
+            let _ = up.send(.Done { ticket, house: b.house })
+        },
+        .Welcome { client, tab } => b.welcome(client, tab),
+        .Goodbye { client } => b.goodbye(client),
+        .Joined(session) => b.sessions.push(session),
+        .Left { client, id } => b.sessions.retain { s => s.client != client || s.id != id },
+        .Open { url, ticket } => {
+            let tab = b.new_tab(0, .None)
+            let id = tab.id
+            b.open(move tab, cyclops.page.Visit { url: address_of(url) })
+            b.collect()
+            let _ = b.report_to(up, "", 0)
+            let _ = up.send(.Opened { ticket, tab: id })
+        },
+        .Shut { tab } => {
+            b.shut(tab)
+            b.collect()
+        },
+        .News(what) => b.pass_storage(0, what.context, what.origin, what.key, what.old, what.value),
+        .Stop => b.is_closing = true,
+    }
+}

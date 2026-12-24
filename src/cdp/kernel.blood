@@ -1,0 +1,333 @@
+/// The kernel: what stands between the clients and the houses with the tabs.
+///
+/// It never runs a script, so it always has time. It knows who is connected, which houses there
+/// are, and what tabs they last reported. A command about a tab goes to the house of that tab,
+/// which its number tells; a command about the browser is answered at the desk, a `Browser`
+/// without tabs. What every house has to know, such as who watches for new tabs, goes to all of
+/// them, and the client gets its answer when they are done.
+namespace cyclops.cdp
+
+/// More tabs than this share houses.
+priv const MAX_HOUSES: u64 = 64
+/// Empty houses that wait for the next tab. The others are given up.
+priv const SPARE_HOUSES: u64 = 2
+/// A house that is busy with a script must not hold up a question to all houses for longer.
+priv const PATIENCE_NS: u64 = 1_000_000_000
+
+linear struct House {
+    number: u64
+    inbox: std.sync.Sink<Down>
+    bell: std.sys.Waker
+    tabs: Vec<Listed>
+    /// How many tabs were asked for, and how many of these the house has opened.
+    asked: u64
+    opened: u64
+}
+
+/// A command that all houses work on.
+priv struct Round { number: u64, client: u64, answer: str, waits_for: Vec<u64>, until: u64, last: str }
+
+pub linear struct Kernel {
+    pub desk: Browser
+    priv houses: Vec<House>
+    /// The threads of houses wait at the other end.
+    priv leases: std.sync.Sink<Lease>
+    priv up: std.sync.Channel<Up>
+    priv bell: std.sys.Waker
+    /// Clients that are connected to one tab.
+    priv guests: Vec<(u64, u64)>
+    priv rounds: Vec<Round>
+    /// Tabs that were asked for over HTTP: ticket, client, and the tab once it is there.
+    pub orders: Vec<(u64, u64, u64)>
+    priv next: u64
+    /// Houses that have a lease but no thread yet.
+    pub unmanned: u64
+}
+
+/// `bell` wakes the thread that sleeps on `poller`.
+pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>) -> Kernel {
+    Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons()), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0 }
+}
+
+pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll } {
+    let Kernel { desk, houses, leases, up, bell, .. } = move k
+    std.Vec.drain_with(move houses) { move h => vacate(move h) }
+    leases.release()
+    up.release()
+    bell.release()
+    desk.close()
+}
+
+/// Tells a house to stop. Its thread ends as soon as its scripts let it.
+priv fn vacate(move h: House) {
+    let House { inbox, bell, .. } = move h
+    let _ = inbox.send(.Stop)
+    bell.wake()
+    bell.release()
+    inbox.release()
+}
+
+/// A lease that nobody has taken.
+pub fn tear_up(move lease: Lease) needs { std.sys.Net, std.sys.Poll } {
+    let Lease { poller, inbox, up, bell, commons, .. } = move lease
+    let _ = try std.sys.Poll.close(mut poller)
+    inbox.release()
+    up.release()
+    bell.release()
+    cyclops.net.let_go(move commons)
+}
+
+/// Tells all houses to stop.
+pub fn Kernel.stop(mut k: Kernel) { while k.houses.try_pop() is .Some(h) { vacate(move h) } }
+
+// Houses
+
+priv fn Kernel.at(k: Kernel, number: u64) -> Option<u64> {
+    for i in 0..k.houses.len() { if k.houses[i].number == number { return .Some(i) } }
+    .None
+}
+
+priv fn Kernel.pass(k: Kernel, i: u64, move message: Down) {
+    let _ = k.houses[i].inbox.send(move message)
+    k.houses[i].bell.wake()
+}
+
+/// A house with room for one more tab.
+priv fn Kernel.room(mut k: Kernel) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Refused } {
+    let best: Option<u64> = .None
+    let least: u64 = 0
+    for i in 0..k.houses.len() {
+        let load = k.houses[i].tabs.len() + k.houses[i].asked - k.houses[i].opened
+        if best.is_none() || load < least {
+            best = .Some(i)
+            least = load
+        }
+    }
+    if best is .Some(i) && (least == 0 || k.houses.len() >= MAX_HOUSES) {
+        k.houses[i].asked += 1
+        return i
+    }
+    let built: Result<(), std.sys.IoError> = try k.build()
+    if built is .Err(e) { fail Refused { code: SERVER, message: "No more tabs: ${e.kind.message()}" } }
+    let i = k.houses.len() - 1
+    k.houses[i].asked = 1
+    i
+}
+
+priv fn Kernel.build(mut k: Kernel) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKER })?
+    let inbox: std.sync.Channel<Down> = std.sync.Channel.new(0)
+    let number = k.fresh()
+    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], asked: 0, opened: 0 })
+    // It answers to everybody who talks to the browser.
+    let sessions: Vec<Session> = [s.clone() for s in k.desk.sessions if s.kind == Kind.Browser]
+    let lease = Lease { house: number, poller: move poller, inbox: move inbox, up: k.up.sink(), bell: k.bell.share(), commons: k.desk.shared.net.commons.share(), sessions }
+    match k.leases.send(move lease) {
+        .Ok(_) => {},
+        .Err(.Closed { item }) | .Err(.Full { item }) => tear_up(move item),
+    }
+    k.unmanned += 1
+}
+
+priv fn Kernel.fresh(mut k: Kernel) -> u64 {
+    let number = k.next
+    k.next += 1
+    number
+}
+
+/// Gives up houses that have been empty for no reason.
+priv fn Kernel.thin_out(mut k: Kernel) {
+    let spare: u64 = 0
+    let i: u64 = 0
+    while i < k.houses.len() {
+        let is_empty = k.houses[i].tabs.is_empty() && k.houses[i].asked == k.houses[i].opened
+        if is_empty { spare += 1 }
+        if is_empty && spare > SPARE_HOUSES {
+            if k.houses.try_remove(i) is .Some(h) { vacate(move h) }
+        } else { i += 1 }
+    }
+}
+
+// Clients
+
+/// A client has connected: to the browser, or to one tab. Answers whether there is such a tab.
+pub fn Kernel.welcome(mut k: Kernel, client: u64, tab: u64) -> bool needs { std.sys.Clock, std.sys.Random } {
+    if tab == 0 {
+        k.desk.welcome(client, 0)
+        k.spread_last_session()
+        return true
+    }
+    let .Some(i) = k.at(tab / cyclops.page.HOUSE_SIZE) else { return false }
+    k.guests.push((client, tab / cyclops.page.HOUSE_SIZE))
+    k.pass(i, .Welcome { client, tab })
+    true
+}
+
+/// Every house has the sessions that are about the browser: they say who hears of new tabs.
+priv fn Kernel.spread_last_session(k: Kernel) {
+    for i in 0..k.houses.len() { k.pass(i, .Joined(k.desk.sessions[k.desk.sessions.len() - 1].clone())) }
+}
+
+pub fn Kernel.goodbye(mut k: Kernel, client: u64) needs { std.sys.Net, std.sys.Poll } {
+    k.desk.goodbye(client)
+    k.guests.retain { g => g.0 != client }
+    k.rounds.retain { r => r.client != client }
+    k.orders.retain { o => o.1 != client }
+    for i in 0..k.houses.len() { k.pass(i, .Goodbye { client }) }
+}
+
+/// The tab that a target's name stands for, if a house has told of it.
+pub fn Kernel.find(k: Kernel, name: str) -> Option<u64> {
+    for h in k.houses { for t in h.tabs { if page_name(t.tab) == name || tab_name(t.tab) == name { return .Some(t.tab) } } }
+    .None
+}
+
+pub fn Kernel.tabs(k: Kernel) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    for h in k.houses { for t in h.tabs { if !t.is_frame { out.push(t.clone()) } } }
+    out
+}
+
+pub fn Kernel.shut(k: Kernel, tab: u64) { if k.at(tab / cyclops.page.HOUSE_SIZE) is .Some(i) { k.pass(i, .Shut { tab }) } }
+
+/// Opens a tab that no client of the protocol has asked for. `client` waits for it over HTTP, or is 0.
+pub fn Kernel.open(mut k: Kernel, url: str, client: u64) needs { std.sys.Net, std.sys.Poll } {
+    let ticket = k.fresh()
+    let room: Result<u64, Refused> = try k.room()
+    if room is .Ok(i) {
+        if client != 0 { k.orders.push((ticket, client, 0)) }
+        k.pass(i, .Open { url: url.clone(), ticket })
+    }
+}
+
+/// The house of a session or a target, from the number in its name.
+priv fn house_of(name: str) -> u64 {
+    if name.len() != 32 { return 0 }
+    (std.num.parse_u64(name[4..32]) ?? 0) / cyclops.page.HOUSE_SIZE
+}
+
+/// Handles one message of a client.
+pub fn Kernel.command(mut k: Kernel, client: u64, message: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let bytes = std.bytes.of_str(message)
+    let root = std.json.Cursor.new(bytes)
+    let method = cyclops.page.text(root, "method")
+    let session = cyclops.page.text(root, "sessionId")
+    let params = sub(root, "params") ?? root
+    if method == "Browser.close" { return k.desk.close_for(client, session, message) }
+    if method == "Target.getTargets" { return k.reply(client, session, message, k.list(params)) }
+    let home = house_of(session)
+    for g in k.guests { if g.0 == client { home = g.1 } }
+    if home != 0 {
+        if k.at(home) is .Some(i) { return k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: false }) }
+        return k.desk.command(client, message)
+    }
+    let target = house_of(if method == "Target.detachFromTarget" { cyclops.page.text(params, "sessionId") } else { cyclops.page.text(params, "targetId") })
+    if method.starts_with("Target.") && target != 0 && k.at(target) is .Some(i) {
+        return k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: false })
+    }
+    match method {
+        "Target.createTarget" => {
+            let room: Result<u64, Refused> = try k.room()
+            match room {
+                .Ok(i) => k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: true }),
+                .Err(refused) => k.desk.refuse(client, session, message, refused),
+            }
+        },
+        "Target.setDiscoverTargets" | "Target.setAutoAttach" => {
+            // The desk notes it at once, for houses that are built meanwhile.
+            k.desk.command(client, message)
+            let answer = k.desk.outbox.try_pop()
+            k.ask_all(client, message, if answer is .Some(a) { a.1 } else { "" }, "")
+        },
+        // The desk forgets the context when no house has a tab in it any more.
+        "Target.disposeBrowserContext" => k.ask_all(client, message, "", message),
+        "Target.attachToBrowserTarget" => {
+            k.desk.command(client, message)
+            k.spread_last_session()
+        },
+        "Target.detachFromTarget" => {
+            let id = cyclops.page.text(params, "sessionId")
+            k.desk.command(client, message)
+            for i in 0..k.houses.len() { k.pass(i, .Left { client, id: if id.is_empty() { session.clone() } else { id.clone() } }) }
+        },
+        _ => k.desk.command(client, message),
+    }
+}
+
+/// Lets every house work on a command. Then the client gets `answer`, or the desk works on `last`.
+priv fn Kernel.ask_all(mut k: Kernel, client: u64, message: str, answer: str, last: str) needs { std.sys.Clock } {
+    let number = k.fresh()
+    let waits_for: Vec<u64> = [h.number for h in k.houses]
+    k.rounds.push(Round { number, client, answer: answer.clone(), waits_for, until: std.sys.Clock.now() + PATIENCE_NS, last: last.clone() })
+    for i in 0..k.houses.len() { k.pass(i, .Command { client, text: message.clone(), ticket: number, opens: false }) }
+}
+
+priv fn Kernel.list(k: Kernel, params: std.json.Cursor) -> str {
+    let rules = Option.Some(filter(params))
+    let list: Vec<str> = []
+    for h in k.houses { for t in h.tabs { for info in t.infos { if wants(rules, info.0) { list.push(info.1.clone()) } } } }
+    "{\"targetInfos\":[${std.text.join(list, ",")}]}"
+}
+
+priv fn Kernel.reply(mut k: Kernel, client: u64, session: str, message: str, json: str) {
+    let bytes = std.bytes.of_str(message)
+    let id = try { std.json.Cursor.new(bytes).field("id")?.as_i64()? } catch { std.json.Bad { .. } => 0 }
+    k.desk.send(client, session, "\"id\":${id},\"result\":${json}")
+}
+
+priv fn Browser.refuse(mut b: Browser, client: u64, session: str, message: str, why: Refused) {
+    let bytes = std.bytes.of_str(message)
+    let id = try { std.json.Cursor.new(bytes).field("id")?.as_i64()? } catch { std.json.Bad { .. } => 0 }
+    b.send(client, session, "\"id\":${id},\"error\":{\"code\":${why.code},\"message\":${q(why.message)}}")
+}
+
+priv fn Browser.close_for(mut b: Browser, client: u64, session: str, message: str) {
+    let bytes = std.bytes.of_str(message)
+    let id = try { std.json.Cursor.new(bytes).field("id")?.as_i64()? } catch { std.json.Bad { .. } => 0 }
+    b.is_closing = true
+    b.send(client, session, "\"id\":${id},\"result\":{}")
+}
+
+priv fn Kernel.spread(k: Kernel, what: Stored, but: u64) {
+    for i in 0..k.houses.len() { if k.houses[i].number != but { k.pass(i, .News(what.clone())) } }
+}
+
+// The loop
+
+/// How long the loop may sleep, in nanoseconds.
+pub fn Kernel.wait_ns(k: Kernel, now: u64) -> u64 {
+    let wait: u64 = 1_000_000_000
+    for r in k.rounds { wait = std.num.min(wait, if r.until > now { r.until - now } else { 0 }) }
+    wait
+}
+
+/// Takes in what the houses have to say.
+pub fn Kernel.turn(mut k: Kernel)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    while k.up.try_recv() is .Ok(message) {
+        match message {
+            .Say(lines) => k.desk.outbox.append_move(move lines),
+            .Tabs { house, tabs, opened } => if k.at(house) is .Some(i) {
+                k.houses[i].tabs = tabs
+                k.houses[i].opened = std.num.max(k.houses[i].opened, opened)
+            },
+            .Done { ticket, house } => for r in 0..k.rounds.len() { if k.rounds[r].number == ticket { k.rounds[r].waits_for.retain { h => h != house } } },
+            .Opened { ticket, tab } => for o in 0..k.orders.len() { if k.orders[o].0 == ticket { k.orders[o].2 = tab } },
+            .News { house, what } => k.spread(what, house),
+        }
+    }
+    let now = std.sys.Clock.now()
+    let open: Vec<Round> = []
+    for r in move std.mem.take(mut k.rounds) {
+        if !r.waits_for.is_empty() && r.until > now {
+            open.push(move r)
+            continue
+        }
+        if !r.last.is_empty() { k.desk.command(r.client, r.last) } else if !r.answer.is_empty() { k.desk.outbox.push((r.client, r.answer)) }
+    }
+    k.rounds = open
+    k.thin_out()
+    k.desk.shared.net.sweep()
+}

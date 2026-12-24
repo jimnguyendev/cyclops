@@ -96,25 +96,22 @@ priv struct Conn {
 
 pub struct Network {
     pub poller: std.sys.Poller
-    /// One jar for each browser context; the first is the default one.
-    pub jars: Vec<Jar>
+    pub commons: std.sync.Shared<std.sync.Mutex<Commons>>
     pub user_agent: str
     priv conns: Vec<Conn>
     /// The socket of each connection. A free place is `Gone`, and the next connection takes it.
     priv wires: Vec<Wire>
     priv queue: Vec<(Request, u64)>
     priv events: Vec<Event>
-    priv roots: Option<tls.TrustStore>
-    priv names: Map<str, Vec<std.sys.SocketAddr>>
     /// `origin url` that allowed a method and headers before.
     priv allowed: Set<str>
     priv next: u64
 }
 
-pub fn Network.new(user_agent: str) -> Network needs { std.sys.Poll } fails { std.sys.IoError } {
+pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<Commons>>) -> Network {
     Network {
-        poller: std.sys.Poll.open()?, jars: [Jar {}], user_agent: user_agent.clone()
-        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], roots: .None, names: Map.new(), allowed: Set.new(), next: FIRST_TOKEN
+        poller: move poller, commons: move commons, user_agent: user_agent.clone()
+        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Set.new(), next: FIRST_TOKEN
     }
 }
 
@@ -141,6 +138,11 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
         }
         if n.conns[i].phase != Phase.Socket { count += 1 }
     }
+    if !r.is_socket && n.adopt(origin) is .Some(i) {
+        n.conns[i].hops = hops
+        n.begin(i, move r)
+        return n.step(i)
+    }
     if count >= MAX_PER_HOST && !r.is_socket {
         n.queue.push((move r, hops))
         return
@@ -148,9 +150,58 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
     n.dial(move r, hops)
 }
 
-priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
+/// Takes over a connection that somebody has left, if there is one that still works.
+priv fn Network.adopt(mut n: Network, origin: str) -> Option<u64>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    loop {
+        let found = n.commons.with_mutex { mut c => c.unpark(origin) }
+        let .Some(p) = move found else { return .None }
+        let Parked { wire, fd, until, .. } = move p
+        let i = n.free_place()
+        n.conns[i] = Conn { token: n.next, fd, origin: origin.clone(), deadline: until, is_used: true }
+        n.next += 1
+        n.set_wire(i, move wire)
+        let _ = try std.sys.Poll.register(mut n.poller, fd, std.sys.Token { raw: n.conns[i].token }, std.sys.Interest.of(.Readable))
+        // The server may have hung up since, and nobody was listening.
+        let moved = n.move_bytes(i)
+        if moved == Moved.Blocked && n.conns[i].input.is_empty() { return .Some(i) }
+        n.hang_up(i)
+    }
+}
+
+/// Leaves the connections that have nothing to do to all.
+priv fn Network.share_idle(mut n: Network) needs { std.sys.Net, std.sys.Poll } {
+    for i in 0..n.conns.len() {
+        if n.conns[i].phase != Phase.Idle || (n.wires[i] is .Gone) { continue }
+        let _ = try std.sys.Poll.deregister(mut n.poller, n.conns[i].fd)
+        let p = Parked { origin: n.conns[i].origin.clone(), wire: std.mem.replace(mut n.wires[i], .Gone), fd: n.conns[i].fd, until: n.conns[i].deadline }
+        n.conns[i].fd = -1
+        n.conns[i].origin = ""
+        let too_many = n.commons.with_mutex { mut c => c.park(move p) }
+        if move too_many is .Some(old) { drop_parked(move old) }
+    }
+}
+
+priv fn drop_parked(move p: Parked) needs { std.sys.Net } {
+    let Parked { wire, .. } = move p
+    close(move wire)
+}
+
+/// Hangs up on servers that nobody has asked for anything lately.
+pub fn Network.sweep(n: Network) needs { std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    loop {
+        let found = n.commons.with_mutex { mut c => c.stale(now) }
+        let .Some(p) = move found else { return }
+        drop_parked(move p)
+    }
+}
+
+priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns, std.sys.Clock } {
     let key = "${url.host}:${url.port}"
-    if n.names.lookup(key) is .Some(known) { return known }
+    let now = std.sys.Clock.now()
+    let known: Option<(u64, Vec<std.sys.SocketAddr>)> = n.commons.with_mutex { mut c => c.names.lookup(key) }
+    if known is .Some(k) { if k.0 > now { return k.1 } }
     let host = if url.host.starts_with("[") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
     let texts: Result<Vec<str>, std.sys.DnsError> = try std.sys.Dns.resolve(host)
     let out: Vec<std.sys.SocketAddr> = []
@@ -168,7 +219,7 @@ priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.Sock
     }
     // Machines without IPv6 are common, and a dead route takes long to notice.
     for address in later { out.push(address) }
-    if !out.is_empty() { n.names.insert(key, out.clone()) }
+    if !out.is_empty() { n.commons.with_mutex { mut c => c.names.insert(key, (now + NAME_NS, out.clone())) } }
     out
 }
 
@@ -252,7 +303,8 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
             text.push("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${std.enc.base64_str(nonce, .Standard)}\r\n")
         } else { text.push("Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n") }
         if r.has_cookies {
-            let cookies = n.jars[r.jar].header(r.url, now_ms, r.site.is_empty() || site_of(r.site) == site_of(r.url.host), false)
+            let is_own = r.site.is_empty() || site_of(r.site) == site_of(r.url.host)
+            let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, is_own, false) }
             if !cookies.is_empty() { text.push("Cookie: ${cookies}\r\n") }
         }
         if !r.body.is_empty() || r.method is "POST" | "PUT" | "PATCH" { text.push("Content-Length: ${r.body.len()}\r\n") }
@@ -369,6 +421,7 @@ pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Ve
     // Room for those that wait?
     let waiting = std.mem.take(mut n.queue)
     for (r, hops) in move waiting { n.start_hop(move r, hops) }
+    n.share_idle()
     std.mem.take(mut n.events)
 }
 
@@ -575,15 +628,19 @@ priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) 
 
 priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
     needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
-    if n.roots.is_none() {
+    let trusted: Option<tls.TrustStore> = n.commons.with_mutex { mut c => c.roots.clone() }
+    if trusted.is_none() {
         let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
-        if read is .Ok(store) { n.roots = .Some(store) }
+        if read is .Ok(store) {
+            trusted = .Some(store.clone())
+            n.commons.with_mutex { mut c => c.roots = .Some(store.clone()) }
+        }
     }
     let origin: view str = n.conns[i].origin
     let host = origin[8..origin.rfind(":") ?? origin.len()].clone()
     let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(host)
     let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
-    if name is .Ok(server_name) && random is .Ok(bytes) && n.roots.clone() is .Some(roots) {
+    if name is .Ok(server_name) && random is .Ok(bytes) && trusted is .Some(roots) {
         let seed: [u8; 32] = [0; 32]
         for k in 0..32u64 { seed[k] = bytes[k] }
         return .Some(tls.io.Handshake.client_manual(tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }, move fd, seed, std.sys.Clock.wall()))
@@ -665,7 +722,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     }
     if r.has_cookies {
         let now_ms = wall_ms()
-        for h in headers { if h.0 == "set-cookie" { n.jars[r.jar].set(r.url, h.1, now_ms, false) } }
+        for h in headers { if h.0 == "set-cookie" { n.commons.with_mutex { mut c => c.jars[r.jar].set(r.url, h.1, now_ms, false) } } }
     }
     if status == 101 && r.is_socket {
         n.conns[i].phase = .Socket
@@ -871,7 +928,8 @@ priv fn Network.read_frames(mut n: Network, i: u64)
 
 /// Hangs up everywhere. A `Network` holds sockets, so the compiler insists on this call.
 pub fn Network.close(move n: Network) needs { std.sys.Net, std.sys.Poll } {
-    let Network { poller, wires, .. } = move n
+    let Network { poller, wires, commons, .. } = move n
+    let_go(move commons)
     std.Vec.drain_with(move wires) { move wire => close(move wire) }
     let _ = try std.sys.Poll.close(mut poller)
 }

@@ -240,17 +240,23 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
         .Stored { origin, key, old, value } => {
             // Other tabs of the same origin hear about it.
             let context = b.targets[i].tab.context
-            for k in 0..b.targets.len() {
-                if k == i || b.targets[k].tab.is_bare || b.targets[k].tab.context != context || b.targets[k].tab.origin() != origin { continue }
-                let args: Vec<cyclops.js.Value> = []
-                for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
-                b.targets[k].tab.vm.run_hook("storage", args)
-            }
+            b.pass_storage(tab, context, origin, key, old, value)
+            if b.house != 0 { b.abroad.push(Stored { context, origin, key, old, value }) }
         },
         .SocketCreated { id, url } => b.emit(tab, .Network, "Network.webSocketCreated", "{\"requestId\":${q(id)},\"url\":${q(url)}}"),
         .SocketOpen { id, status, headers } => b.emit(tab, .Network, "Network.webSocketHandshakeResponseReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":{\"status\":${status},\"statusText\":\"Switching Protocols\",\"headers\":${headers_json(headers)}}}"),
         .SocketSent { id, is_text, data } => b.emit(tab, .Network, "Network.webSocketFrameSent", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":${frame_data(is_text, data, true)}}"),
         .SocketGot { id, is_text, data } => b.emit(tab, .Network, "Network.webSocketFrameReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":${frame_data(is_text, data, false)}}"),
         .SocketClosed { id } => b.emit(tab, .Network, "Network.webSocketClosed", "{\"requestId\":${q(id)},\"timestamp\":${now}}"),
+    }
+}
+
+/// `localStorage` has changed: every tab of the origin but `tab` hears about it.
+pub fn Browser.pass_storage(mut b: Browser, tab: u64, context: u64, origin: str, key: Option<str>, old: Option<str>, value: Option<str>) {
+    for k in 0..b.targets.len() {
+        if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != context || b.targets[k].tab.origin() != origin { continue }
+        let args: Vec<cyclops.js.Value> = []
+        for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
+        b.targets[k].tab.vm.run_hook("storage", args)
     }
 }

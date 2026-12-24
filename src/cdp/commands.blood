@@ -40,7 +40,8 @@ priv fn Browser.find(b: Browser, name: str) -> (u64, Kind) fails { Refused } {
 priv fn Browser.context(b: Browser, params: std.json.Cursor) -> u64 fails { Refused } {
     let name = cyclops.page.text(params, "browserContextId")
     if name.is_empty() || name == context_name(0) { return 0 }
-    for c in b.contexts { if context_name(c) == name { return c } }
+    let contexts = b.shared.net.commons.with_mutex { mut c => c.contexts.clone() }
+    for c in contexts { if context_name(c) == name { return c } }
     fail Refused { code: BAD_PARAMS, message: "Failed to find browser context with id ${name}" }
 }
 
@@ -91,7 +92,7 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
             }
             let rules = filter(params)
             b.sessions[s].discovers = .Some(rules)
-            if wants(b.sessions[s].discovers, "browser") { b.event(s, "Target.targetCreated", "{\"targetInfo\":${browser_info()}}") }
+            if b.house == 0 && wants(b.sessions[s].discovers, "browser") { b.event(s, "Target.targetCreated", "{\"targetInfo\":${browser_info()}}") }
             for i in 0..b.targets.len() {
                 for kind in b.kinds(i) { if wants(b.sessions[s].discovers, b.type_of(i, kind)) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
             }
@@ -166,13 +167,16 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
         },
         "Target.activateTarget" => DONE,
         "Target.createBrowserContext" => {
-            b.shared.net.jars.push(cyclops.net.Jar {})
-            let context = b.shared.net.jars.len() - 1
-            b.contexts.push(context)
+            let context = b.shared.net.commons.with_mutex { mut c =>
+                c.jars.push(cyclops.net.Jar {})
+                c.contexts.push(c.jars.len() - 1)
+                c.jars.len() - 1
+            }
             "{\"browserContextId\":${q(context_name(context))}}"
         },
         "Target.getBrowserContexts" => {
-            let names: Vec<str> = [q(context_name(c)) for c in b.contexts]
+            let contexts = b.shared.net.commons.with_mutex { mut c => c.contexts.clone() }
+            let names: Vec<str> = [q(context_name(c)) for c in contexts]
             "{\"browserContextIds\":[${std.text.join(names, ",")}],\"defaultBrowserContextId\":${q(context_name(0))}}"
         },
         "Target.disposeBrowserContext" => {
@@ -180,16 +184,13 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
             if context == 0 { fail Refused { code: SERVER, message: "The default context cannot be disposed" } }
             let tabs: Vec<u64> = [t.tab.id for t in b.targets if t.tab.context == context]
             for tab in tabs { b.shut(tab) }
-            b.contexts.retain { c => c != context }
-            b.shared.net.jars[context] = cyclops.net.Jar {}
-            b.shared.stores.retain { x => x.context != context }
+            // The kernel does the rest when the tabs of all houses are gone.
+            if b.house == 0 { b.shared.net.commons.with_mutex { mut c => forget_context(mut c, context) } }
             DONE
         },
         "Storage.getCookies" => {
             let context = b.context(params)?
-            let all: Vec<u64> = []
-            for k in 0..b.shared.net.jars[context].cookies.len() { all.push(k) }
-            "{\"cookies\":${b.cookies_json(context, all)}}"
+            "{\"cookies\":${cookies_json(b.cookies(context))}}"
         },
         "Storage.setCookies" => {
             let context = b.context(params)?
@@ -197,18 +198,16 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
                 let c = std.json.Cursor.new(item)
                 b.put_cookie(context, "", c)?
             }
-            b.show_cookies()
             DONE
         },
         "Storage.clearCookies" => {
             let context = b.context(params)?
-            b.shared.net.jars[context].cookies.clear()
-            b.show_cookies()
+            b.shared.net.commons.with_mutex { mut c => c.jars[context].clear() }
             DONE
         },
         "Storage.clearDataForOrigin" => {
             let origin = cyclops.page.text(params, "origin")
-            b.shared.stores.retain { x => x.origin != origin }
+            b.shared.net.commons.with_mutex { mut c => c.stores.retain { x => x.origin != origin } }
             DONE
         },
         _ => fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" },
@@ -422,21 +421,19 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
         "Network.getCookies" => {
             let urls = cyclops.page.strings(params, "urls")
             if urls.is_empty() { urls.push(b.targets[i].tab.url.clone()) }
-            let found: Vec<u64> = []
+            let addresses: Vec<cyclops.url.Url> = []
             for text in urls {
                 let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(text)
-                if parsed is .Ok(url) { for k in b.shared.net.jars[context].matching(url, cyclops.net.wall_ms(), true, false) { if !found.contains(k) { found.push(k) } } }
+                if parsed is .Ok(url) { addresses.push(url) }
             }
-            return .Yes("{\"cookies\":${b.cookies_json(context, found)}}")
+            let now_ms = cyclops.net.wall_ms()
+            return .Yes("{\"cookies\":${cookies_json(b.shared.net.commons.with_mutex { mut c => cookies_for(mut c.jars[context], addresses, now_ms) })}}")
         },
         "Network.getAllCookies" => {
-            let all: Vec<u64> = []
-            for k in 0..b.shared.net.jars[context].cookies.len() { all.push(k) }
-            return .Yes("{\"cookies\":${b.cookies_json(context, all)}}")
+            return .Yes("{\"cookies\":${cookies_json(b.cookies(context))}}")
         },
         "Network.setCookie" => {
             b.put_cookie(context, b.targets[i].tab.url.clone(), params)?
-            b.show_cookies()
             return .Yes("{\"success\":true}")
         },
         "Network.setCookies" => {
@@ -444,7 +441,6 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
                 let c = std.json.Cursor.new(item)
                 b.put_cookie(context, b.targets[i].tab.url.clone(), c)?
             }
-            b.show_cookies()
         },
         "Network.deleteCookies" => {
             let name = need(params, "name")?
@@ -452,12 +448,13 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
             if domain.starts_with(".") { domain = domain[1..domain.len()].clone() }
             let path = cyclops.page.text(params, "path")
             let host = try { cyclops.url.parse(cyclops.page.text(params, "url"))?.host } catch { _ => "" }
-            b.shared.net.jars[context].cookies.retain { c => c.name != name || !(domain.is_empty() || c.domain == domain) || !(path.is_empty() || c.path == path) || !(host.is_empty() || cyclops.net.is_under(host, c.domain)) }
-            b.show_cookies()
+            b.shared.net.commons.with_mutex { mut all =>
+                all.jars[context].cookies.retain { c => c.name != name || !(domain.is_empty() || c.domain == domain) || !(path.is_empty() || c.path == path) || !(host.is_empty() || cyclops.net.is_under(host, c.domain)) }
+                all.jars[context].changes += 1
+            }
         },
         "Network.clearBrowserCookies" => {
-            b.shared.net.jars[context].cookies.clear()
-            b.show_cookies()
+            b.shared.net.commons.with_mutex { mut c => c.jars[context].clear() }
         },
         // There is no cache and there are no service workers.
         "Network.setCacheDisabled" | "Network.clearBrowserCache" | "Network.setBypassServiceWorker" | "Network.setAttachDebugStack" | "Network.enableReportingApi" | "Network.configureDurableMessages" => {},
@@ -487,10 +484,24 @@ priv fn object_pairs(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
     out
 }
 
-priv fn Browser.cookies_json(b: Browser, context: u64, list: Vec<u64>) -> str {
+fn forget_context(mut all: cyclops.net.Commons, context: u64) {
+    all.contexts.retain { c => c != context }
+    all.jars[context] = cyclops.net.Jar {}
+    all.stores.retain { x => x.context != context }
+}
+
+priv fn Browser.cookies(b: Browser, context: u64) -> Vec<cyclops.net.Cookie> { b.shared.net.commons.with_mutex { mut c => c.jars[context].cookies.clone() } }
+
+/// The cookies that any of `urls` would get.
+priv fn cookies_for(mut jar: cyclops.net.Jar, urls: Vec<cyclops.url.Url>, now_ms: f64) -> Vec<cyclops.net.Cookie> {
+    let found: Vec<u64> = []
+    for url in urls { for k in jar.matching(url, now_ms, true, false) { if !found.contains(k) { found.push(k) } } }
+    [jar.cookies[k].clone() for k in found]
+}
+
+priv fn cookies_json(list: Vec<cyclops.net.Cookie>) -> str {
     let out: Vec<str> = []
-    for k in list {
-        let c: view cyclops.net.Cookie = b.shared.net.jars[context].cookies[k]
+    for c in list {
         let expires = match c.expires { .Some(end) => "${end / 1000.0}", .None => "-1" }
         let same = if c.same_site.is_empty() { "" } else { ",\"sameSite\":${q(c.same_site)}" }
         out.push("{\"name\":${q(c.name)},\"value\":${q(c.value)},\"domain\":${q(if c.host_only { c.domain.clone() } else { ".${c.domain}" })},\"path\":${q(c.path)},\"expires\":${expires},\"size\":${c.name.len() + c.value.len()},\"httpOnly\":${c.http_only},\"secure\":${c.secure},\"session\":${c.expires.is_none()}${same},\"priority\":\"Medium\",\"sameParty\":false,\"sourceScheme\":\"${if c.secure { "Secure" } else { "NonSecure" }}\",\"sourcePort\":${if c.secure { 443u64 } else { 80u64 }}}")
@@ -515,14 +526,20 @@ priv fn Browser.put_cookie(mut b: Browser, context: u64, page: str, c: std.json.
     }
     let expires = (try { c.opt_f64("expires")? } catch { std.json.Bad { .. } => .None }) ?? -1.0
     let path = cyclops.page.text(c, "path")
-    b.shared.net.jars[context].put(cyclops.net.Cookie {
+    let now_ms = cyclops.net.wall_ms()
+    let cookie = cyclops.net.Cookie {
         name, value, domain, host_only: !is_wide, path: if path.is_empty() { "/" } else { path }, secure, http_only: cyclops.page.flag(c, "httpOnly")
         same_site: cyclops.page.text(c, "sameSite"), expires: if expires > 0.0 { .Some(expires * 1000.0) } else { .None }
-    }, cyclops.net.wall_ms(), false)
+    }
+    b.shared.net.commons.with_mutex { mut all => all.jars[context].put(cookie, now_ms, false) }
 }
 
-/// The pages keep copies of their cookies.
-priv fn Browser.show_cookies(mut b: Browser) needs { std.sys.Clock } { for i in 0..b.targets.len() { b.targets[i].tab.show_cookies(b.shared) } }
+/// The pages keep copies of their cookies. Any page, and any other house, may have changed the jar
+/// since: before pages run, those with an old copy get a new one.
+pub fn Browser.refresh_cookies(mut b: Browser) needs { std.sys.Clock } {
+    let changes: Vec<u64> = b.shared.net.commons.with_mutex { mut c => [j.changes for j in c.jars] }
+    for i in 0..b.targets.len() { if b.targets[i].tab.cookies_seen != changes[b.targets[i].tab.context] { b.targets[i].tab.show_cookies(b.shared) } }
+}
 
 // Fetch: a debugger between the page and the network
 

@@ -1,7 +1,7 @@
 /// The debugging port: enough of HTTP to say hello, then WebSockets that speak CDP.
 ///
-/// One loop serves everything. `Network.poll` sleeps until a client, a server or a timer of a page
-/// has something, so many clients and many pages share one thread.
+/// This thread only talks to clients, and hands their messages to the kernel. The pages run on
+/// threads of their own, see `house.blood`.
 namespace cyclops.cdp
 
 priv const MAX_HEAD: u64 = 16_384
@@ -23,65 +23,81 @@ priv struct Client {
 
 /// Serves until a client sends `Browser.close`. Listens on this machine only.
 pub fn serve(port: u16, first: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
     let actual = std.sys.Net.local_port(listener)?
-    let browser = Browser.new()?
-    defer browser.close()
-    std.sys.Poll.register_fd(mut browser.shared.net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-    let tab = browser.new_tab(0, .None)
-    browser.open(move tab, cyclops.page.Visit { url: address_of(first) })
+    let poller = std.sys.Poll.open()?
+    let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKER })?
+    let leases: std.sync.Channel<Lease> = std.sync.Channel.new(0)
+    defer std.sync.Channel.close_drain(move leases) { move l => tear_up(move l) }
+    let kernel = Kernel.new(move poller, move bell, leases.sink())
+    defer kernel.close()
+    std.sys.Poll.register_fd(mut kernel.desk.shared.net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    kernel.open(first, 0)
     std.sys.Stdio.eprintln("DevTools listening on ws://127.0.0.1:${actual}/devtools/browser")
     let clients: Vec<Client> = std.Vec.new_linear()
     defer std.Vec.drain_with(move clients) { move c => leave(move c) }
-    let next: u64 = LISTENER
-    while !browser.is_closing || !browser.outbox.is_empty() {
-        let ready: Vec<u64> = []
-        let events = browser.shared.net.poll(browser.wait_ns(std.sys.Clock.now()), mut ready)
-        for token in ready {
-            if token == LISTENER {
-                loop {
-                    let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
-                    let .Ok(fd) = move got else { break }
-                    // Tokens stay below those of the network, and none is used twice at a time.
-                    next = free_token(clients, next)
-                    let _ = try std.sys.Net.set_nonblocking(fd, true)
-                    let _ = try std.sys.Poll.register_fd(mut browser.shared.net.poller, fd.borrow(), std.sys.Token { raw: next }, std.sys.Interest.of(.Readable))
-                    clients.push(Client { token: next, fd: move fd, input: [], out: std.bytes.Bytes.new(), sent: 0, message: [], is_socket: false, is_leaving: false, is_gone: false })
+    let next: u64 = WAKER
+    scope {
+        let threads: Vec<std.tasks.Task<(), std.tasks.NoError>> = std.Vec.new_linear()
+        while !kernel.desk.is_closing || !kernel.desk.outbox.is_empty() {
+            while kernel.unmanned > 0 {
+                kernel.unmanned -= 1
+                threads.push_linear(fork { move_in(leases) })
+            }
+            let ready: Vec<u64> = []
+            let _ = kernel.desk.shared.net.poll(kernel.wait_ns(std.sys.Clock.now()), mut ready)
+            for token in ready {
+                if token == LISTENER {
+                    loop {
+                        let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
+                        let .Ok(fd) = move got else { break }
+                        // Tokens stay below those of the network, and none is used twice at a time.
+                        next = free_token(clients, next)
+                        let _ = try std.sys.Net.set_nonblocking(fd, true)
+                        let _ = try std.sys.Poll.register_fd(mut kernel.desk.shared.net.poller, fd.borrow(), std.sys.Token { raw: next }, std.sys.Interest.of(.Readable))
+                        clients.push(Client { token: next, fd: move fd, input: [], out: std.bytes.Bytes.new(), sent: 0, message: [], is_socket: false, is_leaving: false, is_gone: false })
+                    }
+                    continue
                 }
-                continue
+                for i in 0..clients.len() { if clients[i].token == token { read_client(mut clients[i], mut kernel, actual) } }
             }
-            for i in 0..clients.len() { if clients[i].token == token { read_client(mut clients[i], mut browser, actual) } }
-        }
-        browser.turn(move events)
-        for (token, text) in move std.mem.take(mut browser.outbox) {
-            for i in 0..clients.len() { if clients[i].token == token { clients[i].out.push_bytes(cyclops.net.frame(.Text, std.bytes.of_str(text), .None).view_of()) } }
-        }
-        let i: u64 = 0
-        while i < clients.len() {
-            write_client(mut clients[i], mut browser)
-            if !clients[i].is_gone {
-                i += 1
-                continue
+            kernel.turn()
+            for o in kernel.orders.clone() { if o.2 != 0 { for i in 0..clients.len() { if clients[i].token == o.1 { hand_over(mut clients[i], kernel, o.2, actual) } } } }
+            kernel.orders.retain { o => o.2 == 0 }
+            for (token, text) in move std.mem.take(mut kernel.desk.outbox) {
+                for i in 0..clients.len() { if clients[i].token == token { clients[i].out.push_bytes(cyclops.net.frame(.Text, std.bytes.of_str(text), .None).view_of()) } }
             }
-            let token = clients[i].token
-            if clients.try_remove(i) is .Some(c) {
-                let _ = try std.sys.Poll.deregister_fd(mut browser.shared.net.poller, c.fd.borrow())
-                leave(move c)
+            let i: u64 = 0
+            while i < clients.len() {
+                write_client(mut clients[i], mut kernel)
+                if !clients[i].is_gone {
+                    i += 1
+                    continue
+                }
+                let token = clients[i].token
+                if clients.try_remove(i) is .Some(c) {
+                    let _ = try std.sys.Poll.deregister_fd(mut kernel.desk.shared.net.poller, c.fd.borrow())
+                    leave(move c)
+                }
+                kernel.goodbye(token)
             }
-            browser.goodbye(token)
         }
+        // Clients need not wait for the scripts that still run.
+        while clients.try_pop() is .Some(c) { leave(move c) }
+        kernel.stop()
+        std.Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
 
 priv fn free_token(clients: Vec<Client>, last: u64) -> u64 {
     let token = last
     loop {
-        token = if token + 1 >= cyclops.net.FIRST_TOKEN { LISTENER + 1 } else { token + 1 }
+        token = if token + 1 >= cyclops.net.FIRST_TOKEN { WAKER + 1 } else { token + 1 }
         if !clients.any({ c => c.token == token }) { return token }
     }
 }
@@ -91,7 +107,7 @@ priv fn leave(move c: Client) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-priv fn read_client(mut c: Client, mut browser: Browser, port: u16)
+priv fn read_client(mut c: Client, mut kernel: Kernel, port: u16)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     loop {
         let bytes = std.bytes.Bytes.new()
@@ -110,7 +126,7 @@ priv fn read_client(mut c: Client, mut browser: Browser, port: u16)
         if c.input.len() > cyclops.net.MAX_MESSAGE + 1024 { break }
     }
     if c.is_gone || c.is_leaving { return }
-    if !c.is_socket { greet(mut c, mut browser, port) }
+    if !c.is_socket { greet(mut c, mut kernel, port) }
     if !c.is_socket { return }
     loop {
         let taken: Result<Option<cyclops.net.Frame>, cyclops.net.BadFrame> = try cyclops.net.take_frame(mut c.input, true)
@@ -137,7 +153,7 @@ priv fn read_client(mut c: Client, mut browser: Browser, port: u16)
                     if found.last {
                         let text = std.text.from_utf8_lossy(c.message)
                         c.message.clear()
-                        browser.command(c.token, text)
+                        kernel.command(c.token, text)
                     }
                 },
             },
@@ -145,7 +161,7 @@ priv fn read_client(mut c: Client, mut browser: Browser, port: u16)
     }
 }
 
-priv fn write_client(mut c: Client, mut browser: Browser) needs { std.sys.Net, std.sys.Poll } {
+priv fn write_client(mut c: Client, mut kernel: Kernel) needs { std.sys.Net, std.sys.Poll } {
     if c.is_gone { return }
     while c.sent < c.out.len() {
         let result: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(c.fd, c.out, c.sent)
@@ -153,7 +169,7 @@ priv fn write_client(mut c: Client, mut browser: Browser) needs { std.sys.Net, s
             .Ok(count) => c.sent += count,
             .Err(e) => {
                 if e.kind is .WouldBlock {
-                    let _ = try std.sys.Poll.modify_fd(mut browser.shared.net.poller, c.fd.borrow(), std.sys.Token { raw: c.token }, std.sys.Interest.of(.Readable).with(.Writable))
+                    let _ = try std.sys.Poll.modify_fd(mut kernel.desk.shared.net.poller, c.fd.borrow(), std.sys.Token { raw: c.token }, std.sys.Interest.of(.Readable).with(.Writable))
                 } else { c.is_gone = true }
                 return
             },
@@ -162,7 +178,7 @@ priv fn write_client(mut c: Client, mut browser: Browser) needs { std.sys.Net, s
     if c.sent > 0 {
         c.out.clear()
         c.sent = 0
-        let _ = try std.sys.Poll.modify_fd(mut browser.shared.net.poller, c.fd.borrow(), std.sys.Token { raw: c.token }, std.sys.Interest.of(.Readable))
+        let _ = try std.sys.Poll.modify_fd(mut kernel.desk.shared.net.poller, c.fd.borrow(), std.sys.Token { raw: c.token }, std.sys.Interest.of(.Readable))
     }
     if c.is_leaving { c.is_gone = true }
 }
@@ -173,7 +189,7 @@ priv fn respond(mut c: Client, status: str, body: str) {
 }
 
 /// Reads the first request of a client: a question over HTTP, or the start of a WebSocket.
-priv fn greet(mut c: Client, mut browser: Browser, port: u16)
+priv fn greet(mut c: Client, mut kernel: Kernel, port: u16)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let end = cyclops.net.head_end(c.input) ?? {
         if c.input.len() > MAX_HEAD { respond(mut c, "431 Request Header Fields Too Large", "{}") }
@@ -195,12 +211,12 @@ priv fn greet(mut c: Client, mut browser: Browser, port: u16)
     if cyclops.net.header(headers, "sec-websocket-key") is .Some(key) {
         let tab: u64 = 0
         if path.starts_with("/devtools/page/") {
-            for t in browser.targets { if path[15..path.len()] == page_name(t.tab.id) { tab = t.tab.id } }
-            if tab == 0 { return respond(mut c, "404 Not Found", "{}") }
+            tab = kernel.find(path[15..path.len()].clone()) ?? return respond(mut c, "404 Not Found", "{}")
         }
         c.out.push_bytes(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${cyclops.net.accept_key(key)}\r\n\r\n"))
         c.is_socket = true
-        return browser.welcome(c.token, tab)
+        let _ = kernel.welcome(c.token, tab)
+        return
     }
     let base = "ws://127.0.0.1:${port}/devtools"
     let plain = path[0..path.find("?") ?? path.len()].clone()
@@ -209,30 +225,32 @@ priv fn greet(mut c: Client, mut browser: Browser, port: u16)
         return respond(mut c, "200 OK", "{\"Browser\":\"Chrome/${cyclops.CHROME_VERSION} Cyclops/${cyclops.VERSION}\",\"Protocol-Version\":\"1.3\",\"User-Agent\":${q(cyclops.USER_AGENT)},\"V8-Version\":\"\",\"WebKit-Version\":\"\",\"webSocketDebuggerUrl\":\"${base}/browser\"}")
     }
     if plain is "/json" | "/json/list" {
-        let list: Vec<str> = []
-        for i in 0..browser.targets.len() { list.push(listing(browser, i, base)) }
+        let list: Vec<str> = [listing(t, base) for t in kernel.tabs()]
         return respond(mut c, "200 OK", "[${std.text.join(list, ",")}]")
     }
     if plain == "/json/new" {
         let cut = path.find("?") ?? path.len()
         let url = if cut < path.len() { std.text.from_utf8_lossy(cyclops.page.unescape(path[cut + 1..path.len()].clone())) } else { "about:blank" }
-        let made = browser.new_tab(0, .None)
-        let tab = made.id
-        browser.open(move made, cyclops.page.Visit { url: address_of(url) })
-        return respond(mut c, "200 OK", listing(browser, browser.target(tab) ?? 0, base))
+        // The answer follows when the tab is there, see `hand_over`.
+        return kernel.open(url, c.token)
     }
-    for t in browser.targets {
-        let id = t.tab.id
+    for t in kernel.tabs() {
+        let id = t.tab
         if plain == "/json/activate/${page_name(id)}" { return respond(mut c, "200 OK", "\"Target activated\"") }
         if plain == "/json/close/${page_name(id)}" {
-            browser.shut(id)
+            kernel.shut(id)
             return respond(mut c, "200 OK", "\"Target is closing\"")
         }
     }
     respond(mut c, "404 Not Found", "{}")
 }
 
-priv fn listing(browser: Browser, i: u64, base: str) -> str {
-    let tab: view cyclops.page.Tab = browser.targets[i].tab
-    "{\"description\":\"\",\"id\":\"${page_name(tab.id)}\",\"title\":${q(tab.title())},\"type\":\"page\",\"url\":${q(tab.url)},\"webSocketDebuggerUrl\":\"${base}/page/${page_name(tab.id)}\"}"
+priv fn listing(t: Listed, base: str) -> str {
+    "{\"description\":\"\",\"id\":\"${page_name(t.tab)}\",\"title\":${q(t.title)},\"type\":\"page\",\"url\":${q(t.url)},\"webSocketDebuggerUrl\":\"${base}/page/${page_name(t.tab)}\"}"
+}
+
+/// Answers `/json/new`.
+priv fn hand_over(mut c: Client, kernel: Kernel, tab: u64, port: u16) {
+    for t in kernel.tabs() { if t.tab == tab { return respond(mut c, "200 OK", listing(t, "ws://127.0.0.1:${port}/devtools")) } }
+    respond(mut c, "404 Not Found", "{}")
 }

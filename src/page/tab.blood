@@ -6,15 +6,8 @@
 namespace cyclops.page
 
 /// What all tabs use together.
-pub struct Shared {
-    pub net: cyclops.net.Network
-    pub stores: Vec<Store>
-}
+pub struct Shared { pub net: cyclops.net.Network }
 
-/// `localStorage` of one origin in one browser context.
-pub struct Store { pub context: u64, pub origin: str, pub pairs: Vec<(str, str)> }
-
-pub fn Shared.new() -> Shared needs { std.sys.Poll } fails { std.sys.IoError } { Shared { net: cyclops.net.Network.new(cyclops.USER_AGENT)?, stores: [] } }
 pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll } {
     let Shared { net, .. } = move s
     net.close()
@@ -63,6 +56,8 @@ pub struct Tab {
     pub id: u64
     /// Which jar and which storage.
     pub context: u64 = 0
+    /// Which state of the jar the page has seen, by `Jar.changes`.
+    pub cookies_seen: u64 = 0
     pub vm: cyclops.js.Vm
     pub maker: Option<Maker> = .None
     /// For a frame: its name, the origins around it from the inside out, its size, and the host of the outermost page.
@@ -326,7 +321,8 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     }
     tab.tell(.Committed)
     let origin = tab.origin()
-    let local = pairs_json(shared.stores[shared.store(tab.context, origin)].pairs)
+    let context = tab.context
+    let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
     tab.hook("start", ["{\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},${tab.surroundings()}}"])
@@ -346,8 +342,15 @@ priv fn Tab.surroundings(tab: Tab) -> str {
 
 pub fn Tab.is_frame(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_frame } else { false } }
 
+/// Numbers of tabs and sessions say in which house they are, see `cdp/house.blood`.
+pub const HOUSE_SIZE: u64 = 10_000_000_000
+
 /// Tells the debugger's part of the page who it is.
-pub fn Tab.introduce(mut tab: Tab) { tab.hook("debug", ["{\"generation\":\"${tab.id * 1000 + tab.number}\",\"frame\":${cyclops.js.quote(frame_name(tab.id))}}"]) }
+pub fn Tab.introduce(mut tab: Tab) {
+    // Nodes are numbered from here, and JavaScript counts exactly only up to 2^53: the house must stay out.
+    let generation = tab.id % HOUSE_SIZE * 1000 + tab.number
+    tab.hook("debug", ["{\"generation\":\"${generation}\",\"frame\":${cyclops.js.quote(frame_name(tab.id))}}"])
+}
 
 /// The debugger's name for a tab and for its frame.
 pub fn frame_name(id: u64) -> str {
@@ -424,7 +427,10 @@ priv fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Opti
 pub fn Tab.show_cookies(mut tab: Tab, shared: Shared) needs { std.sys.Clock } {
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(tab.url)
     let .Ok(url) = parsed else { return }
-    let text = shared.net.jars[tab.context].header(url, cyclops.net.wall_ms(), true, true)
+    let context = tab.context
+    let now_ms = cyclops.net.wall_ms()
+    let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, true, true)) }
+    tab.cookies_seen = changes
     tab.hook("cookies", [text])
 }
 
@@ -530,7 +536,10 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
         "download" => tab.tell(.Download { url: text(about, "url"), name: text(about, "name") }),
         "cookie" => {
             let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(tab.url)
-            if parsed is .Ok(url) { shared.net.jars[tab.context].set(url, text(about, "text"), cyclops.net.wall_ms(), true) }
+            let context = tab.context
+            let now_ms = cyclops.net.wall_ms()
+            let line = text(about, "text")
+            if parsed is .Ok(url) { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
         },
         "storage" => tab.store(mut shared, about),
         "dialog" => tab.tell(.Dialog(r.text.clone())),
@@ -682,7 +691,11 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
     let .Some(held) = tab.release(id) else { return false }
     let url = held.request.url.to_text()
     let lower: Vec<(str, str)> = [(cyclops.html.lower(h.0), h.1.clone()) for h in headers]
-    if held.request.has_cookies { for h in lower { if h.0 == "set-cookie" { shared.net.jars[tab.context].set(held.request.url, h.1, cyclops.net.wall_ms(), false) } } }
+    if held.request.has_cookies {
+        let context = tab.context
+        let now_ms = cyclops.net.wall_ms()
+        for h in lower { if h.0 == "set-cookie" { shared.net.commons.with_mutex { mut c => c.jars[context].set(held.request.url, h.1, now_ms, false) } } }
+    }
     if status is 301 | 302 | 303 | 307 | 308 && cyclops.net.header(lower, "location") is .Some(to) {
         let next: Result<cyclops.url.Url, cyclops.url.BadUrl> = try held.request.url.resolve(to)
         if next is .Ok(address) {
@@ -870,36 +883,26 @@ priv fn Tab.watch_quiet(mut tab: Tab, shared: Shared) {
 
 // Storage
 
-/// The place of an origin's storage, made when first asked for.
-pub fn Shared.store(mut shared: Shared, context: u64, origin: str) -> u64 {
-    for i in 0..shared.stores.len() { if shared.stores[i].context == context && shared.stores[i].origin == origin { return i } }
-    shared.stores.push(Store { context, origin: origin.clone(), pairs: [] })
-    shared.stores.len() - 1
-}
-
 priv fn Tab.store(mut tab: Tab, mut shared: Shared, about: std.json.Cursor) {
     let origin = tab.origin()
     let name = maybe(about, "key")
     let value = maybe(about, "value")
     if text(about, "area") == "session" {
-        for i in 0..tab.session.len() { if tab.session[i].0 == origin { return put(mut tab.session[i].1, name, value) } }
+        for i in 0..tab.session.len() { if tab.session[i].0 == origin { return cyclops.net.put_pair(mut tab.session[i].1, name, value) } }
         let fresh: Vec<(str, str)> = []
-        put(mut fresh, name, value)
+        cyclops.net.put_pair(mut fresh, name, value)
         return tab.session.push((origin, fresh))
     }
-    let old: Option<str> = .None
-    let at = shared.store(tab.context, origin)
-    if name is .Some(k) { for p in shared.stores[at].pairs { if p.0 == k { old = .Some(p.1.clone()) } } }
-    put(mut shared.stores[at].pairs, name, value)
+    let context = tab.context
+    let old = shared.net.commons.with_mutex { mut c => swap_pair(mut c, context, origin, name, value) }
     tab.notices.push(.Stored { origin, key: name, old, value })
 }
 
-priv fn put(mut pairs: Vec<(str, str)>, name: Option<str>, value: Option<str>) {
-    let .Some(k) = name else { return pairs.clear() }
-    for i in 0..pairs.len() {
-        if pairs[i].0 != k { continue }
-        if value is .Some(v) { pairs[i].1 = v.clone() } else { let _ = pairs.try_remove(i) }
-        return
-    }
-    if value is .Some(v) { pairs.push((k.clone(), v.clone())) }
+/// Answers what the pair said before.
+priv fn swap_pair(mut c: cyclops.net.Commons, context: u64, origin: str, name: Option<str>, value: Option<str>) -> Option<str> {
+    let at = c.store(context, origin)
+    let old: Option<str> = .None
+    if name is .Some(k) { for p in c.stores[at].pairs { if p.0 == k { old = .Some(p.1.clone()) } } }
+    cyclops.net.put_pair(mut c.stores[at].pairs, name, value)
+    old
 }
