@@ -8,6 +8,8 @@ import { createServer } from "node:http";
 const PAGES = [
   { name: "setting the hash stays on the page", html: `<script>window.kept = 1; location.hash = ""; location.hash = "#a"; location.hash = "";</script>`, ask: `[window.kept, location.hash, location.href.endsWith("#"), history.length]`, want: [1, "", true, 3] },
   { name: "WebAssembly over the network", html: `<script>WebAssembly.instantiateStreaming(fetch("/add.wasm")).then((r) => { window.sum = r.instance.exports.add(40, 2); });</script>`, ask: `sum`, want: 42 },
+  { name: "measuring text on a canvas", html: `<canvas></canvas>`, ask: `(() => { const c = document.querySelector("canvas").getContext("2d"); c.font = "20px sans-serif"; const one = c.measureText("ab").width; c.font = "40px sans-serif"; return [one > 0, c.measureText("ab").width === 2 * one, c.measureText("").width]; })()`, want: [true, true, 0] },
+  { name: "the items of a flex box are lines of innerText", html: `<div id="a" style="display:flex"><span>one</span><span>two</span></div><div id="b"><span>one</span><span>two</span></div>`, ask: `[a.innerText, b.innerText]`, want: ["one\ntwo", "onetwo"] },
 ];
 
 const FILES = { "/add.wasm": ["application/wasm", Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")] };

@@ -5,13 +5,13 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, Inherits, Initial }
+enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, Inherits, Initial, TextWidth }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
-        ("isInherited", .Inherits), ("initialOf", .Initial)
+        ("isInherited", .Inherits), ("initialOf", .Initial), ("textWidth", .TextWidth)
     ]
 }
 
@@ -68,6 +68,11 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } 
             let scroll = (vm.to_number(c)?, vm.to_number(d)?)
             if vm.layout.run(vm.document, view, scroll) { return .Undefined }
             return vm.needs() ?? .Undefined
+        },
+        // text, size of the text
+        .TextWidth => {
+            let text = vm.to_utf8(a)?
+            return .Number(cyclops.layout.text_width(text, vm.to_number(b)?))
         },
         .HitAt => {
             let at = (vm.to_number(a)?, vm.to_number(b)?)
