@@ -337,7 +337,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
-    tab.hook("start", ["{\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
+    tab.hook("start", ["{\"userAgent\":${cyclops.js.quote(cyclops.USER_AGENT)},\"agent\":${tab.agent},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }

@@ -20,6 +20,8 @@ const PAGES = [
   { name: "a frame that is taken out", html: `<iframe id="f" src="http://localhost:PORT/echo"></iframe><script>onmessage = () => { const w = f.contentWindow; f.remove(); window.gone = [w.closed, frames.length]; };</script>`, ask: `[gone, document.readyState]`, want: [[true, 0], "complete"] },
   { name: "the scripts of a frame of the same origin", html: `<script>onmessage = (e) => { window.said = [e.data, e.source === frames[0], localStorage.from]; };</script><iframe src="/same"></iframe>`, ask: `said`, want: [["/same", true], true, "frame"] },
   { name: "reaching into a frame of the same origin", html: `<iframe id="f" src="/same"></iframe><script>f.onload = () => { window.seen = [f.contentWindow.location.pathname, f.contentDocument.getElementById("p").textContent, f.contentWindow.document === f.contentDocument]; };</script>`, ask: `seen`, want: ["/same", "still", true] },
+  { name: "the browser says who it is", html: ``, ask: `[navigator.userAgent.startsWith("Mozilla/5.0 (compatible; Cyclops/"), "Mozilla/" + navigator.appVersion === navigator.userAgent]`, want: [true, true] },
+  { name: "a picture without an address", html: `<script>window.log = []; for (const src of ["", " "]) { const i = document.createElement("img"); i.onload = () => log.push("load"); i.onerror = () => log.push("error"); i.setAttribute("src", src); document.body.append(i); }</script>`, ask: `log`, want: ["error", "error"] },
   { name: "a form that is sent into a frame", html: `<iframe name="to" id="f"></iframe><form action="http://localhost:PORT/around" target="to"><input name="q" value="1"></form><script>onmessage = (e) => { window.said = e.data[3]; }; document.forms[0].submit();</script>`, ask: `said`, want: "to" },
 ];
 

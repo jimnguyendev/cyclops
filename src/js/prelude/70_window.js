@@ -163,6 +163,7 @@ const loadImage = (e, src) => {
   const broken = () => { host.images.set(e, { done: true, width: 0, height: 0 }); host.fire(e, "error", {}); };
   const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) });
   host.images.set(e, { done: false, token });
+  if (src.trim() === "") { later(() => { if (!isOver()) broken(); }); return; }
   if (known !== null || !/^(https?|file):/.test(url) || !host.mayDraw() || !host.draws && host.isConnected(e)) { later(() => { if (isOver()) return; const size = known?.bytes ? sizeOfImage(known.bytes) : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
   const cors = attr(e, "crossorigin"); let head;
   pendingLoad(1);
@@ -216,7 +217,7 @@ const start = () => {
   const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
   step();
 };
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; agent.userAgent = c.userAgent ?? ""; Object.assign(agent, c.agent ?? {}); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });
