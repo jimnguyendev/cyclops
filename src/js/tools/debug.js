@@ -172,7 +172,7 @@ const describeNode = (n, depth, pierce) => {
   if (kind === 1) {
     out.attributes = host.attrNames(n).flatMap((k) => [k, attr(n, k)]);
     if (n === document.documentElement) out.frameId = setup.frame;
-    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = n.contentDocument; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
+    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = host.farFrame(n) ? null : n.contentDocument; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
     const shadow = host.SHADOW.get(n); if (shadow) out.shadowRoots = [{ ...describeNode(shadow, pierce ? depth : 0, pierce), shadowRootType: shadow.mode }];
     if (isHtml(n, "template")) out.templateContent = describeNode(host.content(n), 0, false);
   } else if (kind === 9) Object.assign(out, { documentURL: n.URL, baseURL: n.baseURI, xmlVersion: "", compatibilityMode: n.compatMode === "BackCompat" ? "QuirksMode" : "NoQuirksMode" });

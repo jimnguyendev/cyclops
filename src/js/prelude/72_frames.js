@@ -1,9 +1,9 @@
 // Frames and the windows of other pages.
 //
-// A frame with a page of this origin is a second document in this machine: the page can reach into
-// it, and its scripts do not run. A frame with a page of another origin is a page of its own, in a
-// machine of its own (see `cdp/frames.blood`). Only messages pass between the two, and so it is
-// with windows that a page opens.
+// A frame shows a page of its own, in a machine of its own (see `cdp/frames.blood`), and only
+// messages pass between the two. So it is with windows that a page opens. That is all a page may
+// have of another origin, but into a frame of its own origin it can reach. As soon as it tries, that
+// frame turns into a second document in this machine ("near"), whose scripts do not run.
 (function (host, window) {
 "use strict";
 const { fault, field, isObject, ask, view } = host;
@@ -129,18 +129,22 @@ host.frameOf = (e) => {
   const near = { get(t, k) { if (k === "window" || k === "self" || k === "frames" || k === "globalThis") return f.window; if (k in local) return local[k]; if (k in base) return base[k]; return k in EventTarget.prototype ? t[k] : window[k]; }, set(t, k, v) { if (k === "location") base.location = v; else local[k] = v; return true; }, has: (t, k) => k in local || k in base || k in window, getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k), ownKeys: (t) => Reflect.ownKeys(t), defineProperty: (t, k, d) => Reflect.defineProperty(t, k, d), deleteProperty: (t, k) => delete local[k], getPrototypeOf: () => window.Window.prototype, setPrototypeOf: (t, p) => Reflect.setPrototypeOf(t, p) };
   // One window for as long as the frame is there, whatever page is in it.
   const far = farTraps({ window: f.number }, (url) => { visitFar(f, host.resolve(String(url), e)); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => window, top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
-  for (const k of Object.keys(near)) traps[k] = (...a) => (f.isFar ? far : near)[k](...a);
+  for (const k of Object.keys(near)) traps[k] = (...a) => { if (f.isFar && f.page && !(k === "get" && isOpen(a[1])) && !(k === "set" && a[1] === "location")) comeNear(f); return (f.isFar ? far : near)[k](...a); };
+  const isOpen = (k) => typeof k === "symbol" || /^(postMessage|closed?|focus|blur|window|self|frames|parent|top|opener|length|then)$/.test(k);
   f.window = new Proxy(target, traps);
   host.infoOf(doc).window = f.window; host.infoOf(doc).isFrame = true; FRAME.set(e, f); return f;
 };
+/** The page wants to see what is in the frame. */
+const comeNear = (f) => { const { html, url } = f.page, wasAwaited = f.isAwaited, d = host.newDocument(html); f.isNear = true; f.document = d; host.infoOf(d).url = url; host.infoOf(d).window = f.window; leaveFar(f); f.url = url; if (wasAwaited) later(() => loaded(f.element)); };
 const await_ = (f, yes) => { if (f.isAwaited !== yes) { f.isAwaited = yes; host.holdLoad(yes ? 1 : -1); } };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body } = {}) => {
+  f.page = undefined; f.loads = 0;
   if (!f.isFar && windows.size >= MAX_WINDOWS) { later(() => loaded(f.element)); return; }
   const box = host.rectOf(f.element); f.isFar = true; f.url = url; windows.set(f.number, f); host.onRemove = dropFrames; await_(f, true);
   ask("frame", { window: f.number, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
 };
-const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
+const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
 const dropFrames = () => { for (const f of [...windows.values()]) if (f.element && !host.isConnected(f.element)) { leaveFar(f); FRAME.drop(f.element); } };
 const loaded = (e) => { if (host.isConnected(e)) host.fire(e, "load", {}); };
@@ -160,18 +164,23 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
   if (known !== null) { later(() => { showNear(e, host.decode(known.bytes ?? new Uint8Array()), url); host.holdLoad(-1); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isHtml = error === null && /html/i.test(type);
-    if (!isHtml) loaded(e); else if (!isOther(head.url)) showNear(e, host.decode(bytes), head.url); else if (host.isConnected(e)) visitFar(f, head.url, { type, body: bytes });
+    if (!isHtml) loaded(e);
+    else if (isOther(head.url)) { if (host.isConnected(e)) visitFar(f, head.url, { type, body: bytes }); }
+    else {
+      // A page without scripts needs no machine, unless a debugger wants to see the frame.
+      const html = host.decode(bytes);
+      if (f.isNear || bytes.length === 0 || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url); else if (host.isConnected(e)) { visitFar(f, head.url, { type, body: bytes }); if (f.isFar) f.page = { html, url: head.url }; }
+    }
     host.holdLoad(-1);
   }, options);
 };
-host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; await_(f, false); host.fire(f.element, "load", {}); });
+host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; if (f.loads++ > 0) f.page = undefined; await_(f, false); host.fire(f.element, "load", {}); });
 /** The debugger's name for a frame. */
 host.setHook("frameId", (n, id) => { const f = windows.get(n); if (f !== undefined) f.id = id; });
 host.setHook("frameFocused", (n) => { const f = windows.get(n); if (f?.element !== undefined) host.setFocused(f.element); });
 host.farFrame = (e) => { const f = e === null ? undefined : FRAME.get(e); return f?.isFar ? f : undefined; };
 host.farFrameById = (id) => { for (const f of windows.values()) if (f.id === id) return f.element; return undefined; };
-const { get: frameDocument } = Object.getOwnPropertyDescriptor(window.HTMLIFrameElement.prototype, "contentDocument");
-defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { const d = frameDocument.call(this); return d !== null && FRAME.get(this).isFar ? null : d; }, enumerable: true, configurable: true });
+defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { if (!host.isConnected(this)) return null; const f = host.frameOf(this); if (f.isFar && f.page) comeNear(f); return f.isFar ? null : f.document; }, enumerable: true, configurable: true });
 
 // Windows that the page opens
 
