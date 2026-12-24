@@ -46,13 +46,15 @@ fn Program.drop_since(mut p: Program, before: Filled) {
 
 /// Compiles function `code`, which is about to be called for the first time.
 fn Vm.finish_code(mut vm: Vm, code: u64) needs { Cpu } fails { Throw } {
-    let whose = vm.turn_to(COMPILING)
+    let whose = vm.turn_to(FINISHING)
     let source = vm.program.codes[code].source.to_u64()
     // The text is lent to the parser, not copied: it can be a script of many megabytes.
     let p = Parser.script(std.mem.replace(mut vm.atoms, Atoms.empty()), "")
     p.lexer.src = std.mem.take(mut vm.program.sources[source].text)
+    p.recall(std.mem.take(mut vm.program.sources[source].notes), .Some(vm.program.codes[code].rest))
     let parsed: Result<u32, SyntaxError> = try p.function_again(vm.program.codes[code])
     vm.program.sources[source].text = std.mem.take(mut p.lexer.src)
+    vm.program.sources[source].notes = std.mem.take(mut p.notes)
     let c = Compiler.new(std.mem.take(mut p.ast), std.mem.replace(mut p.atoms, Atoms.empty()), std.mem.replace(mut vm.program, Program {}))
     c.is_lazy = true
     c.source = source.to_u32()

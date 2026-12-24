@@ -41,12 +41,14 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 needs 
     let parsed: Result<u32, SyntaxError> = if is_module { try p.module_program() } else { try p.program() }
     let c = Compiler.new(std.mem.take(mut p.ast), std.mem.replace(mut p.atoms, Atoms.empty()), std.mem.replace(mut vm.program, Program {}))
     c.is_lazy = site == NONE && !is_module && !c.out.is_chunked
+    c.takes_notes = c.is_lazy
     let code: Result<u32, SyntaxError> = match move parsed {
         .Ok(function) => if site == NONE { try c.script(function) } else { try c.evaluated(function, site.to_u64()) },
         .Err(e) => .Err(move e),
     }
     vm.atoms = std.mem.replace(mut c.atoms, Atoms.empty())
     vm.program = std.mem.replace(mut c.out, Program {})
+    if c.takes_notes { vm.program.sources[c.source.to_u64()].notes.settle() }
     vm.turn_back(whose)
     match move code {
         .Ok(index) => index,

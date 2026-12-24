@@ -57,7 +57,7 @@ pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
     parts.push(("functions", vm.program.codes.len(), bytes))
     parts.push(("places in the source", vm.program.marks.len(), vm.program.marks.cap() * std.mem.size_of<Mark>()))
     bytes = 0
-    for s in vm.program.sources { bytes += s.text.cap() + s.lines.cap() * 4 }
+    for s in vm.program.sources { bytes += s.text.cap() + s.lines.cap() * 4 + s.notes.weight() }
     parts.push(("sources", vm.program.sources.len(), bytes))
     bytes = 0
     for b in vm.buffers.at { bytes += b.cap() }

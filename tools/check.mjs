@@ -20,7 +20,7 @@ const QUICK = [
 ];
 const FULL = [
   ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 37483], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1874],
-  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36377], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
+  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36377], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 21],
 ];
 
 const args = process.argv.slice(2), option = (name, otherwise) => { const i = args.indexOf(name); return i < 0 ? otherwise : args.splice(i, 2)[1]; };

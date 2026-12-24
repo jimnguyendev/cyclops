@@ -95,6 +95,8 @@ pub struct Compiler {
     field_lists: Map<u32, Span>
     /// Whether functions may wait for their first call, see `lazy.blood`.
     is_lazy: bool
+    /// Whether to leave notes about them, see `known.blood`.
+    takes_notes: bool
     /// The outer variables of a function that did.
     given: Vec<Outer>
     /// The function that is called right where it is written. It does not wait.
@@ -105,7 +107,7 @@ pub fn Compiler.new(move ast: Ast, move atoms: Atoms, move out: Program) -> Comp
     let source = (out.sources.len() - 1).to_u32()
     let imports: Map<u32, (u32, u32)> = Map.new()
     for entry in ast.imports { imports.insert(entry.0, (entry.1, entry.2)) }
-    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], eval_vars: std.Set.new(), completion: NONE, source, field_lists: Map.new(), is_lazy: false, given: [], called: NONE }
+    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], eval_vars: std.Set.new(), completion: NONE, source, field_lists: Map.new(), is_lazy: false, takes_notes: false, given: [], called: NONE }
 }
 
 /// Compiles the function and everything in it, and returns its index in `Program.codes`.
@@ -440,6 +442,7 @@ fn Compiler.close(mut c: Compiler, mark: (u64, u32)) {
 /// of it, except for a script, which nothing refers to.
 fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool) -> u32 fails { SyntaxError } {
     let i = id.to_u64()
+    if c.ast.functions[i].known != NONE { return c.known_function(i) }
     let params = c.ast.functions[i].params
     let body = c.ast.functions[i].body
     let vars = c.ast.functions[i].vars
@@ -528,6 +531,7 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     }
     let is_async = c.ast.functions[i].is_async
     let has_rest = params.len > 0 && c.ast.e(c.ast.item(params, params.len - 1)) is .Spread(_)
+    if waits { c.note(i, done, params.len, length, has_rest) }
     let is_light = !c.ast.functions[i].is_generator && !is_async && !c.ast.functions[i].is_constructor && !has_rest && !waits
     for special in done.specials { if special.0 == A_ARGUMENTS { is_light = false } }
     let code = Code {

@@ -1,0 +1,144 @@
+/// What is known about functions that were read before.
+///
+/// The first reading of a script goes through all of it (`lazy.blood`). When one of its functions
+/// is called, that function is read again, and with it every function further inside, although
+/// nobody has called those yet: a function ten levels down would be read ten times. So the first
+/// reading leaves a note about each function that waits. It says where the function ends and which
+/// variables it takes from outside, which is all the code around it needs to know. Whoever comes
+/// by later goes on behind the function.
+///
+/// The notes do not name anything in the machine besides names. So they can outlive the page, see
+/// `Notes.pack`: then a script that has not changed is not even read a first time.
+namespace cyclops.js
+
+priv const STRICT: u8 = 1
+priv const ASYNC: u8 = 2
+priv const REST: u8 = 4
+
+/// `rest` is where the function would be read again, as in `Code`.
+@derive(Copy, bind.Pack)
+struct Known {
+    rest: u32
+    to: u32
+    params: u32
+    length: u32
+    /// Where its variables start in `Notes.names`, and how many there are.
+    names: u32
+    count: u32
+    traits: u8
+}
+
+/// The notes about one script, in the order of the text.
+@derive(std.Default)
+struct Notes { list: Vec<Known> = [], names: Vec<u32> = [] }
+
+/// Leaves a note about function `i` of the tree, of which `done` came.
+fn Compiler.note(mut c: Compiler, i: u64, done: Fn, params: u32, length: u32, has_rest: bool) {
+    if !c.takes_notes { return }
+    let traits: u8 = 0
+    if c.ast.functions[i].is_strict { traits |= STRICT }
+    if c.ast.functions[i].is_async { traits |= ASYNC }
+    if has_rest { traits |= REST }
+    let s = c.source.to_u64()
+    c.out.sources[s].notes.list.push(Known {
+        rest: c.ast.functions[i].rest, to: c.ast.functions[i].to.to_u32(), params, length
+        names: c.out.sources[s].notes.names.len().to_u32(), count: done.outers.len().to_u32(), traits
+    })
+    for outer in done.outers { c.out.sources[s].notes.names.push(outer.name) }
+}
+
+/// Puts the notes in the order of the text once all are there, and gives back the room behind them.
+fn Notes.settle(mut n: Notes) {
+    n.list.sort_by_key { k => k.rest }
+    n.list = n.list[..].to_vec()
+    n.names = n.names[..].to_vec()
+}
+
+fn Notes.weight(n: Notes) -> u64 { n.list.cap() * 28 + n.names.cap() * 4 }
+
+/// The place of the first note about a function that is read from behind `at`.
+priv fn Notes.after(n: Notes, at: u32) -> u64 {
+    let low: u64 = 0
+    let high = n.list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if n.list[middle].rest <= at { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+// Reading
+
+/// Gives the parser what is known about the functions behind `at`.
+fn Parser.recall(mut p: Parser, move notes: Notes, at: Option<u32>) {
+    p.notes = move notes
+    p.look_ahead(if at is .Some(from) { p.notes.after(from) } else { 0 })
+}
+
+priv fn Parser.look_ahead(mut p: Parser, note: u64) {
+    p.note = note
+    p.note_at = if note < p.notes.list.len() { p.notes.list[note].rest.to_u64() } else { std.u64.MAX }
+}
+
+/// At the first token of a function. If the function is known, goes on behind it.
+fn Parser.pass(mut p: Parser, move f: Function) -> Option<u32> fails { SyntaxError } {
+    while p.note_at < p.tok.at { p.look_ahead(p.note + 1) }
+    if p.note_at != p.tok.at { return .None }
+    let known = p.notes.list[p.note]
+    f.known = p.note.to_u32()
+    f.rest = known.rest
+    f.to = known.to.to_u64()
+    f.is_strict = known.traits & STRICT != 0
+    p.look_ahead(p.notes.after(known.to - 1))
+    p.lexer.at = f.to
+    p.advance()?
+    p.ast.functions.push(move f)
+    .Some((p.ast.functions.len() - 1).to_u32())
+}
+
+/// At what may be the start of an arrow function.
+@inline
+fn Parser.pass_arrow(mut p: Parser) -> Option<u32> fails { SyntaxError } { if p.tok.at < p.note_at { .None } else { p.pass_known_arrow()? } }
+
+priv fn Parser.pass_known_arrow(mut p: Parser) -> Option<u32> fails { SyntaxError } {
+    while p.note_at < p.tok.at { p.look_ahead(p.note + 1) }
+    if p.note_at != p.tok.at { return .None }
+    let from = p.tok.at
+    let is_async = p.notes.list[p.note].traits & ASYNC != 0
+    let function = p.pass(Function { name: A_EMPTY, params: NO_SPAN, body: NONE, vars: NO_SPAN, is_arrow: true, is_async, from, to: 0 })? ?? return .None
+    p.last_arrow = p.ast.expr(.Function(function))
+    .Some(p.last_arrow)
+}
+
+// Compiling
+
+/// Makes the code of function `i` of the tree, which was passed by, and answers its index.
+fn Compiler.known_function(mut c: Compiler, i: u64) -> u32 {
+    let s = c.source.to_u64()
+    let known = c.out.sources[s].notes.list[c.ast.functions[i].known.to_u64()]
+    let is_generator = c.ast.functions[i].is_generator
+    let is_async = c.ast.functions[i].is_async
+    // Asking for its variables is what moves them into cells, and passes them on from further out.
+    c.fns.push(Fn {
+        ops: [], marks: [], locals: [], outers: [], captures: [], specials: [], boxed: [], targets: [], next_slot: 0, most_slots: 0, floor: 0
+        is_arrow: c.ast.functions[i].is_arrow, is_strict: c.ast.functions[i].is_strict, is_derived: false, is_async, is_generator
+        is_script: false, is_eval: false, in_params: false, has_fields: false, vars: NONE, own_locals: 0
+    })
+    for k in known.names..known.names + known.count { let _ = c.find_outer(c.top(), c.out.sources[s].notes.names[k.to_u64()]) }
+    let captures: Vec<Capture> = []
+    let outers: Vec<Outer> = []
+    if c.fns.try_pop() is .Some(done) {
+        captures = done.captures.clone()
+        outers = done.outers.clone()
+    }
+    c.out.codes.push(Code {
+        is_light: false, size: 0, name: c.ast.functions[i].name, start: LATER, slots: 0, params: known.params, length: known.length, has_rest: known.traits & REST != 0
+        kind: if is_generator { if is_async { .AsyncGenerator } else { .Generator } } else if is_async { .Async } else { .Plain }
+        is_arrow: c.ast.functions[i].is_arrow, is_strict: c.ast.functions[i].is_strict, is_method: c.ast.functions[i].is_method, is_constructor: false, is_derived: false
+        specials: [], boxed: [], captures, source: c.source, outers, rest: known.rest, binds_name: c.ast.functions[i].binds_name
+        from: c.ast.functions[i].from.to_u32(), to: known.to
+    })
+    let index = (c.out.codes.len() - 1).to_u32()
+    let _ = c.emit(.Closure(index))
+    index
+}

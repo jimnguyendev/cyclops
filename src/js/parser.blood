@@ -48,6 +48,10 @@ pub struct Parser {
     /// and after parameters.
     suspends: u64
     await_names: u64
+    /// Functions that were read before, the next of them, and where it starts. See `known.blood`.
+    notes: Notes
+    note: u64
+    note_at: u64
 }
 
 /// Reads a whole script into a function without parameters.
@@ -83,6 +87,9 @@ pub fn Parser.script(move atoms: Atoms, source: str) -> Parser {
         trailing_comma: false
         suspends: 0
         await_names: 0
+        notes: Notes {}
+        note: 0
+        note_at: std.u64.MAX
     }
 }
 
@@ -597,6 +604,7 @@ fn Parser.switch_(mut p: Parser) -> Stmt fails { SyntaxError } {
 
 /// Parameters and body. `f` says what kind of function it is.
 fn Parser.function_rest(mut p: Parser, move f: Function) -> u32 fails { SyntaxError } {
+    if p.tok.at >= p.note_at { if p.pass(f.clone())? is .Some(known) { return known } }
     f.rest = p.tok.at.to_u32()
     let in_async = p.in_async
     let in_generator = p.in_generator
@@ -860,7 +868,8 @@ fn Parser.member(mut p: Parser, in_class: bool, is_derived: bool) -> Member fail
         })?
         let count = p.ast.functions[function.to_u64()].params.len
         let is_rest = count == 1 && p.ast.e(p.ast.item(p.ast.functions[function.to_u64()].params, 0)) is .Spread(_)
-        if (kind == MemberKind.Getter && count != 0) || (kind == MemberKind.Setter && (count != 1 || is_rest)) {
+        let is_known = p.ast.functions[function.to_u64()].known != NONE
+        if !is_known && ((kind == MemberKind.Getter && count != 0) || (kind == MemberKind.Setter && (count != 1 || is_rest))) {
             fail p.error("wrong number of parameters")
         }
         entry.value = p.ast.expr(.Function(function))
@@ -1281,6 +1290,7 @@ fn Parser.super_(mut p: Parser) -> u32 fails { SyntaxError } {
 }
 
 fn Parser.name_or_arrow(mut p: Parser, from: u64) -> u32 fails { SyntaxError } {
+    if p.pass_arrow()? is .Some(known) { return known }
     let is_async_word = p.sees_word(A_ASYNC)
     let name = p.tok.atom
     if is_async_word && p.is_async_function() {
@@ -1320,6 +1330,7 @@ fn Parser.name_or_arrow(mut p: Parser, from: u64) -> u32 fails { SyntaxError } {
 
 /// `( ... )`: an expression in parentheses or the parameters of an arrow function.
 fn Parser.group(mut p: Parser, from: u64) -> u32 fails { SyntaxError } {
+    if p.pass_arrow()? is .Some(known) { return known }
     p.advance()?
     let suspends = p.suspends
     let found = p.list(.RParen)?
