@@ -6,7 +6,7 @@ namespace cyclops.js
 
 /// What the functions around a place allow there.
 @derive(Copy)
-struct Scope {
+pub struct Scope {
     /// `new.target`: any function that is not an arrow.
     has_target: bool = false
     /// `super.x`: a method, a constructor or a field.
@@ -36,8 +36,51 @@ fn strict_words(mut atoms: Atoms) -> (std.Set<u32>, u32) {
 
 fn Parser.is_strict_word(p: Parser, name: u32) -> bool { name <= p.last_reserved && p.reserved.contains(name) }
 
-/// The code of `eval` belongs to whatever called it, which is not known here.
-pub fn Parser.allow_anywhere(mut p: Parser) { p.scope = Scope { has_target: true, super_property: true } }
+/// The code of `eval` follows the rules of the place that called it.
+pub fn Parser.follow(mut p: Parser, site: EvalSite) {
+    p.scope = site.scope
+    p.scope.is_static_block = false
+    p.is_strict = site.is_strict
+}
+
+/// Old code may declare a function in a block and call it behind the block. So the function is
+/// also given to a variable of the function around it, unless that would clash with a name of a
+/// block in between.
+struct Hoist {
+    name: u32
+    function: u32
+    /// Whether the block that declares it has ended.
+    is_closed: bool
+}
+
+/// A block that declares `names` ends. `from` is the number of candidates there were before it.
+fn Parser.close_block(mut p: Parser, names: Vec<u32>, from: u64) {
+    if p.hoists.len() == from { return }
+    let kept: Vec<Hoist> = []
+    for i in from..p.hoists.len() {
+        let h = p.hoists[i]
+        if h.is_closed && kind_of(names, names.len() / 2, h.name) != NONE { continue }
+        kept.push(Hoist { name: h.name, function: h.function, is_closed: true })
+    }
+    p.hoists.truncate(from)
+    p.hoists.append_move(move kept)
+}
+
+/// The function around the blocks ends, and `names` is what it declares itself. Answers the
+/// names that get a variable.
+fn Parser.hoisted(mut p: Parser, names: Vec<u32>, params: Span) -> Span {
+    if p.hoists.is_empty() { return NO_SPAN }
+    let taken: Vec<u32> = []
+    for i in 0..params.len { p.ast.pattern_names(p.ast.item(params, i), mut taken) }
+    let out: Vec<u32> = []
+    for h in p.hoists {
+        let kind = kind_of(names, names.len() / 2, h.name)
+        if !h.is_closed || kind <= 2 || taken.contains(h.name) { continue }
+        p.ast.functions[h.function.to_u64()].is_hoisted = true
+        if !out.contains(h.name) { out.push(h.name) }
+    }
+    p.ast.list(out)
+}
 
 /// A word used as a variable or a label.
 fn Parser.check_name(mut p: Parser, name: u32) fails { SyntaxError } {

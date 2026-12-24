@@ -20,7 +20,7 @@ const include = (name) => { if (!harness.has(name)) harness.set(name, readFileSy
 const listOf = (text, key) => { const m = new RegExp(`^${key}:\\s*\\[([^\\]]*)\\]`, "m").exec(text); if (m) return m[1].split(",").map((s) => s.trim()).filter(Boolean); const n = new RegExp(`^${key}:\\s*\\n((?:\\s+- .*\\n?)+)`, "m").exec(text); return n ? n[1].split("\n").map((s) => s.replace(/^\s+- /, "").trim()).filter(Boolean) : []; };
 
 const root = join(checkout, "test");
-const files = ["language", "built-ins"].flatMap((d) => walk(join(root, d))).filter((f) => f.includes(part));
+const files = (part.startsWith("annexB") ? ["annexB"] : ["language", "built-ins"]).flatMap((d) => walk(join(root, d))).filter((f) => f.includes(part));
 const dir = mkdtempSync(join(tmpdir(), "cyclops-262-"));
 const jobs = [];
 let skipped = 0;

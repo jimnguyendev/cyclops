@@ -219,7 +219,13 @@ fn Compiler.unary(mut c: Compiler, op: UnaryOp, value: u32) fails { SyntaxError 
                 c.expr(key)?
                 let _ = c.emit(.DeleteIndex)
             },
-            .Name(_) => { let _ = c.emit(.Bool(false)) },
+            .Name(name) => {
+                let ends = c.ask_withs(c.withs_over(name), name, [.DeleteField(name)])
+                let f = c.top()
+                let is_ours = c.find_local(f, name).is_some() || c.find_outer(f, name).is_some() || c.imports.contains(name)
+                let _ = c.emit(if is_ours { .Bool(false) } else { .DeleteGlobal(name) })
+                for jump in ends { c.land(jump) }
+            },
             _ => {
                 c.effect(place)?
                 let _ = c.emit(.Bool(true))
@@ -545,7 +551,14 @@ fn Compiler.callee(mut c: Compiler, id: u32) fails { SyntaxError } {
             c.leave_chain(jump)
         },
         .Name(name) if !c.withs.is_empty() => {
-            let ends = c.ask_withs(c.withs_over(name), name, [.GetFieldKeep(name)])
+            // `f()` calls a method of the object of a `with`, but not of the object that keeps
+            // the variables of `eval`.
+            let ends: Vec<u32> = []
+            for object in c.withs_over(name) {
+                let one: Vec<u32> = [object]
+                let found = if c.eval_vars.contains(object) { c.ask_withs(one, name, [.GetField(name), .Undef, .Swap]) } else { c.ask_withs(one, name, [.GetFieldKeep(name)]) }
+                for jump in found { ends.push(jump) }
+            }
             let _ = c.emit(.Undef)
             c.load(name)
             for jump in ends { c.land(jump) }
@@ -597,6 +610,11 @@ fn Compiler.call(mut c: Compiler, id: u32, callee: u32, args: Span) fails { Synt
     c.callee(callee)?
     let is_spread = c.args(args)?
     c.mark(c.ast.places[callee.to_u64()])
+    if c.ast.evals.get_view(id) is .Some(scope) {
+        let site = c.eval_site(if is_spread { NONE } else { args.len }, scope.to_owned())
+        let _ = c.emit(.DirectEval(site))
+        return
+    }
     let _ = c.emit(if is_spread { .CallSpread } else { .Call(args.len) })
 }
 

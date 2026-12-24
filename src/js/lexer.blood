@@ -62,6 +62,7 @@ pub fn is_ident(c: u8) -> bool {
 /// Steps over spaces and comments. Answers whether there was a line break.
 pub fn Lexer.skip_space(mut l: Lexer) -> bool fails { SyntaxError } {
     let newline = false
+    let from = l.at
     while l.at < l.src.len() {
         let c = l.src[l.at]
         if c == '\n' || c == '\r' {
@@ -75,16 +76,19 @@ pub fn Lexer.skip_space(mut l: Lexer) -> bool fails { SyntaxError } {
         } else if c == '/' && l.byte(l.at + 1) == '/' {
             while l.at < l.src.len() && !l.line_end(l.at) { l.at += 1 }
         } else if c == '/' && l.byte(l.at + 1) == '*' {
-            let from = l.at
+            let start = l.at
             l.at += 2
             while !(l.byte(l.at) == '*' && l.byte(l.at + 1) == '/') {
-                if l.at >= l.src.len() { fail bad("comment without an end", from) }
+                if l.at >= l.src.len() { fail bad("comment without an end", start) }
                 if l.line_end(l.at) { newline = true }
                 l.at += 1
             }
             l.at += 2
         } else if c == '<' && l.byte(l.at + 1) == '!' && l.byte(l.at + 2) == '-' && l.byte(l.at + 3) == '-' {
             // Old pages hide their scripts from older browsers with an HTML comment.
+            while l.at < l.src.len() && !l.line_end(l.at) { l.at += 1 }
+        } else if c == '-' && l.byte(l.at + 1) == '-' && l.byte(l.at + 2) == '>' && (newline || from == 0) {
+            // And they end it with `-->` on a line of its own.
             while l.at < l.src.len() && !l.line_end(l.at) { l.at += 1 }
         } else {
             break

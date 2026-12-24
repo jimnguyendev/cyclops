@@ -12,11 +12,12 @@ struct Local {
     in_cell: bool
     /// Whether the walk has passed the place that sets it, so that no check is needed.
     is_set: bool
+    level: Level
     /// The instructions that touch it.
     uses: Vec<u32>
 }
 
-struct Outer { name: u32, needs_check: bool, is_const: bool }
+struct Outer { name: u32, needs_check: bool, kind: Bind }
 
 @derive(Copy, Eq)
 enum Leave { Nothing, Try, Finally, Iterator }
@@ -54,7 +55,14 @@ struct Fn {
     is_async: bool
     is_generator: bool
     is_script: bool
+    is_eval: bool
+    /// The parameters are being compiled.
+    in_params: bool
     has_fields: bool
+    /// The variable with the object for what `eval` declares, or `NONE`.
+    vars: u32
+    /// How many locals the outermost block of evaluated code has.
+    own_locals: u64
 }
 
 /// How a pattern treats the names in it.
@@ -77,6 +85,8 @@ pub struct Compiler {
     labels: Vec<u32>
     /// The objects of the `with` statements around this place: function, place among its locals, name.
     withs: Vec<(u64, u64, u32)>
+    /// Those among them that belong to `eval`.
+    eval_vars: std.Set<u32>
     /// Keeps the value of the last expression statement of a script.
     completion: u32
     source: u32
@@ -88,7 +98,7 @@ pub fn Compiler.new(move ast: Ast, move atoms: Atoms, move out: Program) -> Comp
     let source = (out.sources.len() - 1).to_u32()
     let imports: Map<u32, (u32, u32)> = Map.new()
     for entry in ast.imports { imports.insert(entry.0, (entry.1, entry.2)) }
-    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], completion: NONE, source, field_lists: Map.new() }
+    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], eval_vars: std.Set.new(), completion: NONE, source, field_lists: Map.new() }
 }
 
 /// Compiles the function and everything in it, and returns its index in `Program.codes`.
@@ -138,7 +148,7 @@ fn Compiler.slots(mut c: Compiler, count: u32) -> u32 {
 
 fn Compiler.add_local(mut c: Compiler, name: u32, kind: Bind, slot: u32, is_set: bool) {
     let f = c.top()
-    c.fns[f].locals.push(Local { name, kind, slot, in_cell: false, is_set, uses: [] })
+    c.fns[f].locals.push(Local { name, kind, slot, in_cell: false, is_set, level: .Lexical, uses: [] })
 }
 
 /// `this` and its like are variables of every function that is not an arrow, so that arrow
@@ -187,14 +197,14 @@ fn Compiler.find_outer(mut c: Compiler, f: u64, name: u32) -> Option<u64> {
         c.box_local(f - 1, i)
         let kind = c.fns[f - 1].locals[i].kind
         let needs_check = !c.fns[f - 1].locals[i].is_set
-        (Capture { from_local: true, index: c.fns[f - 1].locals[i].slot }, Outer { name, needs_check, is_const: kind == Bind.Const })
+        (Capture { from_local: true, index: c.fns[f - 1].locals[i].slot }, Outer { name, needs_check, kind })
     } else if c.find_outer(f - 1, name) is .Some(i) {
-        (Capture { from_local: false, index: i.to_u32() }, Outer { name, needs_check: c.fns[f - 1].outers[i].needs_check, is_const: c.fns[f - 1].outers[i].is_const })
+        (Capture { from_local: false, index: i.to_u32() }, Outer { name, needs_check: c.fns[f - 1].outers[i].needs_check, kind: c.fns[f - 1].outers[i].kind })
     } else {
         return .None
     }
     c.fns[f].captures.push(found.0)
-    c.fns[f].outers.push(Outer { name, needs_check: found.1.needs_check, is_const: found.1.is_const })
+    c.fns[f].outers.push(Outer { name, needs_check: found.1.needs_check, kind: found.1.kind })
     .Some(c.fns[f].outers.len() - 1)
 }
 
@@ -270,17 +280,22 @@ fn Compiler.store(mut c: Compiler, name: u32) {
     for jump in ends { c.land(jump) }
 }
 
+/// Whether assigning to such a variable is an error.
+fn Compiler.is_fixed(c: Compiler, kind: Bind) -> bool { kind == Bind.Const || (kind == Bind.Own && c.fns[c.top()].is_strict) }
+
 fn Compiler.store_plain(mut c: Compiler, name: u32) {
     let f = c.top()
     if c.find_local(f, name) is .Some(i) {
         let slot = c.fns[f].locals[i].slot
-        if c.fns[f].locals[i].kind == Bind.Const {
+        if c.is_fixed(c.fns[f].locals[i].kind) {
             let _ = c.emit(.ThrowConst(name))
+        } else if c.fns[f].locals[i].kind == Bind.Own {
+            let _ = c.emit(.Pop)
         } else {
             c.touch(i, if c.fns[f].locals[i].is_set { .SetLocal(slot) } else { .SetLocalCheck(slot) })
         }
     } else if c.find_outer(f, name) is .Some(i) {
-        let _ = c.emit(if c.fns[f].outers[i].is_const { .ThrowConst(name) } else if c.fns[f].outers[i].needs_check { .SetUpCheck(i.to_u32()) } else { .SetUp(i.to_u32()) })
+        let _ = c.emit(if c.is_fixed(c.fns[f].outers[i].kind) { .ThrowConst(name) } else if c.fns[f].outers[i].kind == Bind.Own { .Pop } else if c.fns[f].outers[i].needs_check { .SetUpCheck(i.to_u32()) } else { .SetUp(i.to_u32()) })
     } else if c.imports.contains(name) {
         let _ = c.emit(.ThrowConst(name))
     } else {
@@ -401,7 +416,9 @@ fn Compiler.hoist(mut c: Compiler, body: Span) fails { SyntaxError } {
 
 fn Compiler.init_function(mut c: Compiler, name: u32) {
     let f = c.top()
-    if c.fns[f].is_script && c.find_local(f, name).is_none() { let _ = c.emit(.SetGlobal(name)) } else { c.init(name) }
+    if c.fns[f].is_eval && !c.fns[f].is_strict && c.fns[f].locals.len() == c.fns[f].own_locals {
+        c.store_var(name)
+    } else if c.fns[f].is_script && c.find_local(f, name).is_none() { let _ = c.emit(.SetGlobal(name)) } else { c.init(name) }
 }
 
 fn Compiler.close(mut c: Compiler, mark: (u64, u32)) {
@@ -420,11 +437,12 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     let body = c.ast.functions[i].body
     let vars = c.ast.functions[i].vars
     let is_arrow = c.ast.functions[i].is_arrow
+    let is_eval = is_script && !c.fns.is_empty()
     let f = Fn {
         ops: [], marks: [], locals: [], outers: [], captures: [], specials: [], boxed: [], targets: []
         next_slot: params.len, most_slots: params.len, floor: 0
         is_arrow, is_strict: c.ast.functions[i].is_strict, is_derived: c.ast.functions[i].is_derived
-        is_async: c.ast.functions[i].is_async, is_generator: c.ast.functions[i].is_generator, is_script, has_fields
+        is_async: c.ast.functions[i].is_async, is_generator: c.ast.functions[i].is_generator, is_script, is_eval, in_params: false, has_fields, vars: NONE, own_locals: 0
     }
     // The name of a function expression lies outside its parameters, so anything can hide it.
     let own_name = if c.ast.functions[i].binds_name { c.ast.functions[i].name } else { NONE }
@@ -441,12 +459,21 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     }
     if own_name != NONE {
         let slot = c.slot()
-        c.add_local(own_name, .Function, slot, true)
+        c.add_local(own_name, .Own, slot, true)
         let _ = c.load(A_FUNCTION)
         c.init(own_name)
     }
+    let withs = c.withs.len()
+    if c.ast.functions[i].has_eval && !is_script && !c.ast.functions[i].is_strict { c.make_room() }
+    c.fns[c.top()].in_params = true
     let length = c.params(params)?
-    if is_script { c.globals(vars, body)? } else { c.vars(vars) }
+    c.fns[c.top()].in_params = false
+    if is_eval { c.eval_names(vars, c.ast.functions[i].hoisted, body)? } else if is_script {
+        c.globals(vars, c.ast.functions[i].hoisted, body)?
+    } else {
+        c.vars(vars)
+        c.vars(c.ast.functions[i].hoisted)
+    }
     if c.ast.functions[i].is_constructor && !c.ast.functions[i].is_derived && has_fields { c.init_fields() }
     if c.ast.functions[i].is_generator { let _ = c.emit(.InitialYield) }
     if c.ast.functions[i].returns_body {
@@ -462,6 +489,8 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
         if c.ast.s(body) is .Block { body: items, names } {
             if is_script { c.statements(items)? } else {
                 let mark = c.open(names, items)?
+                let f = c.top()
+                for k in mark.0..c.fns[f].locals.len() { if c.fns[f].locals[k].kind == Bind.Function { c.fns[f].locals[k].level = .Variable } }
                 c.statements(items)?
                 c.close(mark)
             }
@@ -472,6 +501,7 @@ fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool
     c.labels = move labels
     c.chains = move chains
     c.completion = completion
+    c.withs.truncate(withs)
     let done = c.fns.try_pop() ?? fail SyntaxError { message: "no function", at: 0 }
     let start = c.out.ops.len().to_u32()
     for op in done.ops { c.out.ops.push(op.moved(start)) }
@@ -508,7 +538,7 @@ fn Compiler.params(mut c: Compiler, params: Span) -> u32 fails { SyntaxError } {
         c.ast.pattern_names(p, mut names)
     }
     if is_simple {
-        for i in 0..params.len { if c.ast.e(c.ast.item(params, i)) is .Name(name) { c.add_local(name, .Let, i, true) } }
+        for i in 0..params.len { if c.ast.e(c.ast.item(params, i)) is .Name(name) { c.add_variable(name, i, true) } }
         return length
     }
     // A default value may not read a parameter that comes later, so none is set from the start,
@@ -516,7 +546,7 @@ fn Compiler.params(mut c: Compiler, params: Span) -> u32 fails { SyntaxError } {
     let f = c.top()
     for name in names {
         let slot = c.slot()
-        c.add_local(name, .Let, slot, false)
+        c.add_variable(name, slot, false)
         c.touch(c.fns[f].locals.len() - 1, .ClearLocal(slot))
     }
     for i in 0..params.len {
@@ -531,22 +561,25 @@ fn Compiler.vars(mut c: Compiler, vars: Span) {
     let f = c.top()
     for i in 0..vars.len {
         let name = c.ast.item(vars, i)
+        // `var arguments` is the same `arguments`.
+        if name == A_ARGUMENTS && !c.fns[f].is_arrow { let _ = c.find_local(f, name) }
         let k = c.fns[f].locals.len()
         let found = false
         while k > 0 && !found {
             k -= 1
-            if c.fns[f].locals[k].name == name && c.fns[f].locals[k].slot != NONE && c.fns[f].locals[k].kind != Bind.Function { found = true }
+            if c.fns[f].locals[k].name == name && c.fns[f].locals[k].slot != NONE && c.fns[f].locals[k].kind != Bind.Own { found = true }
         }
         if !found {
             let slot = c.slot()
-            c.add_local(name, .Let, slot, true)
+            c.add_variable(name, slot, true)
         }
     }
 }
 
 /// Names at the top of a script belong to the page, not to a function.
-fn Compiler.globals(mut c: Compiler, vars: Span, body: u32) fails { SyntaxError } {
+fn Compiler.globals(mut c: Compiler, vars: Span, hoisted: Span, body: u32) fails { SyntaxError } {
     for i in 0..vars.len { let _ = c.emit(.DeclareVar(c.ast.item(vars, i))) }
+    for i in 0..hoisted.len { let _ = c.emit(.DeclareHoisted(c.ast.item(hoisted, i))) }
     let .Block { body: items, names } = c.ast.s(body) else { return }
     for i in 0..names.len / 2 {
         let name = c.ast.item(names, i * 2 + 1)
@@ -611,7 +644,10 @@ fn Compiler.statement(mut c: Compiler, id: u32) fails { SyntaxError } {
             c.pattern(target, if kind == Bind.Var { .Assign } else { .Init })?
         },
         // Made when the block started.
-        .Function { .. } => {},
+        .Function { name, function } => if c.ast.functions[function.to_u64()].is_hoisted {
+            c.load(name)
+            c.store_var(name)
+        },
         .Class(class) => {
             c.class_(class, A_EMPTY)?
             c.init(c.ast.classes[class.to_u64()].name)
@@ -835,6 +871,8 @@ fn Compiler.try_(mut c: Compiler, body: u32, param: u32, names: Span, handler: u
         let to_end = c.emit(.Jump(0))
         c.land(inner)
         let mark = c.open(names, NO_SPAN)?
+        // `var e` may stand under `catch (e)`, in evaluated code too.
+        if param != NONE && c.ast.e(param) is .Name(_) { c.fns[f].locals[mark.0].level = .Outside }
         if param == NONE { let _ = c.emit(.Pop) } else { c.pattern(param, .Init)? }
         c.statement(handler)?
         c.close(mark)

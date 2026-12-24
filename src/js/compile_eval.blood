@@ -1,0 +1,207 @@
+/// `eval("...")` by its name, whose code sees and changes the variables around the call.
+///
+/// At the call the compiler still knows every name in sight. It moves all of them into cells, as
+/// if a closure used them, and writes down where they are. When the call runs, the code becomes an
+/// arrow function whose outer variables are those cells.
+///
+/// `var` in the evaluated code adds a variable to the function that called `eval`, which nobody
+/// can foresee. So a sloppy function with an `eval` in it keeps an object for such variables, and
+/// names that are not its own are looked for there first, the way `with` does it.
+namespace cyclops.js
+
+/// A parameter or a `var`.
+fn Compiler.add_variable(mut c: Compiler, name: u32, slot: u32, is_set: bool) {
+    c.add_local(name, .Let, slot, is_set)
+    let f = c.top()
+    let last = c.fns[f].locals.len() - 1
+    c.fns[f].locals[last].level = .Variable
+}
+
+/// Makes the object for the variables that `eval` adds to this function.
+fn Compiler.make_room(mut c: Compiler) {
+    let f = c.top()
+    let name = c.atoms.unique(Text.of_str("vars"), .Private)
+    let slot = c.slot()
+    let place = c.fns[f].locals.len()
+    c.add_local(name, .Let, slot, true)
+    let _ = c.emit(.NewScope)
+    c.touch(place, .SetLocal(slot))
+    c.withs.push((f, place, name))
+    let _ = c.eval_vars.insert(name)
+    c.fns[f].vars = name
+}
+
+/// Writes down what the evaluated code will see from here.
+fn Compiler.eval_site(mut c: Compiler, argc: u32, scope: Scope) -> u32 {
+    let top = c.top()
+    let names: Vec<Visible> = []
+    let seen: std.Set<u32> = std.Set.new()
+    let f = c.fns.len()
+    while f > 0 {
+        f -= 1
+        let i = c.fns[f].locals.len()
+        while i > 0 {
+            i -= 1
+            let name = c.fns[f].locals[i].name
+            // Class members that are functions need the slots of `this` and its like as well.
+            if !seen.insert(name) { continue }
+            let level = c.level(f, i)
+            let kind = c.fns[f].locals[i].kind
+            if f == top {
+                let _ = c.find_local(top, name)
+                c.box_local(top, i)
+                let l = c.fns[top].locals[i].slot
+                names.push(Visible { name, kind, level, needs_check: !c.fns[top].locals[i].is_set, capture: Capture { from_local: true, index: l } })
+            } else if c.find_outer(top, name) is .Some(up) {
+                names.push(Visible { name, kind, level, needs_check: c.fns[top].outers[up].needs_check, capture: Capture { from_local: false, index: up.to_u32() } })
+            }
+        }
+    }
+    names.reverse()
+    let withs: Vec<u32> = []
+    for (_, _, object) in c.withs {
+        for i in 0..names.len() { if names[i].name == object { withs.push(i.to_u32()) } }
+    }
+    let vars = NONE
+    for i in 0..names.len() { if names[i].name == c.fns[top].vars { vars = i.to_u32() } }
+    let privates: Vec<(u32, u32, bool)> = []
+    for k in 0..c.privates.len() {
+        for i in 0..c.privates[k].len() {
+            let atom = c.privates[k].values_view()[i]
+            privates.push((c.privates[k].keys_view()[i], atom, c.renewed.contains(atom)))
+        }
+    }
+    c.out.evals.push(EvalSite { argc, is_strict: c.fns[top].is_strict, scope, names: move names, withs: move withs, vars, privates: move privates })
+    (c.out.evals.len() - 1).to_u32()
+}
+
+/// What local `i` of function `f` is to code evaluated in the innermost function.
+fn Compiler.level(c: Compiler, f: u64, i: u64) -> Level {
+    let top = c.top()
+    // Sloppy evaluated code has the variables of the function that called `eval`.
+    let is_same = f == top || (f == 0 && c.fns[top].is_eval && !c.fns[top].is_strict)
+    if !is_same { return .Outside }
+    let name = c.fns[f].locals[i].name
+    if name == A_ARGUMENTS && c.fns[f].in_params { return .Lexical }
+    if c.fns[f].locals[i].kind == Bind.Var { return if name == A_ARGUMENTS { .Variable } else { .Outside } }
+    c.fns[f].locals[i].level
+}
+
+/// Compiles what `eval` got at `site`, or at no place in particular: `function` of the tree.
+pub fn Compiler.evaluated(mut c: Compiler, function: u32, site: u64) -> u32 fails { SyntaxError } {
+    let around = Fn {
+        ops: [], marks: [], locals: [], outers: [], captures: [], specials: [], boxed: [], targets: []
+        next_slot: 0, most_slots: 0, floor: 0
+        is_arrow: false, is_strict: false, is_derived: false, is_async: false, is_generator: false
+        is_script: false, is_eval: false, in_params: false, has_fields: false, vars: NONE, own_locals: 0
+    }
+    let is_direct = site != INDIRECT.to_u64()
+    if is_direct {
+        for i in 0..c.out.evals[site].names.len() {
+            let n = c.out.evals[site].names[i]
+            around.locals.push(Local { name: n.name, kind: n.kind, slot: i.to_u32(), in_cell: true, is_set: !n.needs_check, level: n.level, uses: [] })
+        }
+        let vars = c.out.evals[site].vars
+        if vars != NONE { around.vars = around.locals[vars.to_u64()].name }
+        for place in c.out.evals[site].withs {
+            let object = around.locals[place.to_u64()].name
+            c.withs.push((0u64, place.to_u64(), object))
+            if c.atoms.text(object).to_utf8() == "vars" { let _ = c.eval_vars.insert(object) }
+        }
+        for (name, atom, is_renewed) in c.out.evals[site].privates {
+            let one: Map<u32, u32> = Map.new()
+            one.insert(name, atom)
+            c.privates.push(move one)
+            if is_renewed { let _ = c.renewed.insert(atom) }
+        }
+    }
+    c.fns.push(move around)
+    c.ast.functions[function.to_u64()].is_arrow = is_direct
+    c.function(function, true, false)?
+}
+
+/// The declarations at the top of evaluated code.
+fn Compiler.eval_names(mut c: Compiler, vars: Span, hoisted: Span, body: u32) fails { SyntaxError } {
+    let .Block { body: items, names } = c.ast.s(body) else { return }
+    let f = c.top()
+    if c.fns[f].is_strict {
+        c.vars(vars)
+        let _ = c.open(names, items)?
+        return
+    }
+    c.fns[f].vars = c.fns[0].vars
+    // Nothing is declared if anything clashes.
+    let wanted: Vec<u32> = []
+    for i in 0..vars.len { wanted.push(c.ast.item(vars, i)) }
+    for i in 0..names.len / 2 { if c.ast.item(names, i * 2) >= 3 { wanted.push(c.ast.item(names, i * 2 + 1)) } }
+    for name in wanted {
+        if c.outside(name) is .Some(i) && c.fns[0].locals[i].level == Level.Lexical {
+            fail SyntaxError { message: "Identifier '${c.atoms.text(name).to_utf8()}' has already been declared", at: 0 }
+        }
+    }
+    for i in 0..hoisted.len { wanted.push(c.ast.item(hoisted, i)) }
+    for name in wanted { c.declare_var(name) }
+    for i in 0..names.len / 2 {
+        let kind = c.ast.item(names, i * 2)
+        if kind >= 3 { continue }
+        let slot = c.slot()
+        c.add_local(c.ast.item(names, i * 2 + 1), if kind == 1 { .Const } else { .Let }, slot, false)
+        c.touch(c.fns[f].locals.len() - 1, .ClearLocal(slot))
+    }
+    c.fns[f].own_locals = c.fns[f].locals.len()
+    c.hoist(items)?
+}
+
+/// The place of `name` among what is around the evaluated code.
+fn Compiler.outside(c: Compiler, name: u32) -> Option<u64> {
+    let i = c.fns[0].locals.len()
+    while i > 0 {
+        i -= 1
+        if c.fns[0].locals[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// `var name` in evaluated code.
+fn Compiler.declare_var(mut c: Compiler, name: u32) {
+    if c.outside(name) is .Some(i) && c.fns[0].locals[i].level == Level.Variable { return }
+    let vars = c.fns[c.top()].vars
+    if vars == NONE {
+        let _ = c.emit(.DeclareLoose(name))
+        return
+    }
+    c.load(vars)
+    let _ = c.emit(.WithHas(name))
+    let skip = c.emit(.JumpIfTrue(0))
+    c.load(vars)
+    let _ = c.emit(.Undef)
+    let _ = c.emit(.SetField(name))
+    let _ = c.emit(.Pop)
+    c.land(skip)
+}
+
+/// Gives the value on the stack to the variable `name` of the function, whatever a block in
+/// between calls by that name.
+fn Compiler.store_var(mut c: Compiler, name: u32) {
+    let f = c.top()
+    let i = c.fns[f].locals.len()
+    while i > 0 {
+        i -= 1
+        if c.fns[f].locals[i].name == name && c.fns[f].locals[i].level == Level.Variable {
+            c.touch(i, .SetLocal(c.fns[f].locals[i].slot))
+            return
+        }
+    }
+    if c.fns[f].is_eval && c.outside(name) is .Some(k) && c.fns[0].locals[k].level == Level.Variable {
+        if c.find_outer(f, name) is .Some(up) { let _ = c.emit(.SetUp(up.to_u32())) }
+        return
+    }
+    if c.fns[f].vars == NONE {
+        let _ = c.emit(.SetGlobal(name))
+        return
+    }
+    c.load(c.fns[f].vars)
+    let _ = c.emit(.Swap)
+    let _ = c.emit(.SetField(name))
+    let _ = c.emit(.Pop)
+}

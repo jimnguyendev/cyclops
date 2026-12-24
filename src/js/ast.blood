@@ -100,7 +100,11 @@ pub struct ClassNode {
 }
 
 @derive(Copy, Eq)
-pub enum Bind { Var, Let, Const, Class, Function }
+pub enum Bind {
+    Var, Let, Const, Class, Function,
+    /// The name of a function expression inside it. Sloppy code may assign to it, without effect.
+    Own,
+}
 
 @derive(Copy)
 pub enum Stmt {
@@ -149,6 +153,12 @@ pub struct Function {
     pub is_constructor: bool = false
     pub is_derived: bool = false
     pub is_strict: bool = false
+    /// Calls `eval` by its name, which may add variables if the function is not strict.
+    pub has_eval: bool = false
+    /// Declared in a block of sloppy code, and copied to a variable of the function around it.
+    pub is_hoisted: bool = false
+    /// The names of such functions inside this one.
+    pub hoisted: Span = NO_SPAN
     /// The name is visible inside: `const f = function g() { g() }`.
     pub binds_name: bool = false
     /// Where its text starts and ends, for `toString()`.
@@ -169,6 +179,8 @@ pub struct Ast {
     pub place: u32 = 0
     /// In a module: local name, the variable with the namespace, and the name in it.
     pub imports: Vec<(u32, u32, u32)> = []
+    /// The calls of `eval` by its name, and what may be said there.
+    pub evals: Map<u32, Scope> = Map.new()
     /// The variable with `import.meta`.
     pub meta: u32 = NONE
 }

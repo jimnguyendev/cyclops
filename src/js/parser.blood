@@ -21,6 +21,10 @@ pub struct Parser {
     vars: Vec<u32>
     /// Kind and name of what the block being read declares for itself.
     names: Vec<u32>
+    /// Functions in blocks of the function being read, see `Hoist`.
+    hoists: Vec<Hoist>
+    /// Whether the function being read calls `eval` by its name.
+    has_eval: bool
     /// An arrow function ends the expression it is in: `() => {}` cannot be called or added to.
     last_arrow: u32
     module: ModuleParts
@@ -63,6 +67,8 @@ pub fn Parser.script(move atoms: Atoms, source: str) -> Parser {
         is_strict: false
         vars: []
         names: []
+        hoists: []
+        has_eval: false
         last_arrow: NONE
         module: ModuleParts {}
         scope: Scope {}
@@ -92,7 +98,8 @@ pub fn Parser.program(mut p: Parser) -> u32 fails { SyntaxError } {
     let names = p.ast.list(p.names)
     let body = p.ast.stmt(.Block { body: p.ast.list(items), names })
     let vars = p.ast.list(p.vars)
-    p.ast.functions.push(Function { name: A_EMPTY, params: NO_SPAN, body, vars, is_strict: p.is_strict, from: 0, to: p.lexer.src.len() })
+    let hoisted = p.hoisted(p.names, NO_SPAN)
+    p.ast.functions.push(Function { name: A_EMPTY, params: NO_SPAN, body, vars, hoisted, is_strict: p.is_strict, from: 0, to: p.lexer.src.len() })
     (p.ast.functions.len() - 1).to_u32()
 }
 
@@ -319,6 +326,15 @@ fn Parser.statement_inner(mut p: Parser) -> Stmt fails { SyntaxError } {
 
 /// The body of `if`, of a loop or of `with`: a statement that declares nothing.
 fn Parser.substatement(mut p: Parser, allows_function: bool) -> u32 fails { SyntaxError } {
+    if allows_function && p.sees(.Function) && !p.is_strict {
+        // `if (x) function f() {}` means `if (x) { function f() {} }`.
+        let outer = std.mem.take(mut p.names)
+        let from = p.hoists.len()
+        let only = p.statement_alone(true)?
+        p.close_block(p.names, from)
+        let names = std.mem.replace(mut p.names, move outer)
+        return p.ast.stmt(.Block { body: p.ast.list([only]), names: p.ast.list(names) })
+    }
     let s = p.statement_alone(allows_function)?
     let inner = s
     while p.ast.s(inner) is .Labeled { body, .. } {
@@ -352,12 +368,14 @@ fn Parser.function_statement(mut p: Parser, from: u64, is_async: bool) -> Stmt f
     // Only plain functions may share a name in a block.
     p.names.push(if is_async || is_generator { 4 } else { 3 })
     p.names.push(name)
+    if !p.is_strict && !is_async && !is_generator { p.hoists.push(Hoist { name, function, is_closed: false }) }
     .Function { name, function }
 }
 
 fn Parser.block(mut p: Parser) -> Stmt fails { SyntaxError } {
     let outer = std.mem.take(mut p.names)
     let vars_from = p.vars.len()
+    let hoists_from = p.hoists.len()
     p.expect(.LBrace, "{")?
     let items: Vec<u32> = []
     while !p.sees(.RBrace) {
@@ -365,6 +383,7 @@ fn Parser.block(mut p: Parser) -> Stmt fails { SyntaxError } {
         items.push(p.statement()?)
     }
     p.check_scope(p.names, vars_from, false, [])?
+    p.close_block(p.names, hoists_from)
     p.advance()?
     let names = std.mem.replace(mut p.names, move outer)
     .Block { body: p.ast.list(items), names: p.ast.list(names) }
@@ -490,8 +509,10 @@ fn Parser.for_rest(mut p: Parser, is_await: bool) -> Stmt fails { SyntaxError } 
     p.expect(.RParen, ")")?
     let names = std.mem.take(mut p.names)
     let vars_from = p.vars.len()
+    let hoists_from = p.hoists.len()
     let body = p.substatement(false)?
     p.check_scope(names, vars_from, false, [])?
+    p.close_block(names, hoists_from)
     .For { init, test_, step, body, names: p.ast.list(names) }
 }
 
@@ -503,8 +524,10 @@ fn Parser.for_each(mut p: Parser, declares: Option<Bind>, target: u32, is_await:
     p.expect(.RParen, ")")?
     let list = std.mem.take(mut p.names)
     let vars_from = p.vars.len()
+    let hoists_from = p.hoists.len()
     let body = p.substatement(false)?
     p.check_scope(list, vars_from, false, [])?
+    p.close_block(list, hoists_from)
     let names = p.ast.list(list)
     if is_in { .ForIn { declares, target, subject, body, names } } else { .ForOf { declares, target, subject, body, names, is_await } }
 }
@@ -526,8 +549,12 @@ fn Parser.try_(mut p: Parser) -> Stmt fails { SyntaxError } {
             p.expect(.RParen, ")")?
         }
         let vars_from = p.vars.len()
+        let hoists_from = p.hoists.len()
         handler = p.block_statement()?
-        if param != NONE { p.check_catch(param, handler, vars_from)? }
+        if param != NONE {
+            p.check_catch(param, handler, vars_from)?
+            if !(p.ast.e(param) is .Name(_)) { p.close_block([p.ast.item(names, i) for i in 0..names.len], hoists_from) }
+        }
     }
     if p.take(.Finally)? { finalizer = p.block_statement()? }
     if handler == NONE && finalizer == NONE { fail p.error("expected `catch` or `finally`") }
@@ -540,6 +567,7 @@ fn Parser.switch_(mut p: Parser) -> Stmt fails { SyntaxError } {
     p.expect(.LBrace, "{")?
     let outer = std.mem.take(mut p.names)
     let vars_from = p.vars.len()
+    let hoists_from = p.hoists.len()
     let cases: Vec<u32> = []
     while !p.take(.RBrace)? {
         if p.sees(.Default) {
@@ -560,6 +588,7 @@ fn Parser.switch_(mut p: Parser) -> Stmt fails { SyntaxError } {
         cases.push(p.ast.stmt(.Block { body, names: NO_SPAN }))
     }
     p.check_scope(p.names, vars_from, false, [])?
+    p.close_block(p.names, hoists_from)
     let names = std.mem.replace(mut p.names, move outer)
     .Switch { subject, cases: p.ast.list(cases), names: p.ast.list(names) }
 }
@@ -572,6 +601,8 @@ fn Parser.function_rest(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
     let in_generator = p.in_generator
     let scope = p.scope
     let suspends = p.suspends
+    let has_eval = p.has_eval
+    p.has_eval = false
     p.in_async = f.is_async
     p.in_generator = f.is_generator
     let has_super = f.is_method || f.is_constructor
@@ -599,6 +630,7 @@ fn Parser.function_rest(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
     p.in_generator = in_generator
     let function = p.function_body(move f)?
     p.scope = scope
+    p.has_eval = has_eval
     function
 }
 
@@ -610,6 +642,7 @@ fn Parser.function_body(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
     let vars = std.mem.take(mut p.vars)
     let names = std.mem.take(mut p.names)
     let labels = std.mem.take(mut p.labels)
+    let hoists = std.mem.take(mut p.hoists)
     let scope = p.scope
     let suspends = p.suspends
     let await_names = p.await_names
@@ -636,6 +669,7 @@ fn Parser.function_body(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
             for i in 0..f.params.len { p.ast.pattern_names(p.ast.item(f.params, i), mut param_names) }
             p.check_scope(p.names, 0, true, param_names)?
         }
+        f.hoisted = p.hoisted(p.names, f.params)
         let declared = p.ast.list(p.names)
         f.body = p.ast.stmt(.Block { body: p.ast.list(items), names: declared })
         f.is_strict = p.is_strict
@@ -650,6 +684,7 @@ fn Parser.function_body(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
     if f.returns_body { f.to = p.end }
     f.is_strict = f.is_strict || p.is_strict
     f.vars = p.ast.list(p.vars)
+    f.has_eval = p.has_eval
     p.allow_in = allow_in
     p.in_async = in_async
     p.in_generator = in_generator
@@ -657,6 +692,7 @@ fn Parser.function_body(mut p: Parser, move f: Function) -> u32 fails { SyntaxEr
     p.vars = move vars
     p.names = move names
     p.labels = move labels
+    p.hoists = move hoists
     p.scope = scope
     p.suspends = suspends
     p.await_names = await_names
@@ -688,7 +724,11 @@ fn Parser.arrow(mut p: Parser, params: Vec<u32>, is_async: bool, from: u64) -> u
     p.check_arrow_params(params)?
     p.expect(.Arrow, "=>")?
     let params_list = p.ast.list(params)
+    // The parameters were read before anyone knew what they were, so an `eval` in them, or one
+    // that came earlier in the function around, counts for the arrow function as well.
+    let has_eval = p.has_eval
     let function = p.function_body(Function { name: A_EMPTY, params: params_list, body: NONE, vars: NO_SPAN, is_arrow: true, is_async, from, to: 0 })?
+    p.has_eval = has_eval
     p.last_arrow = p.ast.expr(.Function(function))
     p.last_arrow
 }
@@ -1083,7 +1123,12 @@ fn Parser.postfix(mut p: Parser) -> u32 fails { SyntaxError } {
             .LParen => {
                 p.advance()?
                 let args = p.arguments()?
+                let is_eval = p.ast.e(e) is .Name(name) && name == A_EVAL
                 e = p.ast.expr(.Call { callee: e, args })
+                if is_eval {
+                    p.has_eval = true
+                    p.ast.evals.insert(e, p.scope)
+                }
             },
             .Template if !chained => e = p.tagged(e)?,
             .Template => fail p.error("a template cannot follow `?.`"),

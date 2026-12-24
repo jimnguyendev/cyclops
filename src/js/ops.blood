@@ -55,6 +55,10 @@ pub enum Op {
     SetGlobal(u32),
     SetGlobalStrict(u32),
     DeclareVar(u32),
+    /// The same for code of `eval`: the name can be deleted again.
+    DeclareLoose(u32),
+    /// The same for a function in a block, which gives way to a `let` of an earlier script.
+    DeclareHoisted(u32),
     DeclareLet(u32),
     DeclareConst(u32),
     InitGlobal(u32),
@@ -67,6 +71,10 @@ pub enum Op {
     /// Whether an object put before the variables by `with` has this name.
     WithHas(u32),
     ToObject,
+    /// An object for the variables that `eval` may add.
+    NewScope,
+    /// Like a call, but `eval` itself runs the code as part of this function.
+    DirectEval(u32),
     /// object value - value
     SetField(u32),
     /// object key - value
@@ -76,6 +84,7 @@ pub enum Op {
     /// object key value - value
     SetIndex,
     DeleteField(u32),
+    DeleteGlobal(u32),
     DeleteIndex,
     /// A fresh private name with the text of this one.
     NewPrivate(u32),
@@ -317,6 +326,39 @@ pub struct Program {
     pub regexes: Vec<(u32, u32)> = []
     pub marks: Vec<Mark> = []
     pub sources: Vec<Source> = []
+    pub evals: Vec<EvalSite> = []
+}
+
+/// How a variable that the code of `eval` sees relates to the function that calls it.
+@derive(Copy, Eq)
+pub enum Level {
+    /// It belongs to a function further out, or cannot clash with a `var`.
+    Outside,
+    /// A parameter or a `var`: a `var` of that name in the evaluated code means this one.
+    Variable,
+    /// Declared in a block. A `var` of that name is an error.
+    Lexical,
+}
+
+/// `capture` says where the function that calls `eval` has it.
+@derive(Copy)
+pub struct Visible { pub name: u32, pub kind: Bind, pub level: Level, pub needs_check: bool, pub capture: Capture }
+
+/// A call of `eval` by its name. The code it runs sees the variables around the call, so what the
+/// compiler knows about them is kept until then.
+pub struct EvalSite {
+    /// `NONE` if there is a spread among the arguments.
+    pub argc: u32
+    pub is_strict: bool
+    pub scope: Scope
+    /// From the outermost to the nearest.
+    pub names: Vec<Visible>
+    /// Those among `names` that hold the object of a `with`.
+    pub withs: Vec<u32>
+    /// The one that holds the object for new variables, or `NONE` outside of functions.
+    pub vars: u32
+    /// Private names and their atoms, the nearest last, and whether the atom is a variable.
+    pub privates: Vec<(u32, u32, bool)>
 }
 
 /// `lines` is where each line starts, once somebody asked. The parts of the prelude have no text
