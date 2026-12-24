@@ -1,0 +1,445 @@
+/// What only the prelude may call: timers, requests, the console, and the DOM in its raw form.
+///
+/// The object `host` with these functions is handed to the prelude and to nobody else.
+namespace cyclops.js
+
+@derive(Copy, Eq)
+pub enum HostFn {
+    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Defer
+    UrlPage, SetUrl, FunctionInfo, Report, IsClass, Digest, RunJobs, Pack, Unpack, SplitCss, CssRules
+}
+
+fn host_table() -> Vec<(str, HostFn)> {
+    [
+        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
+        ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
+        ("load", .Load), ("loadModule", .LoadModule), ("defer", .Defer), ("pageUrl", .UrlPage), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest)
+        ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules),
+    ]
+}
+
+fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value fails { Throw } {
+    let a = vm.arg(args, 0)
+    let b = vm.arg(args, 1)
+    match f {
+        .SetHook => {
+            let name = vm.to_utf8(a)?
+            vm.hooks.insert(name, b)
+        },
+        .SetProto => {
+            let place: u64 = match vm.to_utf8(a)? {
+                "iterator" => PROTO_ITERATOR, "date" => PROTO_DATE, "generator" => PROTO_GENERATOR, "asyncGenerator" => PROTO_ASYNC_GENERATOR
+                "mapIterator" => PROTO_MAP_ITERATOR, "setIterator" => PROTO_SET_ITERATOR
+                "element" => PROTO_ELEMENT, "text" => PROTO_TEXT, "comment" => PROTO_COMMENT, "document" => PROTO_DOCUMENT, "fragment" => PROTO_FRAGMENT
+                _ => return .Undefined,
+            }
+            if b is .Object(id) { vm.protos[place] = id } else { return .Object(vm.protos[place]) }
+        },
+        .Log => vm.console.push(ConsoleLine { kind: vm.to_utf8(a)?, text: vm.to_utf8(b)?, at_ms: vm.epoch_ms + vm.clock() }),
+        .Now => return .Number(vm.clock()),
+        .WallTime => return .Number(std.f64.floor(vm.epoch_ms + vm.clock())),
+        .SetTimer => {
+            // function, delay, whether to repeat, arguments
+            let delay = vm.to_number(b)?
+            let wait = if delay >= 0.0 { std.f64.min(delay, 2147483647.0) } else { 0.0 }
+            let id = vm.next_timer
+            vm.next_timer += 1
+            let every: Option<f64> = if vm.truthy(vm.arg(args, 2)) { .Some(std.f64.max(wait, 1.0)) } else { .None }
+            vm.timers.push(Timer { id, due_ms: vm.clock() + wait, every_ms: every, handler: a, args: vm.args_from(args, 3) })
+            return .Number(id.to_f64())
+        },
+        .ClearTimer => {
+            let id = vm.to_number(a)?
+            vm.timers.retain { timer => timer.id.to_f64() != id }
+        },
+        .Request => {
+            let kind = vm.to_utf8(a)?
+            let text = vm.to_utf8(b)?
+            let id = vm.next_request
+            vm.next_request += 1
+            let body: Vec<u8> = []
+            if vm.arg(args, 2) is .Object(o) && vm.objects[o.to_u64()].class is .Buffer(i) { body = vm.buffers[i.to_u64()].clone() }
+            vm.requests.push(Request { id, kind, text, body })
+            return .Number(id.to_f64())
+        },
+        .Cancel => {
+            let id = vm.to_number(a)?
+            // Answers whether it was still waiting here; otherwise the browser has to stop it.
+            let before = vm.requests.len()
+            vm.requests.retain { request => request.id.to_f64() != id }
+            return .Bool(vm.requests.len() < before)
+        },
+        .RandomBytes => {
+            let count = std.f64.min(vm.to_integer(a)?, 65536.0).to_u64()
+            return .Object(vm.new_buffer(vm.secret_bytes(count)))
+        },
+        .Binding => vm.binding_calls.push((vm.to_utf8(a)?, vm.to_utf8(b)?)),
+        .LoadModule => {
+            let source = vm.to_utf8(a)?
+            let url = vm.to_utf8(b)?
+            return vm.load_module(source, url)?
+        },
+        .Load => {
+            // Runs a script by its text, as an inserted `<script>` does.
+            let source = vm.to_utf8(a)?
+            let url = vm.to_utf8(b)?
+            return vm.run_script(source, url)?
+        },
+        .Defer => vm.jobs.push_back(.Call(a)),
+        .UrlPage => return vm.str_(vm.url.clone()),
+        .SetUrl => vm.url = vm.to_utf8(a)?,
+        .FunctionInfo => {
+            // The source of a function of a page; `undefined` for the browser's own.
+            if a is .Object(id) && vm.objects[id.to_u64()].class is .Function { code, .. } { return .Bool(vm.program.codes[code.to_u64()].source != 0) }
+        },
+        .Report => vm.report(a),
+        .Digest => {
+            // The name of the hash and a buffer.
+            let name = vm.to_utf8(a)?
+            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            let out: Vec<u8> = match name {
+                "SHA-1" => std.crypto.sha1(data).to_vec(),
+                "SHA-256" => std.crypto.sha256(data).to_vec(),
+                "SHA-384" => std.crypto.sha384(data).to_vec(),
+                "SHA-512" => std.crypto.sha512(data).to_vec(),
+                _ => return .Undefined,
+            }
+            return .Object(vm.new_buffer(move out))
+        },
+        .SplitCss => {
+            // Splits CSS at a character (a space stands for any white space) outside brackets and quotes.
+            let text = vm.to_utf8(a)?
+            let by = vm.to_utf8(b)?
+            let parts = cyclops.css.split(text, by.byte(0))
+            let out: Vec<Value> = [vm.str_(part) for part in parts]
+            return vm.array(move out)
+        },
+        .CssRules => {
+            // For each rule its head, its own declarations and the rules inside. No declarations: a statement.
+            let text = vm.to_utf8(a)?
+            let out: Vec<Value> = []
+            for rule in cyclops.css.rules(text) {
+                out.push(vm.str_(rule.head))
+                out.push(if rule.is_statement { .Undefined } else { vm.str_(rule.body) })
+                out.push(vm.str_(rule.nested))
+            }
+            return vm.array(move out)
+        },
+        .RunJobs => {
+            // The jobs a script left behind run before anything else does, even inside another job.
+            let before = std.mem.replace(mut vm.is_in_jobs, false)
+            vm.run_jobs()
+            vm.is_in_jobs = before
+        },
+        .Pack => {
+            let format = vm.to_utf8(a)?
+            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            return .Object(vm.new_buffer(pack(format, data)))
+        },
+        .Unpack => {
+            // `undefined` if the data is not what it says it is.
+            let format = vm.to_utf8(a)?
+            let data = vm.buffers[vm.this_buffer(b)?].clone()
+            return match unpack(format, data) { .Some(plain) => .Object(vm.new_buffer(move plain)), .None => .Undefined }
+        },
+        .IsClass => {
+            let name = vm.to_utf8(b)?
+            let .Object(id) = a else { return .Bool(false) }
+            return .Bool(match vm.objects[id.to_u64()].class {
+                .Error => name == "Error",
+                .RegExp(_) => name == "RegExp",
+                .Date(_) => name == "Date",
+                .Map(_) => name == "Map",
+                .Set(_) => name == "Set",
+                .Promise(_) => name == "Promise",
+                .Buffer(_) => name == "ArrayBuffer",
+                .Boxed => name == "Boxed",
+                .Generator(_) => name == "Generator",
+                .Proxy => name == "Proxy",
+                .Node(_) => name == "Node",
+                .Function { code, .. } => name == "class" && vm.program.codes[code.to_u64()].is_constructor,
+                _ => false,
+            })
+        },
+    }
+    .Undefined
+}
+
+const MAX_PLAIN: u64 = 128_000_000
+
+/// Compresses for `CompressionStream`. All three formats hold the same data in different wrappers.
+fn pack(format: str, data: Vec<u8>) -> Vec<u8> {
+    let whole = std.compress.gzip.compress(data)
+    if format == "gzip" { return whole }
+    let raw = whole.view_of()[10..whole.len() - 8].to_vec()
+    if format == "deflate-raw" { return raw }
+    let a: u32 = 1
+    let b: u32 = 0
+    for byte in data {
+        a = (a + byte.to_u32()) % 65521
+        b = (b + a) % 65521
+    }
+    let out: Vec<u8> = [0x78, 0x9c]
+    out.push_bytes(raw)
+    for part in [b >> 8, b & 255, a >> 8, a & 255] { out.push(part.to_u8()) }
+    out
+}
+
+fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
+    if format == "gzip" { return match (try std.compress.gzip.decompress(data, MAX_PLAIN)) { .Ok(plain) => .Some(plain), .Err(_) => .None } }
+    let is_wrapped = format == "deflate"
+    if is_wrapped && (data.len() < 6 || data[0] & 15 != 8) { return .None }
+    let inner = if is_wrapped { data.view_of()[2..data.len() - 4].to_vec() } else { data }
+    match (try std.compress.deflate.inflate(inner, std.compress.deflate.Options.default())) { .Ok(plain) => .Some(plain), .Err(_) => .None }
+}
+
+@derive(Copy, Eq)
+pub enum DomFn {
+    Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames
+    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Special
+}
+
+fn dom_table() -> Vec<(str, DomFn)> {
+    [
+        ("document", .Document), ("kind", .Kind), ("name", .Name), ("space", .Space), ("parent", .Parent), ("rootOf", .Root), ("first", .First), ("last", .Last), ("next", .Next)
+        ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
+        ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
+        ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById)
+        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("special", .Special),
+    ]
+}
+
+/// The object for a node, always the same one for the same node. `null` for none.
+pub fn Vm.node(mut vm: Vm, id: u64) -> Value {
+    if id == cyclops.dom.NIL { return .Null }
+    let key = id.to_u32()
+    if vm.wrappers.get_view(key) is .Some(object) { return .Object(object.to_owned()) }
+    let proto = match vm.document.nodes[id].kind {
+        .Element => PROTO_ELEMENT, .Text => PROTO_TEXT, .Comment => PROTO_COMMENT, .Document => PROTO_DOCUMENT, .Fragment => PROTO_FRAGMENT, .Doctype => PROTO_COMMENT
+    }
+    let object = vm.new_object(.Node(key), vm.protos[proto])
+    vm.wrappers.insert(key, object)
+    // Which class an element gets depends on its name, and the prelude knows the classes.
+    if vm.document.nodes[id].kind is .Element | .Doctype { let _ = try vm.call_hook("adopt", .Undefined, [.Object(object)]) }
+    .Object(object)
+}
+
+pub fn Vm.node_of(vm: Vm, value: Value) -> Option<u64> {
+    if value is .Object(id) && vm.objects[id.to_u64()].class is .Node(node) { .Some(node.to_u64()) } else { .None }
+}
+
+fn Vm.need_node(mut vm: Vm, value: Value) -> u64 fails { Throw } { vm.node_of(value) ?? fail vm.type_error("Illegal invocation: this is not a node") }
+
+fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value fails { Throw } {
+    let a = vm.arg(args, 0)
+    let b = vm.arg(args, 1)
+    match f {
+        .Document => return vm.node(cyclops.dom.ROOT),
+        .Changes => return .Number(vm.document.changes.to_f64()),
+        .Create => {
+            // kind, name or text, language
+            let text = vm.to_utf8(b)?
+            let kind: cyclops.dom.Kind = match vm.to_integer(a)?.to_u64() { 1 => .Element, 3 => .Text, 8 => .Comment, 9 => .Document, 10 => .Doctype, _ => .Fragment }
+            let id = if kind is .Element | .Doctype { vm.document.add(kind, text, "") } else { vm.document.add(kind, "", text) }
+            let space = vm.arg(args, 2)
+            if space is .Number(n) { vm.document.nodes[id].space = if n == 1.0 { .Svg } else if n == 2.0 { .Math } else { .Html } }
+            if kind == cyclops.dom.Kind.Element && text == "template" {
+                let content = vm.document.add(.Fragment, "", "")
+                vm.document.nodes[id].content = content
+            }
+            return vm.node(id)
+        },
+        .ParsePage => {
+            let source = vm.to_utf8(a)?
+            let root = vm.document.add(.Document, "", "")
+            cyclops.html.parse_page(mut vm.document, root, source)
+            return vm.node(root)
+        },
+        _ => {},
+    }
+    let node = vm.need_node(a)?
+    match f {
+        .Kind => .Number(match vm.document.nodes[node].kind { .Element => 1.0, .Text => 3.0, .Comment => 8.0, .Document => 9.0, .Doctype => 10.0, .Fragment => 11.0 }),
+        .Name => {
+            // Names repeat all the time; as atoms they are made once.
+            let atom = vm.atoms.of_str(vm.document.nodes[node].name)
+            vm.atom_value(atom)
+        },
+        .Space => .Number(match vm.document.nodes[node].space { .Html => 0.0, .Svg => 1.0, .Math => 2.0 }),
+        .Parent => vm.node(vm.document.nodes[node].parent),
+        .Root => {
+            let at = node
+            while vm.document.nodes[at].parent != cyclops.dom.NIL { at = vm.document.nodes[at].parent }
+            vm.node(at)
+        },
+        .First => vm.node(vm.document.nodes[node].first),
+        .Last => vm.node(vm.document.nodes[node].last),
+        .Next => vm.node(vm.document.nodes[node].next),
+        .Prev => vm.node(vm.document.nodes[node].prev),
+        .Content => vm.node(vm.document.nodes[node].content),
+        .Children => vm.node_list(vm.document.children(node)),
+        // node, position, only elements?
+        .ChildAt => {
+            let index = vm.to_integer(b)?.to_u64()
+            let elements = vm.truthy(vm.arg(args, 2))
+            let found = vm.document.child_at(node, index, elements)
+            if found == cyclops.dom.NIL { .Undefined } else { vm.node(found) }
+        },
+        .ChildCount => .Number(vm.document.child_count(node, vm.truthy(b)).to_f64()),
+        .Data => vm.str_(vm.document.nodes[node].text),
+        .SetData => {
+            vm.document.nodes[node].text = vm.to_utf8(b)?
+            vm.document.changes += 1
+            .Undefined
+        },
+        .Attr => {
+            let name = vm.to_utf8(b)?
+            if vm.document.attr(node, name) is .Some(value) { vm.str_(value) } else { .Null }
+        },
+        .HasAttr => {
+            let name = vm.to_utf8(b)?
+            .Bool(vm.document.has_attr(node, name))
+        },
+        .SetAttr => {
+            let name = vm.to_utf8(b)?
+            let value = vm.to_utf8(vm.arg(args, 2))?
+            vm.document.set_attr(node, name, value)
+            .Undefined
+        },
+        .RemoveAttr => {
+            let name = vm.to_utf8(b)?
+            vm.document.remove_attr(node, name)
+            .Undefined
+        },
+        .AttrNames => {
+            let out: Vec<Value> = []
+            for i in 0..vm.document.nodes[node].attrs.len() { out.push(vm.str_(vm.document.nodes[node].attrs[i].name)) }
+            vm.array(move out)
+        },
+        .Insert => {
+            let child = vm.need_node(b)?
+            let before = vm.node_of(vm.arg(args, 2)) ?? cyclops.dom.NIL
+            .Bool(vm.document.insert_before(node, child, before))
+        },
+        .Detach => {
+            vm.document.detach(node)
+            .Undefined
+        },
+        .Inner => vm.str_(vm.document.inner_html(node)),
+        .Outer => vm.str_(vm.document.outer_html(node)),
+        .SetInner => {
+            let source = vm.to_utf8(b)?
+            cyclops.html.parse_into(mut vm.document, node, source)
+            .Undefined
+        },
+        .Text => vm.str_(vm.document.text_content(node)),
+        .SetText => {
+            let text = vm.to_utf8(b)?
+            vm.document.set_text_content(node, text)
+            .Undefined
+        },
+        .Query | .Matches => {
+            // For `Query` a third argument asks for all.
+            let selector = vm.parse_selector(b)?
+            if f == DomFn.Matches { return .Bool(vm.selectors[selector].matches_in(vm.document, node, node)) }
+            let all = vm.truthy(vm.arg(args, 2))
+            let found = vm.selectors[selector].select(vm.document, node, !all)
+            if all { vm.node_list(found) } else { vm.node(if found.is_empty() { cyclops.dom.NIL } else { found[0] }) }
+        },
+        .ById => {
+            let id = vm.to_utf8(b)?
+            vm.node(vm.document.by_id(node, id))
+        },
+        .ByTag => {
+            let name = vm.to_utf8(b)?
+            let found: Vec<u64> = []
+            let at = vm.document.after(node, node)
+            while at != cyclops.dom.NIL {
+                if vm.document.nodes[at].kind == cyclops.dom.Kind.Element && (name == "*" || vm.document.nodes[at].name == name) { found.push(at) }
+                at = vm.document.after(at, node)
+            }
+            vm.node_list(found)
+        },
+        .Special => {
+            // The elements in here, itself included, that do something once they are in a page.
+            let found: Vec<u64> = []
+            let at = node
+            while at != cyclops.dom.NIL {
+                if vm.document.nodes[at].kind == cyclops.dom.Kind.Element && (acts_alone(vm.document.nodes[at].name) || vm.document.has_attr(at, "is")) { found.push(at) }
+                at = vm.document.after(at, node)
+            }
+            vm.node_list(found)
+        },
+        .IsInside => {
+            let other = vm.need_node(b)?
+            .Bool(vm.document.is_inside(node, other))
+        },
+        .Compare => {
+            // Which of two nodes comes first: -1, 0 or 1; `undefined` in different trees.
+            let other = vm.need_node(b)?
+            if node == other { return .Number(0.0) }
+            let x = vm.path_to(node)
+            let y = vm.path_to(other)
+            if x[0] != y[0] { return .Undefined }
+            let i: u64 = 0
+            while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
+            if i == x.len() { return .Number(-1.0) }
+            if i == y.len() { return .Number(1.0) }
+            let at = x[i]
+            while at != cyclops.dom.NIL {
+                if at == y[i] { return .Number(-1.0) }
+                at = vm.document.nodes[at].next
+            }
+            .Number(1.0)
+        },
+        .Copy => vm.node(vm.document.duplicate(node, vm.truthy(b))),
+        _ => .Undefined,
+    }
+}
+
+/// Scripts run, images load, and names with a hyphen may be custom elements.
+fn acts_alone(name: str) -> bool {
+    match name {
+        "script" | "style" | "link" | "img" | "iframe" | "base" | "input" | "button" | "select" | "textarea" | "option" | "details" | "dialog" => true,
+        _ => name.contains("-"),
+    }
+}
+
+fn Vm.path_to(vm: Vm, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = [node]
+    let at = vm.document.nodes[node].parent
+    while at != cyclops.dom.NIL {
+        out.push(at)
+        at = vm.document.nodes[at].parent
+    }
+    out.reverse()
+    out
+}
+
+pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value {
+    let items: Vec<Value> = []
+    // The wrappers of the first ones must survive while the others are made; `wrappers` holds them.
+    for id in ids { items.push(vm.node(id)) }
+    vm.array(move items)
+}
+
+/// Pages ask for the same few selectors again and again, so parsed ones are kept.
+fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 fails { Throw } {
+    let text = vm.to_utf8(value)?
+    if vm.selector_cache.get_view(text) is .Some(i) { return i.to_owned() }
+    let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(text)
+    match move parsed {
+        .Ok(selector) => {
+            let i = vm.selectors.len()
+            vm.selectors.push(move selector)
+            vm.selector_cache.insert(text, i)
+            i
+        },
+        .Err(_) => {
+            // The hook throws a DOMException, which only the prelude can make.
+            let message = vm.str_("'${text}' is not a valid selector")
+            let _ = vm.call_hook("dom.syntax", .Undefined, [message])?
+            fail vm.error(.SyntaxError, "not a valid selector")
+        },
+    }
+}

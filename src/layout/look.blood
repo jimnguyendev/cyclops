@@ -1,0 +1,273 @@
+/// The style of one element with everything the layout asks for, read once.
+namespace cyclops.layout
+
+/// How an element stands among its neighbours.
+@derive(Copy, Eq)
+enum Outer { None, Contents, Inline, InlineBlock, Block }
+
+/// How it places what it holds.
+@derive(Copy, Eq)
+enum Inner { Flow, Flex, Box, Grid, Row }
+
+@derive(Copy, Eq)
+enum Align { Stretch, Start, Center, End }
+
+@derive(Copy, Eq)
+enum Spread { Start, Center, End, Between, Around, Evenly }
+
+@derive(Copy)
+struct Sides { top: f64, right: f64, bottom: f64, left: f64 }
+
+@derive(Copy)
+struct Look {
+    /// When this was read, see `Styles.look`.
+    at: u64
+    supplies: u64
+    size: f64
+    outer: Outer
+    inner: Inner
+    display: u32
+    position: u32
+    /// Stands out of the flow: `absolute` or `fixed`.
+    is_out: bool
+    float: u32
+    clear: u32
+    width: u32
+    height: u32
+    min_width: u32
+    max_width: u32
+    min_height: u32
+    max_height: u32
+    top: u32
+    right: u32
+    bottom: u32
+    left: u32
+    margin: (u32, u32, u32, u32)
+    padding: (u32, u32, u32, u32)
+    border: Sides
+    is_border_box: bool
+    clips: bool
+    is_moved: bool
+    direction: u32
+    justify: Spread
+    align_items: Align
+    align_self: Option<Align>
+    grow: f64
+    shrink: f64
+    basis: u32
+    wraps: bool
+    order: f64
+    columns: u32
+    column: u32
+    column_end: u32
+    row_gap: u32
+    column_gap: u32
+    text_align: Align
+    white_space: u32
+    keeps_space: bool
+    never_wraps: bool
+    line_height: f64
+    /// The size it has without any content, as images and fields do.
+    natural: Option<(f64, f64)>
+}
+
+/// The place of the look of `node` in `looks`.
+fn Styles.look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u64 {
+    while s.slots.len() <= node { s.slots.push(NONE) }
+    let now = doc.changes + 1
+    let slot = s.slots[node]
+    if slot != NONE && s.looks[slot.to_u64()].at == now && s.looks[slot.to_u64()].supplies == s.supplies + s.generation { return slot.to_u64() }
+    let look = s.read_look(doc, node)
+    if slot == NONE {
+        s.slots[node] = s.looks.len().to_u32()
+        s.looks.push(look)
+    } else { s.looks[slot.to_u64()] = look }
+    s.slots[node].to_u64()
+}
+
+fn Styles.is_word(s: Styles, word: u32, part: str) -> bool { s.words.texts[word.to_u64()].contains(part) }
+
+fn Styles.side(mut s: Styles, doc: cyclops.dom.Document, node: u64, style: u32, width: u32, size: f64) -> f64 {
+    let kind = s.specified(doc, node, style)
+    if kind == V_NONE || s.words.texts[kind.to_u64()] == "hidden" { return 0.0 }
+    let w = s.specified(doc, node, width)
+    match s.words.texts[w.to_u64()] {
+        "thin" => 1.0,
+        "medium" => 3.0,
+        "thick" => 5.0,
+        _ => either(s.pixels(doc, w, UNKNOWN, size), 0.0),
+    }
+}
+
+fn Styles.number(s: Styles, word: u32) -> f64 { read_number(s.words.texts[word.to_u64()]) ?? 0.0 }
+
+fn Styles.align(s: Styles, word: u32) -> Align {
+    let text = s.words.texts[word.to_u64()]
+    if text is "normal" | "stretch" { .Stretch } else if text.contains("center") { .Center } else if text.ends_with("end") || text == "right" { .End } else { .Start }
+}
+
+fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look {
+    let size = s.font_size(doc, node)
+    let space = doc.nodes[node].space
+    let display = s.specified(doc, node, P_DISPLAY)
+    if space != cyclops.dom.Space.Html { display = if doc.nodes[node].name == "svg" { V_INLINE_BLOCK } else if display == V_NONE { V_NONE } else { V_INLINE } }
+    let shown = s.words.text(display)
+    let outer: Outer = match shown {
+        "none" => .None,
+        "contents" => .Contents,
+        "inline" => .Inline,
+        _ => if shown.starts_with("inline") { .InlineBlock } else { .Block },
+    }
+    let inner: Inner = match shown {
+        "flex" | "inline-flex" => .Flex,
+        "-webkit-box" | "-webkit-inline-box" => .Box,
+        "grid" | "inline-grid" => .Grid,
+        "table-row" => .Row,
+        _ => .Flow,
+    }
+    let position = s.specified(doc, node, P_POSITION)
+    let sides = Sides {
+        top: s.side(doc, node, P_BORDER_TOP_STYLE, P_BORDER_TOP_WIDTH, size)
+        right: s.side(doc, node, P_BORDER_RIGHT_STYLE, P_BORDER_RIGHT_WIDTH, size)
+        bottom: s.side(doc, node, P_BORDER_BOTTOM_STYLE, P_BORDER_BOTTOM_WIDTH, size)
+        left: s.side(doc, node, P_BORDER_LEFT_STYLE, P_BORDER_LEFT_WIDTH, size)
+    }
+    let justify = s.words.text(s.specified(doc, node, P_JUSTIFY_CONTENT))
+    let own_align = s.specified(doc, node, P_ALIGN_SELF)
+    let white_space = s.specified(doc, node, P_WHITE_SPACE)
+    let white = s.words.text(white_space)
+    let line = s.specified(doc, node, P_LINE_HEIGHT)
+    let line_height = if line == V_NORMAL { size * 1.15 } else {
+        match s.words.length(line) {
+            .Of(n, unit) if unit is .Px && !s.words.texts[line.to_u64()].ends_with("px") => n * size,
+            _ => either(s.pixels(doc, line, size, size), size * 1.15),
+        }
+    }
+    let text_align = s.words.text(s.specified(doc, node, P_TEXT_ALIGN))
+    let overflow = s.specified(doc, node, P_OVERFLOW_Y)
+    Look {
+        at: doc.changes + 1, supplies: s.supplies + s.generation, size, outer, inner, display, position
+        is_out: position == V_ABSOLUTE || position == V_FIXED
+        float: s.specified(doc, node, P_FLOAT), clear: s.specified(doc, node, P_CLEAR)
+        width: s.specified(doc, node, P_WIDTH), height: s.specified(doc, node, P_HEIGHT)
+        min_width: s.specified(doc, node, P_MIN_WIDTH), max_width: s.specified(doc, node, P_MAX_WIDTH)
+        min_height: s.specified(doc, node, P_MIN_HEIGHT), max_height: s.specified(doc, node, P_MAX_HEIGHT)
+        top: s.specified(doc, node, P_TOP), right: s.specified(doc, node, P_RIGHT), bottom: s.specified(doc, node, P_BOTTOM), left: s.specified(doc, node, P_LEFT)
+        margin: (s.specified(doc, node, P_MARGIN_TOP), s.specified(doc, node, P_MARGIN_RIGHT), s.specified(doc, node, P_MARGIN_BOTTOM), s.specified(doc, node, P_MARGIN_LEFT))
+        padding: (s.specified(doc, node, P_PADDING_TOP), s.specified(doc, node, P_PADDING_RIGHT), s.specified(doc, node, P_PADDING_BOTTOM), s.specified(doc, node, P_PADDING_LEFT))
+        border: sides, is_border_box: s.specified(doc, node, P_BOX_SIZING) == V_BORDER_BOX, clips: overflow != V_VISIBLE
+        is_moved: s.specified(doc, node, P_TRANSFORM) != V_NONE
+        direction: s.specified(doc, node, P_FLEX_DIRECTION)
+        justify: match justify {
+            "space-between" => .Between,
+            "space-around" => .Around,
+            "space-evenly" => .Evenly,
+            "end" | "flex-end" => .End,
+            _ => if justify.contains("center") { .Center } else if justify.contains("right") { .End } else { .Start },
+        }
+        align_items: s.align(s.specified(doc, node, P_ALIGN_ITEMS)), align_self: if own_align == V_AUTO { .None } else { .Some(s.align(own_align)) }
+        grow: s.number(s.specified(doc, node, P_FLEX_GROW)), shrink: s.number(s.specified(doc, node, P_FLEX_SHRINK)), basis: s.specified(doc, node, P_FLEX_BASIS)
+        wraps: s.specified(doc, node, P_FLEX_WRAP) != V_NOWRAP, order: s.number(s.specified(doc, node, P_ORDER))
+        columns: s.specified(doc, node, P_GRID_TEMPLATE_COLUMNS), column: s.specified(doc, node, P_GRID_COLUMN), column_end: s.specified(doc, node, P_GRID_COLUMN_END)
+        row_gap: s.specified(doc, node, P_ROW_GAP), column_gap: s.specified(doc, node, P_COLUMN_GAP)
+        text_align: if text_align.contains("center") { .Center } else if text_align is "right" | "end" { .End } else { .Start }
+        white_space, keeps_space: white is "pre" | "pre-wrap" | "pre-line" | "break-spaces", never_wraps: white is "nowrap" | "pre", line_height
+        natural: s.natural(doc, node, size)
+    }
+}
+
+fn Styles.attr_number(s: Styles, doc: cyclops.dom.Document, node: u64, name: str, otherwise: f64) -> f64 {
+    let text = doc.attr(node, name) ?? return otherwise
+    let src: [u8] = text
+    let end = number_end(src, 0)
+    let n = read_number(text[0..end].clone()) ?? return otherwise
+    if n == 0.0 { otherwise } else { n }
+}
+
+/// The sizes that some elements have without any content.
+fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, size: f64) -> Option<(f64, f64)> {
+    let n = doc.nodes[node].name
+    if doc.nodes[node].space != cyclops.dom.Space.Html {
+        if n != "svg" { return .None }
+        let is_part = (doc.attr(node, "width") ?? "").ends_with("%")
+        return .Some((if is_part { 300.0 } else { s.attr_number(doc, node, "width", 300.0) }, if is_part { 150.0 } else { s.attr_number(doc, node, "height", 150.0) }))
+    }
+    let line = std.f64.floor(size * 1.15 + 0.5)
+    .Some(match n {
+        "input" => {
+            let value = doc.attr(node, " value") ?? doc.attr(node, "value") ?? ""
+            match cyclops.html.lower(doc.attr(node, "type") ?? "text") {
+                "checkbox" | "radio" => (13.0, 13.0),
+                "range" => (129.0, 16.0),
+                "color" => (50.0, 27.0),
+                "file" => (253.0, 21.0),
+                "submit" => (text_width(if value.is_empty() { "Submit" } else { value }, size) + 4.0, line),
+                "reset" => (text_width(if value.is_empty() { "Reset" } else { value }, size) + 4.0, line),
+                "button" => (text_width(value, size) + 4.0, line),
+                "image" => (s.attr_number(doc, node, "width", 0.0), s.attr_number(doc, node, "height", 0.0)),
+                _ => (size * 0.5 * s.attr_number(doc, node, "size", 20.0) + 47.0 * (size / 13.3333), line),
+            }
+        },
+        "textarea" => (s.attr_number(doc, node, "cols", 20.0) * size * 0.6 + 17.0, s.attr_number(doc, node, "rows", 2.0) * line),
+        "select" => {
+            let most: f64 = 0.0
+            for at in doc.descendants(node) {
+                if doc.nodes[at].name != "option" || !doc.is_element(at) { continue }
+                let label = doc.attr(at, "label") ?? ""
+                if label.is_empty() { label = collapsed(doc.text_content(at)).trim().clone() }
+                most = std.f64.max(most, text_width(label, size))
+            }
+            let rows = s.attr_number(doc, node, "size", 1.0)
+            (most + 22.0, if rows > 1.0 { rows * 17.0 } else { 19.0 })
+        },
+        "img" => {
+            let image = s.images.lookup(node) ?? (0.0, 0.0)
+            (s.attr_number(doc, node, "width", image.0), s.attr_number(doc, node, "height", image.1))
+        },
+        "canvas" | "iframe" | "video" | "embed" | "object" => (s.attr_number(doc, node, "width", 300.0), s.attr_number(doc, node, "height", 150.0)),
+        "audio" => if doc.has_attr(node, "controls") { (300.0, 54.0) } else { (0.0, 0.0) },
+        "progress" => (size * 10.0, size),
+        "meter" => (size * 5.0, size),
+        "br" => (0.0, 0.0),
+        _ => return .None,
+    })
+}
+
+// Text
+
+/// White space as one space each.
+fn collapsed(text: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let src: [u8] = text
+    let was_space = false
+    for i in 0..src.len {
+        let c = src[i]
+        if c is ' ' | '\t' | '\n' | '\r' | 12 {
+            if !was_space { out.push(' ') }
+            was_space = true
+        } else {
+            out.push(c)
+            was_space = false
+        }
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// How wide a character is, as a part of the size of the text. There are no fonts here.
+fn char_width(c: u32) -> f64 {
+    if c > 0xffff { return 2.0 }
+    if c > 0x2e7f { return 1.0 }
+    if c < 128 {
+        let b = c.to_u8()
+        if b is 'i' | 'l' | 'j' | 't' | 'f' | 'r' | 'I' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' | '(' | ')' | '[' | ']' | ' ' { return 0.28 }
+        if b is 'm' | 'w' | 'M' | 'W' | '@' | '%' { return 0.85 }
+        if b >= 'A' && b <= 'Z' { return 0.67 }
+    }
+    0.5
+}
+
+fn text_width(text: str, size: f64) -> f64 {
+    let n: f64 = 0.0
+    for c in text.chars() { n += char_width(c) }
+    n * size
+}

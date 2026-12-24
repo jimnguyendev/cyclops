@@ -1,0 +1,675 @@
+/// The commands that the browser answers itself.
+namespace cyclops.cdp
+
+priv fn need(params: std.json.Cursor, name: str) -> str fails { Refused } {
+    cyclops.page.maybe(params, name) ?? fail Refused { code: BAD_PARAMS, message: "Invalid parameters: '${name}' must be a string" }
+}
+
+priv fn json_of(c: std.json.Cursor) -> str { try { std.text.from_utf8_lossy(c.raw()?) } catch { std.json.Bad { .. } => "{}" } }
+
+priv fn sub(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> { try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None } }
+
+/// The elements of a list, each as JSON of its own; none if there is no such list.
+priv fn items(c: std.json.Cursor, key: str) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let .Some(found) = sub(c, key) else { return out }
+    let list = found
+    try { while list.next_elem()? is .Some(item) { out.push(item.raw()?.to_vec()) } } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+/// `{"type": "page", "exclude": true}` rules; what a client does not say means pages.
+priv fn filter(params: std.json.Cursor) -> Vec<(str, bool)> {
+    let rules: Vec<(str, bool)> = []
+    for item in items(params, "filter") {
+        let r = std.json.Cursor.new(item)
+        rules.push((cyclops.page.text(r, "type"), cyclops.page.flag(r, "exclude")))
+    }
+    if rules.is_empty() { [("browser", true), ("tab", true), ("", false)] } else { rules }
+}
+
+/// Which tab a target's name stands for, and which of its two targets.
+priv fn Browser.find(b: Browser, name: str) -> (u64, Kind) fails { Refused } {
+    for t in b.targets {
+        if page_name(t.tab.id) == name { return (t.tab.id, .Page) }
+        if tab_name(t.tab.id) == name { return (t.tab.id, .Tab) }
+    }
+    fail Refused { code: BAD_PARAMS, message: "No target with given id found" }
+}
+
+priv fn Browser.context(b: Browser, params: std.json.Cursor) -> u64 fails { Refused } {
+    let name = cyclops.page.text(params, "browserContextId")
+    if name.is_empty() || name == context_name(0) { return 0 }
+    for c in b.contexts { if context_name(c) == name { return c } }
+    fail Refused { code: BAD_PARAMS, message: "Failed to find browser context with id ${name}" }
+}
+
+/// Answers a command, or `None` if the answer comes later.
+pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.json.Cursor) -> Option<str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    if method.starts_with("Target.") || method.starts_with("Browser.") || method.starts_with("Storage.") { return .Some(b.run_browser(s, method, params)?) }
+    if b.sessions[s].kind != Kind.Page {
+        // The "tab" around a page only exists to be attached to.
+        if method is "Runtime.runIfWaitingForDebugger" | "SystemInfo.getProcessInfo" | "Security.setIgnoreCertificateErrors" | "Log.enable" | "Tracing.end" { return .Some("{}") }
+        fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" }
+    }
+    let .Some(i) = b.target(b.sessions[s].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
+    let answer = if method.starts_with("Page.") { b.run_page(s, i, id, method, params)? }
+        else if method.starts_with("Network.") { b.run_network(s, i, method, params)? }
+        else if method.starts_with("Fetch.") { b.run_fetch(s, i, method, params)? }
+        else if method.starts_with("Emulation.") { b.run_emulation(i, method, params)? }
+        else { b.run_rest(s, i, id, method, params)? }
+    match answer {
+        .Yes(json) => .Some(json),
+        .Later => .None,
+        .Unknown => b.ask_page(s, id, method, json_of(params))?,
+    }
+}
+
+priv enum Answer { Yes(str), Later, Unknown }
+
+priv const DONE: str = "{}"
+
+priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.json.Cursor) -> str
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    match method {
+        "Browser.getVersion" => "{\"protocolVersion\":\"1.3\",\"product\":\"Chrome/${cyclops.CHROME_VERSION} Cyclops/${cyclops.VERSION}\",\"revision\":\"\",\"userAgent\":${q(cyclops.USER_AGENT)},\"jsVersion\":\"\"}",
+        "Browser.close" => {
+            b.is_closing = true
+            DONE
+        },
+        "Browser.getWindowForTarget" => "{\"windowId\":1,\"bounds\":{\"left\":0,\"top\":0,\"width\":1280,\"height\":720,\"windowState\":\"normal\"}}",
+        "Browser.getWindowBounds" => "{\"bounds\":{\"left\":0,\"top\":0,\"width\":1280,\"height\":720,\"windowState\":\"normal\"}}",
+        // There is no window, no question about permissions, and downloads are not saved.
+        "Browser.setWindowBounds" | "Browser.grantPermissions" | "Browser.setPermission" | "Browser.resetPermissions" | "Browser.setDownloadBehavior" => DONE,
+        "Target.setDiscoverTargets" => {
+            if !cyclops.page.flag(params, "discover") {
+                b.sessions[s].discovers = .None
+                return DONE
+            }
+            let rules = filter(params)
+            b.sessions[s].discovers = .Some(rules)
+            if wants(b.sessions[s].discovers, .Browser) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${browser_info()}}") }
+            for i in 0..b.targets.len() {
+                for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
+            }
+            DONE
+        },
+        "Target.setAutoAttach" => {
+            if !cyclops.page.flag(params, "autoAttach") {
+                b.sessions[s].attaches = .None
+                return DONE
+            }
+            b.sessions[s].attaches = .Some(filter(params))
+            b.sessions[s].makes_wait = cyclops.page.flag(params, "waitForDebuggerOnStart")
+            let parent = b.sessions[s].id.clone()
+            let client = b.sessions[s].client
+            let tabs: Vec<u64> = [t.tab.id for t in b.targets]
+            for tab in tabs {
+                // The browser's session finds tabs or pages, a tab's session its page.
+                let kinds: Vec<Kind> = match b.sessions[s].kind { .Browser => [.Tab, .Page], .Tab => if b.sessions[s].tab == tab { [.Page] } else { [] }, .Page => [] }
+                for kind in kinds {
+                    let is_there = b.sessions.any { x => x.client == client && x.parent == parent && x.tab == tab && x.kind == kind && !x.id.is_empty() }
+                    if wants(b.sessions[s].attaches, kind) && !is_there {
+                        let waits = b.target(tab) is .Some(i) && b.targets[i].first_visit.is_some()
+                        let _ = b.attach(s, tab, kind, waits)
+                    }
+                }
+            }
+            DONE
+        },
+        "Target.createTarget" => {
+            let context = b.context(params)?
+            let url = need(params, "url")?
+            let tab = b.open(context, 0, cyclops.page.Visit { url: address_of(url) })
+            "{\"targetId\":${q(page_name(tab))}}"
+        },
+        "Target.getTargets" => {
+            let rules = Option.Some(filter(params))
+            let list: Vec<str> = []
+            for i in 0..b.targets.len() { for kind in [Kind.Tab, Kind.Page] { if wants(rules, kind) { list.push(b.info(i, kind)) } } }
+            "{\"targetInfos\":[${std.text.join(list, ",")}]}"
+        },
+        "Target.getTargetInfo" => {
+            let name = cyclops.page.text(params, "targetId")
+            let tab = b.sessions[s].tab
+            let kind = b.sessions[s].kind
+            if !name.is_empty() && name != "BR0W5E2" {
+                let found = b.find(name)?
+                tab = found.0
+                kind = found.1
+            } else if name == "BR0W5E2" { tab = 0 }
+            let .Some(i) = b.target(tab) else { return "{\"targetInfo\":${browser_info()}}" }
+            "{\"targetInfo\":${b.info(i, kind)}}"
+        },
+        "Target.attachToTarget" => {
+            let (tab, kind) = b.find(need(params, "targetId")?)?
+            "{\"sessionId\":${q(b.attach(s, tab, kind, false))}}"
+        },
+        "Target.attachToBrowserTarget" => "{\"sessionId\":${q(b.attach(s, 0, .Browser, false))}}",
+        "Target.detachFromTarget" => {
+            let session = cyclops.page.text(params, "sessionId")
+            b.detach(b.sessions[s].client, if session.is_empty() { b.sessions[s].id.clone() } else { session })
+            DONE
+        },
+        "Target.closeTarget" => {
+            let (tab, _) = b.find(need(params, "targetId")?)?
+            b.shut(tab)
+            "{\"success\":true}"
+        },
+        "Target.activateTarget" => DONE,
+        "Target.createBrowserContext" => {
+            b.shared.net.jars.push(cyclops.net.Jar {})
+            let context = b.shared.net.jars.len() - 1
+            b.contexts.push(context)
+            "{\"browserContextId\":${q(context_name(context))}}"
+        },
+        "Target.getBrowserContexts" => {
+            let names: Vec<str> = [q(context_name(c)) for c in b.contexts]
+            "{\"browserContextIds\":[${std.text.join(names, ",")}],\"defaultBrowserContextId\":${q(context_name(0))}}"
+        },
+        "Target.disposeBrowserContext" => {
+            let context = b.context(params)?
+            if context == 0 { fail Refused { code: SERVER, message: "The default context cannot be disposed" } }
+            let tabs: Vec<u64> = [t.tab.id for t in b.targets if t.tab.context == context]
+            for tab in tabs { b.shut(tab) }
+            b.contexts.retain { c => c != context }
+            b.shared.net.jars[context] = cyclops.net.Jar {}
+            b.shared.stores.retain { x => x.context != context }
+            DONE
+        },
+        "Storage.getCookies" => {
+            let context = b.context(params)?
+            let all: Vec<u64> = []
+            for k in 0..b.shared.net.jars[context].cookies.len() { all.push(k) }
+            "{\"cookies\":${b.cookies_json(context, all)}}"
+        },
+        "Storage.setCookies" => {
+            let context = b.context(params)?
+            for item in items(params, "cookies") {
+                let c = std.json.Cursor.new(item)
+                b.put_cookie(context, "", c)?
+            }
+            b.show_cookies()
+            DONE
+        },
+        "Storage.clearCookies" => {
+            let context = b.context(params)?
+            b.shared.net.jars[context].cookies.clear()
+            b.show_cookies()
+            DONE
+        },
+        "Storage.clearDataForOrigin" => {
+            let origin = cyclops.page.text(params, "origin")
+            b.shared.stores.retain { x => x.origin != origin }
+            DONE
+        },
+        _ => fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" },
+    }
+}
+
+/// People write `example.com`.
+pub fn address_of(text: str) -> str {
+    let url = text.trim().clone()
+    if url.is_empty() { return "about:blank" }
+    if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") || url.starts_with("javascript:") { url } else { "http://${url}" }
+}
+
+priv fn Browser.go_to(mut b: Browser, s: u64, i: u64, id: i64, move visit: cyclops.page.Visit) -> Answer
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let number = b.targets[i].tab.visit(mut b.shared, visit)
+    b.await_page(s, id, number)
+    .Later
+}
+
+priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    let tab = b.targets[i].tab.id
+    match method {
+        "Page.enable" => b.sessions[s].has_page = true,
+        "Page.disable" => b.sessions[s].has_page = false,
+        "Page.setLifecycleEventsEnabled" => b.sessions[s].has_life = cyclops.page.flag(params, "enabled"),
+        "Page.getFrameTree" => return .Yes("{\"frameTree\":{\"frame\":${b.frame(i)}}}"),
+        "Page.getResourceTree" => return .Yes("{\"frameTree\":{\"frame\":${b.frame(i)},\"resources\":[]}}"),
+        "Page.navigate" => {
+            let url = address_of(need(params, "url")?)
+            let here = b.targets[i].tab.url.clone()
+            let hash = url.find("#") ?? url.len()
+            if hash < url.len() && url != here && url[0..hash] == here[0..here.find("#") ?? here.len()] {
+                b.targets[i].tab.run("location.href = ${q(url)}", "")
+                return .Yes("{\"frameId\":${q(page_name(tab))}}")
+            }
+            if url.starts_with("javascript:") { fail Refused { code: SERVER, message: "Cannot navigate to a javascript: address" } }
+            return b.go_to(s, i, id, cyclops.page.Visit { url, referrer: cyclops.page.text(params, "referrer") })
+        },
+        "Page.reload" => {
+            let url = b.targets[i].tab.url.clone()
+            let step = b.targets[i].tab.place
+            let _ = b.targets[i].tab.visit(mut b.shared, cyclops.page.Visit { url, step: .Some(step) })
+        },
+        "Page.stopLoading" => b.targets[i].tab.stop(mut b.shared),
+        "Page.getNavigationHistory" => {
+            let entries: Vec<str> = []
+            for at in 0..b.targets[i].tab.history.len() {
+                let stop: view cyclops.page.Stop = b.targets[i].tab.history[at]
+                let title = if at == b.targets[i].tab.place { b.targets[i].tab.title() } else { stop.title.clone() }
+                entries.push("{\"id\":${stop.id},\"url\":${q(stop.url)},\"userTypedURL\":${q(stop.url)},\"title\":${q(title)},\"transitionType\":\"typed\"}")
+            }
+            return .Yes("{\"currentIndex\":${b.targets[i].tab.place},\"entries\":[${std.text.join(entries, ",")}]}")
+        },
+        "Page.navigateToHistoryEntry" => {
+            let wanted = cyclops.page.number(params, "entryId")
+            for at in 0..b.targets[i].tab.history.len() {
+                if b.targets[i].tab.history[at].id != wanted { continue }
+                let _ = b.targets[i].tab.go(mut b.shared, at)
+                return .Yes(DONE)
+            }
+            fail Refused { code: SERVER, message: "No entry with passed id" }
+        },
+        "Page.resetNavigationHistory" => {
+            let here = b.targets[i].tab.history[b.targets[i].tab.place].clone()
+            b.targets[i].tab.history = [here]
+            b.targets[i].tab.place = 0
+        },
+        "Page.addScriptToEvaluateOnNewDocument" => {
+            let source = need(params, "source")?
+            let world = cyclops.page.text(params, "worldName")
+            let number = b.fresh()
+            b.targets[i].tab.first_scripts.push((number, source.clone()))
+            if !world.is_empty() && !b.targets[i].world_names.contains(world) {
+                b.targets[i].world_names.push(world.clone())
+                b.add_world(i, world)
+            }
+            if cyclops.page.flag(params, "runImmediately") { b.targets[i].tab.run(source, "") }
+            return .Yes("{\"identifier\":\"${number}\"}")
+        },
+        "Page.removeScriptToEvaluateOnNewDocument" => {
+            let number = std.num.parse_u64(cyclops.page.text(params, "identifier")) ?? 0
+            b.targets[i].tab.first_scripts.retain { x => x.0 != number }
+        },
+        "Page.createIsolatedWorld" => {
+            let name = cyclops.page.text(params, "worldName")
+            for w in 1..b.targets[i].worlds.len() { if b.targets[i].worlds[w].1 == name { return .Yes("{\"executionContextId\":${b.targets[i].worlds[w].0}}") } }
+            return .Yes("{\"executionContextId\":${b.add_world(i, name)}}")
+        },
+        "Page.close" => b.shut(tab),
+        "Page.handleJavaScriptDialog" => {
+            // Pages do not stop for a dialog here, so this answers the next one.
+            let text = b.targets[i].tab.vm.str_(cyclops.page.text(params, "promptText"))
+            b.targets[i].tab.vm.run_hook("dialogAnswer", [.Bool(cyclops.page.flag(params, "accept")), text])
+        },
+        "Page.setDocumentContent" => b.targets[i].tab.run("document.open(); document.write(${q(cyclops.page.text(params, "html"))}); document.close()", ""),
+        // Nothing of this exists here, so there is nothing to change.
+        "Page.bringToFront" | "Page.setBypassCSP" | "Page.setInterceptFileChooserDialog" | "Page.setWebLifecycleState" | "Page.setAdBlockingEnabled" | "Page.setFontFamilies" => {},
+        "Page.captureScreenshot" | "Page.printToPDF" | "Page.startScreencast" | "Page.captureSnapshot" => fail Refused { code: SERVER, message: "Cyclops does not paint pages, so there is no picture of them. Use the DOM, or `cyclops fetch --markdown`." },
+        _ => return .Unknown,
+    }
+    .Yes(DONE)
+}
+
+/// Another name for the page's world: there are no separate ones.
+priv fn Browser.add_world(mut b: Browser, i: u64, name: str) -> u64 {
+    let id = b.fresh()
+    b.targets[i].worlds.push((id, name.clone()))
+    let tab = b.targets[i].tab.id
+    let json = b.world(i, b.targets[i].worlds.len() - 1)
+    for k in 0..b.sessions.len() { if b.sessions[k].tab == tab && b.sessions[k].kind == Kind.Page && b.sessions[k].has_runtime { b.event(k, "Runtime.executionContextCreated", json) } }
+    id
+}
+
+priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    match method {
+        "Runtime.enable" => {
+            if b.sessions[s].has_runtime { return .Yes(DONE) }
+            b.sessions[s].has_runtime = true
+            for at in 0..b.targets[i].worlds.len() { b.event(s, "Runtime.executionContextCreated", b.world(i, at)) }
+        },
+        "Runtime.disable" => b.sessions[s].has_runtime = false,
+        "Runtime.runIfWaitingForDebugger" => b.release(b.sessions[s].tab),
+        "Runtime.addBinding" => {
+            let name = need(params, "name")?
+            b.targets[i].tab.vm.add_binding(name)
+            if !b.targets[i].tab.bindings.contains(name) { b.targets[i].tab.bindings.push(name) }
+        },
+        "Runtime.removeBinding" => {
+            let name = need(params, "name")?
+            b.targets[i].tab.bindings.retain { x => x != name }
+        },
+        "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
+        "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
+        "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
+        "Runtime.evaluate" | "Runtime.callFunctionOn" => {
+            let world = cyclops.page.number(params, if method == "Runtime.evaluate" { "contextId" } else { "executionContextId" })
+            if world != 0 && !b.targets[i].worlds.any({ w => w.0 == world }) { fail Refused { code: SERVER, message: "Cannot find context with specified id" } }
+            return .Unknown
+        },
+        "DOM.enable" => b.sessions[s].has_dom = true,
+        "DOM.disable" => b.sessions[s].has_dom = false,
+        "Log.enable" => b.sessions[s].has_log = true,
+        "Log.disable" => b.sessions[s].has_log = false,
+        "DOM.setFileInputFiles" => {
+            let json = b.targets[i].tab.vm.str_(json_of(params))
+            let found: Result<cyclops.js.Value, cyclops.js.Throw> = try b.targets[i].tab.vm.call_hook("fileInput", .Undefined, [json])
+            let node = match found { .Ok(.Object(o)) => cyclops.js.Value.Object(o), _ => fail Refused { code: SERVER, message: "Node is not a file input element" } }
+            let parts: Vec<str> = []
+            for path in cyclops.page.strings(params, "files") {
+                let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+                let .Ok(bytes) = read else { fail Refused { code: SERVER, message: "Cannot read ${path}" } }
+                let slash = path.rfind("/") ?? path.len()
+                let name = if slash < path.len() { path[slash + 1..path.len()].clone() } else { path.clone() }
+                parts.push("{\"name\":${q(name)},\"type\":${q(cyclops.page.type_of(name))},\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}")
+            }
+            let files = b.targets[i].tab.vm.str_("[${std.text.join(parts, ",")}]")
+            b.targets[i].tab.vm.run_hook("files", [node, files])
+        },
+        "Performance.getMetrics" => {
+            let vm: view cyclops.js.Vm = b.targets[i].tab.vm
+            let nodes = vm.document.nodes.len()
+            return .Yes("{\"metrics\":[{\"name\":\"Timestamp\",\"value\":${seconds()}},{\"name\":\"Documents\",\"value\":1},{\"name\":\"Frames\",\"value\":1},{\"name\":\"Nodes\",\"value\":${nodes}},{\"name\":\"JSHeapUsedSize\",\"value\":${vm.memory}},{\"name\":\"JSHeapTotalSize\",\"value\":${vm.memory}}]}")
+        },
+        // Switches for things that send no events here, or that do not exist.
+        "CSS.enable" | "CSS.disable" | "Accessibility.enable" | "Accessibility.disable" | "Performance.enable" | "Performance.disable" | "Security.enable" | "Security.disable"
+        | "Security.setIgnoreCertificateErrors" | "Inspector.enable" | "Inspector.disable" | "Log.clear" | "Log.startViolationsReport" | "Overlay.enable" | "Overlay.disable" | "Overlay.hideHighlight"
+        | "ServiceWorker.enable" | "ServiceWorker.disable" | "Audits.enable" | "Audits.disable" | "DOMStorage.enable" | "Animation.enable" | "Runtime.setAsyncCallStackDepth"
+        | "Runtime.setMaxCallStackSizeToCapture" | "Runtime.setCustomObjectFormatterEnabled" | "HeapProfiler.collectGarbage" | "HeapProfiler.enable" | "WebAuthn.enable" | "Media.enable" | "Autofill.enable" => {},
+        _ => return .Unknown,
+    }
+    .Yes(DONE)
+}
+
+// Network
+
+priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params: std.json.Cursor) -> Answer
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    let context = b.targets[i].tab.context
+    match method {
+        "Network.enable" => b.sessions[s].has_network = true,
+        "Network.disable" => b.sessions[s].has_network = false,
+        "Network.setExtraHTTPHeaders" => b.targets[i].tab.headers = object_pairs(params, "headers"),
+        "Network.setUserAgentOverride" => b.set_agent(i, params),
+        "Network.setBlockedURLs" => {
+            b.targets[i].tab.blocked = cyclops.page.strings(params, "urls")
+            for item in items(params, "urlPatterns") {
+                let p = std.json.Cursor.new(item)
+                if cyclops.page.flag(p, "block") { b.targets[i].tab.blocked.push(cyclops.page.text(p, "urlPattern")) }
+            }
+        },
+        "Network.emulateNetworkConditions" | "Network.overrideNetworkState" => b.targets[i].tab.is_offline = cyclops.page.flag(params, "offline"),
+        "Network.emulateNetworkConditionsByRule" => {
+            let is_offline = cyclops.page.flag(params, "offline")
+            for item in items(params, "matchedNetworkConditions") {
+                let rule = std.json.Cursor.new(item)
+                if cyclops.page.flag(rule, "offline") { is_offline = true }
+            }
+            b.targets[i].tab.is_offline = is_offline
+            return .Yes("{\"ruleIds\":[]}")
+        },
+        "Network.getResponseBody" | "Network.getRequestPostData" => {
+            let name = need(params, "requestId")?
+            return .Yes(b.body_json(i, name)?)
+        },
+        "Network.getCookies" => {
+            let urls = cyclops.page.strings(params, "urls")
+            if urls.is_empty() { urls.push(b.targets[i].tab.url.clone()) }
+            let found: Vec<u64> = []
+            for text in urls {
+                let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(text)
+                if parsed is .Ok(url) { for k in b.shared.net.jars[context].matching(url, cyclops.net.wall_ms(), true, false) { if !found.contains(k) { found.push(k) } } }
+            }
+            return .Yes("{\"cookies\":${b.cookies_json(context, found)}}")
+        },
+        "Network.getAllCookies" => {
+            let all: Vec<u64> = []
+            for k in 0..b.shared.net.jars[context].cookies.len() { all.push(k) }
+            return .Yes("{\"cookies\":${b.cookies_json(context, all)}}")
+        },
+        "Network.setCookie" => {
+            b.put_cookie(context, b.targets[i].tab.url.clone(), params)?
+            b.show_cookies()
+            return .Yes("{\"success\":true}")
+        },
+        "Network.setCookies" => {
+            for item in items(params, "cookies") {
+                let c = std.json.Cursor.new(item)
+                b.put_cookie(context, b.targets[i].tab.url.clone(), c)?
+            }
+            b.show_cookies()
+        },
+        "Network.deleteCookies" => {
+            let name = need(params, "name")?
+            let domain = cyclops.page.text(params, "domain")
+            if domain.starts_with(".") { domain = domain[1..domain.len()].clone() }
+            let path = cyclops.page.text(params, "path")
+            let host = try { cyclops.url.parse(cyclops.page.text(params, "url"))?.host } catch { _ => "" }
+            b.shared.net.jars[context].cookies.retain { c => c.name != name || !(domain.is_empty() || c.domain == domain) || !(path.is_empty() || c.path == path) || !(host.is_empty() || cyclops.net.is_under(host, c.domain)) }
+            b.show_cookies()
+        },
+        "Network.clearBrowserCookies" => {
+            b.shared.net.jars[context].cookies.clear()
+            b.show_cookies()
+        },
+        // There is no cache and there are no service workers.
+        "Network.setCacheDisabled" | "Network.clearBrowserCache" | "Network.setBypassServiceWorker" | "Network.setAttachDebugStack" | "Network.enableReportingApi" | "Network.configureDurableMessages" => {},
+        "Network.canClearBrowserCookies" | "Network.canClearBrowserCache" => return .Yes("{\"result\":true}"),
+        _ => return .Unknown,
+    }
+    .Yes(DONE)
+}
+
+priv fn Browser.body_json(b: Browser, i: u64, name: str) -> str fails { Refused } {
+    for kept in b.targets[i].tab.bodies {
+        if kept.0 != name { continue }
+        if std.bytes.is_valid_utf8(kept.1) { return "{\"body\":${q(std.text.from_utf8_lossy(kept.1))},\"base64Encoded\":false}" }
+        return "{\"body\":\"${std.enc.base64_str(kept.1, .Standard)}\",\"base64Encoded\":true}"
+    }
+    fail Refused { code: SERVER, message: "No resource with given identifier found" }
+}
+
+/// `{"a": "b"}` as pairs.
+priv fn object_pairs(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(found) = sub(params, key) else { return out }
+    let object = found
+    try {
+        while object.next_field()? is .Some(field) { out.push((std.text.from_utf8_lossy(field.key_raw), field.value.as_str()?)) }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+priv fn Browser.cookies_json(b: Browser, context: u64, list: Vec<u64>) -> str {
+    let out: Vec<str> = []
+    for k in list {
+        let c: view cyclops.net.Cookie = b.shared.net.jars[context].cookies[k]
+        let expires = match c.expires { .Some(end) => "${end / 1000.0}", .None => "-1" }
+        let same = if c.same_site.is_empty() { "" } else { ",\"sameSite\":${q(c.same_site)}" }
+        out.push("{\"name\":${q(c.name)},\"value\":${q(c.value)},\"domain\":${q(if c.host_only { c.domain.clone() } else { ".${c.domain}" })},\"path\":${q(c.path)},\"expires\":${expires},\"size\":${c.name.len() + c.value.len()},\"httpOnly\":${c.http_only},\"secure\":${c.secure},\"session\":${c.expires.is_none()}${same},\"priority\":\"Medium\",\"sameParty\":false,\"sourceScheme\":\"${if c.secure { "Secure" } else { "NonSecure" }}\",\"sourcePort\":${if c.secure { 443u64 } else { 80u64 }}}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn Browser.put_cookie(mut b: Browser, context: u64, page: str, c: std.json.Cursor) needs { std.sys.Clock } fails { Refused } {
+    let name = need(c, "name")?
+    let value = need(c, "value")?
+    let domain = cyclops.html.lower(cyclops.page.text(c, "domain"))
+    let url = cyclops.page.text(c, "url")
+    let from = if url.is_empty() { page.clone() } else { url }
+    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(from)
+    let is_wide = domain.starts_with(".")
+    if is_wide { domain = domain[1..domain.len()].clone() }
+    let secure = cyclops.page.flag(c, "secure")
+    if domain.is_empty() {
+        let .Ok(address) = parsed else { fail Refused { code: BAD_PARAMS, message: "At least one of the url or domain needs to be specified" } }
+        domain = address.host.clone()
+        if !url.is_empty() && address.scheme == "https" { secure = true }
+    }
+    let expires = (try { c.opt_f64("expires")? } catch { std.json.Bad { .. } => .None }) ?? -1.0
+    let path = cyclops.page.text(c, "path")
+    b.shared.net.jars[context].put(cyclops.net.Cookie {
+        name, value, domain, host_only: !is_wide, path: if path.is_empty() { "/" } else { path }, secure, http_only: cyclops.page.flag(c, "httpOnly")
+        same_site: cyclops.page.text(c, "sameSite"), expires: if expires > 0.0 { .Some(expires * 1000.0) } else { .None }
+    }, cyclops.net.wall_ms(), false)
+}
+
+/// The pages keep copies of their cookies.
+priv fn Browser.show_cookies(mut b: Browser) needs { std.sys.Clock } { for i in 0..b.targets.len() { b.targets[i].tab.show_cookies(b.shared) } }
+
+// Fetch: a debugger between the page and the network
+
+priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: std.json.Cursor) -> Answer
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs }
+    fails { Refused } {
+    match method {
+        "Fetch.enable" => {
+            let traps: Vec<(str, str)> = []
+            for item in items(params, "patterns") {
+                let p = std.json.Cursor.new(item)
+                if cyclops.page.text(p, "requestStage") == "Response" { fail Refused { code: SERVER, message: "Requests can only be paused before they are sent" } }
+                let pattern = cyclops.page.text(p, "urlPattern")
+                traps.push((if pattern.is_empty() { "*" } else { pattern }, cyclops.page.text(p, "resourceType")))
+            }
+            if traps.is_empty() { traps.push(("*", "")) }
+            b.targets[i].tab.traps = traps
+            b.sessions[s].has_fetch = true
+            return .Yes(DONE)
+        },
+        "Fetch.disable" => {
+            b.targets[i].tab.traps.clear()
+            b.sessions[s].has_fetch = false
+            let names: Vec<str> = [h.id.clone() for h in b.targets[i].tab.held]
+            for name in names { let _ = b.targets[i].tab.let_go(mut b.shared, name, .None, .None, .None, .None) }
+            return .Yes(DONE)
+        },
+        "Fetch.continueWithAuth" => return .Yes(DONE),
+        "Fetch.getResponseBody" => return .Yes(b.body_json(i, need(params, "requestId")?)?),
+        _ => {},
+    }
+    let name = need(params, "requestId")?
+    let is_found = match method {
+        "Fetch.continueRequest" => {
+            let headers: Option<Vec<(str, str)>> = if sub(params, "headers").is_some() { .Some(entries(params, "headers")) } else { .None }
+            let body: Option<Vec<u8>> = match cyclops.page.maybe(params, "postData") { .Some(text) => .Some(plain(text)), .None => .None }
+            b.targets[i].tab.let_go(mut b.shared, name, cyclops.page.maybe(params, "url"), cyclops.page.maybe(params, "method"), headers, body)
+        },
+        "Fetch.fulfillRequest" => {
+            let status = cyclops.page.number(params, "responseCode")
+            let phrase = cyclops.page.text(params, "responsePhrase")
+            b.targets[i].tab.fulfill(mut b.shared, name, status, if phrase.is_empty() && status == 200 { "OK" } else { phrase }, entries(params, "responseHeaders"), plain(cyclops.page.text(params, "body")))
+        },
+        "Fetch.failRequest" => b.targets[i].tab.fail_held(name, error_name(cyclops.page.text(params, "errorReason"))),
+        _ => return .Unknown,
+    }
+    if !is_found { fail Refused { code: BAD_PARAMS, message: "Invalid InterceptionId." } }
+    .Yes(DONE)
+}
+
+priv fn plain(text: str) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
+
+/// `[{"name": "a", "value": "b"}]` as pairs.
+priv fn entries(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in items(params, key) {
+        let h = std.json.Cursor.new(item)
+        out.push((cyclops.page.text(h, "name"), cyclops.page.text(h, "value")))
+    }
+    out
+}
+
+priv fn error_name(reason: str) -> str {
+    match reason {
+        "Aborted" => "net::ERR_ABORTED",
+        "TimedOut" => "net::ERR_TIMED_OUT",
+        "AccessDenied" => "net::ERR_ACCESS_DENIED",
+        "ConnectionClosed" => "net::ERR_CONNECTION_CLOSED",
+        "ConnectionReset" => "net::ERR_CONNECTION_RESET",
+        "ConnectionRefused" => "net::ERR_CONNECTION_REFUSED",
+        "ConnectionAborted" => "net::ERR_CONNECTION_ABORTED",
+        "ConnectionFailed" => "net::ERR_CONNECTION_FAILED",
+        "NameNotResolved" => "net::ERR_NAME_NOT_RESOLVED",
+        "InternetDisconnected" => "net::ERR_INTERNET_DISCONNECTED",
+        "AddressUnreachable" => "net::ERR_ADDRESS_UNREACHABLE",
+        "BlockedByClient" => "net::ERR_BLOCKED_BY_CLIENT",
+        "BlockedByResponse" => "net::ERR_BLOCKED_BY_RESPONSE",
+        _ => "net::ERR_FAILED",
+    }
+}
+
+// Emulation
+
+priv fn Browser.set_agent(mut b: Browser, i: u64, params: std.json.Cursor) {
+    let agent = cyclops.page.text(params, "userAgent")
+    let languages = cyclops.page.text(params, "acceptLanguage")
+    let platform = cyclops.page.text(params, "platform")
+    b.targets[i].tab.user_agent = agent.clone()
+    let parts: Vec<str> = []
+    if !agent.is_empty() { parts.push("\"userAgent\":${q(agent)}") }
+    if !platform.is_empty() { parts.push("\"platform\":${q(platform)}") }
+    if !languages.is_empty() {
+        let names: Vec<str> = [q(part[0..part.find(";") ?? part.len()].trim().clone()) for part in languages.split(",")]
+        parts.push("\"languages\":[${std.text.join(names, ",")}]")
+        b.targets[i].tab.headers.retain { h => h.0 != "Accept-Language" }
+        b.targets[i].tab.headers.push(("Accept-Language", languages))
+    }
+    b.targets[i].tab.agent = "{${std.text.join(parts, ",")}}"
+    let json = "{\"agent\":${b.targets[i].tab.agent}}"
+    b.targets[i].tab.hook("agent", [json])
+}
+
+/// Changes how the window looks, now and for the pages to come.
+priv fn Browser.set_view(mut b: Browser, i: u64, parts: Vec<(str, str)>) {
+    let old = std.bytes.of_str(b.targets[i].tab.view)
+    let all: Vec<(str, str)> = []
+    let c = std.json.Cursor.new(old)
+    try {
+        while c.next_field()? is .Some(field) {
+            let name = std.text.from_utf8_lossy(field.key_raw)
+            if !parts.any({ p => p.0 == name }) { all.push((name, std.text.from_utf8_lossy(field.value.raw()?))) }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    for p in parts { all.push(p.clone()) }
+    let texts: Vec<str> = ["${q(p.0)}:${p.1}" for p in all]
+    b.targets[i].tab.view = "{${std.text.join(texts, ",")}}"
+    let view_ = b.targets[i].tab.view.clone()
+    b.targets[i].tab.hook("view", [view_])
+}
+
+priv fn Browser.run_emulation(mut b: Browser, i: u64, method: str, params: std.json.Cursor) -> Answer fails { Refused } {
+    match method {
+        "Emulation.setDeviceMetricsOverride" => {
+            let parts: Vec<(str, str)> = []
+            let width = cyclops.page.number(params, "width")
+            let height = cyclops.page.number(params, "height")
+            if width > 0 { parts.push(("width", "${width}")) }
+            if height > 0 { parts.push(("height", "${height}")) }
+            let scale = try { params.f64_or("deviceScaleFactor", 0.0)? } catch { std.json.Bad { .. } => 0.0 }
+            if scale > 0.0 { parts.push(("scale", "${scale}")) }
+            parts.push(("touch", "${cyclops.page.flag(params, "mobile")}"))
+            b.set_view(i, parts)
+        },
+        "Emulation.clearDeviceMetricsOverride" => b.set_view(i, [("width", "1280"), ("height", "720"), ("scale", "1"), ("touch", "false")]),
+        "Emulation.setTouchEmulationEnabled" => b.set_view(i, [("touch", "${cyclops.page.flag(params, "enabled")}")]),
+        "Emulation.setEmulatedMedia" => {
+            let parts: Vec<(str, str)> = [("print", "${cyclops.page.text(params, "media") == "print"}")]
+            for item in items(params, "features") {
+                let f = std.json.Cursor.new(item)
+                match cyclops.page.text(f, "name") {
+                    "prefers-color-scheme" => parts.push(("dark", "${cyclops.page.text(f, "value") == "dark"}")),
+                    "prefers-reduced-motion" => parts.push(("reduced", "${cyclops.page.text(f, "value") == "reduce"}")),
+                    _ => {},
+                }
+            }
+            b.set_view(i, parts)
+        },
+        "Emulation.setUserAgentOverride" => b.set_agent(i, params),
+        // The page always has the focus, never sleeps and is never slowed down.
+        "Emulation.setFocusEmulationEnabled" | "Emulation.setIdleOverride" | "Emulation.clearIdleOverride" | "Emulation.setDefaultBackgroundColorOverride" | "Emulation.setCPUThrottlingRate"
+        | "Emulation.setEmitTouchEventsForMouse" | "Emulation.setScrollbarsHidden" | "Emulation.setAutoDarkModeOverride" | "Emulation.setEmulatedVisionDeficiency" | "Emulation.resetPageScaleFactor" => {},
+        _ => fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" },
+    }
+    .Yes(DONE)
+}

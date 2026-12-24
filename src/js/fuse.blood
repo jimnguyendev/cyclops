@@ -1,0 +1,47 @@
+/// Makes one instruction out of several that often follow each other.
+///
+/// Reading an instruction and jumping to the code for it costs more than adding two numbers. So
+/// `GetLocal(1) Int(7) Bin(Mod)` becomes `BinLocalInt(Mod, 1, 7)`. It takes the place of the first
+/// one and steps over the others. Those stay where they are: no jump has to be aimed again, and
+/// one that leads into the middle still finds what it expects.
+namespace cyclops.js
+
+fn fuse(mut ops: Vec<Op>, from: u64) {
+    if ops.len() < from + 2 { return }
+    for i in from..ops.len() - 1 {
+        let third: Op = if i + 2 < ops.len() { ops[i + 2] } else { .Nop }
+        let fourth: Op = if i + 3 < ops.len() { ops[i + 3] } else { .Nop }
+        // A variable that no closure uses needs no `Renew`.
+        if ops[i] is .Renew(_) && ops[i + 1] is .GetLocal(x) && is_small(x) && third is .Increase | .Decrease && fourth is .SetLocal(y) && y == x && i + 4 < ops.len() && ops[i + 4] is .Jump(to) {
+            ops[i] = .StepJump(x.to_u16(), if third is .Increase { 1 } else { -1 }, to)
+            continue
+        }
+        ops[i] = fused(ops[i], ops[i + 1], third)
+        if ops[i] is .BinLocals(op, x, y) && fourth is .SetLocal(z) && is_small(z) { ops[i] = .BinLocalsTo(op, x, y, z.to_u16()) }
+    }
+}
+
+fn is_small(slot: u32) -> bool { slot < 0x1_0000 }
+
+fn fused(a: Op, b: Op, c: Op) -> Op {
+    match a {
+        .GetLocal(x) if is_small(x) => {
+            let slot = x.to_u16()
+            match b {
+                .GetLocal(y) if is_small(y) => if c is .Bin(op) { .BinLocals(op, slot, y.to_u16()) } else { .GetLocals(slot, y.to_u16()) },
+                .Int(n) => if c is .Bin(op) { .BinLocalInt(op, slot, n) } else { a },
+                .Increase => if c is .SetLocal(y) && y == x { .StepLocal(slot, 1) } else { a },
+                .Decrease => if c is .SetLocal(y) && y == x { .StepLocal(slot, -1) } else { a },
+                .GetField(key) => .GetLocalField(slot, key),
+                .GetFieldKeep(key) => .GetLocalFieldKeep(slot, key),
+                .Bin(op) => .BinLocal(op, slot),
+                _ => a,
+            }
+        },
+        .Int(n) => if b is .Bin(op) { .BinInt(op, n) } else { a },
+        .This => if b is .GetField(key) { .GetThisField(key) } else { a },
+        .SetField(key) if b is .Pop => .PutField(key),
+        .Bin(op) => if b is .SetLocal(y) && is_small(y) { .BinSet(op, y.to_u16()) } else { a },
+        _ => a,
+    }
+}

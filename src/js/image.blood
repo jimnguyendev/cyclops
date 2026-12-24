@@ -1,0 +1,217 @@
+/// The compiled prelude, kept in the program.
+///
+/// Every page starts with the prelude: 600 KB of JavaScript. Reading and compiling it took two
+/// thirds of the time a page needs to start, and the result is the same each time. So it is
+/// compiled once, when the browser is built, and `prelude_image.blood` holds the bytecode as text.
+///
+/// The image is only good for the compiler and the prelude it was made from. `STAMP`, a hash of
+/// their sources, is in the image too. If they differ, the prelude is compiled as before: slower,
+/// never wrong. `tools/dev.sh build` makes a new image when it has to.
+namespace cyclops.js
+
+@derive(bind.Pack)
+struct Image {
+    stamp: str
+    /// How many atoms the engine had before; those of the image come after them.
+    first_atom: u32
+    names: Vec<Text>
+    kinds: Vec<AtomKind>
+    /// The same instructions come up again and again. Each different one is here once, and
+    /// `order` says which comes where.
+    ops: Vec<Op>
+    order: Vec<u32>
+    codes: Vec<Code>
+    numbers: Vec<f64>
+    tagged: Vec<Tagged>
+    regexes: Vec<(u32, u32)>
+    /// How far each mark is from the one before, first in the code, then in the source.
+    mark_steps: Vec<u32>
+    mark_moves: Vec<i32>
+    /// The code to run for each part: the prelude, then the tools.
+    parts: Vec<u32>
+}
+
+/// The first script of a page. `vm.own_atoms` is where the names of the prelude begin.
+fn Vm.load_prelude(mut vm: Vm) {
+    vm.own_atoms = vm.atoms.texts.len()
+    let parts: Vec<u32> = []
+    if vm.open_image() is .Some(found) { parts = found } else { parts = vm.compile_parts(PRELUDE) }
+    // What comes after the prelude waits until `load_tools` asks for it.
+    let i = PRELUDE.len
+    for (name, _) in DEBUG_TOOLS {
+        if i < parts.len() { vm.tools.push((name.clone(), parts[i])) }
+        i += 1
+    }
+    parts.truncate(PRELUDE.len)
+    vm.no_gc += 1
+    let had: u64 = 0
+    for code in parts {
+        vm.start_part(code)
+        // Half of what the prelude makes is only for the way. The next part gets the room.
+        if vm.objects.len() > had + 4000 {
+            vm.collect()
+            had = vm.objects.len()
+        }
+    }
+    vm.no_gc -= 1
+    vm.run_jobs()
+    vm.collect()
+}
+
+fn Vm.compile_parts(mut vm: Vm, files: [(str, str)]) -> Vec<u32> {
+    let parts: Vec<u32> = []
+    for (name, source) in files {
+        let made: Result<u32, Throw> = try vm.load(source, "cyclops:${name}")
+        match made { .Ok(code) => parts.push(code), .Err(e) => vm.report(e.value) }
+    }
+    parts
+}
+
+fn Vm.open_image(mut vm: Vm) -> Option<Vec<u32>> {
+    if !IMAGE.starts_with(STAMP) { return .None }
+    let bytes = from_letters(IMAGE, STAMP.len())
+    let read: Result<Image, std.Malformed> = try unpack_image(bytes)
+    let .Ok(made) = move read else { return .None }
+    let image = move made
+    if image.stamp != STAMP || image.first_atom.to_u64() != vm.atoms.texts.len() { return .None }
+    let k = 0u64
+    for text in image.names {
+        vm.atoms.restore(text.clone(), image.kinds[k])
+        k += 1
+    }
+    let ops: Vec<Op> = Vec.with_capacity(image.order.len() + 16384)
+    for which in image.order { ops.push(image.ops[which.to_u64()]) }
+    let marks: Vec<Mark> = Vec.with_capacity(image.mark_steps.len())
+    let last = Mark { pc: 0, at: 0 }
+    for i in 0..image.mark_steps.len() {
+        last = Mark { pc: last.pc + image.mark_steps[i], at: (last.at.to_i64() + image.mark_moves[i].to_i64()).to_u32() }
+        marks.push(last)
+    }
+    let sources: Vec<Source> = []
+    add_sources(mut sources, PRELUDE)
+    add_sources(mut sources, DEBUG_TOOLS)
+    vm.program = Program {
+        ops, codes: std.mem.take(mut image.codes), numbers: std.mem.take(mut image.numbers)
+        tagged: std.mem.take(mut image.tagged), regexes: std.mem.take(mut image.regexes), marks, sources
+    }
+    .Some(std.mem.take(mut image.parts))
+}
+
+fn add_sources(mut sources: Vec<Source>, files: [(str, str)]) {
+    for (name, _) in files { sources.push(Source { text: [], url: "cyclops:${name}" }) }
+}
+
+/// Fetches the text of a part of the prelude, for the few who ask: messages about errors in it.
+fn Program.fill_text(mut p: Program, source: u64) {
+    if !p.sources[source].text.is_empty() || !p.sources[source].url.starts_with("cyclops:") { return }
+    let text: str = if source < PRELUDE.len { PRELUDE[source].1.clone() } else if source - PRELUDE.len < DEBUG_TOOLS.len { DEBUG_TOOLS[source - PRELUDE.len].1.clone() } else { "" }
+    let bytes: [u8] = text
+    p.sources[source].text = bytes.to_vec()
+}
+
+fn unpack_image(bytes: Vec<u8>) -> Image fails { std.Malformed } {
+    let r: bind.Reader = bind.reader(bytes.view_of()) ?? fail std.Malformed { at: 0 }
+    let image: Image = bind.Pack.unpack(bytes.view_of(), mut r)?
+    image
+}
+
+/// The text of `prelude_image.blood`. `vm` is a new page.
+pub fn Vm.write_image(mut vm: Vm) -> str {
+    // Compile again with nothing but the names the engine had at that point.
+    let atoms = Atoms.empty()
+    for i in 0..vm.own_atoms { atoms.restore(vm.atoms.texts[i].clone(), vm.atoms.kinds[i]) }
+    vm.atoms = move atoms
+    vm.program = Program {}
+    let parts = vm.compile_parts(PRELUDE)
+    for code in vm.compile_parts(DEBUG_TOOLS) { parts.push(code) }
+    let image = Image {
+        stamp: STAMP, first_atom: vm.own_atoms.to_u32(), names: [], kinds: [], ops: [], order: [], codes: std.mem.take(mut vm.program.codes)
+        numbers: std.mem.take(mut vm.program.numbers), tagged: std.mem.take(mut vm.program.tagged), regexes: std.mem.take(mut vm.program.regexes)
+        mark_steps: [], mark_moves: [], parts
+    }
+    for i in vm.own_atoms..vm.atoms.texts.len() {
+        image.names.push(vm.atoms.texts[i].clone())
+        image.kinds.push(vm.atoms.kinds[i])
+    }
+    let places: Map<Vec<u8>, u32> = Map.new()
+    for op in vm.program.ops {
+        let key = packed_op(op)
+        if places.get_view(key) is .Some(i) { image.order.push(i.to_owned()) } else {
+            let i = image.ops.len().to_u32()
+            image.ops.push(op)
+            image.order.push(i)
+            places.insert(key, i)
+        }
+    }
+    let last = Mark { pc: 0, at: 0 }
+    for mark in vm.program.marks {
+        image.mark_steps.push(mark.pc - last.pc)
+        image.mark_moves.push((mark.at.to_i64() - last.at.to_i64()).to_i32())
+        last = mark
+    }
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(image, mut bytes.items)
+    "/// Generated by `tools/dev.sh build`: the prelude as bytecode, see `image.blood`. Do not edit.\nnamespace cyclops.js\n\nconst IMAGE: str = \"${STAMP}${to_letters(bytes.view_of())}\"\n"
+}
+
+fn packed_op(op: Op) -> Vec<u8> {
+    let out: Vec<u8> = []
+    bind.Pack.pack(op, mut out.items)
+    out
+}
+
+// Six bits to a letter, since a program can hold text but no bytes.
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn to_letters(bytes: [u8]) -> str {
+    let letters: [u8] = LETTERS
+    let out: Vec<u8> = []
+    let held: u32 = 0
+    let bits = 0u32
+    for i in 0..bytes.len {
+        held = (held << 8 | bytes[i].to_u32()) & 0xffff
+        bits += 8
+        while bits >= 6 {
+            bits -= 6
+            out.push(letters[(held >> bits & 63).to_u64()])
+        }
+    }
+    if bits > 0 { out.push(letters[(held << (6 - bits) & 63).to_u64()]) }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+fn from_letters(text: str, from: u64) -> Vec<u8> {
+    let letters: [u8] = LETTERS
+    let values: [u8; 256] = [0; 256]
+    for i in 0..letters.len { values[letters[i].to_u64()] = i.to_u8() }
+    let input: [u8] = text
+    let out: Vec<u8> = Vec.with_capacity((input.len - from) * 3 / 4)
+    let i = from
+    while i + 4 <= input.len {
+        let n = values[input[i].to_u64()].to_u32() << 18 | values[input[i + 1].to_u64()].to_u32() << 12 | values[input[i + 2].to_u64()].to_u32() << 6 | values[input[i + 3].to_u64()].to_u32()
+        out.push((n >> 16).to_u8())
+        out.push((n >> 8 & 255).to_u8())
+        out.push((n & 255).to_u8())
+        i += 4
+    }
+    // Two letters left over hold one byte, three hold two.
+    let left = input.len - i
+    if left >= 2 { out.push((values[input[i].to_u64()].to_u32() << 2 | values[input[i + 1].to_u64()].to_u32() >> 4).to_u8()) }
+    if left == 3 { out.push(((values[input[i + 1].to_u64()].to_u32() & 15) << 4 | values[input[i + 2].to_u64()].to_u32() >> 2).to_u8()) }
+    out
+}
+
+test "bytes survive as letters" {
+    for n in 0..9u64 {
+        let bytes: Vec<u8> = []
+        for i in 0..n { bytes.push((i * 77 + 200 & 255).to_u8()) }
+        assert from_letters("xy${to_letters(bytes.view_of())}", 2) == bytes
+    }
+}
+
+test "the prelude compiles and starts without a word" {
+    let vm = Vm.new(cyclops.html.parse("<!doctype html>"), "about:blank", [], 0.0)
+    vm.load_tools(DEBUG_TOOLS)
+    for line in vm.console { assert line.text == "" }
+}

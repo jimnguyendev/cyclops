@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building a browser with one eye</title>
+<meta name="description" content="How Cyclops, a headless browser written from scratch in Blood, came together: the tests, the speed, and three times we fooled ourselves.">
+<meta name="theme-color" content="#140504">
+<meta property="og:title" content="Building a browser with one eye">
+<meta property="og:description" content="How a headless browser written from scratch in Blood came together, including the parts that went wrong.">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23140504'/%3E%3Cpath d='M2 16C8 7 24 7 30 16 24 25 8 25 2 16Z' fill='%23e8321a'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff1d6'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@800;900&family=Sofia+Sans:wght@400;600;700&family=Martian+Mono:wght@400;600&display=swap">
+<style>
+:root { --night: #140504; --coal: #210a07; --ember: #e8321a; --hot: #fff1d6; --text: #f3d9c6; --dim: #c19684; --line: #4a1a12; --big: "Sofia Sans Extra Condensed", "Arial Narrow", Impact, sans-serif; --sans: "Sofia Sans", "Helvetica Neue", Arial, sans-serif; --mono: "Martian Mono", ui-monospace, Menlo, monospace; }
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--night); color-scheme: dark; }
+body { font: 400 1.1875rem/1.6 var(--sans); color: var(--text); padding: 1.5rem 1.25rem 6rem; }
+nav, article { max-width: 42rem; margin: 0 auto; }
+nav { font-weight: 600; }
+a { color: inherit; text-underline-offset: .22em; text-decoration-thickness: 1px; }
+a:hover { color: var(--hot); }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 4px; border-radius: 2px; }
+h1, h2 { font-family: var(--big); font-weight: 900; text-transform: uppercase; color: var(--hot); text-wrap: balance; }
+h1 { font-size: clamp(3.5rem, 12vw, 6.5rem); line-height: .86; margin-top: clamp(3rem, 10vw, 6rem); }
+h2 { font-size: clamp(2.2rem, 6vw, 3rem); line-height: .95; margin-top: 4rem; }
+h3 { font-size: 1.1875rem; font-weight: 700; color: var(--hot); margin-top: 2rem; }
+p, ul { margin-top: 1rem; text-wrap: pretty; }
+h3 + p { margin-top: .35rem; }
+ul { padding-left: 1.2rem; }
+li + li { margin-top: .5rem; }
+li::marker { color: var(--ember); }
+.by { color: var(--dim); margin-top: 1.5rem; }
+.lead { font-size: 1.375rem; line-height: 1.5; color: var(--hot); margin-top: 2rem; }
+code { font: .8em var(--mono); }
+.wide { overflow-x: auto; margin-top: 1.5rem; }
+table { border-collapse: collapse; width: 100%; font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th, td { text-align: right; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; min-width: 10rem; }
+th, b { color: var(--hot); }
+</style>
+</head>
+<body>
+<nav><a href="./">Cyclops</a></nav>
+<article>
+<h1>Building a browser with one eye</h1>
+<p class="by">24 December 2026 · <a href="https://github.com/jimnguyendev/cyclops">Cyclops on GitHub</a></p>
+
+<p class="lead">Cyclops is a headless browser written from scratch in Blood, a language that is still at version 0.0.21. It parses HTML, runs JavaScript, matches CSS, lays pages out and speaks the DevTools protocol. It is one file of 5 MB. This is how it came together, including the parts that went wrong.</p>
+
+<p>I wanted two things: a light browser for my agents, and to understand how a browser works. The second one set the rule. No engine from somewhere else, only Blood's own TLS package. Claude, an AI model, wrote most of the code. I set the goals, chose the trade-offs and sent things back.</p>
+
+<h2>Start with the ends</h2>
+<p>The first version could fetch a page, build a tree and answer <code>document.title</code> over the DevTools protocol. It walked the syntax tree to run scripts and knew almost no web APIs. But Puppeteer could connect to it, so from then on every new piece could be tried by a real client.</p>
+<p>The web APIs are written in JavaScript, about 5,400 lines that run in every page before the page's own scripts. That was quick to write and easy to compare with Node. It also became the main cost of opening a page, as you will see.</p>
+
+<h2>Let others write the tests</h2>
+<p>You cannot check a JavaScript engine by reading it. Four things did the work:</p>
+<ul>
+<li>test262, the official suite. The first full run that counted passed 84.8%. Now it is 96.0% of 38,644 tests, with 9,351 more skipped for features that are missing.</li>
+<li>Random programs, run in Cyclops and in Node, and compared line by line. They found mistakes in sealed objects and proxies that no one would think of testing.</li>
+<li>Pages that try to kill the browser: 200,000 nested proxies, endless redirects, a loop without end.</li>
+<li>Twenty-four real sites, compared with the words Chrome shows.</li>
+</ul>
+<p>Each found things the others missed. The real sites were the harshest.</p>
+
+<h2>Where the speed came from</h2>
+<p>There is no compiler to machine code, so the engine had to win elsewhere. Four changes mattered most.</p>
+<h3>Bytecode, then shapes</h3>
+<p>Scripts became bytecode for a stack machine. Objects with the same properties share one description of their layout, so a lookup that worked once is a number the next time. The most common pairs of instructions were fused into one.</p>
+<h3>Ship the prelude compiled</h3>
+<p>Reading and compiling those web APIs took two thirds of the start of a page, with the same result every time. The build now runs the browser once, saves the bytecode and builds again with it inside. Together with starting one page instead of two, that took a cold start from 45 to 18 ms.</p>
+<h3>Remember where you were</h3>
+<p>Reversing 2,000 rows took 754 ms, because <code>children[i]</code> built the whole list again after every move. Remembering the last position brought it to 5 ms.</p>
+<h3>Move styles out of JavaScript</h3>
+<p>The site of the Blood language itself kept Cyclops busy for 54 seconds. Rules and layout were in the JavaScript part, and every change to the page threw all of it away. Keeping what had not changed brought that to 14 seconds. Writing it again in Blood brought it to 2.</p>
+
+<h2>Three times we fooled ourselves</h2>
+<h3>300 out of 300, of nothing</h3>
+<p>To check the new layout, a script made 300 random pages and compared every box with the old layout. All 300 matched at once, which was suspicious. The random generator was broken and most pages were nearly empty. With real pages there were differences, and two of them were bugs in the old version.</p>
+<h3>A page that was already done</h3>
+<p>The BBC's site printed nothing after exactly five seconds. The server had not answered, which was not our fault. What came next was: a new tab counted as loaded because its blank page was, so a slow server was taken for a finished page, and reading the text hit an empty machine and crashed. It now says <code>ERR_TIMED_OUT</code>.</p>
+<h3>Half of the memory was packing material</h3>
+<p>A blank page held 23,389 objects. Only 12,343 were in use. The rest were small descriptions made while setting up classes, thrown away at once and never collected, since the collector waits for 48 MB. There was also a copy of the prelude's source in every tab. Without both, and without a machine for blank tabs nobody uses, one open large page went from 45 to 25 MB.</p>
+
+<h2>Where it stands</h2>
+<div class="wide"><table>
+<tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
+<tr><td>Install size</td><td><b>5.1 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
+<tr><td>Start and print a small page</td><td><b>18.3 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
+<tr><td>App that renders 2,000 rows</td><td><b>260 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
+<tr><td>JavaScript computation</td><td>115 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
+<tr><td>10 large pages open</td><td>157 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
+</table></div>
+<p>The start is a tie with obscura. V8 wins wherever a script computes for long, and Cyclops still needs too much memory for each page. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> have the method and every loss.</p>
+<p>On 15 of 24 sites it prints at least 97% of the words Chrome does. It has no screenshots, no WebAssembly and no HTTP/2. Sites that check for bots show it the check, and it will not pretend to be somebody else.</p>
+
+<h2>What I would tell someone starting</h2>
+<ul>
+<li>Connect a real client on the first day.</li>
+<li>Compare with something that is right, not with what you expect.</li>
+<li>Do not trust a test that passes the first time. Break something and see it fail.</li>
+<li>Measure before you move code to the faster language. Most of the time went to doing the same work again, in any language.</li>
+</ul>
+<p>The source is meant to be read. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">tour</a> goes through it in the order a page does.</p>
+</article>
+</body>
+</html>

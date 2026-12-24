@@ -1,0 +1,152 @@
+/// The command line.
+namespace cyclops
+
+pub const VERSION: str = "0.1.0"
+/// Clients read a Chrome version out of the protocol's answers; this is the one whose events we follow.
+pub const CHROME_VERSION: str = "140.0.0.0"
+pub const USER_AGENT: str = "Mozilla/5.0 (compatible; Cyclops/0.1)"
+
+priv const USAGE: str = """
+cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT] [--console]
+              [--wait MS] [--timeout MS]
+    load a page, run its scripts, print it
+cyclops serve [--port N] [URL]
+    open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
+cyclops js [--records] [--console] FILE...
+    run scripts, each in a page of its own (A.js+B.js share one)
+cyclops page --html=FILE STEPS
+    run the scripts of STEPS, divided by U+001E, one after the other in the page FILE
+"""
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let command = if args.is_empty() { "" } else { args[0].clone() }
+        match command {
+            "fetch" if args.len() > 1 => fetch(args),
+            "serve" => serve(args),
+            "js" => run_files(args),
+            "page" => run_steps(args),
+            // For `tools/dev.sh`, see `src/js/image.blood`.
+            "prelude-image" => {
+                let vm = cyclops.js.Vm.new(cyclops.dom.Document.new(), "about:blank", [], 0.0)
+                say(vm.write_image())
+            },
+            "--version" | "version" => say("cyclops ${VERSION}\n"),
+            _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                2
+            },
+        }
+    }
+}
+
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } { if (try std.sys.Stdio.write_out(text)).is_err() { 1 } else { 0 } }
+
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+priv fn fetch(args: Vec<str>) -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
+    let opened: Result<cyclops.page.Shared, std.sys.IoError> = try cyclops.page.Shared.new()
+    let .Ok(made) = move opened else {
+        std.sys.Stdio.eprintln("cyclops: cannot start the network")
+        return 1
+    }
+    let shared = move made
+    let tab = cyclops.page.Tab.new(1, 0)
+    let settle = std.num.parse_u64(option(args, "--wait") ?? "") ?? 1000
+    let limit = std.num.parse_u64(option(args, "--timeout") ?? "") ?? 30_000
+    let is_there = cyclops.page.load(mut shared, mut tab, cyclops.cdp.address_of(args[1]), settle.to_f64(), limit)
+    let code: u8 = 0
+    if !is_there {
+        std.sys.Stdio.eprintln("cyclops: ${args[1]}: ${tab.trouble}")
+        code = 1
+    } else if option(args, "--eval") is .Some(script) {
+        let result: Result<cyclops.js.Value, cyclops.js.Throw> = try tab.vm.run(script, "eval")
+        match result {
+            .Ok(value) => code = say("${tab.vm.inspect(value)}\n"),
+            .Err(thrown) => {
+                std.sys.Stdio.eprintln("Uncaught ${tab.vm.error_text(thrown.value)}")
+                code = 1
+            },
+        }
+    } else {
+        let what = if args.contains("--markdown") { "markdown" } else if args.contains("--text") { "text" } else if args.contains("--links") { "links" } else { "html" }
+        code = say("${tab.extract(what)}\n")
+    }
+    if args.contains("--console") { for line in tab.vm.console { std.sys.Stdio.eprintln("${line.kind}: ${line.text}") } }
+    shared.close()
+    code
+}
+
+priv fn serve(args: Vec<str>) -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio } {
+    let port = std.num.parse_u64(option(args, "--port") ?? "9222") ?? 65536
+    if port > 65535 {
+        std.sys.Stdio.eprintln("cyclops: bad port")
+        return 2
+    }
+    let first = "about:blank"
+    for i in 1..args.len() { if !args[i].starts_with("--") && args[i - 1] != "--port" { first = args[i].clone() } }
+    try {
+        cyclops.cdp.serve(port.to_u16(), first)?
+        0
+    } catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("cyclops: cannot serve: ${kind.message()}")
+        1
+    } }
+}
+
+// For the tests: scripts without a network
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" } }
+
+/// What a script came to, as text.
+priv fn outcome(mut vm: cyclops.js.Vm, source: str, name: str) -> str {
+    let result: Result<cyclops.js.Value, cyclops.js.Throw> = try vm.run(source, name)
+    match result {
+        .Ok(value) => {
+            let text: Result<str, cyclops.js.Throw> = try vm.to_utf8(value)
+            match text { .Ok(t) => t, .Err(e) => "Uncaught ${vm.error_text(e.value)}" }
+        },
+        .Err(e) => "Uncaught ${vm.error_text(e.value)}",
+    }
+}
+
+priv fn run_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let has_records = args.contains("--records")
+    for i in 1..args.len() {
+        let path = args[i].clone()
+        if path.starts_with("--") { continue }
+        let plus = path.find("+") ?? path.len()
+        let vm = cyclops.js.Vm.new(cyclops.html.parse("<!doctype html><p>x"), "about:blank", [1, 2, 3], 1766534400000.0)
+        if has_records { vm.step_limit = 30_000_000 }
+        let shown = outcome(mut vm, read(path[0..plus].clone()), path[0..plus].clone())
+        if plus < path.len() && !shown.starts_with("Uncaught ") { shown = outcome(mut vm, read(path[plus + 1..path.len()].clone()), "test.js") }
+        for _ in 0..1000 { if !vm.next_timer_now() { break } }
+        if !has_records || args.contains("--console") { for line in vm.console { let _ = say("${line.text}\n") } }
+        let _ = say(if has_records { "${shown}\u{1e}" } else { "=> ${shown}\n" })
+    }
+    0
+}
+
+priv fn run_steps(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let html = ""
+    for arg in args {
+        if arg.starts_with("--html=") { html = read(arg[7..arg.len()].clone()) }
+        if arg.starts_with("--") || arg == "page" { continue }
+        let vm = cyclops.js.Vm.new(cyclops.html.parse(html), "http://example.com/test", [1, 2, 3], 1766534400000.0)
+        let config = vm.str_("{}")
+        vm.run_hook("start", [config])
+        vm.run_hook("run", [])
+        for _ in 0..200 { if !vm.next_timer_now() { break } }
+        for part in read(arg).split("\u{1e}") { let _ = say("${outcome(mut vm, part, "case.js")}\u{1e}") }
+        if args.contains("--console") { for line in vm.console { std.sys.Stdio.eprintln("${line.kind}: ${line.text}") } }
+    }
+    0
+}

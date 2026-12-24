@@ -1,0 +1,49 @@
+/// Cutting CSS into parts.
+namespace cyclops.css
+
+/// Splits at a character (a space stands for any white space) outside brackets and quotes. Leaves
+/// out empty parts.
+pub fn split(text: str, by: u8) -> Vec<str> {
+    let src: [u8] = text
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let quote: u8 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= src.len {
+        let c: u8 = if i < src.len { src[i] } else { 0 }
+        if c == '\\' && i + 1 < src.len {
+            i += 2
+            continue
+        }
+        let is_end = i == src.len
+        if quote != 0 && !is_end {
+            if c == quote { quote = 0 }
+        } else if is_end || (depth <= 0 && (c == by || (by == ' ' && (c is '\t' | '\n' | '\r' | 12)))) {
+            let part = text[from..i].trim()
+            if !part.is_empty() { out.push(part.clone()) }
+            from = i + 1
+        } else if c is '"' | '\'' {
+            quote = c
+        } else if c is '(' | '[' {
+            depth += 1
+        } else if c is ')' | ']' {
+            depth -= 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// The names in a `class` attribute.
+pub fn classes(text: str) -> Vec<str> {
+    let src: [u8] = text
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..src.len + 1 {
+        if i < src.len && !(src[i] is ' ' | '\t' | '\n' | '\r' | 12) { continue }
+        if i > from { out.push(text[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}

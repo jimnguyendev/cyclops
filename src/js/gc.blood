@@ -1,0 +1,240 @@
+/// The garbage collector: mark everything the page can still reach, then empty the rest.
+///
+/// It runs between two instructions, never inside a native function that holds values in Blood
+/// variables (`no_gc`), because it cannot see those.
+namespace cyclops.js
+
+const FIRST_GC: u64 = 48_000_000
+
+struct Marks {
+    strings: Vec<bool>
+    objects: Vec<bool>
+    cells: Vec<bool>
+    bigs: Vec<bool>
+    /// Found but not looked into yet.
+    left: Vec<Value>
+}
+
+@inline
+fn Marks.add(mut m: Marks, value: Value) {
+    match value {
+        .Object(id) => if !m.objects[id.to_u64()] {
+            m.objects[id.to_u64()] = true
+            m.left.push(value)
+        },
+        .String(id) => if !m.strings[id.to_u64()] {
+            m.strings[id.to_u64()] = true
+            m.left.push(value)
+        },
+        .Cell(id) => if !m.cells[id.to_u64()] {
+            m.cells[id.to_u64()] = true
+            m.left.push(value)
+        },
+        .Big(id) => m.bigs[id.to_u64()] = true,
+        _ => {},
+    }
+}
+
+fn Marks.add_object(mut m: Marks, id: u32) { if id != NONE { m.add(.Object(id)) } }
+
+fn Marks.add_all(mut m: Marks, values: Vec<Value>) { for value in values { m.add(value) } }
+
+fn Marks.add_frame(mut m: Marks, frame: Frame) {
+    m.add(frame.this_)
+    m.add_object(frame.function)
+    m.add_object(frame.new_target)
+    m.add_object(frame.owner)
+    m.add_object(frame.promise)
+}
+
+fn Marks.add_reaction(mut m: Marks, r: Reaction) {
+    m.add(r.on_done)
+    m.add(r.on_error)
+    m.add_object(r.target)
+}
+
+fn Vm.maybe_collect(mut vm: Vm) fails { Throw } {
+    if vm.no_gc == 0 {
+        vm.collect()
+        vm.gc_at = std.num.max(FIRST_GC, vm.memory * 2)
+    }
+    if vm.memory > vm.memory_limit {
+        vm.gc_at = vm.memory + vm.memory_limit / 4
+        fail vm.error(.RangeError, "Out of memory: the page uses more than ${vm.memory_limit / 1_000_000} MB")
+    }
+}
+
+/// Frees everything out of reach. The caller guarantees that nothing in reach is only held by Blood.
+pub fn Vm.collect(mut vm: Vm) {
+    vm.collections += 1
+    let m = Marks {
+        strings: Vec.filled(vm.strings.len(), false), objects: Vec.filled(vm.objects.len(), false)
+        cells: Vec.filled(vm.cells.len(), false), bigs: Vec.filled(vm.bigs.len(), false), left: []
+    }
+    vm.mark_roots(mut m)
+    while m.left.try_pop() is .Some(value) {
+        match value {
+            .Object(id) => vm.mark_object(mut m, id.to_u64()),
+            .Cell(id) => m.add(vm.cells[id.to_u64()]),
+            .String(id) => if vm.strings[id.to_u64()].left != NONE {
+                m.add(.String(vm.strings[id.to_u64()].left))
+                m.add(.String(vm.strings[id.to_u64()].right))
+            },
+            _ => {},
+        }
+    }
+    vm.sweep(m)
+}
+
+fn Vm.mark_roots(vm: Vm, mut m: Marks) {
+    m.add_all(vm.stack.slice(0, vm.stack.top))
+    m.add_all(vm.roots)
+    m.add_all(vm.unhandled)
+    m.add_object(vm.global)
+    for id in vm.protos { m.add_object(id) }
+    for frame in vm.frames { m.add_frame(frame) }
+    for id in vm.atom_strings { if id != NONE { m.add(.String(id)) } }
+    for id in vm.chars { m.add(.String(id)) }
+    for found in vm.lets.values_view() { m.add(.Cell(found.0)) }
+    for value in vm.hooks.values_view() { m.add(value) }
+    for id in vm.wrappers.values_view() { m.add_object(id) }
+    for timer in vm.timers {
+        m.add(timer.handler)
+        m.add_all(timer.args)
+    }
+    for tagged in vm.program.tagged { if tagged.object is .Some(id) { m.add_object(id.to_u32()) } }
+    for i in 0..vm.jobs.len() {
+        let job = vm.jobs.get(i) ?? continue
+        match job {
+            .React { reaction, value, .. } => {
+                m.add_reaction(reaction)
+                m.add(value)
+            },
+            .Follow { promise, value, then } => {
+                m.add_object(promise)
+                m.add(value)
+                m.add(then)
+            },
+            .Serve { owner, .. } => m.add_object(owner),
+            .Call(f) => m.add(f),
+        }
+    }
+}
+
+fn Vm.mark_object(vm: Vm, mut m: Marks, o: u64) {
+    m.add_object(vm.objects[o].proto)
+    m.add_all(vm.objects[o].slots)
+    m.add_all(vm.objects[o].items)
+    match vm.objects[o].class {
+        .Function { home, .. } => m.add_object(home),
+        .Map(i) | .Set(i) => {
+            m.add_all(vm.maps[i.to_u64()].keys)
+            m.add_all(vm.maps[i.to_u64()].values)
+        },
+        .Promise(i) => {
+            m.add(vm.promises[i.to_u64()].value)
+            for r in vm.promises[i.to_u64()].reactions { m.add_reaction(r) }
+        },
+        .Generator(i) => {
+            let co = i.to_u64()
+            m.add_frame(vm.coroutines[co].frame)
+            m.add_all(vm.coroutines[co].values)
+            for k in 0..vm.coroutines[co].requests.len() {
+                let request = vm.coroutines[co].requests.get(k) ?? continue
+                m.add(request.1)
+                m.add_object(request.2)
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Empties what was not marked and counts what is left.
+fn Vm.sweep(mut vm: Vm, m: Marks) {
+    let memory: u64 = 0
+    vm.free_strings = []
+    for i in 0..vm.strings.len() {
+        if m.strings[i] {
+            memory += STRING_BYTES + (if vm.strings[i].left == NONE { vm.strings[i].len.to_u64() } else { 0 })
+            continue
+        }
+        if vm.strings[i].text.len() > 0 { vm.strings[i].text = .Narrow([]) }
+        vm.strings[i].left = NONE
+        vm.strings[i].atom = NONE
+        vm.free_strings.push(i.to_u32())
+    }
+    vm.free_bigs = []
+    for i in 0..vm.bigs.len() {
+        if m.bigs[i] { memory += 48 + vm.bigs[i].digits.len() * 4 } else {
+            vm.bigs[i] = Big {}
+            vm.free_bigs.push(i.to_u32())
+        }
+    }
+    vm.free_cells = []
+    for i in 0..vm.cells.len() {
+        if m.cells[i] { memory += VALUE_BYTES } else {
+            vm.cells[i] = .Undefined
+            vm.free_cells.push(i.to_u32())
+        }
+    }
+    for i in 0..vm.maps.len() {
+        if vm.maps[i].iterators.is_empty() { continue }
+        vm.maps[i].iterators = [id for id in vm.maps[i].iterators if m.objects[id.to_u64()]]
+    }
+    vm.free_objects = []
+    for i in 0..vm.objects.len() {
+        if m.objects[i] {
+            memory += OBJECT_BYTES + VALUE_BYTES * vm.objects[i].slots.len() + VALUE_BYTES * vm.objects[i].items.len()
+            match vm.objects[i].class {
+                .Map(k) | .Set(k) => memory += 160 + 80 * vm.maps[k.to_u64()].keys.len(),
+                .Buffer(k) => memory += vm.buffers[k.to_u64()].len(),
+                .Generator(k) => memory += 200 + VALUE_BYTES * vm.coroutines[k.to_u64()].values.len(),
+                .Promise(_) => memory += 80,
+                _ => {},
+            }
+            continue
+        }
+        match vm.objects[i].class {
+            .Free => {},
+            .Map(k) | .Set(k) => {
+                vm.maps[k.to_u64()] = MapData {}
+                vm.free_maps.push(k)
+            },
+            .Promise(k) => {
+                vm.promises[k.to_u64()].reactions = []
+                vm.promises[k.to_u64()].value = .Undefined
+                vm.free_promises.push(k)
+            },
+            .Buffer(k) => {
+                vm.buffers[k.to_u64()] = []
+                vm.free_buffers.push(k)
+            },
+            .Generator(k) => {
+                vm.coroutines[k.to_u64()].values = []
+                vm.coroutines[k.to_u64()].handlers = []
+                vm.coroutines[k.to_u64()].requests = std.VecDeque.new()
+                vm.free_coroutines.push(k)
+            },
+            _ => {},
+        }
+        if !(vm.objects[i].class is .Free) {
+            vm.objects[i].class = .Free
+            vm.objects[i].proto = NONE
+            vm.objects[i].shape = SHAPE_EMPTY
+            if vm.objects[i].dict != NONE {
+                vm.dicts[vm.objects[i].dict.to_u64()] = Dict { keys: [], flags: [], index: Map.new(), is_indexed: false }
+                vm.free_dicts.push(vm.objects[i].dict)
+                vm.objects[i].dict = NONE
+            }
+            if vm.objects[i].is_parent {
+                // Its place can go to another object, which `look_up` must not take for this one.
+                vm.epoch += 1
+                vm.objects[i].is_parent = false
+            }
+            vm.objects[i].slots = []
+            vm.objects[i].items = []
+        }
+        vm.free_objects.push(i.to_u32())
+    }
+    vm.memory = memory
+}

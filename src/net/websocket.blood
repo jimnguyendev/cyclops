@@ -1,0 +1,76 @@
+/// WebSocket (RFC 6455): the handshake answer and the frames, for both ends.
+namespace cyclops.net
+
+priv const MAGIC: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+pub const MAX_MESSAGE: u64 = 64_000_000
+
+@derive(Copy, Eq)
+pub enum Opcode { More, Text, Binary, Close, Ping, Pong }
+
+pub struct Frame { pub last: bool, pub opcode: Opcode, pub payload: Vec<u8> }
+
+@derive(Copy, Show)
+pub struct BadFrame {}
+
+/// Proves to the client that this server read its request.
+pub fn accept_key(key: str) -> str {
+    let digest = std.crypto.sha1("${key}${MAGIC}")
+    std.enc.base64_str(digest, .Standard)
+}
+
+/// Takes one whole frame off the front of `buffer`, or answers `None` until more bytes arrive.
+/// What a client sends is masked, what a server sends is not.
+pub fn take_frame(mut buffer: Vec<u8>, is_masked: bool) -> Option<Frame> fails { BadFrame } {
+    if buffer.len() < 2 { return .None }
+    let opcode: Opcode = match buffer[0] & 15 {
+        0 => .More,
+        1 => .Text,
+        2 => .Binary,
+        8 => .Close,
+        9 => .Ping,
+        10 => .Pong,
+        _ => fail BadFrame {},
+    }
+    // Nobody negotiated an extension.
+    if (buffer[1] & 128 != 0) != is_masked || buffer[0] & 112 != 0 { fail BadFrame {} }
+    let size = (buffer[1] & 127).to_u64()
+    let extra: u64 = if size == 126 { 2 } else if size == 127 { 8 } else { 0 }
+    let start = 2 + extra + (if is_masked { 4u64 } else { 0u64 })
+    if buffer.len() < start { return .None }
+    if extra > 0 {
+        size = 0
+        for i in 0..extra {
+            if size > MAX_MESSAGE { fail BadFrame {} }
+            size = size * 256 + buffer[2 + i].to_u64()
+        }
+    }
+    if size > MAX_MESSAGE { fail BadFrame {} }
+    if buffer.len() < start + size { return .None }
+    let payload: Vec<u8> = Vec.with_capacity(size)
+    if is_masked { for i in 0..size { payload.push(buffer[start + i] ^ buffer[start - 4 + i % 4]) } } else { payload.push_bytes(buffer.view_of()[start..start + size]) }
+    let last = buffer[0] & 128 != 0
+    buffer = buffer.slice(start + size, buffer.len())
+    .Some(Frame { last, opcode, payload })
+}
+
+/// One frame. A client passes four random bytes as `mask`, a server none.
+pub fn frame(opcode: Opcode, payload: [u8], mask: Option<[u8; 4]>) -> std.bytes.Bytes {
+    let code: u8 = match opcode { .More => 0, .Text => 1, .Binary => 2, .Close => 8, .Ping => 9, .Pong => 10 }
+    let out = std.bytes.Bytes.with_capacity(payload.len + 14)
+    out.push_byte(128 | code)
+    let bit: u8 = if mask.is_some() { 128 } else { 0 }
+    if payload.len < 126 {
+        out.push_byte(bit | payload.len.to_u8())
+    } else if payload.len < 65536 {
+        out.push_byte(bit | 126)
+        out.push_u16_be(payload.len.to_u16())
+    } else {
+        out.push_byte(bit | 127)
+        out.push_u64_be(payload.len)
+    }
+    if mask is .Some(m) {
+        out.push_bytes(m)
+        for i in 0..payload.len { out.push_byte(payload[i] ^ m[i % 4]) }
+    } else { out.push_bytes(payload) }
+    out
+}

@@ -1,0 +1,447 @@
+/// The value a property comes to: `inherit`, `var()`, what the browser says by itself, and lengths.
+namespace cyclops.layout
+
+fn is_inherited(name: str) -> bool {
+    match name {
+        "border-collapse" | "border-spacing" | "caption-side" | "caret-color" | "color" | "color-scheme" | "cursor" | "direction" | "empty-cells" | "fill" | "fill-opacity" => true,
+        "font-family" | "font-feature-settings" | "font-kerning" | "font-size" | "font-stretch" | "font-style" | "font-variant" | "font-weight" | "hyphens" | "letter-spacing" => true,
+        "line-height" | "list-style-image" | "list-style-position" | "list-style-type" | "pointer-events" | "quotes" | "stroke" | "stroke-width" | "tab-size" | "text-align" => true,
+        "text-indent" | "text-rendering" | "text-shadow" | "text-transform" | "user-select" | "visibility" | "white-space" | "word-break" | "word-spacing" | "overflow-wrap" | "writing-mode" => true,
+        _ => false,
+    }
+}
+
+/// The value without any rule, `""` for what is not known here.
+fn initial(name: str) -> str {
+    match name {
+        "color" => "rgb(0, 0, 0)",
+        "font-family" => "Times",
+        "font-size" => "16px",
+        "font-weight" => "400",
+        "text-align" => "start",
+        "visibility" | "overflow-x" | "overflow-y" | "content-visibility" => "visible",
+        "cursor" | "z-index" | "flex-basis" | "align-self" | "pointer-events" | "min-width" | "min-height" | "width" | "height" | "top" | "right" | "bottom" | "left" => "auto",
+        "user-select" | "will-change" | "clip" | "table-layout" | "touch-action" | "scroll-behavior" | "appearance" | "isolation" => "auto",
+        "direction" => "ltr",
+        "list-style-type" => "disc",
+        "background-color" => "rgba(0, 0, 0, 0)",
+        "position" => "static",
+        "opacity" | "flex-shrink" | "zoom" => "1",
+        "flex-grow" | "order" => "0",
+        "box-sizing" => "content-box",
+        "flex-direction" => "row",
+        "flex-wrap" => "nowrap",
+        "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
+        "transition-property" => "all",
+        "text-overflow" => "clip",
+        "vertical-align" => "baseline",
+        "object-fit" => "fill",
+        "border-collapse" => "separate",
+        "font-style" | "line-height" | "white-space" | "letter-spacing" | "align-items" | "justify-content" | "align-content" | "content" | "row-gap" | "column-gap" => "normal",
+        "word-break" | "overflow-wrap" | "mix-blend-mode" => "normal",
+        "background-image" | "float" | "clear" | "transform" | "animation-name" | "text-decoration-line" | "text-transform" | "box-shadow" | "filter" | "max-width" | "max-height" => "none",
+        "contain" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "resize" | "outline-style" | "perspective" => "none",
+        _ => {
+            if name.starts_with("margin-") || name.starts_with("padding-") || (name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))) { return "0px" }
+            if name.starts_with("border-") && name.ends_with("-style") { return "none" }
+            if name.starts_with("border-") && name.ends_with("-color") { return "currentcolor" }
+            ""
+        },
+    }
+}
+
+fn is_block_name(name: str) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "body" | "center" | "dd" | "details" | "dialog" | "dir" | "div" | "dl" | "dt" | "fieldset" | "figcaption" | "figure" => true,
+        "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr" | "html" | "legend" | "listing" | "main" | "menu" | "nav" | "ol" | "optgroup" => true,
+        "option" | "p" | "plaintext" | "pre" | "search" | "section" | "summary" | "ul" | "xmp" => true,
+        _ => false,
+    }
+}
+
+fn is_hidden_name(name: str) -> bool {
+    match name {
+        "area" | "base" | "basefont" | "datalist" | "head" | "link" | "meta" | "noembed" | "noframes" | "noscript" | "param" | "rp" | "script" | "style" | "template" | "title" => true,
+        _ => false,
+    }
+}
+
+fn built_in_display(doc: cyclops.dom.Document, node: u64, n: str) -> u32 {
+    if doc.has_attr(node, "hidden") { return V_NONE }
+    if is_block_name(n) { return if n == "dialog" && !doc.has_attr(node, "open") { V_NONE } else { V_BLOCK } }
+    if is_hidden_name(n) || (n == "input" && doc.attr(node, "type") is .Some(kind) && kind == "hidden") { return V_NONE }
+    match n {
+        "table" => V_TABLE,
+        "tr" => V_TABLE_ROW,
+        "td" | "th" => V_TABLE_CELL,
+        "tbody" => V_TABLE_ROW_GROUP,
+        "thead" => V_TABLE_HEADER_GROUP,
+        "tfoot" => V_TABLE_FOOTER_GROUP,
+        "caption" => V_TABLE_CAPTION,
+        "col" => V_TABLE_COLUMN,
+        "colgroup" => V_TABLE_COLUMN_GROUP,
+        "li" => V_LIST_ITEM,
+        "input" | "button" | "select" | "textarea" | "meter" | "progress" => V_INLINE_BLOCK,
+        _ => V_INLINE,
+    }
+}
+
+/// What the browser's own style sheet says, or `NONE`.
+fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    if doc.nodes[node].space != cyclops.dom.Space.Html { return if name == P_DISPLAY { V_INLINE } else { NONE } }
+    let n = doc.nodes[node].name
+    let is_field = n is "input" | "button" | "select" | "textarea"
+    let is_code = n is "pre" | "code" | "kbd" | "samp" | "tt"
+    let is_link = n == "a" && doc.has_attr(node, "href")
+    let is_cell = n is "td" | "th"
+    let is_list = n is "ul" | "ol" | "menu" | "dir"
+    match name {
+        P_DISPLAY => built_in_display(doc, node, n),
+        P_FONT_WEIGHT => if n is "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" { V_700 } else { NONE },
+        P_FONT_STYLE => if n is "i" | "em" | "cite" | "var" | "dfn" | "address" { V_ITALIC } else { NONE },
+        P_FONT_SIZE => match n {
+            "h1" => V_2EM,
+            "h2" => V_1_5EM,
+            "h3" => V_1_17EM,
+            "h4" => V_1EM,
+            "h5" => V_0_83EM,
+            "h6" => V_0_67EM,
+            "small" | "sub" | "sup" => V_0_833333EM,
+            "big" => V_1_2EM,
+            _ => if is_field { V_13_3333PX } else if is_code { V_13PX } else { NONE },
+        },
+        P_MARGIN_TOP | P_MARGIN_BOTTOM => match n {
+            "p" | "dl" | "ul" | "ol" | "menu" | "dir" | "pre" | "blockquote" | "figure" | "h3" => V_1EM,
+            "h1" => V_0_67EM,
+            "h2" => V_0_83EM,
+            "h4" => V_1_33EM,
+            "h5" => V_1_67EM,
+            "h6" => V_2_33EM,
+            "body" => V_8PX,
+            "hr" => V_0_5EM,
+            _ => NONE,
+        },
+        P_MARGIN_LEFT | P_MARGIN_RIGHT => match n { "body" => V_8PX, "blockquote" | "figure" => V_40PX, _ => NONE },
+        P_PADDING_LEFT => if is_list { V_40PX } else if is_cell { V_1PX } else if n == "button" { V_6PX } else if n == "input" { V_2PX } else { NONE },
+        P_PADDING_RIGHT => if is_cell { V_1PX } else if n == "button" { V_6PX } else if n == "input" { V_2PX } else { NONE },
+        P_PADDING_TOP | P_PADDING_BOTTOM => if is_cell || (n is "button" | "input") { V_1PX } else { NONE },
+        P_COLOR => if is_link { V_RGB0_0_238 } else { NONE },
+        P_CURSOR => if is_link { V_POINTER } else { NONE },
+        P_TEXT_DECORATION_LINE => if is_link || (n is "u" | "ins") { V_UNDERLINE } else { NONE },
+        P_TEXT_DECORATION => if is_link { V_UNDERLINE } else { NONE },
+        P_TEXT_ALIGN => if n == "th" { V_CENTER } else { NONE },
+        P_WHITE_SPACE => if n == "textarea" { V_PRE_WRAP } else if n is "pre" | "listing" | "xmp" { V_PRE } else { NONE },
+        P_FONT_FAMILY => if is_code { V_MONOSPACE } else { NONE },
+        P_LIST_STYLE_TYPE => if n == "ol" { V_DECIMAL } else { NONE },
+        P_OVERFLOW_X | P_OVERFLOW_Y => if n == "textarea" { V_AUTO } else { NONE },
+        P_BOX_SIZING => if n is "button" | "select" { V_BORDER_BOX } else { NONE },
+        _ => NONE,
+    }
+}
+
+/// The value that applies, before lengths are worked out.
+fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let at = node
+    while true {
+        let v = s.declared(doc, at, name)
+        if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
+        if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, name) }
+        if v == NONE || v == V_UNSET { v = if is_inherited(s.words.texts[name.to_u64()]) { V_INHERIT } else { V_INITIAL } }
+        if v == V_INITIAL { break }
+        if v != V_INHERIT { return v }
+        let above = doc.above(at)
+        if above == cyclops.dom.NIL { break }
+        if name == P_FONT_SIZE {
+            let size = s.font_size(doc, above)
+            return s.words.id("${size}px")
+        }
+        at = above
+    }
+    let text = initial(s.words.texts[name.to_u64()])
+    s.words.id(text)
+}
+
+/// Puts the values of variables in. A shorthand that came in one piece is cut into its parts now.
+fn Styles.without_vars(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32, value: u32) -> u32 {
+    let text = s.words.text(value)
+    let plain = s.variables(doc, node, text, 0) ?? return NONE
+    let property = s.words.text(name)
+    if side_of(property) is .Some(side) {
+        let whole = if property.ends_with("-radius") { cyclops.css.split(plain, '/')[0].clone() } else { plain.clone() }
+        let parts = cyclops.css.split(whole, ' ')
+        if parts.len() > 1 {
+            let i = if side < parts.len() { side } else if side == 3 { 1 } else { 0 }
+            return s.words.id(parts[i])
+        }
+    }
+    s.words.id(plain)
+}
+
+/// Which part of a shorthand like `margin: 1px 2px` or `gap: 1px 2px` a property takes.
+fn side_of(name: str) -> Option<u64> {
+    .Some(match name {
+        "row-gap" | "overflow-x" | "align-content" | "align-items" | "align-self" | "overscroll-behavior-x" => 0,
+        "column-gap" | "overflow-y" | "justify-content" | "justify-items" | "justify-self" | "overscroll-behavior-y" => 1,
+        "top" => 0,
+        "right" => 1,
+        "bottom" => 2,
+        "left" => 3,
+        "border-top-left-radius" => 0,
+        "border-top-right-radius" => 1,
+        "border-bottom-right-radius" => 2,
+        "border-bottom-left-radius" => 3,
+        _ => {
+            if !(name.starts_with("margin-") || name.starts_with("padding-") || name.starts_with("border-")) { return .None }
+            if name.contains("-top") { 0 } else if name.contains("-right") { 1 } else if name.contains("-bottom") { 2 } else if name.contains("-left") { 3 } else { return .None }
+        },
+    })
+}
+
+const MAX_VARS: u64 = 24
+
+/// `text` with every `var(--name, instead)` replaced. `None` if one of them has no value.
+fn Styles.variables(mut s: Styles, doc: cyclops.dom.Document, node: u64, text: str, depth: u64) -> Option<str> {
+    if depth > MAX_VARS { return .None }
+    let out = text.clone()
+    for _ in 0..MAX_VARS {
+        let start = out.find("var(") ?? break
+        let src: [u8] = out
+        let end = start + 4
+        let level: u64 = 1
+        while end < src.len && level > 0 {
+            if src[end] == '(' { level += 1 }
+            if src[end] == ')' { level -= 1 }
+            end += 1
+        }
+        let inner = out[start + 4..if level == 0 { end - 1 } else { end }].clone()
+        let comma = inner.find(",") ?? inner.len()
+        let name = s.words.id(inner[0..comma].trim().clone())
+        let value = s.custom(doc, node, name, depth + 1)
+        if value.is_empty() {
+            if comma == inner.len() { return .None }
+            value = inner[comma + 1..inner.len()].trim().clone()
+        }
+        out = "${out[0..start]}${value}${out[end..out.len()]}"
+    }
+    .Some(out.trim().clone())
+}
+
+/// The value of `--name`, taken from the nearest element that sets it, or `""`.
+fn Styles.custom(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32, depth: u64) -> str {
+    let at = node
+    while at != cyclops.dom.NIL {
+        let v = s.declared(doc, at, name)
+        if v != NONE && v != V_INHERIT && v != V_UNSET {
+            if v == V_INITIAL { return "" }
+            let text = s.words.text(v)
+            return if s.words.has_var[v.to_u64()] { s.variables(doc, at, text, depth) ?? "" } else { text }
+        }
+        at = doc.above(at)
+    }
+    ""
+}
+
+/// The size of the text of an element, in pixels.
+fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 {
+    // Up to the first size that needs no other, then down again.
+    let chain: Vec<u32> = []
+    let size: f64 = 16.0
+    let at = node
+    while at != cyclops.dom.NIL {
+        let v = s.declared(doc, at, P_FONT_SIZE)
+        if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, P_FONT_SIZE, v) }
+        if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, P_FONT_SIZE) }
+        if v == V_INITIAL { break }
+        if v != NONE && v != V_INHERIT && v != V_UNSET {
+            if s.words.length(v) is .Of(n, unit) && unit is .Px {
+                size = n
+                break
+            }
+            chain.push(v)
+        }
+        at = doc.above(at)
+    }
+    chain.reverse()
+    for v in chain { size = s.size_from(doc, v, size) }
+    size
+}
+
+/// A `font-size` where the text around is `base` large.
+fn Styles.size_from(mut s: Styles, doc: cyclops.dom.Document, value: u32, base: f64) -> f64 {
+    let size = match s.words.texts[value.to_u64()] {
+        "xx-small" => 9.0,
+        "x-small" => 10.0,
+        "small" => 13.0,
+        "medium" => 16.0,
+        "large" => 18.0,
+        "x-large" => 24.0,
+        "xx-large" => 32.0,
+        "smaller" => base / 1.2,
+        "larger" => base * 1.2,
+        _ => s.pixels(doc, value, base, base),
+    }
+    either(size, base)
+}
+
+/// `n`, or `other` if `n` is not known.
+fn either(n: f64, other: f64) -> f64 { if n == n { n } else { other } }
+
+/// The size of `rem`.
+fn Styles.root_em(mut s: Styles, doc: cyclops.dom.Document) -> f64 {
+    let now = doc.changes + s.supplies + s.generation
+    if s.root_size_at == now { return s.root_size }
+    s.root_size_at = now
+    s.root_size = 16.0
+    let root = doc.first_by_tag("html") ?? return 16.0
+    let v = s.specified(doc, root, P_FONT_SIZE)
+    s.root_size = match s.words.length(v) { .Of(n, unit) => match unit { .Px => n, .Percent => n * 0.16, _ => 16.0 }, _ => 16.0 }
+    s.root_size
+}
+
+/// Stands for a length that is not known, such as `auto`. It is no number, so it spreads.
+const UNKNOWN: f64 = std.f64.NAN
+
+fn is_known(n: f64) -> bool { n == n }
+
+/// A length in pixels: percentages are of `whole`, `em` is `size`. `UNKNOWN` for words like `auto`.
+fn Styles.pixels(mut s: Styles, doc: cyclops.dom.Document, value: u32, whole: f64, size: f64) -> f64 {
+    match s.words.length(value) {
+        .Of(n, unit) => s.in_pixels(doc, n, unit, whole, size),
+        .Call => {
+            let text = s.words.text(value)
+            let at: u64 = 0
+            s.term(doc, text, mut at, whole, size, 0)
+        },
+        _ => UNKNOWN,
+    }
+}
+
+fn Styles.in_pixels(mut s: Styles, doc: cyclops.dom.Document, n: f64, unit: Unit, whole: f64, size: f64) -> f64 {
+    match unit {
+        .Px => n,
+        .Percent => n * whole / 100.0,
+        .Em => n * size,
+        .Rem => n * s.root_em(doc),
+        .Height => n * s.view.1 / 100.0,
+        .Width => n * s.view.0 / 100.0,
+        .Smaller => n * std.f64.min(s.view.0, s.view.1) / 100.0,
+        .Larger => n * std.f64.max(s.view.0, s.view.1) / 100.0,
+    }
+}
+
+pub fn Styles.length_of(mut s: Styles, doc: cyclops.dom.Document, text: str, whole: f64, size: f64) -> f64 {
+    let id = s.words.id(text)
+    s.pixels(doc, id, whole, size)
+}
+
+fn skip(src: [u8], mut at: u64) { while at < src.len && (src[at] is ' ' | '\t' | '\n' | '\r') { at += 1 } }
+
+/// `a + b - c`
+fn Styles.sum(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64, whole: f64, size: f64, depth: u64) -> f64 {
+    let src: [u8] = text
+    let v = s.product(doc, text, mut at, whole, size, depth)
+    while true {
+        skip(src, mut at)
+        if at >= src.len || !(src[at] is '+' | '-') { break }
+        let is_plus = src[at] == '+'
+        at += 1
+        let w = s.product(doc, text, mut at, whole, size, depth)
+        v = if is_plus { v + w } else { v - w }
+    }
+    v
+}
+
+fn Styles.product(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64, whole: f64, size: f64, depth: u64) -> f64 {
+    let src: [u8] = text
+    let v = s.term(doc, text, mut at, whole, size, depth)
+    while true {
+        skip(src, mut at)
+        if at >= src.len || !(src[at] is '*' | '/') { break }
+        let is_times = src[at] == '*'
+        at += 1
+        let w = s.term(doc, text, mut at, whole, size, depth)
+        v = if is_times { v * w } else { v / w }
+    }
+    v
+}
+
+/// A number with its unit, something in brackets, or `calc()`, `min()`, `max()`, `clamp()`.
+fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64, whole: f64, size: f64, depth: u64) -> f64 {
+    if depth > 30 { return UNKNOWN }
+    let src: [u8] = text
+    skip(src, mut at)
+    let from = at
+    at = number_end(src, from)
+    if at > from {
+        let digits = at
+        while at < src.len && (src[at] == '%' || cyclops.css.is_ident(src[at])) && src[at] != '-' { at += 1 }
+        let n = read_number(text[from..digits].clone()) ?? return UNKNOWN
+        let of = unit(cyclops.html.lower(text[digits..at].clone())) ?? return UNKNOWN
+        return s.in_pixels(doc, n * of.0, of.1, whole, size)
+    }
+    while at < src.len && (cyclops.css.is_ident(src[at])) { at += 1 }
+    let name = cyclops.html.lower(text[from..at].clone())
+    if at >= src.len || src[at] != '(' { return UNKNOWN }
+    at += 1
+    let values: Vec<f64> = []
+    while true {
+        values.push(s.sum(doc, text, mut at, whole, size, depth + 1))
+        skip(src, mut at)
+        if at < src.len && src[at] == ',' {
+            at += 1
+            continue
+        }
+        break
+    }
+    if at >= src.len || src[at] != ')' { return UNKNOWN }
+    at += 1
+    for v in values { if !is_known(v) { return UNKNOWN } }
+    match name {
+        "" | "calc" => if values.len() == 1 { values[0] } else { UNKNOWN },
+        "min" => {
+            let least = values[0]
+            for v in values { least = std.f64.min(least, v) }
+            least
+        },
+        "max" => {
+            let most = values[0]
+            for v in values { most = std.f64.max(most, v) }
+            most
+        },
+        "clamp" => if values.len() == 3 { std.f64.max(values[0], std.f64.min(values[1], values[2])) } else { UNKNOWN },
+        _ => UNKNOWN,
+    }
+}
+
+/// `+5`, `.5` and `5.` too, which `parse_f64` does not know.
+fn read_number(text: str) -> Option<f64> {
+    let plain = if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    let is_negative = plain.starts_with("-")
+    if is_negative { plain = plain[1..plain.len()].clone() }
+    let full = if plain.contains(".") { "0${plain}0" } else { plain }
+    let n = std.num.parse_f64(full) ?? return .None
+    .Some(if is_negative { 0.0 - n } else { n })
+}
+
+// What scripts ask
+
+/// The value of `name` for `getComputedStyle`, still in the units it was written in.
+pub fn Styles.value(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> str {
+    let id = s.words.id(name)
+    if name.starts_with("--") { return s.custom(doc, node, id, 0) }
+    let v = s.specified(doc, node, id)
+    s.words.text(v)
+}
+
+/// The same for `::before` and its like. `None` if nothing sets it.
+pub fn Styles.pseudo_value(mut s: Styles, doc: cyclops.dom.Document, node: u64, pseudo: str, name: str) -> Option<str> {
+    let id = s.words.id(name)
+    let v = s.declared_pseudo(doc, node, pseudo, id)
+    if v == NONE { return .None }
+    let text = s.words.text(v)
+    .Some(if s.words.has_var[v.to_u64()] { s.variables(doc, node, text, 0) ?? "" } else { text })
+}
+
+pub fn Styles.text_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 { s.font_size(doc, node) }
+pub fn inherits(name: str) -> bool { is_inherited(name) }
+pub fn first_value(name: str) -> str { initial(name) }

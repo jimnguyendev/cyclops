@@ -1,0 +1,32 @@
+namespace cyclops.url
+
+priv fn resolved(base: str, link: str) -> str fails { BadUrl } { parse(base)?.resolve(link)?.to_text() }
+
+test "parts" {
+    let u = parse("HTTPS://Example.com:8443/a?b=1#top")?
+    assert u.scheme == "https"
+    assert u.host == "example.com"
+    assert u.port == 8443
+    assert u.path == "/a?b=1"
+    assert parse("http://h?q")?.path == "/?q"
+    assert parse("https://h:443/")?.to_text() == "https://h/"
+}
+
+test "links" {
+    let page = "https://h/a/b/page.html?q=1"
+    assert resolved(page, "x.js")? == "https://h/a/b/x.js"
+    assert resolved(page, "../x.js")? == "https://h/a/x.js"
+    assert resolved(page, "/x.js")? == "https://h/x.js"
+    assert resolved(page, "//cdn/x.js")? == "https://cdn/x.js"
+    assert resolved(page, "http://o/x")? == "http://o/x"
+    assert resolved(page, "?q=2")? == "https://h/a/b/page.html?q=2"
+    assert resolved(page, "../../../../x")? == "https://h/x"
+    assert resolved(page, "/go?to=https://x")? == "https://h/go?to=https://x"
+}
+
+test "a host hidden behind a login is refused" {
+    assert (try parse("https://good.example@evil.example/")).is_err()
+    for bad in ["", "example.com", "ftp://h/", "https://", "http://h:0/", "http://h:99999/", "http://h:x/"] {
+        assert (try parse(bad)).is_err()
+    }
+}

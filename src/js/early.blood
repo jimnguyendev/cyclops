@@ -1,0 +1,261 @@
+/// Early errors: what the grammar lets through but the language forbids before any code runs.
+///
+/// The parser reads patterns as expressions and lets every word be a name, because it cannot tell
+/// better until later. The checks here run at the point where it can.
+namespace cyclops.js
+
+/// What the functions around a place allow there.
+@derive(Copy)
+struct Scope {
+    /// `new.target`: any function that is not an arrow.
+    has_target: bool = false
+    /// `super.x`: a method, a constructor or a field.
+    super_property: bool = false
+    /// `super()`: the constructor of a class with a parent.
+    super_call: bool = false
+    /// Field values and static blocks have no `arguments`.
+    no_arguments: bool = false
+    is_static_block: bool = false
+}
+
+/// Words that strict code keeps for later.
+priv const STRICT_WORDS: [str; 9] = ["implements", "interface", "let", "package", "private", "protected", "public", "static", "yield"]
+
+/// The atoms of those words, and the highest of them. The first parser makes them before any
+/// source, so they are low numbers and nearly every name is above them, which saves a lookup.
+fn strict_words(mut atoms: Atoms) -> (std.Set<u32>, u32) {
+    let out: std.Set<u32> = std.Set.new()
+    let highest: u32 = 0
+    for i in 0..STRICT_WORDS.len {
+        let atom = atoms.of_str(STRICT_WORDS[i])
+        highest = std.num.max(highest, atom)
+        let _ = out.insert(atom)
+    }
+    (out, highest)
+}
+
+fn Parser.is_strict_word(p: Parser, name: u32) -> bool { name <= p.last_reserved && p.reserved.contains(name) }
+
+/// The code of `eval` belongs to whatever called it, which is not known here.
+pub fn Parser.allow_anywhere(mut p: Parser) { p.scope = Scope { has_target: true, super_property: true } }
+
+/// A word used as a variable or a label.
+fn Parser.check_name(mut p: Parser, name: u32) fails { SyntaxError } {
+    // An unescaped keyword is another kind of token, so this one was spelled with `\u`.
+    let is_reserved = name >= 1 && name.to_u64() <= KEYWORDS.len
+    let is_await = name == A_AWAIT
+    if is_await { p.await_names += 1 }
+    let is_taken = (is_await && (p.in_async || p.module.is_on || p.scope.is_static_block))
+        || (name == A_YIELD && p.in_generator)
+        || (p.is_strict && p.is_strict_word(name))
+    if is_reserved || is_taken { fail p.error("unexpected reserved word") }
+    // Before `:` it may be a label, which is no use of it.
+    if name == A_ARGUMENTS && p.scope.no_arguments && !p.sees(.Colon) { fail p.error("`arguments` cannot be used here") }
+}
+
+/// A word that gets a value: strict code keeps `eval` and `arguments` as they are.
+fn Parser.check_binding(p: Parser, name: u32) fails { SyntaxError } {
+    if p.is_strict && (name == A_EVAL || name == A_ARGUMENTS) { fail p.error("`eval` and `arguments` cannot be assigned in strict code") }
+}
+
+/// Whether `e` can stand left of `=`, or be declared if `binds`.
+fn Parser.check_target(mut p: Parser, e: u32, binds: bool) fails { SyntaxError } {
+    match p.ast.e(e) {
+        .Name(name) => p.check_binding(name)?,
+        .Member { .. } | .Index { .. } | .Private { .. } if !binds => {},
+        .Array(items) if !p.parens.contains(e) => {
+            for i in 0..items.len {
+                let item = p.ast.item(items, i)
+                if item == NONE { continue }
+                if p.ast.e(item) is .Spread(inner) { p.check_rest(item, inner, i + 1 == items.len, binds)? } else { p.check_element(item, binds)? }
+            }
+        },
+        .Object(members) if !p.parens.contains(e) => {
+            // It is a pattern after all, so what only a pattern may hold is fine.
+            let _ = p.unconverted.remove(e)
+            for i in 0..members.len {
+                let m = p.ast.members[(members.from + i).to_u64()]
+                match m.kind {
+                    .Value => p.check_element(m.value, binds)?,
+                    .Spread => {
+                        // The rest of an object is one object, so it takes no pattern.
+                        if p.ast.e(m.value) is .Array(_) | .Object(_) { fail p.error("invalid rest element") }
+                        p.check_rest(m.value, m.value, i + 1 == members.len, binds)?
+                    },
+                    _ => fail p.error("invalid destructuring target"),
+                }
+            }
+        },
+        _ => fail p.error("cannot assign to this"),
+    }
+}
+
+/// One part of a pattern, which may have a default value.
+fn Parser.check_element(mut p: Parser, e: u32, binds: bool) fails { SyntaxError } {
+    if p.parens.contains(e) && (binds || p.ast.e(e) is .Assign { .. }) { fail p.error("invalid destructuring target") }
+    if p.ast.e(e) is .Assign { target, .. } { p.check_target(target, binds)? } else { p.check_target(e, binds)? }
+}
+
+/// `...inner`, which `spread` stands for in the list.
+fn Parser.check_rest(mut p: Parser, spread: u32, inner: u32, is_last: bool, binds: bool) fails { SyntaxError } {
+    if !is_last || p.spread_commas.contains(spread) { fail p.error("a rest element must be last") }
+    p.check_target(inner, binds)?
+}
+
+/// Parameters read as expressions, at `=>`.
+fn Parser.check_arrow_params(mut p: Parser, params: Vec<u32>) fails { SyntaxError } {
+    for i in 0..params.len() {
+        let e = params[i]
+        if p.ast.e(e) is .Spread(inner) { p.check_rest(e, inner, i + 1 == params.len(), true)? } else { p.check_element(e, true)? }
+    }
+}
+
+/// What can only be checked behind the body, which may say `"use strict"`.
+fn Parser.check_params(mut p: Parser, params: Span, name: u32, is_plain_function: bool, is_unique: bool, says_strict: bool) fails { SyntaxError } {
+    // Every function comes through here, so what cannot fail costs no lists.
+    if params.len == 0 && !p.is_strict { return }
+    if params.len <= 1 && !says_strict && (params.len == 0 || p.ast.e(p.ast.item(params, 0)) is .Name(_)) {
+        if !p.is_strict { return }
+        if params.len == 1 && p.ast.e(p.ast.item(params, 0)) is .Name(only) { p.check_strict_binding(only)? }
+        if is_plain_function && name != A_EMPTY { p.check_strict_binding(name)? }
+        return
+    }
+    let names: Vec<u32> = []
+    let is_simple = true
+    for i in 0..params.len {
+        let item = p.ast.item(params, i)
+        if !(p.ast.e(item) is .Name(_)) { is_simple = false }
+        p.ast.pattern_names(item, mut names)
+    }
+    if says_strict && !is_simple { fail p.error("`use strict` needs a simple parameter list") }
+    if is_unique || p.is_strict || !is_simple {
+        let seen: std.Set<u32> = std.Set.new()
+        for n in names { if !seen.insert(n) { fail p.error("duplicate parameter name") } }
+    }
+    if !p.is_strict { return }
+    if is_plain_function && name != A_EMPTY { names.push(name) }
+    for n in names { p.check_strict_binding(n)? }
+}
+
+/// A name that strict code may not give to a parameter or a function.
+fn Parser.check_strict_binding(p: Parser, name: u32) fails { SyntaxError } {
+    p.check_binding(name)?
+    if p.is_strict_word(name) { fail p.error("unexpected reserved word") }
+}
+
+/// `names` is what one scope declares, kind and atom in turn. Nothing may be declared twice, and
+/// no `var` from `vars_from` on may meet a lexical name. At the top of a function, functions are
+/// more like `var`.
+fn Parser.check_scope(p: Parser, names: Vec<u32>, vars_from: u64, is_top: bool, params: Vec<u32>) fails { SyntaxError } {
+    if names.is_empty() { return }
+    // A block declares a few names, which are quicker to compare than to put in a map.
+    let seen: Map<u32, u32> = Map.new()
+    let is_small = names.len() <= 16
+    for i in 0..names.len() / 2 {
+        let kind = names[i * 2]
+        let name = names[i * 2 + 1]
+        if kind <= 2 && name == A_LET { fail p.error("`let` cannot be declared by `let`") }
+        let before = if is_small { kind_of(names, i, name) } else if seen.get_view(name) is .Some(k) { k.to_owned() } else { NONE }
+        if before != NONE {
+            let is_allowed = if is_top { kind >= 3 && before >= 3 } else { kind == 3 && before == 3 && !p.is_strict }
+            if !is_allowed { fail p.error("a name is declared twice") }
+        }
+        if !is_small { seen.insert(name, kind) }
+    }
+    let count = names.len() / 2
+    for i in vars_from..p.vars.len() {
+        let name = p.vars[i]
+        let kind = if is_small { kind_of(names, count, name) } else if seen.get_view(name) is .Some(k) { k.to_owned() } else { NONE }
+        if kind != NONE && !(is_top && kind >= 3) { fail p.error("a name is declared twice") }
+    }
+    for name in params {
+        let kind = if is_small { kind_of(names, count, name) } else if seen.get_view(name) is .Some(k) { k.to_owned() } else { NONE }
+        if kind < 3 { fail p.error("a parameter is declared again") }
+    }
+}
+
+/// The kind `name` was last declared with among the first `count` pairs, or `NONE`.
+fn kind_of(names: Vec<u32>, count: u64, name: u32) -> u32 {
+    let i = count
+    while i > 0 {
+        i -= 1
+        if names[i * 2 + 1] == name { return names[i * 2] }
+    }
+    NONE
+}
+
+/// The parameter of `catch` belongs to the handler's block.
+fn Parser.check_catch(mut p: Parser, param: u32, handler: u32, vars_from: u64) fails { SyntaxError } {
+    let found: Vec<u32> = []
+    p.ast.pattern_names(param, mut found)
+    let seen: std.Set<u32> = std.Set.new()
+    for name in found { if !seen.insert(name) { fail p.error("duplicate name in `catch`") } }
+    if p.ast.s(handler) is .Block { names, .. } {
+        for i in 0..names.len / 2 { if seen.contains(p.ast.item(names, i * 2 + 1)) { fail p.error("a name is declared twice") } }
+    }
+    // Old code may say `var e` under `catch (e)`, but not under a pattern.
+    if p.ast.e(param) is .Name(_) { return }
+    for i in vars_from..p.vars.len() { if seen.contains(p.vars[i]) { fail p.error("a name is declared twice") } }
+}
+
+/// Whether the current token is a `let` that declares something where no declaration may be.
+fn Parser.sees_let_declaration(p: Parser) -> bool {
+    if !p.declares_let() { return false }
+    let i = p.lexer.at
+    let newline = false
+    while i < p.lexer.src.len() && (p.lexer.src[i] is ' ' | '\n' | '\t' | '\r') {
+        if p.lexer.src[i] == '\n' { newline = true }
+        i += 1
+    }
+    // With a line break `let` is a name and the statement ends there, except before `[`.
+    !newline || p.lexer.src[i] == '['
+}
+
+/// Whether `*` is the next thing in the text.
+fn Lexer.sees_star(l: Lexer) -> bool {
+    let i = l.at
+    while i < l.src.len() && (l.src[i] == ' ' || l.src[i] == '\t') { i += 1 }
+    i < l.src.len() && l.src[i] == '*'
+}
+
+/// What one class has declared so far.
+struct ClassNames {
+    /// Private names: 1 for a getter, 2 for a setter, 4 for anything else, 8 if static.
+    privates: Map<u32, u32>
+    has_constructor: bool = false
+}
+
+fn Parser.check_class_member(mut p: Parser, m: Member, mut seen: ClassNames) fails { SyntaxError } {
+    if m.is_computed || m.kind == MemberKind.StaticBlock { return }
+    let .String(name) = p.ast.e(m.key) else { return }
+    if m.is_private {
+        if name == A_CONSTRUCTOR { fail p.error("`#constructor` is not allowed") }
+        let bits: u32 = match m.kind { .Getter => 1, .Setter => 2, _ => 4 }
+        if m.is_static { bits |= 8 }
+        if seen.privates.get_view(name) is .Some(before) {
+            // Only a getter and a setter of the same side share a name.
+            let other = before.to_owned()
+            if !((other ^ bits) == 3) { fail p.error("a private name is declared twice") }
+            bits |= other
+        }
+        seen.privates.insert(name, bits)
+        return
+    }
+    if m.is_static && name == A_PROTOTYPE { fail p.error("a class cannot have a static `prototype`") }
+    if name != A_CONSTRUCTOR { return }
+    if m.kind == MemberKind.Field { fail p.error("a field cannot be called `constructor`") }
+    if m.is_static { return }
+    if m.kind != MemberKind.Method { fail p.error("`constructor` cannot be a getter or setter") }
+    if p.ast.e(m.value) is .Function(f) && (p.ast.functions[f.to_u64()].is_async || p.ast.functions[f.to_u64()].is_generator) {
+        fail p.error("`constructor` cannot be async or a generator")
+    }
+    if seen.has_constructor { fail p.error("only one constructor is allowed") }
+    seen.has_constructor = true
+}
+
+/// A regular expression written in the source is checked before anything runs.
+fn Parser.check_regex(p: Parser, body: u32, flags: u32) fails { SyntaxError } {
+    let text = p.atoms.texts[flags.to_u64()].to_utf8()
+    let checked: Result<(), cyclops.regex.BadRegex> = try cyclops.regex.check(p.atoms.texts[body.to_u64()].clone(), text)
+    if checked is .Err(e) { fail SyntaxError { message: e.message, at: p.tok.at } }
+}

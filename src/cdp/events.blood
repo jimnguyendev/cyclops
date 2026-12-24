@@ -1,0 +1,234 @@
+/// From what happens in a tab to the events of the protocol.
+namespace cyclops.cdp
+
+@derive(Copy, Eq)
+priv enum Topic { Page, Life, Runtime, Network, Dom, Log, Fetch }
+
+/// Sends an event on one session.
+pub fn Browser.event(mut b: Browser, s: u64, method: str, params: str) {
+    let client = b.sessions[s].client
+    let id = b.sessions[s].id.clone()
+    b.send(client, id, "\"method\":\"${method}\",\"params\":${params}")
+}
+
+/// Sends an event to every session that watches this tab and has asked for the topic.
+priv fn Browser.emit(mut b: Browser, tab: u64, topic: Topic, method: str, params: str) {
+    for s in 0..b.sessions.len() {
+        let x: view Session = b.sessions[s]
+        if x.tab != tab || x.kind != Kind.Page { continue }
+        let wants_it = match topic { .Page => x.has_page, .Life => x.has_life, .Runtime => x.has_runtime, .Network => x.has_network, .Dom => x.has_dom, .Log => x.has_log, .Fetch => x.has_fetch }
+        if wants_it { b.event(s, method, params) }
+    }
+}
+
+/// Seconds, as the protocol counts them.
+fn seconds() -> str needs { std.sys.Clock } {
+    let micros = std.sys.Clock.now() / 1000
+    let rest = "${micros % 1_000_000}"
+    while rest.len() < 6 { rest = "0${rest}" }
+    "${micros / 1_000_000}.${rest}"
+}
+
+/// Turns the notices of all tabs into events, until none is left.
+pub fn Browser.collect(mut b: Browser)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    for _ in 0..50 {
+        let has_any = false
+        let ids: Vec<u64> = [t.tab.id for t in b.targets]
+        for id in ids {
+            let .Some(i) = b.target(id) else { continue }
+            b.targets[i].tab.pump(mut b.shared)
+            if !b.targets[i].tab.trouble.is_empty() && !b.targets[i].tab.is_travelling() {
+                let why = std.mem.take(mut b.targets[i].tab.trouble)
+                b.end_journeys(id, 1_000_000_000, why)
+                b.emit(id, .Page, "Page.frameStoppedLoading", "{\"frameId\":${q(page_name(id))}}")
+            }
+            for notice in move std.mem.take(mut b.targets[i].tab.notices) {
+                has_any = true
+                b.report(id, move notice)
+            }
+        }
+        if !has_any { return }
+    }
+}
+
+priv fn Browser.life(mut b: Browser, tab: u64, number: u64, name: str) needs { std.sys.Clock } {
+    b.emit(tab, .Life, "Page.lifecycleEvent", "{\"frameId\":${q(page_name(tab))},\"loaderId\":\"LOADER${tab}.${number}\",\"name\":${q(name)},\"timestamp\":${seconds()}}")
+}
+
+/// `Page.Frame` of a tab.
+pub fn Browser.frame(b: Browser, i: u64) -> str {
+    let tab: view cyclops.page.Tab = b.targets[i].tab
+    let origin = tab.origin()
+    let is_safe = tab.url.starts_with("https:") || tab.url.starts_with("http://localhost") || tab.url.starts_with("http://127.0.0.1")
+    let hash = tab.url.find("#") ?? tab.url.len()
+    let fragment = if hash < tab.url.len() { ",\"urlFragment\":${q(tab.url[hash..tab.url.len()].clone())}" } else { "" }
+    "{\"id\":${q(page_name(tab.id))},\"loaderId\":${q(tab.loader(tab.number))},\"url\":${q(tab.url[0..hash].clone())}${fragment},\"domainAndRegistry\":\"\",\"securityOrigin\":${q(if origin == "null" { "://" } else { origin })},\"mimeType\":${q(tab.mime)},\"secureContextType\":\"${if is_safe { "Secure" } else { "InsecureScheme" }}\",\"crossOriginIsolatedContextType\":\"NotIsolated\",\"gatedAPIFeatures\":[]}"
+}
+
+pub fn Browser.world(b: Browser, i: u64, at: u64) -> str {
+    let (id, name) = b.targets[i].worlds[at]
+    let tab = b.targets[i].tab.id
+    let origin = b.targets[i].tab.origin()
+    "{\"context\":{\"id\":${id},\"origin\":${q(if origin == "null" { "://" } else { origin })},\"name\":${q(name)},\"uniqueId\":\"${id}.${tab}\",\"auxData\":{\"isDefault\":${at == 0},\"type\":\"${if at == 0 { "default" } else { "isolated" }}\",\"frameId\":${q(page_name(tab))}}}}"
+}
+
+/// Tells who watches the list of targets that a tab has another title or address.
+pub fn Browser.tell_change(mut b: Browser, i: u64) {
+    let now = "${b.targets[i].tab.url} ${b.targets[i].tab.title()}"
+    if b.targets[i].told == now { return }
+    b.targets[i].told = now
+    for s in 0..b.sessions.len() {
+        for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetInfoChanged", "{\"targetInfo\":${b.info(i, kind)}}") } }
+    }
+}
+
+/// Headers as an object. One that comes more than once has its values on lines of their own.
+pub fn headers_json(headers: Vec<(str, str)>) -> str {
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    for h in headers {
+        let is_known = false
+        for i in 0..names.len() {
+            if names[i] != h.0 { continue }
+            values[i].push("\n")
+            values[i].push(h.1)
+            is_known = true
+        }
+        if is_known { continue }
+        names.push(h.0.clone())
+        values.push(h.1.clone())
+    }
+    let out = "{"
+    for i in 0..names.len() { out.push("${if i == 0 { "" } else { "," }}${q(names[i])}:${q(values[i])}") }
+    out.push("}")
+    out
+}
+
+pub fn request_json(url: str, method: str, headers: Vec<(str, str)>, body: Vec<u8>) -> str {
+    let hash = url.find("#") ?? url.len()
+    let post = if body.is_empty() { "" } else { ",\"hasPostData\":true,\"postData\":${q(std.text.from_utf8_lossy(body))},\"postDataEntries\":[{\"bytes\":\"${std.enc.base64_str(body, .Standard)}\"}]" }
+    "{\"url\":${q(url[0..hash].clone())},\"method\":${q(method)},\"headers\":${headers_json(headers)}${post},\"mixedContentType\":\"none\",\"initialPriority\":\"High\",\"referrerPolicy\":\"strict-origin-when-cross-origin\"}"
+}
+
+priv fn response_json(url: str, status: u64, reason: str, headers: Vec<(str, str)>) -> str {
+    let kind = cyclops.net.header(headers, "content-type") ?? ""
+    let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
+    let at = kind.find("charset=") ?? kind.len()
+    let charset = if at < kind.len() { kind[at + 8..kind.len()].clone() } else { "" }
+    "{\"url\":${q(url)},\"status\":${status},\"statusText\":${q(reason)},\"headers\":${headers_json(headers)},\"mimeType\":${q(mime)},\"charset\":${q(charset)},\"connectionReused\":false,\"connectionId\":0,\"remoteIPAddress\":\"\",\"remotePort\":0,\"fromDiskCache\":false,\"fromServiceWorker\":false,\"fromPrefetchCache\":false,\"encodedDataLength\":0,\"responseTime\":0,\"protocol\":\"http/1.1\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\"${if url.starts_with("https") { "secure" } else { "insecure" }}\"}"
+}
+
+priv fn frame_data(is_text: bool, data: Vec<u8>, is_masked: bool) -> str {
+    "{\"opcode\":${if is_text { 1u64 } else { 2u64 }},\"mask\":${is_masked},\"payloadData\":${q(if is_text { std.text.from_utf8_lossy(data) } else { std.enc.base64_str(data, .Standard) })}}"
+}
+
+priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notice)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let .Some(i) = b.target(tab) else { return }
+    let frame = q(page_name(tab))
+    let world = if b.targets[i].worlds.is_empty() { 0 } else { b.targets[i].worlds[0].0 }
+    let now = seconds()
+    match move notice {
+        .Started => b.emit(tab, .Page, "Page.frameStartedLoading", "{\"frameId\":${frame}}"),
+        .Committed => {
+            let number = b.targets[i].tab.number
+            b.void_tickets(tab, number)
+            b.end_journeys(tab, number, "")
+            b.new_worlds(i)
+            b.life(tab, number, "init")
+            b.emit(tab, .Runtime, "Runtime.executionContextsCleared", "{}")
+            b.emit(tab, .Page, "Page.frameNavigated", "{\"frame\":${b.frame(i)},\"type\":\"Navigation\"}")
+            b.emit(tab, .Dom, "DOM.documentUpdated", "{}")
+            for at in 0..b.targets[i].worlds.len() { b.emit(tab, .Runtime, "Runtime.executionContextCreated", b.world(i, at)) }
+            b.life(tab, number, "commit")
+            b.tell_change(i)
+        },
+        .SameDocument => {
+            b.emit(tab, .Page, "Page.navigatedWithinDocument", "{\"frameId\":${frame},\"url\":${q(b.targets[i].tab.url)},\"navigationType\":\"other\"}")
+            b.tell_change(i)
+        },
+        .Ready => {
+            b.emit(tab, .Page, "Page.domContentEventFired", "{\"timestamp\":${now}}")
+            b.life(tab, b.targets[i].tab.number, "DOMContentLoaded")
+            b.tell_change(i)
+        },
+        .Loaded => {
+            b.emit(tab, .Page, "Page.loadEventFired", "{\"timestamp\":${now}}")
+            b.life(tab, b.targets[i].tab.number, "load")
+            b.emit(tab, .Page, "Page.frameStoppedLoading", "{\"frameId\":${frame}}")
+            b.tell_change(i)
+        },
+        .Settled => {},
+        .Quiet => for name in ["networkAlmostIdle", "firstMeaningfulPaint", "networkIdle"] { b.life(tab, b.targets[i].tab.number, name) },
+        .Console(json) => {
+            let entry = json[1..json.len() - 1].clone()
+            b.emit(tab, .Runtime, "Runtime.consoleAPICalled", "{${entry},\"executionContextId\":${world},\"timestamp\":${cyclops.net.wall_ms()}}")
+        },
+        .Exception(json) => {
+            b.emit(tab, .Runtime, "Runtime.exceptionThrown", "{\"timestamp\":${cyclops.net.wall_ms()},\"exceptionDetails\":${json[0..json.len() - 1]},\"executionContextId\":${world}}}")
+        },
+        .Event(json) => {
+            let bytes = std.bytes.of_str(json)
+            let c = std.json.Cursor.new(bytes)
+            let params = try { std.text.from_utf8_lossy(c.field("params")?.raw()?) } catch { std.json.Bad { .. } => return }
+            b.emit(tab, .Dom, cyclops.page.text(c, "method"), params)
+        },
+        .Reply { ticket, text } => b.redeem(ticket, text),
+        .Binding { name, payload } => b.emit(tab, .Runtime, "Runtime.bindingCalled", "{\"name\":${q(name)},\"payload\":${q(payload)},\"executionContextId\":${world}}"),
+        .Dialog(json) => {
+            let bytes = std.bytes.of_str(json)
+            let c = std.json.Cursor.new(bytes)
+            b.emit(tab, .Page, "Page.javascriptDialogOpening", "{\"url\":${q(b.targets[i].tab.url)},\"frameId\":${frame},\"message\":${q(cyclops.page.text(c, "message"))},\"type\":${q(cyclops.page.text(c, "type"))},\"hasBrowserHandler\":false,\"defaultPrompt\":${q(cyclops.page.text(c, "defaultPrompt"))}}")
+            b.emit(tab, .Page, "Page.javascriptDialogClosed", "{\"frameId\":${frame},\"result\":${cyclops.page.flag(c, "handled")},\"userInput\":\"\"}")
+        },
+        .Sent { id, number, url, method, headers, body, kind, before } => {
+            let redirect = match before { .Some(r) => ",\"redirectHasExtraInfo\":false,\"redirectResponse\":${response_json(r.url, r.status, r.reason, r.headers)}", .None => ",\"redirectHasExtraInfo\":false" }
+            let initiator = if kind == "Document" { "other" } else { "script" }
+            b.emit(tab, .Network, "Network.requestWillBeSent", "{\"requestId\":${q(id)},\"loaderId\":\"LOADER${tab}.${number}\",\"documentURL\":${q(if kind == "Document" { url.clone() } else { b.targets[i].tab.url.clone() })},\"request\":${request_json(url, method, headers, body)},\"timestamp\":${now},\"wallTime\":${cyclops.net.wall_ms() / 1000.0},\"initiator\":{\"type\":\"${initiator}\"}${redirect},\"type\":${q(kind)},\"frameId\":${frame},\"hasUserGesture\":false}")
+        },
+        .Got { id, number, url, status, reason, headers, kind } => {
+            b.emit(tab, .Network, "Network.responseReceived", "{\"requestId\":${q(id)},\"loaderId\":\"LOADER${tab}.${number}\",\"timestamp\":${now},\"type\":${q(kind)},\"response\":${response_json(url, status, reason, headers)},\"hasExtraInfo\":false,\"frameId\":${frame}}")
+        },
+        .Chunk { id, size } => b.emit(tab, .Network, "Network.dataReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"dataLength\":${size},\"encodedDataLength\":${size}}"),
+        .Done { id, size } => {
+            b.emit(tab, .Network, "Network.dataReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"dataLength\":${size},\"encodedDataLength\":${size}}")
+            b.emit(tab, .Network, "Network.loadingFinished", "{\"requestId\":${q(id)},\"timestamp\":${now},\"encodedDataLength\":${size}}")
+        },
+        .Failed { id, why, kind, is_canceled } => {
+            let blocked = if why == "net::ERR_BLOCKED_BY_CLIENT" { ",\"blockedReason\":\"inspector\"" } else { "" }
+            b.emit(tab, .Network, "Network.loadingFailed", "{\"requestId\":${q(id)},\"timestamp\":${now},\"type\":${q(kind)},\"errorText\":${q(why)},\"canceled\":${is_canceled}${blocked}}")
+        },
+        .Trapped { id } => {
+            for held in b.targets[i].tab.held {
+                if held.id != id { continue }
+                let r: view cyclops.net.Request = held.request
+                let json = "{\"requestId\":${q(id)},\"request\":${request_json(r.url.to_text(), r.method, r.headers, r.body)},\"frameId\":${frame},\"resourceType\":${q(held.kind)},\"networkId\":${q(id)}}"
+                b.emit(tab, .Fetch, "Fetch.requestPaused", json)
+                break
+            }
+        },
+        .Open { url, has_opener } => {
+            let context = b.targets[i].tab.context
+            b.emit(tab, .Page, "Page.windowOpen", "{\"url\":${q(url)},\"windowName\":\"\",\"windowFeatures\":[],\"userGesture\":true}")
+            let _ = b.open(context, if has_opener { tab } else { 0 }, cyclops.page.Visit { url })
+        },
+        .Close => b.shut(tab),
+        .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),
+        .Stored { origin, key, old, value } => {
+            // Other tabs of the same origin hear about it.
+            let context = b.targets[i].tab.context
+            for k in 0..b.targets.len() {
+                if k == i || b.targets[k].tab.is_bare || b.targets[k].tab.context != context || b.targets[k].tab.origin() != origin { continue }
+                let args: Vec<cyclops.js.Value> = []
+                for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
+                b.targets[k].tab.vm.run_hook("storage", args)
+            }
+        },
+        .SocketCreated { id, url } => b.emit(tab, .Network, "Network.webSocketCreated", "{\"requestId\":${q(id)},\"url\":${q(url)}}"),
+        .SocketOpen { id, status, headers } => b.emit(tab, .Network, "Network.webSocketHandshakeResponseReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":{\"status\":${status},\"statusText\":\"Switching Protocols\",\"headers\":${headers_json(headers)}}}"),
+        .SocketSent { id, is_text, data } => b.emit(tab, .Network, "Network.webSocketFrameSent", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":${frame_data(is_text, data, true)}}"),
+        .SocketGot { id, is_text, data } => b.emit(tab, .Network, "Network.webSocketFrameReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"response\":${frame_data(is_text, data, false)}}"),
+        .SocketClosed { id } => b.emit(tab, .Network, "Network.webSocketClosed", "{\"requestId\":${q(id)},\"timestamp\":${now}}"),
+    }
+}

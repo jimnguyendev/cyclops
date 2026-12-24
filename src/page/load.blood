@@ -1,0 +1,72 @@
+/// Loading one page to the end, as fast as the network allows.
+namespace cyclops.page
+
+/// How long a page may go on by its own clock after everything has come.
+pub const SETTLE_MS: f64 = 1000.0
+
+/// How long, on the real clock, requests may go on after the page says it is loaded. Some never end.
+const LATE_NS: u64 = 5_000_000_000
+
+/// How long nothing at all may come in once the page itself is there. A server that never answers,
+/// often one for ads, would hold up the rest.
+const SILENT_NS: u64 = 5_000_000_000
+
+/// Jumps and calls a script gets for each millisecond that is left. The engine cannot read a clock,
+/// so a script that would outlast the limit is stopped by its work.
+const STEPS_PER_MS: u64 = 25_000
+
+/// Loads `url` and lets the page work until nothing is on its way and its timers of the next
+/// `settle_ms` have run. The page's clock jumps from timer to timer, so nobody waits for one.
+/// Gives up after `limit_ms` of real time and keeps what is there.
+pub fn load(mut shared: Shared, mut tab: Tab, url: str, settle_ms: f64, limit_ms: u64) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let end = std.sys.Clock.now() + limit_ms * 1_000_000
+    let _ = tab.visit(mut shared, Visit { url: url.clone() })
+    let number: u64 = 0
+    let calm_until: f64 = 0.0
+    let others: Vec<u64> = []
+    let loaded_at: u64 = 0
+    let heard_at = std.sys.Clock.now()
+    while std.sys.Clock.now() < end {
+        tab.vm.step_limit = std.num.min(1_000_000_000, ((end - std.num.min(end, std.sys.Clock.now())) / 1_000_000 + 40) * STEPS_PER_MS)
+        tab.settle_arrival(mut shared)
+        tab.pump(mut shared)
+        if !tab.trouble.is_empty() && !tab.is_travelling() { return false }
+        for notice in move std.mem.take(mut tab.notices) { if notice is .Close { return true } }
+        if tab.number != number {
+            number = tab.number
+            calm_until = 0.0
+            loaded_at = 0
+        }
+        if tab.is_loaded && loaded_at == 0 && !tab.is_travelling() { loaded_at = std.sys.Clock.now() }
+        if loaded_at != 0 && std.sys.Clock.now() > loaded_at + LATE_NS { return true }
+        let is_calm = !tab.is_travelling() && shared.net.open_count(tab.id) == 0 && tab.vm.requests.is_empty()
+        if is_calm {
+            // The clock starts to count when the last answer is in.
+            if calm_until == 0.0 { calm_until = tab.vm.clock() + settle_ms }
+            let due = tab.next_due() ?? return true
+            if due > calm_until { return true }
+            tab.vm.now_ms = std.f64.max(tab.vm.now_ms, due)
+            tab.run_timers(mut shared)
+            continue
+        }
+        if tab.is_loaded { } else { calm_until = 0.0 }
+        // Something is on its way: timers that are due run, the others wait for the real clock.
+        tab.run_timers(mut shared)
+        let before = std.sys.Clock.now()
+        let wait: f64 = if tab.next_due() is .Some(due) { std.f64.min(50.0, std.f64.max(0.0, due - tab.vm.now_ms)) } else { 50.0 }
+        for event in move shared.net.poll((wait * 1.0e6).to_u64(), mut others) {
+            heard_at = std.sys.Clock.now()
+            if event.owner == tab.id { tab.take(mut shared, move event) }
+        }
+        if !tab.is_travelling() && std.sys.Clock.now() > heard_at + SILENT_NS { return true }
+        tab.vm.now_ms += (std.sys.Clock.now() - before).to_f64() / 1.0e6
+    }
+    if tab.is_bare {
+        // Nothing has ever come.
+        tab.stop(mut shared)
+        tab.trouble = "net::ERR_TIMED_OUT"
+        return false
+    }
+    true
+}

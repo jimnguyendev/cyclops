@@ -1,0 +1,251 @@
+/// Setting up a page's machine, and the ways into it from outside.
+namespace cyclops.js
+
+/// `seed` should come from the operating system: `crypto.getRandomValues` is derived from it.
+/// A bare machine has no prelude. It stands in until there is a page.
+pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false) -> Vm {
+    let vm = Vm {
+        atoms: Atoms.new(), program: Program {}, strings: [], objects: [], shapes: first_shapes(), steps_taken: Map.new(), dicts: [], free_dicts: [], next_own: SHAPE_OWN, seen: no_seen(), epoch: 1, cells: [], free_strings: [], bigs: [], free_bigs: [], private_key: NONE, free_objects: [], free_cells: []
+        atom_strings: [], chars: [], stack: Stack.new(), frames: [], handlers: [], pc: 0, base: 0, global: 0, lets: Map.new(), protos: []
+        maps: [], promises: [], coroutines: [], buffers: [], regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
+        free_coroutines: [], free_buffers: [], jobs: std.VecDeque.new(), roots: [], document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), wrappers: Map.new()
+        timers: [], next_timer: 1, now_ms: 0.0, epoch_ms, random: 88172645463325252, console: [], binding_calls: [], requests: [], next_request: 1
+        hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
+        selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
+        step_limit: 1_000_000_000, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, gc_at: FIRST_GC, no_gc: 1, nested: 0, collections: 0, own_atoms: 0, tools: []
+    }
+    if !is_bare {
+        // Room for the prelude and a page of some size. Memory nobody has written to costs nothing,
+        // but a list that outgrows its place leaves the old one behind.
+        vm.objects = Vec.with_capacity(32768)
+        vm.strings = Vec.with_capacity(32768)
+    }
+    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), left: NONE, right: NONE, len: 1, atom: NONE })) }
+    if !is_bare { vm.setup() }
+    vm.no_gc = 0
+    vm
+}
+
+fn Vm.setup(mut vm: Vm) {
+    let object_proto = vm.new_object(.Plain, NONE)
+    let function_proto = vm.new_object(.Plain, object_proto)
+    for i in 0..PROTO_COUNT { vm.protos.push(object_proto) }
+    vm.protos[PROTO_FUNCTION] = function_proto
+    for i in PROTO_ARRAY..PROTO_COUNT {
+        let parent = match i {
+            PROTO_TYPE_ERROR | PROTO_RANGE_ERROR | PROTO_SYNTAX_ERROR | PROTO_REFERENCE_ERROR | PROTO_URI_ERROR | PROTO_EVAL_ERROR => vm.protos[PROTO_ERROR],
+            PROTO_GENERATOR | PROTO_MAP_ITERATOR | PROTO_SET_ITERATOR => vm.protos[PROTO_ITERATOR],
+            PROTO_GENERATOR_FUNCTION | PROTO_ASYNC_FUNCTION | PROTO_ASYNC_GENERATOR_FUNCTION => function_proto,
+            PROTO_INT8 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | PROTO_BIG_INT64 | PROTO_BIG_UINT64 => vm.protos[PROTO_TYPED],
+            _ => object_proto,
+        }
+        vm.protos[i] = vm.new_object(if i == PROTO_ARRAY { .Array } else { .Plain }, parent)
+    }
+    // The prototypes of the wrapper objects hold a value themselves.
+    vm.objects[vm.protos[PROTO_STRING].to_u64()].class = .Boxed
+    let empty = vm.str_("")
+    vm.objects[vm.protos[PROTO_STRING].to_u64()].items = [empty]
+    vm.global = vm.new_object(.Plain, object_proto)
+    vm.host = vm.plain()
+    vm.stop_sharing(vm.global.to_u64())
+    vm.stop_sharing(vm.host.to_u64())
+    vm.install("Object", .Object(.New), 1)
+    vm.install("Function", .Object(.NewFunction), 1)
+    for (name, proto) in [("Object", object_proto), ("Function", function_proto)] {
+        let key = vm.atoms.of_str(name)
+        if vm.own_value(vm.global.to_u64(), key) is .Some(.Object(f)) {
+            vm.define(f, A_PROTOTYPE, .Object(proto), 0)
+            vm.define(proto, A_CONSTRUCTOR, .Object(f), HIDDEN)
+        }
+    }
+    vm.install_all()
+    let next = vm.new_native(.MapIteratorNext, "next", 0)
+    vm.define(vm.protos[PROTO_MAP_ITERATOR], A_NEXT, .Object(next), HIDDEN)
+    let set_next = vm.new_native(.MapIteratorNext, "next", 0)
+    vm.define(vm.protos[PROTO_SET_ITERATOR], A_NEXT, .Object(set_next), HIDDEN)
+    let step = vm.new_native(.GeneratorNext, "next", 1)
+    vm.define(vm.protos[PROTO_GENERATOR], A_NEXT, .Object(step), HIDDEN)
+    let async_step = vm.new_native(.GeneratorNext, "next", 1)
+    vm.define(vm.protos[PROTO_ASYNC_GENERATOR], A_NEXT, .Object(async_step), HIDDEN)
+    for (name, atom) in [("iterator", S_ITERATOR), ("asyncIterator", S_ASYNC_ITERATOR), ("hasInstance", S_HAS_INSTANCE), ("toPrimitive", S_TO_PRIMITIVE), ("toStringTag", S_TO_STRING_TAG), ("species", S_SPECIES), ("unscopables", S_UNSCOPABLES)] {
+        let symbol = vm.atoms.of_str("Symbol")
+        let key = vm.atoms.of_str(name)
+        if vm.own_value(vm.global.to_u64(), symbol) is .Some(.Object(f)) { vm.define(f, key, .Symbol(atom), 0) }
+    }
+    vm.define(vm.global, A_UNDEFINED, .Undefined, 0)
+    vm.put_hidden("NaN", .Number(std.f64.NAN))
+    vm.put_hidden("Infinity", .Number(std.f64.INFINITY))
+    vm.load_prelude()
+}
+
+fn Vm.put_hidden(mut vm: Vm, name: str, value: Value) {
+    let key = vm.atoms.of_str(name)
+    vm.define(vm.global, key, value, 0)
+}
+
+/// The page's time. It moves on while a script runs, by the work done, so that a loop that waits
+/// for the clock comes to an end.
+pub fn Vm.clock(vm: Vm) -> f64 { vm.now_ms + vm.steps.to_f64() / STEPS_PER_MS }
+
+priv const STEPS_PER_MS: f64 = 50000.0
+
+/// A new task begins: the last one took its time.
+fn Vm.begin_task(mut vm: Vm) {
+    vm.now_ms = vm.clock()
+    vm.steps = 0
+    vm.jobs_done = 0
+}
+
+/// Runs a script and everything it leaves to do right after it.
+pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value fails { Throw } {
+    vm.begin_task()
+    let result: Result<Value, Throw> = try vm.run_script(source, url)
+    // Keeps the answer alive while promises run.
+    vm.roots.push(match result { .Ok(value) => value, .Err(e) => e.value })
+    vm.run_jobs()
+    vm.report_unhandled()
+    let _ = vm.roots.try_pop()
+    match result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+/// Calls a function as a task of its own, such as a timer.
+pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) {
+    vm.begin_task()
+    let height = vm.roots.len()
+    vm.roots.push(function)
+    vm.roots.push(this_)
+    let result: Result<Value, Throw> = try vm.call_open(function, this_, args)
+    vm.roots.truncate(height)
+    if result is .Err(e) { vm.report(e.value) }
+    vm.run_jobs()
+    vm.report_unhandled()
+}
+
+/// Rejected promises that nobody has looked at by the end of the task.
+fn Vm.report_unhandled(mut vm: Vm) {
+    while !vm.unhandled.is_empty() {
+        for promise in std.mem.take(mut vm.unhandled) {
+            let .Object(id) = promise else { continue }
+            let p = vm.promise_data(id)
+            if vm.promises[p].is_handled { continue }
+            let reason = vm.promises[p].value
+            vm.roots.push(promise)
+            let told: Result<Value, Throw> = try vm.call_hook("unhandled", .Undefined, [promise, reason])
+            if !(told is .Ok(.Bool(true))) { vm.console.push(ConsoleLine { kind: "error", text: "Uncaught (in promise) ${vm.error_text(reason)}", at_ms: vm.epoch_ms + vm.clock() }) }
+            vm.run_jobs()
+            let _ = vm.roots.try_pop()
+        }
+    }
+}
+
+/// Calls a function of the prelude by name.
+pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) { vm.run_task(vm.hook(name), .Undefined, args) }
+
+/// Calls a function of the prelude and answers what it said, as text; `None` for `null`.
+pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> {
+    vm.begin_task()
+    let result: Result<Value, Throw> = try vm.call_hook(name, .Undefined, args)
+    let text: Option<str> = match result {
+        .Ok(.Null) | .Ok(.Undefined) => .None,
+        .Ok(value) => {
+            let said: Result<str, Throw> = try vm.to_utf8(value)
+            match said { .Ok(t) => .Some(t), .Err(_) => .None }
+        },
+        .Err(e) => {
+            vm.report(e.value)
+            .None
+        },
+    }
+    vm.run_jobs()
+    vm.report_unhandled()
+    text
+}
+
+/// Runs parts of the prelude that not every page needs.
+pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) {
+    vm.no_gc += 1
+    for (name, source) in tools {
+        let known: Option<u32> = .None
+        for tool in vm.tools { if tool.0 == name { known = .Some(tool.1) } }
+        if known is .Some(code) {
+            vm.start_part(code)
+            continue
+        }
+        let made: Result<u32, Throw> = try vm.load(source, "cyclops:${name}")
+        match made { .Ok(code) => vm.start_part(code), .Err(e) => vm.report(e.value) }
+    }
+    vm.no_gc -= 1
+    vm.run_jobs()
+}
+
+/// Each part of the prelude is a script whose value is a function that gets `host` and `window`.
+fn Vm.start_part(mut vm: Vm, code: u32) {
+    let made: Result<Value, Throw> = try vm.run_code(code)
+    let done: Result<Value, Throw> = match made { .Ok(f) => try vm.call(f, .Undefined, [.Object(vm.host), .Object(vm.global)]), .Err(e) => .Err(e) }
+    if done is .Err(e) { vm.report(e.value) }
+}
+
+/// Tells the page, and then the console, about an error nobody caught.
+pub fn Vm.report(mut vm: Vm, error: Value) {
+    let handled: Result<Value, Throw> = try vm.call_hook("report", .Undefined, [error])
+    if handled is .Ok(.Bool(true)) { return }
+    vm.console.push(ConsoleLine { kind: "error", text: "Uncaught ${vm.error_text(error)}", at_ms: vm.epoch_ms + vm.clock() })
+}
+
+/// An error with its stack; anything else as text.
+pub fn Vm.error_text(mut vm: Vm, error: Value) -> str {
+    if error is .Object(id) {
+        if vm.own_value(id.to_u64(), A_STACK) is .Some(.String(s)) {
+            vm.flatten(s)
+            return vm.text(s).to_utf8()
+        }
+    }
+    let text: Result<str, Throw> = try vm.to_utf8(error)
+    match text { .Ok(t) => t, .Err(_) => vm.describe(error) }
+}
+
+/// How the console shows a value.
+pub fn Vm.inspect(mut vm: Vm, value: Value) -> str {
+    let shown: Result<Value, Throw> = try vm.call_hook("inspect", .Undefined, [value])
+    if shown is .Ok(.String(s)) {
+        vm.flatten(s)
+        return vm.text(s).to_utf8()
+    }
+    vm.describe(value)
+}
+
+/// Makes `window[name](text)` call the debugger.
+pub fn Vm.add_binding(mut vm: Vm, name: str) {
+    let text = vm.str_(name)
+    let _ = try vm.call_hook("addBinding", .Undefined, [text])
+}
+
+/// Bytes nobody can guess: SHA-256 of the seed and a counter.
+pub fn Vm.secret_bytes(mut vm: Vm, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < count {
+        let block = vm.seed.clone()
+        for shift in [0u64, 8, 16, 24, 32, 40, 48, 56] { block.push(((vm.drawn >> shift) & 255).to_u8()) }
+        vm.drawn += 1
+        for b in std.crypto.sha256(block) { if out.len() < count { out.push(b) } }
+    }
+    out
+}
+
+/// Jumps ahead to the next timer and runs it. Answers `false` when none is left.
+pub fn Vm.next_timer_now(mut vm: Vm) -> bool {
+    if vm.timers.is_empty() { return false }
+    let at: u64 = 0
+    for i in 1..vm.timers.len() { if vm.timers[i].due_ms < vm.timers[at].due_ms { at = i } }
+    vm.run_timer(at)
+    true
+}
+
+/// Runs timer number `at` and moves the clock to when it was due.
+pub fn Vm.run_timer(mut vm: Vm, at: u64) {
+    if vm.timers[at].due_ms > vm.now_ms { vm.now_ms = vm.timers[at].due_ms }
+    let handler = vm.timers[at].handler
+    let args = vm.timers[at].args.clone()
+    if vm.timers[at].every_ms is .Some(every) { vm.timers[at].due_ms = vm.now_ms + every } else { let _ = vm.timers.try_remove(at) }
+    vm.run_task(handler, .Undefined, args)
+}

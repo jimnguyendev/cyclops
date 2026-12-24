@@ -1,0 +1,511 @@
+/// The DOM: every node of a page lives in one `Vec` and is named by its index.
+///
+/// Browsers written in C++ link nodes with pointers. Blood lets one owner free a value, so a tree
+/// whose children also point at their parent has no obvious owner. An arena solves that: the
+/// `Document` owns all nodes, and a parent, a child or a script holds only a number.
+///
+/// A node knows its first and last child and its two neighbours, so adding and removing takes the
+/// same time in a list of ten rows and in one of ten thousand.
+namespace cyclops.dom
+
+pub const ROOT: u64 = 0
+/// No node.
+pub const NIL: u64 = 0xffff_ffff
+
+@derive(Copy, Eq)
+pub enum Kind { Document, Element, Text, Comment, Fragment, Doctype }
+
+/// Which language an element belongs to. It decides how its name is written.
+@derive(Copy, Eq)
+pub enum Space { Html, Svg, Math }
+
+pub struct Attr { pub name: str, pub value: str }
+
+pub struct Node {
+    pub kind: Kind
+    /// Tag name, in lower case for HTML. Also the name of a doctype.
+    pub name: str
+    pub space: Space
+    /// Content of a text or comment node.
+    pub text: str
+    pub attrs: Vec<Attr>
+    pub parent: u64
+    pub first: u64
+    pub last: u64
+    pub next: u64
+    pub prev: u64
+    /// The fragment with the content of a `<template>`.
+    pub content: u64
+    /// When something last changed that can make other rules apply to this node or to anything
+    /// below it, and when its `style` attribute did. Both by `Document.changes`.
+    touched: u64
+    restyled: u64
+}
+
+pub struct Document {
+    pub nodes: Vec<Node>
+    /// Goes up with every change, so that answers can be kept until then.
+    pub changes: u64
+    /// Whether a style sheet looks at `style` attributes, as in `[style*="none"]`.
+    pub style_is_matched: bool
+    /// Shadow trees: from the element to the root of its tree and back.
+    shadows: Map<u64, u64>
+    hosts: Map<u64, u64>
+    /// Where an id was seen last. Only a hint: `by_id` checks it.
+    ids: Map<str, u64>
+    /// Where the last lookups by position ended, see `child_at`.
+    places: Vec<Place>
+}
+
+/// A spot in a list of children. It holds until the document changes.
+struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64, node: u64 }
+
+const PLACES: u64 = 8
+
+pub fn Document.new() -> Document {
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, shadows: Map.new(), hosts: Map.new(), ids: Map.new(), places: [] }
+    let _ = doc.add(.Document, "", "")
+    doc
+}
+
+pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view str) -> u64 {
+    let id = doc.nodes.len()
+    doc.nodes.push(Node {
+        kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: []
+        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, content: NIL, touched: 0, restyled: 0
+    })
+    id
+}
+
+pub fn Document.create_element(mut doc: Document, name: view str) -> u64 { doc.add(.Element, name, "") }
+pub fn Document.create_text(mut doc: Document, text: view str) -> u64 { doc.add(.Text, "", text) }
+pub fn Document.create_comment(mut doc: Document, text: view str) -> u64 { doc.add(.Comment, "", text) }
+
+pub fn Document.is_element(doc: Document, id: u64) -> bool { id != NIL && doc.nodes[id].kind == Kind.Element }
+
+/// Takes a node out of its parent. The node stays in the arena, so a script may insert it again.
+pub fn Document.detach(mut doc: Document, id: u64) {
+    let parent = doc.nodes[id].parent
+    if parent == NIL { return }
+    doc.changes += 1
+    doc.nodes[parent].touched = doc.changes
+    let prev = doc.nodes[id].prev
+    let next = doc.nodes[id].next
+    if prev == NIL { doc.nodes[parent].first = next } else { doc.nodes[prev].next = next }
+    if next == NIL { doc.nodes[parent].last = prev } else { doc.nodes[next].prev = prev }
+    doc.nodes[id].parent = NIL
+    doc.nodes[id].prev = NIL
+    doc.nodes[id].next = NIL
+}
+
+/// Whether `id` is `ancestor` or sits somewhere below it.
+pub fn Document.is_inside(doc: Document, id: u64, ancestor: u64) -> bool {
+    let at = id
+    while at != NIL {
+        if at == ancestor { return true }
+        at = doc.nodes[at].parent
+    }
+    false
+}
+
+/// Moves `child` to the end of `parent`. Refuses to put a node inside itself, which would cut the
+/// tree into a loop no walk could leave.
+pub fn Document.append(mut doc: Document, parent: u64, child: u64) -> bool { doc.insert_before(parent, child, NIL) }
+
+/// Moves `child` in front of `before`, which must already be a child of `parent`, or to the end.
+pub fn Document.insert_before(mut doc: Document, parent: u64, child: u64, before: u64) -> bool {
+    if child == before { return true }
+    // Only something with children can hold its own parent.
+    if child == parent || (doc.nodes[child].first != NIL && doc.is_inside(parent, child)) { return false }
+    if before != NIL && doc.nodes[before].parent != parent { return false }
+    doc.detach(child)
+    doc.changes += 1
+    doc.nodes[parent].touched = doc.changes
+    let prev = if before == NIL { doc.nodes[parent].last } else { doc.nodes[before].prev }
+    doc.nodes[child].parent = parent
+    doc.nodes[child].prev = prev
+    doc.nodes[child].next = before
+    if prev == NIL { doc.nodes[parent].first = child } else { doc.nodes[prev].next = child }
+    if before == NIL { doc.nodes[parent].last = child } else { doc.nodes[before].prev = child }
+    true
+}
+
+pub fn Document.children(doc: Document, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = doc.nodes[id].first
+    while at != NIL {
+        out.push(at)
+        at = doc.nodes[at].next
+    }
+    out
+}
+
+/// The next child from `id` on (itself included) that counts.
+fn Document.counted(doc: Document, id: u64, elements: bool) -> u64 {
+    let at = id
+    while elements && at != NIL && doc.nodes[at].kind != Kind.Element { at = doc.nodes[at].next }
+    at
+}
+
+/// The slot for this list, emptied when the document changed since.
+fn Document.place(mut doc: Document, parent: u64, elements: bool) -> u64 {
+    while doc.places.len() < PLACES { doc.places.push(Place { parent: NIL, elements: false, changes: 0, count: NIL, index: 0, node: NIL }) }
+    let slot = (parent * 2 + if elements { 1 } else { 0 }) % PLACES
+    let known = doc.places[slot].parent == parent && doc.places[slot].elements == elements && doc.places[slot].changes == doc.changes
+    if !known {
+        let node = doc.counted(doc.nodes[parent].first, elements)
+        doc.places[slot] = Place { parent, elements, changes: doc.changes, count: NIL, index: 0, node }
+    }
+    slot
+}
+
+/// The child at a position, or `NIL`. Pages read `children[0]`, `children[1]`, … while they move
+/// nodes around, so this neither builds a list nor starts from the front when it can go on.
+pub fn Document.child_at(mut doc: Document, parent: u64, index: u64, elements: bool) -> u64 {
+    let slot = doc.place(parent, elements)
+    let at = doc.places[slot].node
+    let i = doc.places[slot].index
+    if index < i {
+        at = doc.counted(doc.nodes[parent].first, elements)
+        i = 0
+    }
+    while i < index && at != NIL {
+        at = doc.counted(doc.nodes[at].next, elements)
+        i += 1
+    }
+    // Past the end there is nothing to go on from.
+    if at != NIL {
+        doc.places[slot].index = i
+        doc.places[slot].node = at
+    }
+    at
+}
+
+pub fn Document.child_count(mut doc: Document, parent: u64, elements: bool) -> u64 {
+    let slot = doc.place(parent, elements)
+    if doc.places[slot].count == NIL {
+        let n = 0u64
+        let at = doc.nodes[parent].first
+        while at != NIL {
+            if !elements || doc.nodes[at].kind == Kind.Element { n += 1 }
+            at = doc.nodes[at].next
+        }
+        doc.places[slot].count = n
+    }
+    doc.places[slot].count
+}
+
+pub fn Document.clear_children(mut doc: Document, id: u64) { for child in doc.children(id) { doc.detach(child) } }
+
+pub fn Document.attr(doc: Document, id: u64, name: str) -> Option<str> {
+    for attr in doc.nodes[id].attrs {
+        if attr.name == name { return .Some(attr.value.clone()) }
+    }
+    .None
+}
+
+pub fn Document.has_attr(doc: Document, id: u64, name: str) -> bool {
+    for attr in doc.nodes[id].attrs { if attr.name == name { return true } }
+    false
+}
+
+/// Another attribute can matter to the siblings too, as in `.open + div`.
+fn Document.touch(mut doc: Document, id: u64, name: view str) {
+    doc.changes += 1
+    if name == "style" && !doc.style_is_matched { doc.nodes[id].restyled = doc.changes } else {
+        let parent = doc.nodes[id].parent
+        doc.nodes[if parent == NIL { id } else { parent }].touched = doc.changes
+    }
+}
+
+pub fn Document.set_shadow(mut doc: Document, id: u64, root: u64) {
+    doc.changes += 1
+    doc.nodes[id].touched = doc.changes
+    doc.shadows.insert(id, root)
+    doc.hosts.insert(root, id)
+}
+
+/// The root of the shadow tree that `id` holds, or `NIL`.
+pub fn Document.shadow_of(doc: Document, id: u64) -> u64 { if doc.shadows.len() == 0 { NIL } else { doc.shadows.lookup(id) ?? NIL } }
+
+pub fn Document.root_of(doc: Document, id: u64) -> u64 {
+    let at = id
+    while doc.nodes[at].parent != NIL { at = doc.nodes[at].parent }
+    at
+}
+
+/// The element that `id` stands in, out of a shadow tree too, or `NIL`.
+pub fn Document.above(doc: Document, id: u64) -> u64 {
+    let parent = doc.nodes[id].parent
+    if parent == NIL { return NIL }
+    if doc.nodes[parent].kind == Kind.Element { return parent }
+    if doc.hosts.len() == 0 { NIL } else { doc.hosts.lookup(parent) ?? NIL }
+}
+
+/// The children as they are shown: a shadow tree in place of an element's own, and in a slot what
+/// was put there.
+pub fn Document.shown(doc: Document, id: u64) -> Vec<u64> {
+    if doc.shadows.len() == 0 || doc.nodes[id].kind != Kind.Element { return doc.children(id) }
+    if doc.shadows.lookup(id) is .Some(root) { return doc.children(root) }
+    if doc.nodes[id].name == "slot" && doc.hosts.lookup(doc.root_of(id)) is .Some(holder) {
+        let name = doc.attr(id, "name") ?? ""
+        let given: Vec<u64> = []
+        for child in doc.children(holder) {
+            let fits = match doc.nodes[child].kind { .Element => (doc.attr(child, "slot") ?? "") == name, .Text => name.is_empty(), _ => false }
+            if fits { given.push(child) }
+        }
+        if !given.is_empty() { return given }
+    }
+    doc.children(id)
+}
+
+/// The last change that can have given `id` other rules. `:has` looks further than this knows.
+pub fn Document.styled_at(doc: Document, id: u64) -> u64 {
+    let last = doc.nodes[id].restyled
+    let at = id
+    while at != NIL {
+        last = std.num.max(last, doc.nodes[at].touched)
+        at = doc.nodes[at].parent
+    }
+    last
+}
+
+pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view str) {
+    doc.touch(id, name)
+    if name == "id" { doc.ids.insert(value.to_owned(), id) }
+    for i in 0..doc.nodes[id].attrs.len() {
+        if doc.nodes[id].attrs[i].name == name {
+            doc.nodes[id].attrs[i].value = value.to_owned()
+            return
+        }
+    }
+    doc.nodes[id].attrs.push(Attr { name: name.to_owned(), value: value.to_owned() })
+}
+
+pub fn Document.remove_attr(mut doc: Document, id: u64, name: str) {
+    doc.touch(id, name)
+    doc.nodes[id].attrs.retain { attr => attr.name != name }
+}
+
+/// The node after `id` in document order, without leaving `root`; `NIL` at the end.
+pub fn Document.after(doc: Document, id: u64, root: u64) -> u64 {
+    if doc.nodes[id].first != NIL { return doc.nodes[id].first }
+    let at = id
+    while at != root && at != NIL {
+        if doc.nodes[at].next != NIL { return doc.nodes[at].next }
+        at = doc.nodes[at].parent
+    }
+    NIL
+}
+
+/// The nodes below `root` in document order, without `root` itself.
+pub fn Document.descendants(doc: Document, root: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let at = doc.after(root, root)
+    while at != NIL {
+        found.push(at)
+        at = doc.after(at, root)
+    }
+    found
+}
+
+pub fn Document.first_by_tag(doc: Document, name: str) -> Option<u64> {
+    let at = doc.after(ROOT, ROOT)
+    while at != NIL {
+        if doc.nodes[at].kind == Kind.Element && doc.nodes[at].name == name { return .Some(at) }
+        at = doc.after(at, ROOT)
+    }
+    .None
+}
+
+/// The first element below `root` with this id, or `NIL`.
+pub fn Document.by_id(mut doc: Document, root: u64, id: str) -> u64 {
+    if id.is_empty() { return NIL }
+    if doc.ids.get_view(id) is .Some(hint) {
+        let node = hint.to_owned()
+        if doc.is_inside(node, root) && doc.attr(node, "id") is .Some(found) && found == id { return node }
+    }
+    let at = doc.after(root, root)
+    while at != NIL {
+        if doc.nodes[at].kind == Kind.Element && doc.attr(at, "id") is .Some(found) && found == id {
+            doc.ids.insert(id.clone(), at)
+            return at
+        }
+        at = doc.after(at, root)
+    }
+    NIL
+}
+
+pub fn Document.text_content(doc: Document, id: u64) -> str {
+    if doc.nodes[id].kind is .Text | .Comment { return doc.nodes[id].text.clone() }
+    let out = ""
+    let at = doc.after(id, id)
+    while at != NIL {
+        if doc.nodes[at].kind == Kind.Text { out.push(doc.nodes[at].text) }
+        at = doc.after(at, id)
+    }
+    out
+}
+
+pub fn Document.set_text_content(mut doc: Document, id: u64, text: view str) {
+    if doc.nodes[id].kind is .Text | .Comment {
+        doc.nodes[id].text = text.to_owned()
+        doc.changes += 1
+        return
+    }
+    doc.clear_children(id)
+    if text.len() > 0 {
+        let node = doc.create_text(text)
+        let _ = doc.append(id, node)
+    }
+}
+
+/// A copy without a parent, with everything below it if `deep`.
+pub fn Document.duplicate(mut doc: Document, id: u64, deep: bool) -> u64 {
+    let made = doc.copy_one(id)
+    if doc.nodes[id].content != NIL && deep {
+        let content = doc.duplicate(doc.nodes[id].content, true)
+        doc.nodes[made].content = content
+    }
+    if !deep { return made }
+    // Walks both trees side by side, so that depth costs nothing.
+    let from = id
+    let to = made
+    while true {
+        if doc.nodes[from].first != NIL {
+            from = doc.nodes[from].first
+            let child = doc.copy_with_content(from)
+            let _ = doc.append(to, child)
+            to = child
+            continue
+        }
+        while from != id && doc.nodes[from].next == NIL {
+            from = doc.nodes[from].parent
+            to = doc.nodes[to].parent
+        }
+        if from == id { break }
+        from = doc.nodes[from].next
+        let child = doc.copy_with_content(from)
+        let _ = doc.append(doc.nodes[to].parent, child)
+        to = child
+    }
+    made
+}
+
+fn Document.copy_with_content(mut doc: Document, id: u64) -> u64 {
+    let made = doc.copy_one(id)
+    if doc.nodes[id].content != NIL {
+        let content = doc.duplicate(doc.nodes[id].content, true)
+        doc.nodes[made].content = content
+    }
+    made
+}
+
+fn Document.copy_one(mut doc: Document, id: u64) -> u64 {
+    let made = doc.add(doc.nodes[id].kind, doc.nodes[id].name.clone(), doc.nodes[id].text.clone())
+    doc.nodes[made].space = doc.nodes[id].space
+    doc.nodes[made].attrs = doc.nodes[id].attrs.clone()
+    made
+}
+
+/// Elements that never have an end tag.
+pub fn is_void(name: str) -> bool {
+    match name {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+fn escape(text: str, in_attr: bool, mut out: str) {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let entity = match text.byte(i) {
+            '&' => "&amp;",
+            '<' if !in_attr => "&lt;",
+            '>' if !in_attr => "&gt;",
+            '"' if in_attr => "&quot;",
+            0xc2 if i + 1 < text.len() && text.byte(i + 1) == 0xa0 => "&nbsp;",
+            _ => "",
+        }
+        if entity.len() > 0 {
+            out.push(text[start..i])
+            out.push(entity)
+            start = i + (if entity == "&nbsp;" { 2 } else { 1 })
+        }
+    }
+    out.push(text[start..text.len()])
+}
+
+fn open_tag(doc: Document, id: u64, mut out: str) {
+    out.push("<")
+    out.push(doc.nodes[id].name)
+    for attr in doc.nodes[id].attrs {
+        out.push(" ")
+        out.push(attr.name)
+        out.push("=\"")
+        escape(attr.value, true, mut out)
+        out.push("\"")
+    }
+    out.push(">")
+}
+
+/// Writes what comes when a node is entered. Elements with children are closed by `leave`.
+fn enter(doc: Document, id: u64, mut out: str) {
+    match doc.nodes[id].kind {
+        .Document | .Fragment => {},
+        .Doctype => {
+            out.push("<!DOCTYPE ")
+            out.push(doc.nodes[id].name)
+            out.push(">")
+        },
+        .Comment => {
+            out.push("<!--")
+            out.push(doc.nodes[id].text)
+            out.push("-->")
+        },
+        .Text => {
+            let parent = doc.nodes[id].parent
+            let raw = parent != NIL && (doc.nodes[parent].name is "script" | "style" | "noscript" | "xmp" | "iframe")
+            if raw { out.push(doc.nodes[id].text) } else { escape(doc.nodes[id].text, false, mut out) }
+        },
+        .Element => {
+            open_tag(doc, id, mut out)
+            if doc.nodes[id].content != NIL { out.push(doc.inner_html(doc.nodes[id].content)) }
+        },
+    }
+}
+
+fn leave(doc: Document, id: u64, mut out: str) {
+    if doc.nodes[id].kind != Kind.Element || is_void(doc.nodes[id].name) { return }
+    out.push("</")
+    out.push(doc.nodes[id].name)
+    out.push(">")
+}
+
+pub fn Document.inner_html(doc: Document, id: u64) -> str {
+    let out = ""
+    let at = doc.nodes[id].first
+    while at != NIL {
+        enter(doc, at, mut out)
+        if doc.nodes[at].first != NIL {
+            at = doc.nodes[at].first
+            continue
+        }
+        leave(doc, at, mut out)
+        while doc.nodes[at].next == NIL {
+            at = doc.nodes[at].parent
+            if at == id { return out }
+            leave(doc, at, mut out)
+        }
+        at = doc.nodes[at].next
+    }
+    out
+}
+
+pub fn Document.outer_html(doc: Document, id: u64) -> str {
+    let out = ""
+    enter(doc, id, mut out)
+    out.push(doc.inner_html(id))
+    leave(doc, id, mut out)
+    out
+}

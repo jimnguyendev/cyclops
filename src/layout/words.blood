@@ -1,0 +1,91 @@
+/// Names and values of CSS, each kept once and known by a number.
+namespace cyclops.layout
+
+const NONE: u32 = 4294967295
+
+@derive(Copy)
+enum Unit { Px, Percent, Em, Rem, Height, Width, Smaller, Larger }
+
+/// What a value is as a length.
+@derive(Copy)
+enum Length {
+    Unread,
+    No,
+    Of(f64, Unit),
+    /// `calc(...)` and its relatives: worked out from the text each time.
+    Call,
+}
+
+struct Words { texts: Vec<str>, ids: Map<str, u32>, lengths: Vec<Length>, has_var: Vec<bool> }
+
+fn Words.new() -> Words {
+    let w = Words { texts: [], ids: Map.new(), lengths: [], has_var: [] }
+    for text in first_words() { let _ = w.id(text) }
+    w
+}
+
+fn Words.id(mut w: Words, text: str) -> u32 {
+    if w.ids.get_view(text) is .Some(known) { return known.to_owned() }
+    let id = w.texts.len().to_u32()
+    w.has_var.push(text.contains("var("))
+    w.lengths.push(.Unread)
+    w.texts.push(text.clone())
+    w.ids.insert(text.clone(), id)
+    id
+}
+
+fn Words.text(w: Words, id: u32) -> str { w.texts[id.to_u64()].clone() }
+
+fn Words.length(mut w: Words, id: u32) -> Length {
+    let at = id.to_u64()
+    if w.lengths[at] is .Unread { w.lengths[at] = read_length(w.texts[at]) }
+    w.lengths[at]
+}
+
+fn read_length(text: str) -> Length {
+    let src: [u8] = text
+    let end = number_end(src, 0)
+    if end == 0 { return if text.ends_with(")") && text.contains("(") { .Call } else { .No } }
+    let n = read_number(text[0..end].clone()) ?? return .No
+    let of = unit(cyclops.html.lower(text[end..text.len()].clone())) ?? return .No
+    .Of(n * of.0, of.1)
+}
+
+/// Where the number that starts at `from` ends, or `from` if there is none.
+fn number_end(src: [u8], from: u64) -> u64 {
+    let i = from
+    if i < src.len && (src[i] is '+' | '-') { i += 1 }
+    let digits: u64 = 0
+    while i < src.len && src[i] >= '0' && src[i] <= '9' {
+        i += 1
+        digits += 1
+    }
+    if i < src.len && src[i] == '.' {
+        i += 1
+        while i < src.len && src[i] >= '0' && src[i] <= '9' {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { from } else { i }
+}
+
+fn unit(name: str) -> Option<(f64, Unit)> {
+    .Some(match name {
+        "" | "px" => (1.0, .Px),
+        "%" => (1.0, .Percent),
+        "em" => (1.0, .Em),
+        "ex" | "ch" => (0.5, .Em),
+        "rem" => (1.0, .Rem),
+        "vh" | "dvh" | "svh" | "lvh" => (1.0, .Height),
+        "vw" | "dvw" | "svw" | "lvw" => (1.0, .Width),
+        "vmin" => (1.0, .Smaller),
+        "vmax" => (1.0, .Larger),
+        "pt" => (4.0 / 3.0, .Px),
+        "pc" => (16.0, .Px),
+        "in" => (96.0, .Px),
+        "cm" => (96.0 / 2.54, .Px),
+        "mm" => (96.0 / 25.4, .Px),
+        _ => return .None,
+    })
+}

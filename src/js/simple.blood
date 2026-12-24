@@ -1,0 +1,581 @@
+/// The instructions that need only the stack, and objects as they are.
+///
+/// They are most of what a program does. Here the place in the code and the height of the stack
+/// are local variables, which the processor keeps in registers. In `Vm.execute` both are fields of
+/// the machine: there each instruction must wait until the one before has written them to memory.
+///
+/// Whatever is not simple after all, such as adding a string, a getter or a property nobody looked
+/// up yet, ends the loop *before* it did anything. `Vm.execute` then does that instruction.
+namespace cyclops.js
+
+fn Vm.run_simple(mut vm: Vm, floor: u64) {
+    // Taken out of the machine, their addresses can stay in registers as well.
+    let ops = std.mem.take(mut vm.program.ops)
+    let stack = std.mem.take(mut vm.stack.at)
+    let (pc, top) = vm.simple(ops, mut stack, floor)
+    vm.pc = pc
+    vm.stack.top = top
+    vm.program.ops = move ops
+    vm.stack.at = move stack
+}
+
+@overflow(wrap)
+fn Vm.simple(mut vm: Vm, ops: [Op], mut stack: [Value], floor: u64) -> (u64, u64) {
+    let pc = vm.pc
+    let top = vm.stack.top
+    let base = vm.base
+    let this_ = vm.frames[vm.frames.len() - 1].this_
+    let function = vm.frames[vm.frames.len() - 1].function.to_u64()
+    // No instruction here pushes more than two values.
+    let limit = stack.len - 2
+    while top < limit {
+        match ops[pc] {
+            .Nop | .Renew(_) => {},
+            .Int(i) => {
+                stack[top] = .Number(i.to_f64())
+                top += 1
+            },
+            .Num(i) => {
+                stack[top] = .Number(vm.program.numbers[i.to_u64()])
+                top += 1
+            },
+            .Str(atom) => {
+                let i = atom.to_u64()
+                if i >= vm.atom_strings.len() || vm.atom_strings[i] == NONE { break }
+                stack[top] = .String(vm.atom_strings[i])
+                top += 1
+            },
+            .Undef => {
+                stack[top] = .Undefined
+                top += 1
+            },
+            .Null => {
+                stack[top] = .Null
+                top += 1
+            },
+            .Bool(b) => {
+                stack[top] = .Bool(b)
+                top += 1
+            },
+            .This => {
+                stack[top] = this_
+                top += 1
+            },
+            .Pop => top -= 1,
+            .Dup => {
+                stack[top] = stack[top - 1]
+                top += 1
+            },
+            .Dup2 => {
+                stack[top] = stack[top - 2]
+                stack[top + 1] = stack[top - 1]
+                top += 2
+            },
+
+            // Variables
+            .GetLocal(s) => {
+                stack[top] = stack[base + s.to_u64()]
+                top += 1
+            },
+            .GetLocals(x, y) => {
+                stack[top] = stack[base + x.to_u64()]
+                stack[top + 1] = stack[base + y.to_u64()]
+                top += 2
+                pc += 1
+            },
+            .GetLocalCheck(s) => {
+                let value = stack[base + s.to_u64()]
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+            },
+            .SetLocal(s) => {
+                top -= 1
+                stack[base + s.to_u64()] = stack[top]
+            },
+            .SetLocalCheck(s) => {
+                if stack[base + s.to_u64()] is .Unset { break }
+                top -= 1
+                stack[base + s.to_u64()] = stack[top]
+            },
+            .ClearLocal(s) => stack[base + s.to_u64()] = .Unset,
+            .GetCell(s) | .GetCellCheck(s) => {
+                let .Cell(id) = stack[base + s.to_u64()] else { break }
+                let value = vm.cells[id.to_u64()]
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+            },
+            .SetCell(s) => {
+                let .Cell(id) = stack[base + s.to_u64()] else { break }
+                top -= 1
+                vm.cells[id.to_u64()] = stack[top]
+            },
+            .SetCellCheck(s) => {
+                let .Cell(id) = stack[base + s.to_u64()] else { break }
+                if vm.cells[id.to_u64()] is .Unset { break }
+                top -= 1
+                vm.cells[id.to_u64()] = stack[top]
+            },
+            .GetUp(i) | .GetUpCheck(i) => {
+                let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
+                let value = vm.cells[id.to_u64()]
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+            },
+            .SetUp(i) => {
+                let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
+                top -= 1
+                vm.cells[id.to_u64()] = stack[top]
+            },
+            .SetUpCheck(i) => {
+                let .Cell(id) = vm.objects[function].items[i.to_u64()] else { break }
+                if vm.cells[id.to_u64()] is .Unset { break }
+                top -= 1
+                vm.cells[id.to_u64()] = stack[top]
+            },
+
+            .GetGlobal(name) => {
+                let seen = vm.seen[seen_at(SHAPE_BARE, name)]
+                if seen.shape != SHAPE_BARE || seen.key != name || seen.proto != vm.objects[vm.global.to_u64()].shape { break }
+                let value = if seen.place.holder == HERE { vm.objects[vm.global.to_u64()].slots[seen.place.slot.to_u64()] } else { vm.cells[seen.place.slot.to_u64()] }
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+            },
+
+            // Numbers. A comparison is mostly made for the jump behind it, which happens at once.
+            .Bin(kind) => {
+                let result = vm.operated(kind, stack[top - 2], stack[top - 1])
+                if result is .Unset { break }
+                if result is .Bool(yes) && ops[pc + 1] is .JumpIfFalse(to) {
+                    top -= 2
+                    pc = if yes { pc + 2 } else { to.to_u64() }
+                    continue
+                }
+                top -= 1
+                stack[top - 1] = result
+            },
+            .BinLocals(kind, a, b) => {
+                let result = vm.operated(kind, stack[base + a.to_u64()], stack[base + b.to_u64()])
+                if result is .Unset { break }
+                if result is .Bool(yes) && ops[pc + 3] is .JumpIfFalse(to) {
+                    pc = if yes { pc + 4 } else { to.to_u64() }
+                    continue
+                }
+                stack[top] = result
+                top += 1
+                pc += 2
+            },
+            .BinLocalInt(kind, a, y) => {
+                let .Number(x) = stack[base + a.to_u64()] else { break }
+                let result = calculate(kind, x, y.to_f64())
+                if result is .Unset { break }
+                if result is .Bool(yes) && ops[pc + 3] is .JumpIfFalse(to) {
+                    pc = if yes { pc + 4 } else { to.to_u64() }
+                    continue
+                }
+                stack[top] = result
+                top += 1
+                pc += 2
+            },
+            .BinLocal(kind, b) => {
+                let result = vm.operated(kind, stack[top - 1], stack[base + b.to_u64()])
+                if result is .Unset { break }
+                if result is .Bool(yes) && ops[pc + 2] is .JumpIfFalse(to) {
+                    top -= 1
+                    pc = if yes { pc + 3 } else { to.to_u64() }
+                    continue
+                }
+                stack[top - 1] = result
+                pc += 1
+            },
+            .BinInt(kind, y) => {
+                let .Number(x) = stack[top - 1] else { break }
+                let result = calculate(kind, x, y.to_f64())
+                if result is .Unset { break }
+                if result is .Bool(yes) && ops[pc + 2] is .JumpIfFalse(to) {
+                    top -= 1
+                    pc = if yes { pc + 3 } else { to.to_u64() }
+                    continue
+                }
+                stack[top - 1] = result
+                pc += 1
+            },
+            .BinSet(kind, to) => {
+                let .Number(x) = stack[top - 2] else { break }
+                let .Number(y) = stack[top - 1] else { break }
+                let result = calculate(kind, x, y)
+                if result is .Unset { break }
+                top -= 2
+                stack[base + to.to_u64()] = result
+                pc += 1
+            },
+            .BinLocalsTo(kind, a, b, to) => {
+                let .Number(x) = stack[base + a.to_u64()] else { break }
+                let .Number(y) = stack[base + b.to_u64()] else { break }
+                let result = calculate(kind, x, y)
+                if result is .Unset { break }
+                stack[base + to.to_u64()] = result
+                pc += 3
+            },
+            .StepJump(slot, by, to) => {
+                let .Number(n) = stack[base + slot.to_u64()] else { break }
+                if vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                vm.steps += 1
+                stack[base + slot.to_u64()] = .Number(n + by.to_f64())
+                pc = to.to_u64()
+                continue
+            },
+            .StepLocal(slot, by) => {
+                let .Number(n) = stack[base + slot.to_u64()] else { break }
+                stack[base + slot.to_u64()] = .Number(n + by.to_f64())
+                pc += 2
+            },
+            .Increase => {
+                let .Number(n) = stack[top - 1] else { break }
+                stack[top - 1] = .Number(n + 1.0)
+            },
+            .Decrease => {
+                let .Number(n) = stack[top - 1] else { break }
+                stack[top - 1] = .Number(n - 1.0)
+            },
+            .Negate => {
+                let .Number(n) = stack[top - 1] else { break }
+                stack[top - 1] = .Number(-n)
+            },
+            .ToNumber | .ToNumeric => if !(stack[top - 1] is .Number(_)) { break },
+            .Not => stack[top - 1] = .Bool(!vm.truthy(stack[top - 1])),
+
+            // Properties
+            .GetField(key) => {
+                let value = vm.known_field(stack[top - 1], key)
+                if value is .Unset { break }
+                stack[top - 1] = value
+            },
+            .GetFieldKeep(key) => {
+                let value = vm.known_field(stack[top - 1], key)
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+            },
+            .GetLocalField(slot, key) => {
+                let value = vm.known_field(stack[base + slot.to_u64()], key)
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+                pc += 1
+            },
+            .GetLocalFieldKeep(slot, key) => {
+                let object = stack[base + slot.to_u64()]
+                let value = vm.known_field(object, key)
+                if value is .Unset { break }
+                stack[top] = object
+                stack[top + 1] = value
+                top += 2
+                pc += 1
+            },
+            .GetThisField(key) => {
+                let value = vm.known_field(this_, key)
+                if value is .Unset { break }
+                stack[top] = value
+                top += 1
+                pc += 1
+            },
+            .SetField(key) => {
+                let value = stack[top - 1]
+                if !vm.put_known(stack[top - 2], key, value) { break }
+                top -= 1
+                stack[top - 1] = value
+            },
+            .PutField(key) => {
+                if !vm.put_known(stack[top - 2], key, stack[top - 1]) { break }
+                top -= 2
+                pc += 1
+            },
+            .GetIndex => {
+                let value = vm.element(stack[top - 2], stack[top - 1])
+                if value is .Unset { break }
+                top -= 1
+                stack[top - 1] = value
+            },
+            .GetIndexKeep => {
+                let value = vm.element(stack[top - 2], stack[top - 1])
+                if value is .Unset { break }
+                stack[top - 1] = value
+            },
+            .SetIndex => {
+                let value = stack[top - 1]
+                if vm.element(stack[top - 3], stack[top - 2]) is .Unset { break }
+                let .Object(id) = stack[top - 3] else { break }
+                let .Number(n) = stack[top - 2] else { break }
+                if vm.objects[id.to_u64()].item_flags != OPEN { break }
+                vm.objects[id.to_u64()].items[n.to_u64()] = value
+                top -= 2
+                stack[top - 1] = value
+            },
+
+            .NewObject => {
+                stack[top] = .Object(vm.new_object(.Plain, vm.protos[PROTO_OBJECT]))
+                top += 1
+            },
+            .DefField(key) => {
+                let .Object(id) = stack[top - 2] else { break }
+                if key == A_PROTO || !vm.add_known(id.to_u64(), key, stack[top - 1]) { break }
+                top -= 1
+            },
+
+            // Jumps. Those back up count, so that no script runs without end.
+            .Jump(to) => {
+                if to.to_u64() <= pc {
+                    if vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                    vm.steps += 1
+                }
+                pc = to.to_u64()
+                continue
+            },
+            .JumpIfFalse(to) => {
+                top -= 1
+                if !vm.truthy(stack[top]) {
+                    pc = to.to_u64()
+                    continue
+                }
+            },
+            .JumpIfTrue(to) => {
+                if to.to_u64() <= pc { break }
+                top -= 1
+                if vm.truthy(stack[top]) {
+                    pc = to.to_u64()
+                    continue
+                }
+            },
+            .JumpIfFalseKeep(to) => {
+                if !vm.truthy(stack[top - 1]) {
+                    pc = to.to_u64()
+                    continue
+                }
+                top -= 1
+            },
+            .JumpIfTrueKeep(to) => {
+                if vm.truthy(stack[top - 1]) {
+                    pc = to.to_u64()
+                    continue
+                }
+                top -= 1
+            },
+            .JumpIfPresentKeep(to) => {
+                if !(stack[top - 1] is .Undefined | .Null) {
+                    pc = to.to_u64()
+                    continue
+                }
+                top -= 1
+            },
+            .JumpIfDefinedKeep(to) => {
+                if !(stack[top - 1] is .Undefined) {
+                    pc = to.to_u64()
+                    continue
+                }
+                top -= 1
+            },
+            .JumpIfMissing(to) => if stack[top - 1] is .Undefined | .Null {
+                stack[top - 1] = .Undefined
+                pc = to.to_u64()
+                continue
+            },
+
+            // Calls. `Vm.push_frame` and `Vm.leave` are the complete versions of these two.
+            .Call(argc) => {
+                let at = top - argc.to_u64() - 2
+                // Where the function, `this` and the arguments are.
+                let f = at + 1
+                let r = at
+                let first = at + 2
+                let count = argc
+                if stack[f] is .Object(id) && vm.objects[id.to_u64()].class is .Native(native) {
+                    // `f.call(this, a, b)` and `host.call(f, this, a, b)`
+                    if native is .FunctionCall && argc >= 1 { f = at } else if native is .CallWith && argc >= 2 { f = at + 2 } else { break }
+                    r = if native is .CallWith { at + 3 } else { at + 2 }
+                    first = r + 1
+                    count = argc - if native is .CallWith { 2 } else { 1 }
+                }
+                let .Object(id) = stack[f] else { break }
+                let .Function { code, home } = vm.objects[id.to_u64()].class else { break }
+                let c = code.to_u64()
+                if !vm.program.codes[c].is_light || vm.frames.len() >= MAX_FRAMES || vm.steps >= vm.step_limit || vm.memory > vm.gc_at { break }
+                let from = at + 2
+                let end = from + vm.program.codes[c].slots.to_u64()
+                if end >= limit { break }
+                vm.steps += 1
+                let receiver = stack[r]
+                if receiver is .Undefined | .Null && !vm.program.codes[c].is_strict { receiver = .Object(vm.global) }
+                stack[at + 1] = .Object(id)
+                let given = std.num.min(count, vm.program.codes[c].params).to_u64()
+                if first != from { for i in 0..given { stack[from + i] = stack[first + i] } }
+                for i in from + given..end { stack[i] = .Undefined }
+                for i in 0..vm.program.codes[c].specials.len() {
+                    let (name, slot) = vm.program.codes[c].specials[i]
+                    stack[from + slot.to_u64()] = match name {
+                        A_THIS => receiver,
+                        A_HOME => if home == NONE { .Undefined } else { .Object(home) },
+                        A_FUNCTION => .Object(id),
+                        _ => .Undefined,
+                    }
+                }
+                for i in 0..vm.program.codes[c].boxed.len() {
+                    let slot = from + vm.program.codes[c].boxed[i].to_u64()
+                    stack[slot] = vm.new_cell(stack[slot])
+                }
+                let last = vm.frames.len() - 1
+                vm.frames[last].pc = (pc + 1).to_u32()
+                vm.frames.push(Frame {
+                    code, pc: 0, base: from.to_u32(), function: id, this_: receiver, new_target: NONE, is_construct: false
+                    owner: NONE, promise: NONE, is_resumed: false, mode: .Next
+                })
+                vm.base = from
+                pc = vm.program.codes[c].start.to_u64()
+                top = end
+                base = from
+                this_ = receiver
+                function = id.to_u64()
+                continue
+            },
+            .Return => {
+                let last = vm.frames.len() - 1
+                if last <= floor || vm.frames[last].owner != NONE || vm.frames[last].promise != NONE { break }
+                if !vm.handlers.is_empty() && vm.handlers[vm.handlers.len() - 1].frame.to_u64() >= last { break }
+                let value = stack[top - 1]
+                if vm.frames[last].is_construct && !(value is .Object(_)) { value = vm.frames[last].this_ }
+                vm.frames.truncate(last)
+                stack[base - 2] = value
+                top = base - 1
+                pc = vm.frames[last - 1].pc.to_u64()
+                base = vm.frames[last - 1].base.to_u64()
+                vm.base = base
+                this_ = vm.frames[last - 1].this_
+                function = vm.frames[last - 1].function.to_u64()
+                continue
+            },
+            _ => break,
+        }
+        pc += 1
+    }
+    (pc, top)
+}
+
+@inline
+fn Vm.operated(vm: Vm, kind: BinaryOp, a: Value, b: Value) -> Value {
+    if a is .Number(x) && b is .Number(y) { calculate(kind, x, y) } else { vm.compared(kind, a, b) }
+}
+
+/// Whether two values are the same, or an array has an element, where that is easy to see.
+fn Vm.compared(vm: Vm, kind: BinaryOp, a: Value, b: Value) -> Value {
+    match kind {
+        .In => if vm.element(b, a) is .Unset { .Unset } else { .Bool(true) },
+        .StrictEq => is_same(a, b),
+        .StrictNotEq => if is_same(a, b) is .Bool(yes) { .Bool(!yes) } else { .Unset },
+        _ => .Unset,
+    }
+}
+
+fn is_same(a: Value, b: Value) -> Value {
+    match a {
+        .Undefined => .Bool(b is .Undefined),
+        .Null => .Bool(b is .Null),
+        .Bool(x) => if b is .Bool(y) { .Bool(x == y) } else { .Bool(false) },
+        .Object(x) => if b is .Object(y) { .Bool(x == y) } else { .Bool(false) },
+        // Different cells can hold the same text.
+        .String(x) => if b is .String(y) { if x == y { .Bool(true) } else { .Unset } } else { .Bool(false) },
+        .Number(_) => .Bool(false),
+        _ => .Unset,
+    }
+}
+
+/// An operator on two numbers; `Unset` for the operators that are not about numbers.
+@inline
+fn calculate(kind: BinaryOp, x: f64, y: f64) -> Value {
+    match kind {
+        .Add => .Number(x + y),
+        .Sub => .Number(x - y),
+        .Mul => .Number(x * y),
+        .Less => .Bool(x < y),
+        .StrictEq => .Bool(x == y),
+        _ => calculate_other(kind, x, y),
+    }
+}
+
+fn calculate_other(kind: BinaryOp, x: f64, y: f64) -> Value {
+    match kind {
+        .Add => .Number(x + y),
+        .Sub => .Number(x - y),
+        .Mul => .Number(x * y),
+        .Div => .Number(x / y),
+        .Less => .Bool(x < y),
+        .LessEq => .Bool(x <= y),
+        .Greater => .Bool(x > y),
+        .GreaterEq => .Bool(x >= y),
+        .Eq | .StrictEq => .Bool(x == y),
+        .NotEq | .StrictNotEq => .Bool(x != y),
+        .BitAnd => .Number((to_int32(x) & to_int32(y)).to_f64()),
+        .BitOr => .Number((to_int32(x) | to_int32(y)).to_f64()),
+        .BitXor => .Number((to_int32(x) ^ to_int32(y)).to_f64()),
+        .ShiftLeft => .Number((to_int32(x).to_u32().to_u64() << shift_by(y)).to_u32().to_i32().to_f64()),
+        .ShiftRight => .Number((to_int32(x) >> shift_by(y).to_i32()).to_f64()),
+        .ShiftRightZero => .Number((to_int32(x).to_u32().to_u64() >> shift_by(y)).to_f64()),
+        .Mod => .Number(remainder(x, y)),
+        .Pow => .Number(power(x, y)),
+        _ => .Unset,
+    }
+}
+
+/// A property that can be read without running anything, or `Unset`.
+@inline
+fn Vm.known_field(vm: Vm, value: Value, key: u32) -> Value {
+    if key == A_LENGTH {
+        if value is .String(s) { return .Number(vm.strings[s.to_u64()].len.to_f64()) }
+        if value is .Object(id) && vm.objects[id.to_u64()].class is .Array { return .Number(vm.objects[id.to_u64()].items.len().to_f64()) }
+        return .Unset
+    }
+    if value is .String(_) { return vm.quick_get(.Object(vm.protos[PROTO_STRING]), key) }
+    vm.quick_get(value, key)
+}
+
+/// `target.key = value` for a property that is there, or that nobody up to the last prototype has.
+/// Answers `false`, with nothing done, if it is not that easy.
+@inline
+fn Vm.put_known(mut vm: Vm, target: Value, key: u32, value: Value) -> bool {
+    let .Object(id) = target else { return false }
+    if is_odd(key) { return false }
+    let o = id.to_u64()
+    let shape = vm.objects[o].shape
+    let seen = vm.seen[seen_at(shape, key)]
+    if seen.shape != shape || seen.key != key || seen.proto != vm.objects[o].proto || seen.epoch != vm.epoch { return false }
+    if seen.place.holder == NONE { return vm.objects[o].is_extensible && vm.add_known(o, key, value) }
+    if seen.place.holder != HERE || seen.place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return false }
+    vm.objects[o].slots[seen.place.slot.to_u64()] = value
+    true
+}
+
+/// Adds a property if the last object with these names went on with the same one.
+@inline
+fn Vm.add_known(mut vm: Vm, o: u64, key: u32, value: Value) -> bool {
+    if vm.objects[o].dict != NONE || vm.objects[o].is_parent { return false }
+    let next = vm.shapes[vm.objects[o].shape.to_u64()].next
+    if next == NONE || vm.shapes[next.to_u64()].key != key || vm.shapes[next.to_u64()].flags != OPEN { return false }
+    vm.memory += VALUE_BYTES
+    vm.objects[o].shape = next
+    vm.objects[o].slots.push(value)
+    true
+}
+
+/// An element that an array has, or `Unset`.
+@inline
+fn Vm.element(vm: Vm, list: Value, key: Value) -> Value {
+    let .Object(id) = list else { return .Unset }
+    let .Number(n) = key else { return .Unset }
+    let o = id.to_u64()
+    if !(vm.objects[o].class is .Array) || !(n >= 0.0) { return .Unset }
+    let i = n.to_u64()
+    if i.to_f64() != n || i >= vm.objects[o].items.len() { return .Unset }
+    vm.objects[o].items[i]
+}

@@ -1,0 +1,305 @@
+/// Where objects keep their properties.
+///
+/// Objects made by the same code have the same names in the same order. So the names are not kept
+/// in each object: they are in a "shape", which many objects share, and the object only has the
+/// values. `{a: 1, b: 2}` has the shape "nothing, then a, then b". Shapes form a tree, and adding
+/// a property is a step from one shape to the next.
+///
+/// This makes looking up a name cheap. Whatever was found for one object of a shape holds for all
+/// others with the same shape and prototype, so `look_up` remembers it.
+///
+/// An object that is used as a table, or that had something deleted, stops sharing: it gets a
+/// `Dict` of its own. Its shape is then a number nobody else has, and a new one after each change.
+namespace cyclops.js
+
+struct Shape {
+    parent: u32
+    key: u32
+    flags: u8
+    /// Every property so far is an ordinary one, so a copy by `{...object}` has the same shape.
+    is_simple: bool
+    /// How many properties an object of this shape has; the last is `key`.
+    count: u32
+    /// The step taken last from here. Most shapes only ever have one.
+    next: u32
+}
+
+struct Dict {
+    keys: Vec<u32>
+    flags: Vec<u8>
+    /// Where each key is, once there are many.
+    index: Map<u32, u32>
+    is_indexed: bool
+}
+
+/// The shape of an object without properties.
+pub const SHAPE_EMPTY: u32 = 0
+/// Of a proxy: nothing about it can be remembered.
+const SHAPE_PROXY: u32 = 1
+/// Not an object's: stands for the variables of scripts in the memory of `look_up`.
+const SHAPE_BARE: u32 = 2
+/// From here on they belong to one object each.
+const SHAPE_OWN: u32 = 0x8000_0000
+
+/// Objects with more properties than this get a `Dict`.
+const SHARED_UP_TO: u32 = 64
+const MAX_SHAPES: u64 = 400_000
+
+/// Where a property was found. `holder` is `HERE` for the object itself, `NONE` if nobody has it.
+@derive(Copy)
+pub struct Place { pub holder: u32, pub slot: u32, pub flags: u8 }
+
+pub const HERE: u32 = 0xffff_fffe
+/// A `let` or `const` of a script; `slot` is the cell.
+const IN_CELL: u32 = 0xffff_fffd
+
+@derive(Copy)
+struct Seen { shape: u32, proto: u32, key: u32, epoch: u32, place: Place }
+
+const SEEN_COUNT: u64 = 8192
+
+fn no_seen() -> Vec<Seen> { Vec.filled(SEEN_COUNT, Seen { shape: SHAPE_PROXY, proto: NONE, key: NONE, epoch: 0, place: Place { holder: NONE, slot: 0, flags: 0 } }) }
+
+fn first_shapes() -> Vec<Shape> { [Shape { parent: NONE, key: NONE, flags: 0, is_simple: true, count: 0, next: NONE } for _ in 0..3] }
+
+@inline
+fn seen_at(shape: u32, key: u32) -> u64 { (shape.to_u64() * 31 ^ key.to_u64()) & (SEEN_COUNT - 1) }
+
+/// Functions and arrays answer for these three names in their own way.
+@inline
+fn is_odd(key: u32) -> bool { key >= A_PROTOTYPE && key <= A_NAME }
+
+/// Finds a name in an object or its prototypes and remembers where. Answers `None` if the rules
+/// for ordinary objects do not apply: indexes, proxies, and the odd names of functions and arrays.
+@inline
+pub fn Vm.look_up(mut vm: Vm, id: u32, key: u32) -> Option<Place> {
+    let o = id.to_u64()
+    if key & INDEX_BIT != 0 || (is_odd(key) && !(vm.objects[o].class is .Plain)) { return .None }
+    let shape = vm.objects[o].shape
+    let seen = vm.seen[seen_at(shape, key)]
+    if seen.shape == shape && seen.key == key && seen.proto == vm.objects[o].proto && seen.epoch == vm.epoch { return .Some(seen.place) }
+    vm.look_along(id, key)
+}
+
+fn Vm.look_along(mut vm: Vm, id: u32, key: u32) -> Option<Place> {
+    let place = Place { holder: NONE, slot: 0, flags: 0 }
+    let at = id
+    while at != NONE {
+        let o = at.to_u64()
+        match vm.objects[o].class {
+            .Proxy => return .None,
+            .Function { .. } | .Array | .Arguments | .Boxed if is_odd(key) => return .None,
+            _ => {},
+        }
+        if vm.spot(o, key) is .Some(found) {
+            place = Place { holder: if at == id { HERE } else { at }, slot: found.slot, flags: found.flags }
+            break
+        }
+        at = vm.objects[o].proto
+    }
+    let o = id.to_u64()
+    let shape = vm.objects[o].shape
+    vm.seen[seen_at(shape, key)] = Seen { shape, proto: vm.objects[o].proto, key, epoch: vm.epoch, place }
+    .Some(place)
+}
+
+/// Where the object itself keeps `key`.
+fn Vm.spot(vm: Vm, o: u64, key: u32) -> Option<Place> {
+    let d = vm.objects[o].dict.to_u64()
+    if vm.objects[o].dict != NONE {
+        if vm.dicts[d].is_indexed {
+            let i = vm.dicts[d].index.lookup(key) ?? return .None
+            return .Some(Place { holder: HERE, slot: i, flags: vm.dicts[d].flags[i.to_u64()] })
+        }
+        for i in 0..vm.dicts[d].keys.len() {
+            if vm.dicts[d].keys[i] == key { return .Some(Place { holder: HERE, slot: i.to_u32(), flags: vm.dicts[d].flags[i] }) }
+        }
+        return .None
+    }
+    let s = vm.objects[o].shape.to_u64()
+    while vm.shapes[s].count > 0 {
+        if vm.shapes[s].key == key { return .Some(Place { holder: HERE, slot: vm.shapes[s].count - 1, flags: vm.shapes[s].flags }) }
+        s = vm.shapes[s].parent.to_u64()
+    }
+    .None
+}
+
+/// Where the object itself keeps `key`, as a place in `slots`.
+pub fn Vm.find(vm: Vm, o: u64, key: u32) -> Option<u64> { if vm.spot(o, key) is .Some(found) { .Some(found.slot.to_u64()) } else { .None } }
+
+/// The value of an own property that is not a getter.
+pub fn Vm.own_value(vm: Vm, o: u64, key: u32) -> Option<Value> {
+    if vm.spot(o, key) is .Some(found) && found.flags & ACCESSOR == 0 { .Some(vm.objects[o].slots[found.slot.to_u64()]) } else { .None }
+}
+
+/// The names and flags of all own properties, in the order of `slots`.
+pub fn Vm.names(vm: Vm, o: u64) -> Vec<(u32, u8)> {
+    if vm.objects[o].dict != NONE {
+        let d = vm.objects[o].dict.to_u64()
+        return [(vm.dicts[d].keys[i], vm.dicts[d].flags[i]) for i in 0..vm.dicts[d].keys.len()]
+    }
+    let s = vm.objects[o].shape.to_u64()
+    let out: Vec<(u32, u8)> = Vec.filled(vm.shapes[s].count.to_u64(), (0u32, 0u8))
+    while vm.shapes[s].count > 0 {
+        out[vm.shapes[s].count.to_u64() - 1] = (vm.shapes[s].key, vm.shapes[s].flags)
+        s = vm.shapes[s].parent.to_u64()
+    }
+    out
+}
+
+/// Whatever was remembered about objects behind this one may be wrong from now on.
+@inline
+fn Vm.forget(mut vm: Vm, o: u64) {
+    if vm.objects[o].is_parent { vm.epoch += 1 }
+    if vm.objects[o].dict != NONE {
+        vm.objects[o].shape = vm.next_own
+        vm.next_own += 1
+    }
+}
+
+/// Adds a property the object does not have yet.
+pub fn Vm.append(mut vm: Vm, o: u64, key: u32, value: Value, flags: u8) {
+    vm.memory += VALUE_BYTES
+    if vm.objects[o].dict == NONE {
+        let to = vm.step(vm.objects[o].shape, key, flags)
+        if to != NONE {
+            vm.objects[o].shape = to
+            vm.objects[o].slots.push(value)
+            if vm.objects[o].is_parent { vm.epoch += 1 }
+            return
+        }
+        vm.stop_sharing(o)
+    }
+    let d = vm.objects[o].dict.to_u64()
+    vm.memory += 8
+    vm.dicts[d].keys.push(key)
+    vm.dicts[d].flags.push(flags)
+    vm.objects[o].slots.push(value)
+    if vm.dicts[d].is_indexed { vm.dicts[d].index.insert(key, (vm.dicts[d].keys.len() - 1).to_u32()) } else if vm.dicts[d].keys.len() > INDEX_FROM { vm.reindex(d) }
+    vm.forget(o)
+}
+
+/// The shape after adding a property, or `NONE` if the object had better have its own.
+@inline
+fn Vm.step(mut vm: Vm, from: u32, key: u32, flags: u8) -> u32 {
+    let next = vm.shapes[from.to_u64()].next
+    if next != NONE && vm.shapes[next.to_u64()].key == key && vm.shapes[next.to_u64()].flags == flags { return next }
+    vm.new_step(from, key, flags)
+}
+
+fn Vm.new_step(mut vm: Vm, from: u32, key: u32, flags: u8) -> u32 {
+    let f = from.to_u64()
+    let count = vm.shapes[f].count
+    let name = (from.to_u64() << 32 | key.to_u64(), flags)
+    let to: u32 = NONE
+    if vm.steps_taken.lookup(name) is .Some(known) { to = known } else {
+        if count >= SHARED_UP_TO || vm.shapes.len() >= MAX_SHAPES { return NONE }
+        to = vm.shapes.len().to_u32()
+        let is_simple = vm.shapes[f].is_simple && flags == OPEN && (key & INDEX_BIT != 0 || vm.atoms.kinds[key.to_u64()] != AtomKind.Private)
+        vm.shapes.push(Shape { parent: from, key, flags, is_simple, count: count + 1, next: NONE })
+        vm.steps_taken.insert(name, to)
+    }
+    vm.shapes[f].next = to
+    to
+}
+
+/// Gives the object a table of names of its own.
+pub fn Vm.stop_sharing(mut vm: Vm, o: u64) {
+    if vm.objects[o].dict != NONE { return }
+    let names = vm.names(o)
+    let dict = Dict { keys: [name.0 for name in names], flags: [name.1 for name in names], index: Map.new(), is_indexed: false }
+    let id = vm.free_dicts.try_pop() ?? NONE
+    if id == NONE {
+        id = vm.dicts.len().to_u32()
+        vm.dicts.push(move dict)
+    } else {
+        vm.dicts[id.to_u64()] = move dict
+    }
+    vm.objects[o].dict = id
+    if names.len() > INDEX_FROM { vm.reindex(id.to_u64()) }
+    vm.forget(o)
+}
+
+fn Vm.reindex(mut vm: Vm, d: u64) {
+    vm.dicts[d].index = Map.new()
+    for i in 0..vm.dicts[d].keys.len() { vm.dicts[d].index.insert(vm.dicts[d].keys[i], i.to_u32()) }
+    vm.dicts[d].is_indexed = true
+}
+
+pub fn Vm.set_flags(mut vm: Vm, o: u64, at: u64, flags: u8) {
+    vm.stop_sharing(o)
+    vm.dicts[vm.objects[o].dict.to_u64()].flags[at] = flags
+    vm.forget(o)
+}
+
+/// Removes the property at `at` in `slots`.
+pub fn Vm.remove(mut vm: Vm, o: u64, at: u64) {
+    if vm.objects[o].dict == NONE && at + 1 == vm.objects[o].slots.len() {
+        // The one added last: a step back.
+        vm.objects[o].shape = vm.shapes[vm.objects[o].shape.to_u64()].parent
+        vm.objects[o].slots.truncate(at)
+        vm.forget(o)
+        return
+    }
+    vm.stop_sharing(o)
+    let d = vm.objects[o].dict.to_u64()
+    if vm.dicts[d].is_indexed {
+        // Moving everything behind it would make emptying a big table slow. Leave a gap.
+        let _ = vm.dicts[d].index.remove(vm.dicts[d].keys[at])
+        vm.dicts[d].keys[at] = GONE
+        vm.dicts[d].flags[at] = 0
+        vm.objects[o].slots[at] = .Undefined
+        if vm.dicts[d].index.len() * 2 < vm.dicts[d].keys.len() { vm.close_gaps(o, d) }
+    } else {
+        let _ = try vm.dicts[d].keys.remove(at)
+        let _ = try vm.dicts[d].flags.remove(at)
+        let _ = try vm.objects[o].slots.remove(at)
+    }
+    vm.forget(o)
+}
+
+fn Vm.close_gaps(mut vm: Vm, o: u64, d: u64) {
+    let to: u64 = 0
+    for i in 0..vm.dicts[d].keys.len() {
+        if vm.dicts[d].keys[i] == GONE { continue }
+        vm.dicts[d].keys[to] = vm.dicts[d].keys[i]
+        vm.dicts[d].flags[to] = vm.dicts[d].flags[i]
+        vm.objects[o].slots[to] = vm.objects[o].slots[i]
+        to += 1
+    }
+    vm.dicts[d].keys.truncate(to)
+    vm.dicts[d].flags.truncate(to)
+    vm.objects[o].slots.truncate(to)
+    vm.reindex(d)
+}
+
+/// Changes the prototype.
+pub fn Vm.set_parent(mut vm: Vm, id: u32, proto: u32) {
+    let o = id.to_u64()
+    vm.objects[o].proto = proto
+    if proto != NONE { vm.objects[proto.to_u64()].is_parent = true }
+    if vm.objects[o].is_parent { vm.epoch += 1 }
+}
+
+/// A variable of a script, or a property of `window` by its bare name. Only remembers plain ones.
+@inline
+fn Vm.look_up_bare(mut vm: Vm, name: u32) -> Option<Place> {
+    let shape = vm.objects[vm.global.to_u64()].shape
+    let seen = vm.seen[seen_at(SHAPE_BARE, name)]
+    if seen.shape == SHAPE_BARE && seen.key == name && seen.proto == shape { return .Some(seen.place) }
+    vm.find_bare(name)
+}
+
+fn Vm.find_bare(mut vm: Vm, name: u32) -> Option<Place> {
+    let g = vm.global.to_u64()
+    let place = Place { holder: IN_CELL, slot: 0, flags: 0 }
+    if vm.lets.lookup(name) is .Some(found) {
+        place.slot = found.0
+        place.flags = if found.1 { 0 } else { WRITABLE }
+    } else {
+        place = vm.spot(g, name) ?? return .None
+        if place.flags & ACCESSOR != 0 { return .None }
+    }
+    vm.seen[seen_at(SHAPE_BARE, name)] = Seen { shape: SHAPE_BARE, proto: vm.objects[g].shape, key: name, epoch: vm.epoch, place }
+    .Some(place)
+}

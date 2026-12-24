@@ -1,0 +1,483 @@
+// Events, timers, the console, text encoding, crypto and other things every script expects.
+(function (host, window) {
+"use strict";
+const { def, constant, tag, expose, isObject, call, toInteger, needFunction: need } = host;
+const { defineProperty, getPrototypeOf, setPrototypeOf, getOwnPropertyDescriptor } = Object;
+const isArray = Array.isArray;
+
+/** Defines a class of the platform: its members are enumerable, as the web standards want. */
+const platform = host.platform = (C, constants) => {
+  host.show(C.prototype);
+  tag(C.prototype, C.name);
+  if (constants) for (const o of [C, C.prototype]) for (const k of Object.keys(constants)) defineProperty(o, k, { value: constants[k], enumerable: true });
+  expose({ [C.name]: C });
+  return C;
+};
+
+// Exceptions
+
+const CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
+class DOMException {
+  #name; #message;
+  constructor(message = "", options = "Error") {
+    this.#message = String(message);
+    this.#name = String(isObject(options) ? options.name ?? "Error" : options);
+    if (isObject(options) && "cause" in options) defineProperty(this, "cause", { value: options.cause, writable: true, configurable: true });
+    const at = new Error().stack;
+    defineProperty(this, "stack", { value: `${this.#name}: ${this.#message}${at.slice(at.indexOf("\n"))}`, writable: true, configurable: true });
+  }
+  get name() { return this.#name; }
+  get message() { return this.#message; }
+  get code() { return CODES[this.#name] ?? 0; }
+}
+setPrototypeOf(DOMException.prototype, Error.prototype);
+const codes = {};
+for (const name of Object.keys(CODES)) codes[name === "URLMismatchError" ? "URL_MISMATCH_ERR" : name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase().replace(/_ERROR$/, "_ERR")] = CODES[name];
+platform(DOMException, codes);
+const fault = host.fault = (name, message) => new DOMException(message, name);
+host.setHook("dom.syntax", (message) => { throw fault("SyntaxError", message); });
+
+// Events
+
+const NOTHING = {};
+const STATE = host.weakKey();
+class Event {
+  #type; #bubbles; #cancelable; #composed; #prevented = false; #time = host.now();
+  constructor(type, init = NOTHING) {
+    if (arguments.length === 0) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
+    this.#type = String(type); init = init ?? NOTHING;
+    this.#bubbles = !!init.bubbles; this.#cancelable = !!init.cancelable; this.#composed = !!init.composed;
+    this[STATE] = { target: null, current: null, phase: 0, stopped: false, stoppedNow: false, passive: false, path: [], trusted: false, dispatching: false };
+  }
+  get type() { return this.#type; } get bubbles() { return this.#bubbles; } get cancelable() { return this.#cancelable; } get composed() { return this.#composed; }
+  get target() { return this[STATE].target; } get srcElement() { return this[STATE].target; } get currentTarget() { return this[STATE].current; } get eventPhase() { return this[STATE].phase; }
+  get defaultPrevented() { return this.#prevented; } get returnValue() { return !this.#prevented; } set returnValue(v) { if (!v) this.preventDefault(); }
+  get cancelBubble() { return this[STATE].stopped; } set cancelBubble(v) { if (v) this[STATE].stopped = true; }
+  get isTrusted() { return this[STATE].trusted; } get timeStamp() { return this.#time; }
+  preventDefault() { if (this.#cancelable && !this[STATE].passive) this.#prevented = true; }
+  stopPropagation() { this[STATE].stopped = true; }
+  stopImmediatePropagation() { this[STATE].stopped = this[STATE].stoppedNow = true; }
+  composedPath() { return this[STATE].current === null ? [] : this[STATE].path.map((p) => p.node); }
+  initEvent(type, bubbles = false, cancelable = false) { if (this[STATE].dispatching) return; this.#type = String(type); this.#bubbles = !!bubbles; this.#cancelable = !!cancelable; this.#prevented = false; }
+}
+platform(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
+
+/** Makes an event class whose only job is to carry the fields of its `init`. */
+const carrier = host.eventClass = (name, Base, fields, body = NOTHING) => {
+  const C = { [name]: class extends Base {
+    #init;
+    constructor(type, init = NOTHING) { super(type, init); init = init ?? NOTHING; const o = this.#init = {}; for (const k of Object.keys(fields)) { const v = init[k]; o[k] = v === undefined ? fields[k] : typeof fields[k] === "number" ? +v || 0 : typeof fields[k] === "boolean" ? !!v : typeof fields[k] === "string" ? String(v) : v; } }
+    static read(e) { return e.#init; }
+  } }[name];
+  const read = C.read;
+  delete C.read;
+  for (const k of Object.keys(fields)) defineProperty(C.prototype, k, { ...getOwnPropertyDescriptor({ get [k]() { return read(this)[k]; } }, k), enumerable: true });
+  def(C.prototype, typeof body === "function" ? body(read) : body);
+  return platform(C);
+};
+carrier("CustomEvent", Event, { detail: null }, (read) => ({ initCustomEvent(type, bubbles, cancelable, detail = null) { this.initEvent(type, bubbles, cancelable); read(this).detail = detail; } }));
+const UIEvent = carrier("UIEvent", Event, { view: null, detail: 0 }, { get which() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; } });
+const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, hasModifier = { getModifierState(k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; } };
+const MouseEvent = carrier("MouseEvent", UIEvent, { ...keys, screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 }, { ...hasModifier, get x() { return this.clientX; }, get y() { return this.clientY; }, get pageX() { return this.clientX; }, get pageY() { return this.clientY; }, get offsetX() { return this.clientX; }, get offsetY() { return this.clientY; } });
+Object.defineProperties(MouseEvent.prototype, Object.fromEntries([["x", "clientX"], ["y", "clientY"], ["pageX", "clientX"], ["pageY", "clientY"], ["offsetX", "clientX"], ["offsetY", "clientY"]].map(([a, b]) => [a, { get() { return this[b]; }, enumerable: true, configurable: true }])));
+Object.defineProperty(UIEvent.prototype, "which", { get() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; }, enumerable: true, configurable: true });
+carrier("WheelEvent", MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+carrier("PointerEvent", MouseEvent, { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false });
+carrier("DragEvent", MouseEvent, { dataTransfer: null });
+carrier("KeyboardEvent", UIEvent, { ...keys, key: "", code: "", location: 0, repeat: false, isComposing: false, charCode: 0, keyCode: 0 }, hasModifier);
+carrier("InputEvent", UIEvent, { data: null, inputType: "", isComposing: false, dataTransfer: null }, { getTargetRanges() { return []; } });
+carrier("CompositionEvent", UIEvent, { data: "" });
+carrier("FocusEvent", UIEvent, { relatedTarget: null });
+carrier("TouchEvent", UIEvent, { ...keys, touches: null, targetTouches: null, changedTouches: null });
+const MessageEvent = carrier("MessageEvent", Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] });
+carrier("ErrorEvent", Event, { message: "", filename: "", lineno: 0, colno: 0, error: undefined });
+carrier("PromiseRejectionEvent", Event, { promise: undefined, reason: undefined });
+carrier("ProgressEvent", Event, { lengthComputable: false, loaded: 0, total: 0 });
+carrier("CloseEvent", Event, { wasClean: false, code: 0, reason: "" });
+carrier("HashChangeEvent", Event, { oldURL: "", newURL: "" });
+carrier("PopStateEvent", Event, { state: null });
+carrier("PageTransitionEvent", Event, { persisted: false });
+carrier("BeforeUnloadEvent", Event, {});
+carrier("SubmitEvent", Event, { submitter: null });
+carrier("FormDataEvent", Event, { formData: null });
+carrier("ClipboardEvent", Event, { clipboardData: null });
+carrier("StorageEvent", Event, { key: null, oldValue: null, newValue: null, url: "", storageArea: null });
+carrier("AnimationEvent", Event, { animationName: "", elapsedTime: 0, pseudoElement: "" });
+carrier("TransitionEvent", Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" });
+carrier("MediaQueryListEvent", Event, { media: "", matches: false });
+carrier("ToggleEvent", Event, { oldState: "", newState: "" });
+
+const LISTENERS = host.weakKey();
+const listenersOf = (target) => { let list = host.weakGet(target, LISTENERS); if (list === undefined) host.weakSet(target, LISTENERS, list = []); return list; };
+const captureOf = (o) => typeof o === "boolean" ? o : !!o?.capture;
+class EventTarget {
+  addEventListener(type, listener, options = undefined) {
+    const target = this ?? window;
+    if (listener === null || listener === undefined) return;
+    if (!isObject(listener)) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
+    type = String(type);
+    const capture = captureOf(options), list = listenersOf(target), signal = options?.signal;
+    if (signal?.aborted) return;
+    for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
+    const entry = { type, listener, capture, once: !!options?.once, passive: !!options?.passive, removed: false };
+    list.push(entry);
+    if (signal) signal.addEventListener("abort", () => drop(target, entry), { once: true });
+  }
+  removeEventListener(type, listener, options = undefined) {
+    const target = this ?? window, capture = captureOf(options);
+    type = String(type);
+    for (const l of listenersOf(target)) if (l.type === type && l.listener === listener && l.capture === capture) { drop(target, l); return; }
+  }
+  dispatchEvent(event) {
+    if (!(event instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+    if (event[STATE].dispatching) throw fault("InvalidStateError", "The event is already being dispatched.");
+    event[STATE].trusted = false;
+    return dispatch(this ?? window, event);
+  }
+}
+platform(EventTarget);
+const drop = (target, entry) => { entry.removed = true; const list = listenersOf(target), i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); };
+const runAll = (event, node, phase, capture) => {
+  const s = event[STATE], list = host.weakGet(node, LISTENERS);
+  s.current = node; s.phase = phase;
+  if (list === undefined || list.length === 0) return;
+  const type = event.type;
+  for (const l of list.slice()) {
+    if (l.removed || l.type !== type || l.capture !== capture) continue;
+    if (l.once) drop(node, l);
+    s.passive = l.passive;
+    const before = window.event;
+    window.event = event;
+    try {
+      if (l.isHandler) handled(event, call(l.listener, node, event), type);
+      else if (typeof l.listener === "function") call(l.listener, node, event);
+      else { const f = l.listener.handleEvent; if (typeof f !== "function") throw new TypeError("The listener has no handleEvent method"); call(f, l.listener, event); }
+    } catch (e) { host.report(e); }
+    window.event = before;
+    s.passive = false;
+    if (s.stoppedNow) return;
+  }
+};
+const handled = (event, answer, type) => { if (type === "beforeunload" ? answer !== undefined && answer !== null : answer === false) event.preventDefault(); };
+/** Capture down to the target, then bubble up. The DOM says who is above whom. */
+const dispatch = host.dispatch = (target, event) => {
+  const s = event[STATE];
+  s.dispatching = true; s.path = [];
+  const before = host.activate?.(target, event);
+  for (let node = target, shown = target; node !== null && node !== undefined;) {
+    s.path.push({ node, target: shown });
+    const up = host.eventParent === undefined ? null : host.eventParent(node, event);
+    if (up !== null && up?.retarget !== undefined) { shown = up.retarget; node = up.retarget; continue; }
+    node = up;
+  }
+  const path = s.path;
+  for (let i = path.length - 1; i >= 0 && !s.stopped; i--) { s.target = path[i].target; runAll(event, path[i].node, path[i].node === path[i].target ? 2 : 1, true); }
+  for (let i = 0; i < path.length && !s.stopped; i++) { const at = path[i].node === path[i].target; if (!at && !event.bubbles) continue; s.target = path[i].target; runAll(event, path[i].node, at ? 2 : 3, false); }
+  s.target = path.at(-1)?.target ?? target;
+  s.dispatching = s.stopped = s.stoppedNow = false; s.current = null; s.phase = 0;
+  const proceed = !event.defaultPrevented;
+  host.settle?.(target, event, before, proceed);
+  return proceed;
+};
+/** Dispatches an event the browser itself makes. */
+host.fire = (target, type, init, C = Event) => { const e = new C(type, init); e[STATE].trusted = true; return dispatch(target, e); };
+host.trust = (e) => { e[STATE].trusted = true; return e; };
+host.setHook("fire", (target, type, bubbles) => host.fire(target, type, { bubbles: !!bubbles }));
+
+const HANDLERS = host.weakKey();
+/** `on...` properties: one listener each that can be exchanged. `source` compiles an attribute. */
+host.handlers = (proto, names) => {
+  for (const name of names) {
+    const type = name.slice(2);
+    defineProperty(proto, name, {
+      get() { const target = this ?? window; return host.weakGet(target, HANDLERS)?.[type]?.listener ?? null; },
+      set(f) {
+        const target = this ?? window;
+        let all = host.weakGet(target, HANDLERS);
+        if (all === undefined) host.weakSet(target, HANDLERS, all = {});
+        const known = all[type];
+        if (!isObject(f)) { if (known) { drop(target, known); all[type] = undefined; } return; }
+        if (typeof f !== "function") return;
+        if (known) { known.listener = f; return; }
+        const entry = { type, listener: f, capture: false, once: false, passive: false, removed: false, isHandler: true };
+        all[type] = entry;
+        listenersOf(target).push(entry);
+      },
+      enumerable: true, configurable: true,
+    });
+  }
+};
+host.EVENT_NAMES = ["abort", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput", "blur", "cancel", "canplay", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "ended", "error", "focus", "formdata", "input", "invalid", "keydown", "keypress", "keyup", "load", "loadeddata", "loadedmetadata", "loadstart", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pause", "play", "playing", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup", "progress", "ratechange", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "selectstart", "submit", "timeupdate", "toggle", "touchcancel", "touchend", "touchmove", "touchstart", "transitionend", "volumechange", "waiting", "wheel"].map((n) => "on" + n);
+
+// Aborting
+
+class AbortSignal extends EventTarget {
+  #reason; #aborted = false;
+  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); super(); }
+  get aborted() { return this.#aborted; } get reason() { return this.#reason; }
+  throwIfAborted() { if (this.#aborted) throw this.#reason; }
+  static raise(s, reason) { if (s.#aborted) return; s.#aborted = true; s.#reason = reason === undefined ? fault("AbortError", "signal is aborted without reason") : reason; host.fire(s, "abort"); }
+  static abort(reason) { const s = new AbortSignal(STATE); raise(s, reason); return s; }
+  static timeout(ms) { const s = new AbortSignal(STATE); host.setTimer(() => raise(s, fault("TimeoutError", "signal timed out")), ms, false); return s; }
+  static any(signals) { const s = new AbortSignal(STATE); for (const x of signals) { if (x.aborted) { raise(s, x.reason); break; } x.addEventListener("abort", () => raise(s, x.reason)); } return s; }
+}
+const raise = AbortSignal.raise;
+delete AbortSignal.raise;
+host.handlers(AbortSignal.prototype, ["onabort"]);
+platform(AbortSignal);
+class AbortController { #signal = new AbortSignal(STATE); get signal() { return this.#signal; } abort(reason = undefined) { raise(this.#signal, reason); } }
+platform(AbortController);
+
+// Timers
+
+const asFunction = (f) => typeof f === "function" ? f : () => (0, eval)(String(f));
+let frames = 0;
+def(window, {
+  setTimeout(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, false, ...args); }, setInterval(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, true, ...args); },
+  clearTimeout(id = undefined) { host.clearTimer(id); }, clearInterval(id = undefined) { host.clearTimer(id); },
+  requestAnimationFrame(f) { need(f); return host.setTimer(() => f(host.now()), 16, false); }, cancelAnimationFrame(id) { host.clearTimer(id); },
+  requestIdleCallback(f, options) { need(f); return host.setTimer(() => f({ didTimeout: false, timeRemaining: () => 50 }), 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); },
+  queueMicrotask(f) { need(f); host.defer(f); },
+  reportError(e) { host.report(e); },
+});
+
+// Showing values
+
+const inspect = host.inspect = (value, depth = 2, seen = [], nested = false) => {
+  if (typeof value === "string") return nested ? (value.includes("'") ? JSON.stringify(value) : `'${value.replace(/\n/g, "\\n")}'`) : value;
+  if (value === null || typeof value !== "object" && typeof value !== "function") return Object.is(value, -0) ? "-0" : String(value);
+  if (typeof value === "function") { const isClass = host.isClass(value, "class"), name = value.name; const text = isClass ? `[class ${name || "(anonymous)"}]` : `[Function${name ? ": " + name : " (anonymous)"}]`; return text; }
+  if (seen.includes(value)) return "[Circular *1]";
+  if (host.isClass(value, "Error") || value instanceof DOMException) return nested ? `[${value.stack ?? String(value)}]` : value.stack ?? String(value);
+  if (host.isClass(value, "RegExp")) return String(value);
+  if (host.isClass(value, "Date")) return isNaN(host.dateValue(value)) ? "Invalid Date" : value.toISOString();
+  if (host.isClass(value, "Node")) return host.describeNode?.(value) ?? "Node";
+  if (host.isClass(value, "Boxed")) return `[${value.constructor?.name ?? "Object"}: ${inspect(value.valueOf(), 0, seen, true)}]`;
+  const name = getPrototypeOf(value) === null ? "[Object: null prototype]" : value.constructor?.name ?? "Object";
+  if (depth < 0) return isArray(value) ? "[Array]" : `[${name}]`;
+  seen = [...seen, value];
+  const show = (v) => inspect(v, depth - 1, seen, true);
+  const word = (k) => typeof k === "symbol" ? `[${String(k)}]` : /^[A-Za-z_$][\w$]*$/.test(k) ? k : `'${k}'`;
+  const parts = [], info = host.typedInfo(value);
+  let head = name === "Object" ? "" : name + " ", open = "{", shut = "}", skip = 0;
+  const list = isArray(value) || info !== undefined;
+  if (list) {
+    const n = value.length;
+    open = "["; shut = "]"; head = isArray(value) ? (name === "Array" ? "" : `${name}(${n}) `) : `${name}(${n}) `;
+    let holes = 0;
+    const flush = () => { if (holes) parts.push(`<${holes} empty item${holes > 1 ? "s" : ""}>`); holes = 0; };
+    for (let i = 0; i < n && i < 100; i++) if (i in value) { flush(); parts.push(show(value[i])); } else holes++;
+    flush();
+    if (n > 100) parts.push(`... ${n - 100} more item${n > 101 ? "s" : ""}`);
+  } else if (host.isClass(value, "Map")) { head = `${name}(${value.size}) `; Map.prototype.forEach.call(value, (v, k) => parts.push(`${show(k)} => ${show(v)}`)); }
+  else if (host.isClass(value, "Set")) { head = `${name}(${value.size}) `; Set.prototype.forEach.call(value, (v) => parts.push(show(v))); }
+  else if (host.isClass(value, "Promise")) { const [state, v] = host.promiseState(value); parts.push(state === "pending" ? "<pending>" : state === "rejected" ? `<rejected> ${show(v)}` : show(v)); }
+  else if (host.isClass(value, "ArrayBuffer")) parts.push(`byteLength: ${value.byteLength}`);
+  const t = !list && value[Symbol.toStringTag];
+  if (typeof t === "string" && t !== "" && t !== name) head = `${name === "Object" ? "Object" : name} [${t}] `;
+  for (const k of Reflect.ownKeys(value)) {
+    if (list && typeof k === "string" && String(k >>> 0) === k) continue;
+    const d = getOwnPropertyDescriptor(value, k);
+    if (d === undefined || !d.enumerable) continue;
+    parts.push(`${word(k)}: ${d.get ? (d.set ? "[Getter/Setter]" : "[Getter]") : d.set ? "[Setter]" : show(d.value)}`);
+  }
+  if (parts.length === 0) return `${head}${open}${shut}`;
+  const flat = parts.join(", ");
+  if (flat.length + head.length <= 72 && !flat.includes("\n")) return `${head}${open} ${flat} ${shut}`;
+  return `${head}${open}\n  ${parts.map((p) => p.replace(/\n/g, "\n  ")).join(",\n  ")}\n${shut}`;
+};
+host.setHook("inspect", (v) => inspect(v));
+const format = host.format = (args) => {
+  let first = "", rest = args;
+  if (typeof args[0] === "string" && args.length > 1 && args[0].includes("%")) {
+    let i = 1;
+    first = args[0].replace(/%([sdifoOjc%])/g, (m, c) => { if (c === "%") return "%"; if (i >= args.length) return m; const v = args[i++]; return c === "s" ? (typeof v === "object" && v !== null ? inspect(v, 0) : String(v)) : c === "d" ? String(Number(v)) : c === "i" ? String(parseInt(v)) : c === "f" ? String(parseFloat(v)) : c === "j" ? JSON.stringify(v) : c === "c" ? "" : inspect(v, 4, [], true); });
+    rest = args.slice(i);
+    if (rest.length) first += " ";
+  }
+  return first + rest.map((v) => inspect(v)).join(" ");
+};
+const counts = new Map(), clocks = new Map();
+let indent = "";
+const log = (kind, args) => host.log(kind, indent + format(args).replace(/\n/g, "\n" + indent), args);
+const console = {};
+for (const [name, kind] of [["log", "log"], ["info", "info"], ["warn", "warning"], ["error", "error"], ["debug", "debug"], ["trace", "trace"]]) def(console, { [name](...args) { log(kind, args); } });
+def(console, {
+  dir(v) { log("dir", [v]); }, dirxml(...v) { log("log", v); }, table(v) { log("table", [v]); }, clear() {},
+  assert(ok, ...args) { if (!ok) log("assert", args.length ? ["Assertion failed:", ...args] : ["Assertion failed"]); },
+  group(...args) { if (args.length) log("startGroup", args); indent += "  "; }, groupCollapsed(...args) { if (args.length) log("startGroupCollapsed", args); indent += "  "; }, groupEnd() { indent = indent.slice(2); },
+  count(label = "default") { const n = (counts.get(label) ?? 0) + 1; counts.set(label, n); log("count", [`${label}: ${n}`]); }, countReset(label = "default") { counts.delete(label); },
+  time(label = "default") { clocks.set(label, host.now()); }, timeLog(label = "default", ...args) { log("log", [`${label}: ${host.now() - (clocks.get(label) ?? 0)}ms`, ...args]); }, timeEnd(label = "default") { log("timeEnd", [`${label}: ${host.now() - (clocks.get(label) ?? 0)}ms`]); clocks.delete(label); },
+  timeStamp() {}, profile() {}, profileEnd() {},
+});
+tag(console, "console");
+expose({ console });
+
+// Errors nobody caught
+
+let reporting = false;
+host.setHook("report", (error) => {
+  if (reporting) return false;
+  reporting = true;
+  try {
+    const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
+    const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
+    const init = { message, filename: at[1] ?? at[4] ?? "", lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
+    const f = window.onerror;
+    // `onerror` of the window gets the parts one by one and returns true to say "handled".
+    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, error) === true) return true; } finally { window.onerror = f; } }
+    const handled = !host.fire(window, "error", init, window.ErrorEvent);
+    if (!handled) host.onUncaught?.(error);
+    return handled;
+  } finally { reporting = false; }
+});
+host.setHook("unhandled", (promise, reason) => { const handled = !host.fire(window, "unhandledrejection", { promise, reason, cancelable: true }, window.PromiseRejectionEvent); if (!handled) host.onUncaught?.(reason); return handled; });
+
+// Copying values
+
+const clone = (value, seen) => {
+  if (typeof value === "symbol" || typeof value === "function") throw fault("DataCloneError", `${String(value)} could not be cloned.`);
+  if (!isObject(value)) return value;
+  const known = seen.get(value);
+  if (known !== undefined) return known;
+  const keep = (v) => { seen.set(value, v); return v; };
+  const info = host.typedInfo(value);
+  if (info !== undefined) return keep(new window[info[4]](clone(info[0], seen), info[1], info[2]));
+  if (host.isClass(value, "Boxed")) return keep(Object(value.valueOf()));
+  if (host.isClass(value, "Date")) return keep(new Date(host.dateValue(value)));
+  if (host.isClass(value, "RegExp")) return keep(new RegExp(host.regexSource(value), host.regexFlags(value)));
+  if (host.isClass(value, "ArrayBuffer")) return keep(value.slice(0));
+  if (host.isClass(value, "Map")) { const out = keep(new Map()); for (const [k, v] of [...value]) out.set(clone(k, seen), clone(v, seen)); return out; }
+  if (host.isClass(value, "Set")) { const out = keep(new Set()); for (const v of [...value]) out.add(clone(v, seen)); return out; }
+  if (host.isClass(value, "Error")) { const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error, out = keep(new C(value.message)); defineProperty(out, "stack", { value: value.stack, writable: true, configurable: true }); if ("cause" in value) defineProperty(out, "cause", { value: clone(value.cause, seen), writable: true, configurable: true }); return out; }
+  if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
+  if (host.isBlob?.(value)) return value;
+  const made = host.cloneKnown?.(value);
+  if (made !== undefined) return keep(made);
+  const out = keep(isArray(value) ? new Array(value.length) : {});
+  for (const k of Object.keys(value)) out[k] = clone(value[k], seen);
+  return out;
+};
+host.clone = (v) => clone(v, new Map());
+def(window, { structuredClone(value, options) { return clone(value, new Map()); } });
+
+// Text and bytes
+
+const bytesOf = host.bytesOf = (v) => {
+  if (host.isClass(v, "ArrayBuffer")) return new Uint8Array(v);
+  if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+  return undefined;
+};
+class TextEncoder {
+  get encoding() { return "utf-8"; }
+  encode(text = "") { return new Uint8Array(host.encodeText(String(text))); }
+  encodeInto(text, target) { let read = 0, written = 0; for (const c of String(text)) { const b = this.encode(c); if (written + b.length > target.length) break; target.set(b, written); written += b.length; read += c.length; } return { read, written }; }
+}
+platform(TextEncoder);
+const LABELS = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", "utf-16be": "utf-16be", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252", "windows-1252": "windows-1252" };
+class TextDecoder {
+  #label; #fatal; #ignore; #left = new Uint8Array(0); #started = false;
+  constructor(label = "utf-8", options = undefined) { const known = LABELS[String(label).trim().toLowerCase()]; if (known === undefined) throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is invalid.`); this.#label = known; this.#fatal = !!options?.fatal; this.#ignore = !!options?.ignoreBOM; }
+  get encoding() { return this.#label; } get fatal() { return this.#fatal; } get ignoreBOM() { return this.#ignore; }
+  decode(input = undefined, options = undefined) {
+    let bytes = input === undefined ? new Uint8Array(0) : bytesOf(input);
+    if (bytes === undefined) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'ArrayBuffer'.");
+    if (this.#left.length) { const all = new Uint8Array(this.#left.length + bytes.length); all.set(this.#left); all.set(bytes, this.#left.length); bytes = all; this.#left = new Uint8Array(0); }
+    let n = bytes.length, text;
+    if (this.#label === "utf-8") {
+      if (options?.stream) { let k = 1; for (; k <= 3 && k <= n; k++) { const b = bytes[n - k]; if (b < 0x80) { k = 0; break; } if (b >= 0xc0) { const size = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2; if (size <= k) k = 0; break; } } if (k > 3 || k > n) k = 0; if (k) { this.#left = bytes.slice(n - k); n -= k; } }
+      text = host.decodeText(bytes.buffer, bytes.byteOffset, n, this.#fatal);
+    } else {
+      const out = [];
+      if (this.#label === "windows-1252") for (let i = 0; i < n; i++) out.push(String.fromCharCode(bytes[i] >= 0x80 && bytes[i] < 0xa0 ? "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178".charCodeAt(bytes[i] - 0x80) : bytes[i]));
+      else { if (n % 2 && options?.stream) { this.#left = bytes.slice(n - 1); n--; } const big = this.#label === "utf-16be"; for (let i = 0; i + 1 < n; i += 2) out.push(String.fromCharCode(big ? bytes[i] << 8 | bytes[i + 1] : bytes[i + 1] << 8 | bytes[i])); if (n % 2) out.push("\ufffd"); }
+      text = out.join("");
+    }
+    if (!this.#ignore && !this.#started && text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    this.#started = !!options?.stream && (this.#started || text.length > 0);
+    return text;
+  }
+}
+platform(TextDecoder);
+def(window, {
+  btoa(text) { text = String(text); const bytes = new Uint8Array(text.length); for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); if (c > 255) throw fault("InvalidCharacterError", "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range."); bytes[i] = c; } return host.toBase64(bytes); },
+  atob(text) { const bytes = host.fromBase64(String(text)); if (bytes === undefined) throw fault("InvalidCharacterError", "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded."); const parts = []; for (let i = 0; i < bytes.length; i += 4096) parts.push(String.fromCharCode(...bytes.subarray(i, i + 4096))); return parts.join(""); },
+});
+
+// Random numbers and hashes
+
+const hex = (b) => (b < 16 ? "0" : "") + b.toString(16);
+class SubtleCrypto {
+  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); }
+  async digest(algorithm, data) {
+    const name = String(isObject(algorithm) ? algorithm.name : algorithm).toUpperCase(), bytes = bytesOf(data);
+    if (bytes === undefined) throw new TypeError("The data is not a buffer");
+    const out = host.digest(name, bytes.slice().buffer);
+    if (out === undefined) throw fault("NotSupportedError", "Algorithm: Unrecognized name");
+    return out;
+  }
+}
+platform(SubtleCrypto);
+class Crypto {
+  #subtle = new SubtleCrypto(STATE);
+  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); }
+  get subtle() { return this.#subtle; }
+  getRandomValues(array) {
+    const info = host.typedInfo(array);
+    if (info === undefined || info[4].startsWith("Float")) throw fault("TypeMismatchError", "The provided value is not an integer typed array");
+    if (array.byteLength > 65536) throw fault("QuotaExceededError", `The ArrayBufferView's byte length (${array.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`);
+    new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(new Uint8Array(host.randomBytes(array.byteLength)));
+    return array;
+  }
+  randomUUID() { const b = new Uint8Array(host.randomBytes(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; const s = Array.from(b, hex).join(""); return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`; }
+}
+platform(Crypto);
+expose({ crypto: new Crypto(STATE) });
+
+// performance
+
+class PerformanceEntry { #e; constructor(key, e) { if (key !== STATE) throw new TypeError("Illegal constructor"); this.#e = e; } get name() { return this.#e.name; } get entryType() { return this.#e.entryType; } get startTime() { return this.#e.startTime; } get duration() { return this.#e.duration ?? 0; } get detail() { return this.#e.detail ?? null; } toJSON() { return { ...this.#e }; } }
+platform(PerformanceEntry);
+let entries = [];
+class Performance extends EventTarget {
+  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); super(); }
+  now() { return host.now(); } get timeOrigin() { return host.wallTime() - host.now(); }
+  get timing() { const t = this.timeOrigin; return { navigationStart: t, fetchStart: t, domLoading: t, domInteractive: t, domContentLoadedEventStart: t, domContentLoadedEventEnd: t, domComplete: t, loadEventStart: t, loadEventEnd: t, responseStart: t, responseEnd: t, requestStart: t, connectStart: t, connectEnd: t }; }
+  mark(name, options = undefined) { const e = new PerformanceEntry(STATE, { name: String(name), entryType: "mark", startTime: options?.startTime ?? host.now(), detail: options?.detail }); entries.push(e); return e; }
+  measure(name, from = undefined, to = undefined) { const at = (n, other) => n === undefined ? other : typeof n === "number" ? n : (() => { const e = entries.findLast((e) => e.name === n), first = window.performance.timing; if (!e && Object.hasOwn(first, n)) return first[n] === 0 ? 0 : first[n] - first.navigationStart; if (!e) throw fault("SyntaxError", `The mark '${n}' does not exist.`); return e.startTime; })(); const o = isObject(from) ? from : { start: from, end: to }, start = at(o.start, 0), end = at(o.end, host.now()); const e = new PerformanceEntry(STATE, { name: String(name), entryType: "measure", startTime: start, duration: end - start, detail: o.detail }); entries.push(e); return e; }
+  clearMarks(name) { entries = entries.filter((e) => e.entryType !== "mark" || (name !== undefined && e.name !== name)); } clearMeasures(name) { entries = entries.filter((e) => e.entryType !== "measure" || (name !== undefined && e.name !== name)); } clearResourceTimings() {} setResourceTimingBufferSize() {}
+  getEntries() { return entries.slice(); } getEntriesByType(type) { return entries.filter((e) => e.entryType === type); } getEntriesByName(name) { return entries.filter((e) => e.name === name); }
+  toJSON() { return { timeOrigin: this.timeOrigin }; }
+}
+platform(Performance);
+expose({ performance: new Performance(STATE) });
+class PerformanceObserver { constructor(f) { need(f); } observe() {} disconnect() {} takeRecords() { return []; } static get supportedEntryTypes() { return ["mark", "measure"]; } }
+platform(PerformanceObserver);
+
+// Message channels
+
+class MessagePort extends EventTarget {
+  #other = null; #open = false; #waiting = []; #closed = false;
+  constructor(key) { if (key !== STATE) throw new TypeError("Illegal constructor"); super(); }
+  static tie(a, b) { a.#other = b; b.#other = a; }
+  #handler = null;
+  get onmessage() { return this.#handler; } set onmessage(f) { this.#handler = typeof f === "function" ? f : null; this.start(); }
+  #take(data) { if (this.#closed) return; if (!this.#open) { this.#waiting.push(data); return; } host.setTimer(() => { const e = host.trust(new MessageEvent("message", { data })); if (this.#handler) { try { call(this.#handler, this, e); } catch (x) { host.report(x); } } dispatch(this, e); }, 0, false); }
+  postMessage(data) { const v = host.clone(data); if (this.#other) this.#other.#take(v); }
+  start() { if (this.#open) return; this.#open = true; const w = this.#waiting; this.#waiting = []; for (const d of w) this.#take(d); }
+  close() { this.#closed = true; this.#other = null; }
+}
+const tie = MessagePort.tie; delete MessagePort.tie;
+platform(MessagePort);
+class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
+platform(MessageChannel);
+const channels = new Map();
+class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); } close() { channels.get(this.#name)?.delete(this); } }
+host.handlers(BroadcastChannel.prototype, ["onmessage", "onmessageerror"]);
+platform(BroadcastChannel);
+
+// The debugger's `Runtime.addBinding`
+
+host.setHook("addBinding", (name) => { defineProperty(window, name, { value: { [name](text) { host.binding(name, String(text)); } }[name], writable: true, enumerable: false, configurable: true }); });
+host.STATE = STATE;
+})

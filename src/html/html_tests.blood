@@ -1,0 +1,63 @@
+namespace cyclops.html
+
+fn body_of(source: str) -> str {
+    let doc = parse(source)
+    doc.inner_html(doc.first_by_tag("body") ?? 0)
+}
+
+test "a page without html, head or body still gets them" {
+    let doc = parse("<title>Hi</title><p>One")
+    assert doc.outer_html(0) == "<html><head><title>Hi</title></head><body><p>One</p></body></html>"
+}
+
+test "li, p and table cells close the ones before them" {
+    assert body_of("<ul><li>a<li>b</ul>") == "<ul><li>a</li><li>b</li></ul>"
+    assert body_of("<p>a<div>b</div>") == "<p>a</p><div>b</div>"
+    assert body_of("<table><tr><td>1<td>2<tr><td>3</table>") == "<table><tbody><tr><td>1</td><td>2</td></tr><tr><td>3</td></tr></tbody></table>"
+}
+
+test "a stray end tag or a lone < does not lose text" {
+    assert body_of("a</div>b") == "ab"
+    assert body_of("1 < 2") == "1 &lt; 2"
+}
+
+test "attributes: quoted, bare, empty and repeated" {
+    assert body_of("<input type=text disabled value='a \"b\"' type=x>") == "<input type=\"text\" disabled=\"\" value=\"a &quot;b&quot;\">"
+}
+
+test "script text is not markup" {
+    let doc = parse("<script>if (a < b) { x = \"</b>\" }</SCRIPT><p>after")
+    let script = doc.first_by_tag("script") ?? 0
+    assert doc.text_content(script) == "if (a < b) { x = \"</b>\" }"
+    assert doc.first_by_tag("p").is_some()
+}
+
+test "entities, by name and by number" {
+    assert decode_entities("&lt;&amp;&#225;&#xE1;&nope; &") == "<&\u{e1}\u{e1}&nope; &"
+}
+
+test "a truncated page never traps" {
+    let page = "<!DOCTYPE html><!-- c --><div class=\"a\" id=b><script>x</script>&amp;<img src='u'/></div>"
+    for end in 0..page.len() { let _ = parse(page[0..end]) }
+}
+
+test "innerHTML replaces the children only" {
+    let doc = parse("<div id=a>old</div><p>keep")
+    let div = doc.first_by_tag("div") ?? 0
+    parse_into(mut doc, div, "<b>new</b> text")
+    assert doc.outer_html(div) == "<div id=\"a\"><b>new</b> text</div>"
+    assert doc.first_by_tag("p").is_some()
+}
+
+test "a template keeps its content apart" {
+    let doc = parse("<template id=t><p>x</p></template>")
+    let t = doc.first_by_tag("template") ?? 0
+    assert doc.nodes[t].first == cyclops.dom.NIL
+    assert doc.outer_html(t) == "<template id=\"t\"><p>x</p></template>"
+    assert doc.first_by_tag("p").is_none()
+}
+
+test "doctype and SVG names" {
+    let doc = parse("<!DOCTYPE html><svg viewbox='0 0 1 1'><clippath/><g></g></svg>")
+    assert doc.outer_html(0) == "<!DOCTYPE html><html><head></head><body><svg viewBox=\"0 0 1 1\"><clipPath></clipPath><g></g></svg></body></html>"
+}

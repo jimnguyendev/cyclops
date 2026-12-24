@@ -1,0 +1,202 @@
+/// The cookie jar (RFC 6265), shared by all pages of the browser.
+namespace cyclops.net
+
+pub struct Cookie {
+    pub name: str
+    pub value: str
+    pub domain: str
+    /// Set without `Domain`: only this very host gets it back.
+    pub host_only: bool
+    pub path: str
+    pub secure: bool
+    pub http_only: bool
+    /// `Strict`, `Lax`, `None`, or empty if the server did not say.
+    pub same_site: str
+    /// Milliseconds since 1970; `None` lasts as long as the browser.
+    pub expires: Option<f64>
+}
+
+pub struct Jar { pub cookies: Vec<Cookie> = [], pub changes: u64 = 0 }
+
+priv const MAX_COOKIES: u64 = 3000
+
+/// Takes a `Set-Cookie` header, or what a script assigned to `document.cookie`.
+pub fn Jar.set(mut jar: Jar, url: cyclops.url.Url, text: str, now_ms: f64, from_script: bool) {
+    if text.len() > 8192 { return }
+    let parts = text.split(";")
+    let pair: view str = parts[0]
+    let equals = pair.find("=") ?? pair.len()
+    let has_name = equals < pair.len()
+    let name = if has_name { pair[0..equals].trim().clone() } else { "" }
+    let value = if has_name { pair[equals + 1..pair.len()].trim().clone() } else { pair.trim().clone() }
+    if name.is_empty() && value.is_empty() { return }
+    let c = Cookie { name, value, domain: url.host.clone(), host_only: true, path: default_path(url), secure: false, http_only: false, same_site: "", expires: .None }
+    let max_age: Option<f64> = .None
+    for i in 1..parts.len() {
+        let part: view str = parts[i]
+        let cut = part.find("=") ?? part.len()
+        let key = cyclops.html.lower(part[0..cut].trim())
+        let given = if cut < part.len() { part[cut + 1..part.len()].trim().clone() } else { "" }
+        match key {
+            "domain" => {
+                let domain = cyclops.html.lower(given[(if given.starts_with(".") { 1u64 } else { 0u64 })..given.len()])
+                if domain.is_empty() { continue }
+                if !is_under(url.host, domain) || (is_public(domain) && domain != url.host) { return }
+                c.host_only = is_address(url.host)
+                c.domain = domain
+            },
+            "path" => if given.starts_with("/") { c.path = given },
+            "secure" => c.secure = true,
+            "httponly" => c.http_only = true,
+            "samesite" => c.same_site = match cyclops.html.lower(given) { "strict" => "Strict", "lax" => "Lax", "none" => "None", _ => "" },
+            "expires" => if c.expires.is_none() { c.expires = parse_date(given) },
+            "max-age" => {
+                let is_negative = given.starts_with("-")
+                let seconds = std.num.parse_u64(if is_negative { given[1..given.len()].clone() } else { given }) ?? continue
+                max_age = .Some(if is_negative || seconds == 0 { 0.0 } else { now_ms + std.num.min(seconds, 34560000u64).to_f64() * 1000.0 })
+            },
+            _ => {},
+        }
+    }
+    if max_age is .Some(end) { c.expires = .Some(end) }
+    let is_safe = (url.scheme is "https" | "wss") || is_local(url.host)
+    if (from_script && c.http_only) || (c.secure && !is_safe) { return }
+    if c.name.starts_with("__Secure-") && !c.secure { return }
+    if c.name.starts_with("__Host-") && !(c.secure && c.host_only && c.path == "/") { return }
+    jar.put(move c, now_ms, from_script)
+}
+
+/// Adds a cookie, replacing one of the same name, domain and path. One that has expired is a
+/// request to delete.
+pub fn Jar.put(mut jar: Jar, move c: Cookie, now_ms: f64, from_script: bool) {
+    for i in 0..jar.cookies.len() {
+        if jar.cookies[i].name != c.name || jar.cookies[i].domain != c.domain || jar.cookies[i].path != c.path { continue }
+        if from_script && jar.cookies[i].http_only { return }
+        let _ = jar.cookies.try_remove(i)
+        jar.changes += 1
+        break
+    }
+    if c.expires is .Some(end) { if end <= now_ms { return } }
+    jar.cookies.push(move c)
+    jar.changes += 1
+    if jar.cookies.len() > MAX_COOKIES { let _ = jar.cookies.try_remove(0) }
+}
+
+/// The cookies for a request to `url`, longest path first. `is_same_site` is false when another
+/// site's page asks; `to_script` leaves out what scripts must not see.
+pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: bool, to_script: bool) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let path: view str = url.path[0..url.path.find("?") ?? url.path.len()]
+    for i in 0..jar.cookies.len() {
+        let c: view Cookie = jar.cookies[i]
+        if c.host_only && c.domain != url.host || !is_under(url.host, c.domain) { continue }
+        if !(path == c.path || (path.starts_with(c.path) && (c.path.ends_with("/") || path.byte(c.path.len()) == '/'))) { continue }
+        if c.secure && !(url.scheme is "https" | "wss") && !is_local(url.host) { continue }
+        if to_script && c.http_only || !is_same_site && c.same_site != "None" { continue }
+        if c.expires is .Some(end) { if end <= now_ms { continue } }
+        let at = found.len()
+        while at > 0 && jar.cookies[found[at - 1]].path.len() < c.path.len() { at -= 1 }
+        found.insert(at, i) ?? {}
+    }
+    found
+}
+
+pub fn Jar.header(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: bool, to_script: bool) -> str {
+    let out = ""
+    for i in jar.matching(url, now_ms, is_same_site, to_script) {
+        if !out.is_empty() { out.push("; ") }
+        if !jar.cookies[i].name.is_empty() { out.push("${jar.cookies[i].name}=") }
+        out.push(jar.cookies[i].value)
+    }
+    out
+}
+
+priv fn default_path(url: cyclops.url.Url) -> str {
+    let path: view str = url.path[0..url.path.find("?") ?? url.path.len()]
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '/' { end -= 1 }
+    if end <= 1 { "/" } else { path[0..end - 1].clone() }
+}
+
+/// `a.b.example` is under `b.example`, and under itself.
+pub fn is_under(host: str, domain: str) -> bool {
+    host == domain || (!is_address(host) && host.len() > domain.len() && host.ends_with(domain) && host.byte(host.len() - domain.len() - 1) == '.')
+}
+
+pub fn is_local(host: str) -> bool { host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "[::1]" }
+
+priv fn is_address(host: str) -> bool {
+    if host.starts_with("[") { return true }
+    for i in 0..host.len() { if !(host.byte(i) == '.' || (host.byte(i) >= '0' && host.byte(i) <= '9')) { return false } }
+    true
+}
+
+/// A name under which strangers register theirs. The real list has ten thousand entries; this
+/// knows the pattern of most: `com`, `co.uk`, `com.vn`.
+priv fn is_public(domain: str) -> bool {
+    let parts = domain.split(".")
+    if parts.len() == 1 { return true }
+    parts.len() == 2 && parts[1].len() == 2 && (match parts[0] { "co" | "com" | "net" | "org" | "edu" | "gov" | "ac" | "or" | "ne" | "go" | "gob" | "mil" => true, _ => false })
+}
+
+/// The part of a host name that one owner has: `a.b.example.co.uk` is in `example.co.uk`.
+pub fn site_of(host: str) -> str {
+    if is_address(host) { return host.clone() }
+    let parts = host.split(".")
+    let keep = parts.len()
+    for i in 0..parts.len() {
+        let rest = ""
+        for j in i..parts.len() { rest.push(if j == i { parts[j].clone() } else { ".${parts[j]}" }) }
+        if is_public(rest) {
+            keep = if i == 0 { 0 } else { i - 1 }
+            break
+        }
+    }
+    let out = ""
+    for j in keep..parts.len() { out.push(if j == keep { parts[j].clone() } else { ".${parts[j]}" }) }
+    out
+}
+
+/// `Wed, 21 Oct 2026 07:28:00 GMT`, and the older spellings, as milliseconds since 1970.
+pub fn parse_date(text: str) -> Option<f64> {
+    let day: Option<u64> = .None
+    let month: Option<u64> = .None
+    let year: Option<u64> = .None
+    let time: Option<u64> = .None
+    let words = text.replace(",", " ").replace("-", " ").split(" ")
+    for word in words {
+        if word.is_empty() { continue }
+        if word.contains(":") {
+            let hms = word.split(":")
+            if hms.len() < 2 { return .None }
+            let h = std.num.parse_u64(hms[0]) ?? return .None
+            let m = std.num.parse_u64(hms[1]) ?? return .None
+            let s = if hms.len() > 2 { std.num.parse_u64(hms[2]) ?? 0 } else { 0 }
+            if h > 23 || m > 59 || s > 60 { return .None }
+            time = .Some(h * 3600 + m * 60 + s)
+            continue
+        }
+        let is_number = word.byte(0) >= '0' && word.byte(0) <= '9'
+        if is_number {
+            let n = std.num.parse_u64(word) ?? return .None
+            if day.is_none() && word.len() <= 2 { day = .Some(n) } else if year.is_none() { year = .Some(if word.len() > 2 { n } else if n < 70 { n + 2000 } else { n + 1900 }) }
+            continue
+        }
+        if word.len() >= 3 && month.is_none() {
+            let start = cyclops.html.lower(word[0..3])
+            let names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+            for i in 0..12u64 { if names[i] == start { month = .Some(i + 1) } }
+        }
+    }
+    let y = year ?? return .None
+    let m = month ?? return .None
+    let d = day ?? return .None
+    if y < 1601 || y > 9999 || d < 1 || d > 31 { return .None }
+    // Days since 1970, counting years from March so that leap days come last.
+    let shifted = if m <= 2 { y - 1 } else { y }
+    let era = shifted / 400
+    let of_era = shifted - era * 400
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    let days = (era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year).to_f64() - 719468.0
+    .Some((days * 86400.0 + (time ?? 0).to_f64()) * 1000.0)
+}

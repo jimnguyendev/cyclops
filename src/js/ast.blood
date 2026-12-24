@@ -1,0 +1,200 @@
+/// The syntax tree, stored flat.
+///
+/// The textbook shape is a tree of boxes. Here all expressions share one `Vec` and refer to each
+/// other by index, like the nodes of the DOM. The compiler reads the tree once and drops it.
+namespace cyclops.js
+
+/// Stands for "nothing" in an index field.
+pub const NONE: u32 = std.u32.MAX
+
+@derive(Copy, Eq, bind.Pack)
+pub enum BinaryOp {
+    Add, Sub, Mul, Div, Mod, Pow,
+    Eq, NotEq, StrictEq, StrictNotEq, Less, LessEq, Greater, GreaterEq,
+    BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight, ShiftRightZero,
+    In, InstanceOf,
+    And, Or, Nullish,
+}
+
+@derive(Copy, Eq)
+pub enum UnaryOp { Not, Minus, Plus, BitNot, TypeOf, Void, Delete }
+
+/// A run of indexes in `Ast.lists`.
+@derive(Copy)
+pub struct Span { pub from: u32, pub len: u32 }
+
+pub const NO_SPAN: Span = Span { from: 0, len: 0 }
+
+/// Patterns such as `{a, b: [c]}` have no nodes of their own. Until the parser meets `=` or `=>`
+/// it cannot tell `[a, b]` the array from `[a, b]` the pattern, so both are an `Array`.
+@derive(Copy)
+pub enum Expr {
+    Null,
+    This,
+    Super,
+    NewTarget,
+    ImportMeta,
+    Bool(bool),
+    Number(f64), Big(u32),
+    String(u32),
+    Name(u32),
+    Regex { body: u32, flags: u32 },
+    /// Text pieces and expressions in turn, all of them expressions.
+    Template(Span),
+    /// Cooked and raw atoms in turn, then the expressions.
+    Tagged { tag: u32, texts: Span, values: Span },
+    /// Items; `NONE` is a hole.
+    Array(Span),
+    /// Indexes into `Ast.members`.
+    Object(Span),
+    Function(u32),
+    Class(u32),
+    Unary { op: UnaryOp, value: u32 },
+    Binary { op: BinaryOp, left: u32, right: u32 },
+    Conditional { test_: u32, yes: u32, no: u32 },
+    Assign { target: u32, value: u32 },
+    AssignOp { op: BinaryOp, target: u32, value: u32 },
+    Update { target: u32, is_plus: bool, prefix: bool },
+    Member { object: u32, name: u32 },
+    Index { object: u32, key: u32 },
+    Private { object: u32, name: u32 },
+    /// `#name in object`
+    PrivateIn { name: u32, object: u32 },
+    Call { callee: u32, args: Span },
+    New { callee: u32, args: Span },
+    ImportCall(u32),
+    /// `a` in `a?.b`: if it is missing, the whole `Chain` around it is `undefined`.
+    Optional(u32),
+    Chain(u32),
+    Spread(u32),
+    Comma { left: u32, right: u32 },
+    Await(u32),
+    /// The value, or `NONE`.
+    Yield(u32),
+    YieldAll(u32),
+}
+
+@derive(Copy, Eq)
+pub enum MemberKind { Value, Method, Getter, Setter, Spread, Field, StaticBlock }
+
+/// One entry of an object literal or a class.
+@derive(Copy)
+pub struct Member {
+    pub kind: MemberKind
+    /// An expression; for a plain name it is a `String`.
+    pub key: u32
+    pub is_computed: bool
+    pub is_private: bool = false
+    pub is_static: bool = false
+    /// An expression, or `NONE` for a field without a value.
+    pub value: u32
+}
+
+pub struct ClassNode {
+    pub name: u32
+    pub parent: u32
+    pub constructor: u32
+    pub members: Span
+    pub from: u64
+    pub to: u64
+}
+
+@derive(Copy, Eq)
+pub enum Bind { Var, Let, Const, Class, Function }
+
+@derive(Copy)
+pub enum Stmt {
+    Empty,
+    Expr(u32),
+    /// Pattern and initial value (or `NONE`) in turn.
+    Declare { kind: Bind, bindings: Span },
+    Function { name: u32, function: u32 },
+    Class(u32),
+    Return(u32),
+    Throw(u32),
+    /// A label or `NONE`.
+    Break(u32),
+    Continue(u32),
+    /// `names` lists what `let`, `const`, `class` and `function` declare: kind and atom in turn.
+    Block { body: Span, names: Span },
+    If { test_: u32, yes: u32, no: u32 },
+    While { test_: u32, body: u32 },
+    With { object: u32, body: u32 },
+    DoWhile { test_: u32, body: u32 },
+    For { init: u32, test_: u32, step: u32, body: u32, names: Span },
+    /// `declares` is `None` when the loop assigns to an existing target.
+    ForOf { declares: Option<Bind>, target: u32, subject: u32, body: u32, names: Span, is_await: bool },
+    ForIn { declares: Option<Bind>, target: u32, subject: u32, body: u32, names: Span },
+    Try { body: u32, param: u32, names: Span, handler: u32, finalizer: u32 },
+    /// Test expression (`NONE` for `default`) and body block in turn.
+    Switch { subject: u32, cases: Span, names: Span },
+    Labeled { label: u32, body: u32 },
+}
+
+pub struct Function {
+    pub name: u32
+    /// Patterns. A default value is an `Assign`, the rest parameter a `Spread`.
+    pub params: Span
+    /// A `Block`, or an expression if `returns_body`.
+    pub body: u32
+    /// Names declared with `var` anywhere in it.
+    pub vars: Span
+    pub returns_body: bool = false
+    /// An arrow function takes `this` and `arguments` from where it was written.
+    pub is_arrow: bool = false
+    pub is_async: bool = false
+    pub is_generator: bool = false
+    pub is_method: bool = false
+    /// A constructor of a class; `is_derived` if the class has a parent.
+    pub is_constructor: bool = false
+    pub is_derived: bool = false
+    pub is_strict: bool = false
+    /// The name is visible inside: `const f = function g() { g() }`.
+    pub binds_name: bool = false
+    /// Where its text starts and ends, for `toString()`.
+    pub from: u64
+    pub to: u64
+}
+
+@derive(std.Default)
+pub struct Ast {
+    pub exprs: Vec<Expr> = []
+    pub stmts: Vec<Stmt> = []
+    pub functions: Vec<Function> = []
+    pub classes: Vec<ClassNode> = []
+    pub members: Vec<Member> = []
+    pub lists: Vec<u32> = []
+    /// Where in the source each expression was finished, for error messages.
+    pub places: Vec<u32> = []
+    pub place: u32 = 0
+    /// In a module: local name, the variable with the namespace, and the name in it.
+    pub imports: Vec<(u32, u32, u32)> = []
+    /// The variable with `import.meta`.
+    pub meta: u32 = NONE
+}
+
+pub fn Ast.list(mut ast: Ast, items: Vec<u32>) -> Span {
+    let from = ast.lists.len().to_u32()
+    ast.lists.append_copy(items)
+    Span { from, len: items.len().to_u32() }
+}
+
+pub fn Ast.expr(mut ast: Ast, e: Expr) -> u32 {
+    ast.exprs.push(e)
+    ast.places.push(ast.place)
+    (ast.exprs.len() - 1).to_u32()
+}
+
+pub fn Ast.stmt(mut ast: Ast, s: Stmt) -> u32 {
+    ast.stmts.push(s)
+    (ast.stmts.len() - 1).to_u32()
+}
+
+@inline
+pub fn Ast.item(ast: Ast, span: Span, i: u32) -> u32 { ast.lists[(span.from + i).to_u64()] }
+
+@inline
+pub fn Ast.e(ast: Ast, id: u32) -> Expr { ast.exprs[id.to_u64()] }
+
+@inline
+pub fn Ast.s(ast: Ast, id: u32) -> Stmt { ast.stmts[id.to_u64()] }

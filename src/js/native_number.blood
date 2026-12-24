@@ -1,0 +1,348 @@
+/// `Number`, `Boolean`, `Symbol`, `Math`, and the global functions about numbers and addresses.
+namespace cyclops.js
+
+@derive(Copy, Eq)
+pub enum NumberFn {
+    New, NewBoolean, NewSymbol, ToString, ToFixed, ToPrecision, ToExponential, ValueOf, BooleanToString, BooleanValueOf
+    ParseInt, ParseFloat, IsNaN, IsFinite, Encode, EncodeAll, Decode, DecodeAll
+    SymbolFor, SymbolKeyFor, SymbolToString, SymbolValueOf, SymbolDescription, MakeSymbol
+}
+
+fn number_table() -> Vec<(str, NumberFn, u32)> {
+    [
+        ("Number.prototype.toString", .ToString, 1), ("Number.prototype.toFixed", .ToFixed, 1), ("Number.prototype.toPrecision", .ToPrecision, 1)
+        ("Number.prototype.toExponential", .ToExponential, 1), ("Number.prototype.valueOf", .ValueOf, 0)
+        ("Boolean.prototype.toString", .BooleanToString, 0), ("Boolean.prototype.valueOf", .BooleanValueOf, 0)
+        ("parseInt", .ParseInt, 2), ("parseFloat", .ParseFloat, 1), ("isNaN", .IsNaN, 1), ("isFinite", .IsFinite, 1)
+        ("encodeURI", .Encode, 1), ("encodeURIComponent", .EncodeAll, 1), ("decodeURI", .Decode, 1), ("decodeURIComponent", .DecodeAll, 1)
+        ("Symbol.for", .SymbolFor, 1), ("Symbol.keyFor", .SymbolKeyFor, 1), ("Symbol.prototype.toString", .SymbolToString, 0)
+        ("Symbol.prototype.valueOf", .SymbolValueOf, 0), ("get Symbol.prototype.description", .SymbolDescription, 0), ("host.symbol", .MakeSymbol, 1),
+    ]
+}
+
+/// The plain value inside `this`, which can be the value itself or an object around it.
+fn Vm.unboxed(vm: Vm, this_: Value) -> Value {
+    if this_ is .Object(id) && vm.objects[id.to_u64()].class is .Boxed { return vm.objects[id.to_u64()].items[0] }
+    if this_ is .Object(id) && id == vm.protos[PROTO_NUMBER] { return .Number(0.0) }
+    if this_ is .Object(id) && id == vm.protos[PROTO_BOOLEAN] { return .Bool(false) }
+    this_
+}
+
+fn Vm.this_number(mut vm: Vm, this_: Value) -> f64 fails { Throw } {
+    if vm.unboxed(this_) is .Number(n) { return n }
+    fail vm.type_error("Number.prototype method requires that 'this' be a Number")
+}
+
+fn Vm.this_symbol(mut vm: Vm, this_: Value) -> u32 fails { Throw } {
+    if vm.unboxed(this_) is .Symbol(atom) { return atom }
+    fail vm.type_error("${vm.describe(this_)} is not a symbol")
+}
+
+fn Vm.number_native(mut vm: Vm, f: NumberFn, this_: Value, args: Args, new_target: u32) -> Value fails { Throw } {
+    let a = vm.arg(args, 0)
+    match f {
+        .New => {
+            let given = if args.len == 0 { Value.Number(0.0) } else { vm.to_numeric(a)? }
+            let n = if given is .Big(id) { vm.big(id).to_f64() } else { vm.to_number(given)? }
+            if new_target == NONE { .Number(n) } else { .Object(vm.to_object(.Number(n))?) }
+        },
+        .NewBoolean => if new_target == NONE { .Bool(vm.truthy(a)) } else { .Object(vm.to_object(.Bool(vm.truthy(a)))?) },
+        .NewSymbol | .MakeSymbol => {
+            if new_target != NONE { fail vm.type_error("Symbol is not a constructor") }
+            let text: Text = if a is .Undefined { .Narrow([]) } else {
+                let s = vm.to_string(a)?
+                vm.text(s).to_owned()
+            }
+            let atom = vm.atoms.unique(move text, .Symbol)
+            if a is .Undefined { vm.nameless.insert(atom) }
+            .Symbol(atom)
+        },
+        .ToString => {
+            let n = vm.this_number(this_)?
+            if a is .Undefined { return .String(vm.to_string(.Number(n))?) }
+            let base = vm.to_integer(a)?
+            if base < 2.0 || base > 36.0 { fail vm.error(.RangeError, "toString() radix must be between 2 and 36") }
+            vm.str_(number_in_base(n, base.to_u64()))
+        },
+        .ToFixed => {
+            let n = vm.this_number(this_)?
+            let places = vm.to_integer(a)?
+            if places < 0.0 || places > 100.0 { fail vm.error(.RangeError, "toFixed() digits argument must be between 0 and 100") }
+            vm.str_(to_fixed(n, places.to_u64()))
+        },
+        .ToPrecision | .ToExponential => {
+            let n = vm.this_number(this_)?
+            let count = vm.to_integer(a)?
+            if n != n || std.f64.abs(n) == std.f64.INFINITY || (f == NumberFn.ToPrecision && a is .Undefined) { return vm.str_(number_to_text(n)) }
+            let least = if f == NumberFn.ToPrecision { 1.0 } else { 0.0 }
+            if count < least || count > 100.0 { fail vm.error(.RangeError, "${if f == NumberFn.ToPrecision { "toPrecision" } else { "toExponential" }}() argument must be between ${least.to_u64()} and 100") }
+            vm.str_(if f == NumberFn.ToPrecision { to_precision(n, count.to_u64()) } else { to_exponential(n, if a is .Undefined { .None } else { .Some(count.to_u64()) }) })
+        },
+        .ValueOf => .Number(vm.this_number(this_)?),
+        .BooleanToString | .BooleanValueOf => {
+            let .Bool(b) = vm.unboxed(this_) else { fail vm.type_error("Boolean.prototype method requires that 'this' be a Boolean") }
+            if f == NumberFn.BooleanValueOf { .Bool(b) } else { vm.str_(if b { "true" } else { "false" }) }
+        },
+        .ParseInt => {
+            let s = vm.to_string(a)?
+            let base = to_int32(vm.to_number(vm.arg(args, 1))?)
+            .Number(parse_int(vm.text(s), base))
+        },
+        .ParseFloat => {
+            let s = vm.to_string(a)?
+            let .Narrow(b) = ascii_part(vm.text(s).trim(true, false)) else { return .Number(std.f64.NAN) }
+            .Number(read_float(b, 0).0)
+        },
+        .IsNaN => {
+            let n = vm.to_number(a)?
+            .Bool(n != n)
+        },
+        .IsFinite => {
+            let n = vm.to_number(a)?
+            .Bool(n == n && std.f64.abs(n) != std.f64.INFINITY)
+        },
+        .Encode | .EncodeAll => {
+            let s = vm.to_string(a)?
+            let text = percent_encode(vm.text(s), if f == NumberFn.Encode { ";/?:@&=+$$,#" } else { "" }) ?? fail vm.error(.URIError, "URI malformed")
+            vm.str_(text)
+        },
+        .Decode | .DecodeAll => {
+            let s = vm.to_string(a)?
+            let text = percent_decode(vm.text(s), if f == NumberFn.Decode { ";/?:@&=+$$,#" } else { "" }) ?? fail vm.error(.URIError, "URI malformed")
+            vm.string(text)
+        },
+        .SymbolFor => {
+            let s = vm.to_string(a)?
+            let key = vm.string_key(s)
+            if vm.shared_symbols.get_view(key) is .Some(atom) { return .Symbol(atom.to_owned()) }
+            let name = vm.text(s).to_owned()
+            let atom = vm.atoms.unique(move name, .Symbol)
+            vm.shared_symbols.insert(key, atom)
+            .Symbol(atom)
+        },
+        .SymbolKeyFor => {
+            let .Symbol(atom) = a else { fail vm.type_error("${vm.describe(a)} is not a symbol") }
+            for i in 0..vm.shared_symbols.len() {
+                if vm.shared_symbols.values_view()[i] == atom { return vm.atom_value(vm.shared_symbols.keys_view()[i]) }
+            }
+            .Undefined
+        },
+        .SymbolToString => {
+            let atom = vm.this_symbol(this_)?
+            vm.str_("Symbol(${vm.atoms.text(atom).to_utf8()})")
+        },
+        .SymbolValueOf => .Symbol(vm.this_symbol(this_)?),
+        .SymbolDescription => {
+            let atom = vm.this_symbol(this_)?
+            if vm.nameless.contains(atom) { .Undefined } else { vm.string(vm.atoms.text(atom)) }
+        },
+    }
+}
+
+/// Everything up to the first character that is not ASCII.
+fn ascii_part(t: Text) -> Text {
+    let end: u64 = 0
+    while end < t.len() && t.at(end) < 128 { end += 1 }
+    t.slice(0, end)
+}
+
+fn parse_int(text: Text, wanted: i32) -> f64 {
+    let t = text.trim(true, false)
+    let i: u64 = 0
+    let is_negative = t.len() > 0 && t.at(0) == '-'
+    if t.len() > 0 && (t.at(0) is '-' | '+') { i = 1 }
+    let base = wanted
+    if base != 0 && (base < 2 || base > 36) { return std.f64.NAN }
+    if (base == 0 || base == 16) && i + 1 < t.len() && t.at(i) == '0' && (t.at(i + 1) is 'x' | 'X') {
+        i += 2
+        base = 16
+    }
+    if base == 0 { base = 10 }
+    let from = i
+    let n: f64 = 0.0
+    while i < t.len() {
+        let c = t.at(i)
+        let d = if c < 128 { digit_value(c.to_u8()) } else { 99 }
+        if d >= base.to_u64() { break }
+        n = n * base.to_f64() + d.to_f64()
+        i += 1
+    }
+    if i == from { return std.f64.NAN }
+    // Many digits: adding them up one by one would lose some.
+    if base == 10 && n > 9007199254740991.0 { n = std.num.parse_f64(t.slice(from, i).to_utf8()) ?? n }
+    if is_negative { -n } else { n }
+}
+
+/// `None` for half an emoji, which has no address form.
+fn percent_encode(t: Text, kept: str) -> Option<str> {
+    let out: Vec<u8> = []
+    for c in code_points(t) {
+        if c >= 0xd800 && c < 0xe000 { return .None }
+        let is_plain = c < 128 && (is_word(c) || (c is '-' | '.' | '!' | '~' | '*' | 39 | '(' | ')') || kept.contains(cyclops.html.char_str(c)))
+        if is_plain {
+            out.push(c.to_u8())
+            continue
+        }
+        let bytes: Vec<u8> = []
+        push_utf8(mut bytes, c)
+        for b in bytes {
+            out.push('%')
+            out.push(hex_upper(b / 16))
+            out.push(hex_upper(b % 16))
+        }
+    }
+    .Some(std.text.from_utf8(out) ?? "")
+}
+
+fn is_word(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+fn hex_upper(n: u8) -> u8 { if n < 10 { '0' + n } else { 'A' + n - 10 } }
+
+/// The byte that `%41` at `at` stands for.
+fn escaped_byte(t: Text, at: u64) -> Option<u8> {
+    if at + 3 > t.len() || t.at(at) != '%' || t.at(at + 1) >= 128 || t.at(at + 2) >= 128 { return .None }
+    let high = digit_value(t.at(at + 1).to_u8())
+    let low = digit_value(t.at(at + 2).to_u8())
+    if high > 15 || low > 15 { .None } else { .Some((high * 16 + low).to_u8()) }
+}
+
+fn percent_decode(t: Text, kept: str) -> Option<Text> {
+    let out = Units.new()
+    let i: u64 = 0
+    while i < t.len() {
+        if t.at(i) != '%' {
+            out.push(t.at(i))
+            i += 1
+            continue
+        }
+        let .Some(first) = escaped_byte(t, i) else { return .None }
+        if first < 128 {
+            if kept.contains(cyclops.html.char_str(first.to_u32())) { out.push_part(t, i, i + 3) } else { out.push(first.to_u32()) }
+            i += 3
+            continue
+        }
+        let size: u64 = if first >= 0xf0 { 4 } else if first >= 0xe0 { 3 } else { 2 }
+        let bytes: Vec<u8> = [first]
+        for k in 1..size {
+            let .Some(next) = escaped_byte(t, i + k * 3) else { return .None }
+            bytes.push(next)
+        }
+        let text = std.text.from_utf8(bytes) ?? return .None
+        out.push_str(text)
+        i += size * 3
+    }
+    .Some(out.take())
+}
+
+@derive(Copy, Eq)
+pub enum MathFn {
+    Abs, Acos, Acosh, Asin, Asinh, Atan, Atan2, Atanh, Cbrt, Ceil, Clz32, Cos, Cosh, Exp, Expm1, Floor, Fround, Hypot, Imul, Log, Log1p, Log10, Log2
+    Max, Min, Pow, Random, Round, Sign, Sin, Sinh, Sqrt, Tan, Tanh, Trunc
+}
+
+fn math_table() -> Vec<(str, MathFn, u32)> {
+    [
+        ("abs", .Abs, 1), ("acos", .Acos, 1), ("acosh", .Acosh, 1), ("asin", .Asin, 1), ("asinh", .Asinh, 1), ("atan", .Atan, 1), ("atan2", .Atan2, 2)
+        ("atanh", .Atanh, 1), ("cbrt", .Cbrt, 1), ("ceil", .Ceil, 1), ("clz32", .Clz32, 1), ("cos", .Cos, 1), ("cosh", .Cosh, 1), ("exp", .Exp, 1)
+        ("expm1", .Expm1, 1), ("floor", .Floor, 1), ("fround", .Fround, 1), ("hypot", .Hypot, 2), ("imul", .Imul, 2), ("log", .Log, 1)
+        ("log1p", .Log1p, 1), ("log10", .Log10, 1), ("log2", .Log2, 1), ("max", .Max, 2), ("min", .Min, 2), ("pow", .Pow, 2), ("random", .Random, 0)
+        ("round", .Round, 1), ("sign", .Sign, 1), ("sin", .Sin, 1), ("sinh", .Sinh, 1), ("sqrt", .Sqrt, 1), ("tan", .Tan, 1), ("tanh", .Tanh, 1)
+        ("trunc", .Trunc, 1),
+    ]
+}
+
+fn Vm.math_native(mut vm: Vm, f: MathFn, args: Args) -> Value fails { Throw } {
+    if f == MathFn.Random { return .Number((vm.next_random() >> 11).to_f64() / 9007199254740992.0) }
+    if f is .Max | .Min | .Hypot {
+        let numbers: Vec<f64> = []
+        for i in 0..args.len { numbers.push(vm.to_number(vm.arg(args, i))?) }
+        return .Number(match f { .Max => most(numbers, 1.0), .Min => -most(numbers, -1.0), _ => hypot(numbers) })
+    }
+    let x = vm.to_number(vm.arg(args, 0))?
+    .Number(match f {
+        .Abs => std.f64.abs(x),
+        .Acos => std.f64.acos(x),
+        .Acosh => std.f64.ln(x + std.f64.sqrt(x * x - 1.0)),
+        .Asin => if x == 0.0 { x } else { std.f64.asin(x) },
+        .Asinh => if x == 0.0 || std.f64.abs(x) == std.f64.INFINITY { x } else if x > 0.0 { std.f64.ln(x + std.f64.sqrt(x * x + 1.0)) } else { -std.f64.ln(-x + std.f64.sqrt(x * x + 1.0)) },
+        .Atan => if x == 0.0 { x } else { std.f64.atan(x) },
+        .Atan2 => std.f64.atan2(x, vm.to_number(vm.arg(args, 1))?),
+        .Atanh => if x == 0.0 { x } else { (std.f64.log1p(x) - std.f64.log1p(-x)) / 2.0 },
+        .Cbrt => std.f64.cbrt(x),
+        .Ceil => std.f64.ceil(x),
+        .Clz32 => {
+            let n = to_int32(x).to_u32()
+            let zeros: f64 = 32.0
+            while n > 0 {
+                n = n >> 1
+                zeros -= 1.0
+            }
+            zeros
+        },
+        .Cos => std.f64.cos(x),
+        .Cosh => std.f64.cosh(x),
+        .Exp => std.f64.exp(x),
+        .Expm1 => if x == 0.0 { x } else { std.f64.expm1(x) },
+        .Floor => std.f64.floor(x),
+        .Fround => x.to_f32().to_f64(),
+        .Imul => (to_int32(x).to_i64() * to_int32(vm.to_number(vm.arg(args, 1))?).to_i64()).to_u64().to_u32().to_i32().to_f64(),
+        .Log => std.f64.ln(x),
+        .Log1p => if x == 0.0 { x } else { std.f64.log1p(x) },
+        .Log10 => std.f64.log10(x),
+        .Log2 => std.f64.log2(x),
+        .Pow => power(x, vm.to_number(vm.arg(args, 1))?),
+        // Halves go up, also below zero, and -0.2 becomes -0.
+        .Round => if x != x || std.f64.abs(x) >= 4503599627370496.0 || x == 0.0 { x } else {
+            let low = std.f64.floor(x)
+            std.f64.copysign(if x - low >= 0.5 { low + 1.0 } else { low }, x)
+        },
+        .Sign => if x != x || x == 0.0 { x } else if x > 0.0 { 1.0 } else { -1.0 },
+        .Sin => if x == 0.0 { x } else { std.f64.sin(x) },
+        .Sinh => if x == 0.0 { x } else { std.f64.sinh(x) },
+        .Sqrt => std.f64.sqrt(x),
+        .Tan => if x == 0.0 { x } else { std.f64.tan(x) },
+        .Tanh => if x == 0.0 { x } else { std.f64.tanh(x) },
+        .Trunc => std.f64.trunc(x),
+        _ => x,
+    })
+}
+
+/// The biggest of `sign * n`; 0 beats -0, and `NaN` beats everything.
+fn most(numbers: Vec<f64>, sign: f64) -> f64 {
+    let best = -std.f64.INFINITY
+    for n in numbers {
+        let x = n * sign
+        if x != x { return x }
+        if x > best || (x == 0.0 && best == 0.0 && std.f64.to_bits(x) == 0) { best = x }
+    }
+    best
+}
+
+fn hypot(numbers: Vec<f64>) -> f64 {
+    let big: f64 = 0.0
+    let is_nan = false
+    for n in numbers {
+        if std.f64.abs(n) == std.f64.INFINITY { return std.f64.INFINITY }
+        if n != n { is_nan = true }
+        big = std.f64.max(big, std.f64.abs(n))
+    }
+    if is_nan { return std.f64.NAN }
+    if big == 0.0 { return 0.0 }
+    let sum: f64 = 0.0
+    for n in numbers { sum += (n / big) * (n / big) }
+    std.f64.sqrt(sum) * big
+}
+
+/// Not for secrets: `crypto.getRandomValues` asks the operating system instead.
+fn Vm.next_random(mut vm: Vm) -> u64 {
+    let x = vm.random
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    vm.random = x
+    // The product wraps around, which plain `*` would refuse.
+    let low = (x & 0xffff_ffff) * 0x4f6c_dd1d
+    let high = ((x >> 32) * 0x4f6c_dd1d + (x & 0xffff_ffff) * 0x2545_f491) & 0xffff_ffff
+    let mixed = (low >> 32) + high
+    ((mixed & 0xffff_ffff) << 32) | (low & 0xffff_ffff)
+}

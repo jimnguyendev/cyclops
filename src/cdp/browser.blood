@@ -1,0 +1,363 @@
+/// The browser as a debugger sees it: tabs, and the sessions that watch them.
+///
+/// A client talks to the browser itself through its first session, and attaches further sessions
+/// to tabs. Commands about the inside of a page go to the JavaScript half (js/tools/debug.js);
+/// `commands.blood` answers the rest. Events are made in `events.blood`.
+///
+/// A command nobody knows gets an error, never an empty success: a client that asks for a
+/// screenshot must learn that there is none.
+namespace cyclops.cdp
+
+/// A tab with what debuggers know about it.
+pub struct Target {
+    pub tab: cyclops.page.Tab
+    /// The worlds of the current document: number and name. The first is the page's own.
+    pub worlds: Vec<(u64, str)> = []
+    /// Worlds that every new document gets.
+    pub world_names: Vec<str> = []
+    pub opener: u64 = 0
+    /// Waits with its first page until a debugger lets it go.
+    pub first_visit: Option<cyclops.page.Visit> = .None
+    /// The name and address that were last told.
+    pub told: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Browser, Tab, Page }
+
+pub struct Session {
+    pub id: str
+    pub client: u64
+    pub kind: Kind
+    /// 0 for the browser.
+    pub tab: u64 = 0
+    pub parent: str = ""
+    pub has_page: bool = false
+    pub has_life: bool = false
+    pub has_runtime: bool = false
+    pub has_network: bool = false
+    pub has_fetch: bool = false
+    pub has_log: bool = false
+    pub has_dom: bool = false
+    /// Kinds of targets to report, and to attach to, by themselves.
+    pub discovers: Option<Vec<(str, bool)>> = .None
+    pub attaches: Option<Vec<(str, bool)>> = .None
+    pub makes_wait: bool = false
+}
+
+/// A command that waits for a promise of the page.
+priv struct Ticket { number: u64, session: str, client: u64, command: i64, tab: u64, document: u64 }
+/// A command that waits for a page to arrive.
+priv struct Journey { session: str, client: u64, command: i64, tab: u64, document: u64 }
+
+pub struct Browser {
+    pub shared: cyclops.page.Shared
+    pub targets: Vec<Target>
+    pub sessions: Vec<Session>
+    /// Browser contexts beside the default one, by the number of their jar.
+    pub contexts: Vec<u64>
+    /// What to send, and to which client.
+    pub outbox: Vec<(u64, str)>
+    priv tickets: Vec<Ticket>
+    priv journeys: Vec<Journey>
+    priv next: u64
+    pub is_closing: bool
+}
+
+pub struct Refused { pub code: i64, pub message: str }
+
+pub const NO_SUCH: i64 = -32601
+pub const BAD_PARAMS: i64 = -32602
+pub const SERVER: i64 = -32000
+
+pub fn Browser.new() -> Browser needs { std.sys.Poll } fails { std.sys.IoError } {
+    Browser { shared: cyclops.page.Shared.new()?, targets: [], sessions: [], contexts: [], outbox: [], tickets: [], journeys: [], next: 1, is_closing: false }
+}
+
+pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Poll } {
+    let Browser { shared, .. } = move b
+    shared.close()
+}
+
+pub fn Browser.fresh(mut b: Browser) -> u64 {
+    b.next += 1
+    b.next
+}
+
+fn q(text: str) -> str { cyclops.js.quote(text) }
+
+/// The debugger's name of the frame target; the "tab" target around it has one of its own.
+pub fn page_name(tab: u64) -> str { cyclops.page.frame_name(tab) }
+pub fn tab_name(tab: u64) -> str { "7AB1${page_name(tab)[4..32]}" }
+pub fn context_name(context: u64) -> str { "C0DE${page_name(context)[4..32]}" }
+
+// Clients and sessions
+
+/// A client has connected: to the browser, or straight to one tab.
+pub fn Browser.welcome(mut b: Browser, client: u64, tab: u64) needs { std.sys.Clock, std.sys.Random } {
+    b.sessions.push(Session { id: "", client, kind: if tab == 0 { .Browser } else { .Page }, tab })
+    if tab != 0 { b.watch(tab) }
+}
+
+pub fn Browser.goodbye(mut b: Browser, client: u64) needs { std.sys.Net, std.sys.Poll } {
+    b.sessions.retain { s => s.client != client }
+    b.tickets.retain { t => t.client != client }
+    b.journeys.retain { j => j.client != client }
+    b.unwatch()
+}
+
+/// A tab that nobody watches any more must not wait for anybody.
+priv fn Browser.unwatch(mut b: Browser) {
+    for i in 0..b.targets.len() {
+        let id = b.targets[i].tab.id
+        if b.sessions.any({ s => s.tab == id }) { continue }
+        b.targets[i].tab.is_watched = false
+        b.targets[i].tab.traps.clear()
+    }
+}
+
+/// From now on the tab reports what happens in it.
+priv fn Browser.watch(mut b: Browser, tab: u64) needs { std.sys.Clock, std.sys.Random } {
+    let .Some(i) = b.target(tab) else { return }
+    if b.targets[i].tab.is_watched { return }
+    b.targets[i].tab.wake()
+    b.targets[i].tab.is_watched = true
+    b.targets[i].tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
+    b.targets[i].tab.introduce()
+    b.new_worlds(i)
+}
+
+/// Gives the page's own world and the debuggers' worlds of a new document their numbers.
+pub fn Browser.new_worlds(mut b: Browser, i: u64) {
+    let worlds: Vec<(u64, str)> = [(b.fresh(), "")]
+    for name in b.targets[i].world_names { worlds.push((b.fresh(), name.clone())) }
+    b.targets[i].worlds = worlds
+}
+
+pub fn Browser.target(b: Browser, tab: u64) -> Option<u64> {
+    for i in 0..b.targets.len() { if b.targets[i].tab.id == tab { return .Some(i) } }
+    .None
+}
+
+pub fn Browser.session(b: Browser, client: u64, id: str) -> Option<u64> {
+    for i in 0..b.sessions.len() { if b.sessions[i].client == client && b.sessions[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Browser.send(mut b: Browser, client: u64, session: str, body: str) {
+    let tail = if session.is_empty() { "}" } else { ",\"sessionId\":${q(session)}}" }
+    b.outbox.push((client, "{${body}${tail}"))
+}
+
+// Commands
+
+/// Handles one message of a client. What there is to say collects in `outbox`.
+pub fn Browser.command(mut b: Browser, client: u64, message: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let bytes = std.bytes.of_str(message)
+    let root = std.json.Cursor.new(bytes)
+    let id = try { root.field("id")?.as_i64()? } catch { std.json.Bad { .. } => {
+        b.outbox.push((client, "{\"error\":{\"code\":-32600,\"message\":\"Message must have integer 'id' property\"}}"))
+        return
+    } }
+    let method = cyclops.page.text(root, "method")
+    let session = cyclops.page.text(root, "sessionId")
+    let empty = std.bytes.of_str("{}")
+    let params = (try { root.opt_field("params")? } catch { std.json.Bad { .. } => .None }) ?? std.json.Cursor.new(empty)
+    let result: Result<Option<str>, Refused> = match b.session(client, session) {
+        .Some(at) => try b.run(at, id, method, params),
+        .None => .Err(Refused { code: -32001, message: "Session with given id not found." }),
+    }
+    // Whatever the command set off is told before its answer.
+    b.collect()
+    match result {
+        .Ok(.Some(json)) => b.send(client, session, "\"id\":${id},\"result\":${json}"),
+        .Ok(.None) => {},
+        .Err(Refused { code, message: why }) => b.send(client, session, "\"id\":${id},\"error\":{\"code\":${code},\"message\":${q(why)}}"),
+    }
+}
+
+/// Hands a command to the page's JavaScript half. `None` means that the answer comes later.
+pub fn Browser.ask_page(mut b: Browser, at: u64, id: i64, method: str, params: str) -> Option<str> fails { Refused } {
+    let .Some(i) = b.target(b.sessions[at].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
+    let number = b.fresh()
+    let vm_name = b.targets[i].tab.vm.str_(method)
+    let vm_params = b.targets[i].tab.vm.str_(params)
+    let said = b.targets[i].tab.vm.ask("command", [vm_name, vm_params, .Number(number.to_f64())])
+    let .Some(json) = said else { fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" } }
+    if json.is_empty() {
+        b.tickets.push(Ticket { number, session: b.sessions[at].id.clone(), client: b.sessions[at].client, command: id, tab: b.sessions[at].tab, document: b.targets[i].tab.number })
+        return .None
+    }
+    if json.starts_with("{\"result\":") { return .Some(json[10..json.len() - 1].clone()) }
+    let bytes = std.bytes.of_str(json)
+    let error = try { std.json.Cursor.new(bytes).field("error")? } catch { _ => fail Refused { code: SERVER, message: "Internal error" } }
+    fail Refused { code: try { error.i64_or("code", SERVER)? } catch { _ => SERVER }, message: cyclops.page.text(error, "message") }
+}
+
+pub fn Browser.await_page(mut b: Browser, at: u64, id: i64, document: u64) {
+    b.journeys.push(Journey { session: b.sessions[at].id.clone(), client: b.sessions[at].client, command: id, tab: b.sessions[at].tab, document })
+}
+
+/// A promise of the page is settled.
+pub fn Browser.redeem(mut b: Browser, number: u64, text: str) {
+    for i in 0..b.tickets.len() {
+        if b.tickets[i].number != number { continue }
+        let .Some(t) = b.tickets.try_remove(i) else { return }
+        return b.send(t.client, t.session, "\"id\":${t.command},${text[1..text.len() - 1]}")
+    }
+}
+
+/// The document is gone, and with it everything that commands were waiting for.
+pub fn Browser.void_tickets(mut b: Browser, tab: u64, document: u64) {
+    for t in move std.mem.take(mut b.tickets) {
+        if t.tab != tab || t.document == document { b.tickets.push(move t) } else {
+            b.send(t.client, t.session, "\"id\":${t.command},\"error\":{\"code\":-32000,\"message\":\"Inspected target navigated or closed\"}")
+        }
+    }
+}
+
+/// Answers `Page.navigate` once its page has arrived, or did not.
+pub fn Browser.end_journeys(mut b: Browser, tab: u64, document: u64, trouble: str) {
+    for j in move std.mem.take(mut b.journeys) {
+        if j.tab != tab || j.document > document { b.journeys.push(move j) } else {
+            let why = if j.document < document { "net::ERR_ABORTED" } else { trouble.clone() }
+            let error = if why.is_empty() { "" } else { ",\"errorText\":${q(why)}" }
+            b.send(j.client, j.session, "\"id\":${j.command},\"result\":{\"frameId\":${q(page_name(tab))},\"loaderId\":\"LOADER${tab}.${j.document}\",\"isDownload\":false${error}}")
+        }
+    }
+}
+
+// Tabs
+
+/// Opens a tab and tells everybody who wants to know. Answers its number.
+pub fn Browser.open(mut b: Browser, context: u64, opener: u64, move visit: cyclops.page.Visit) -> u64
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let id = b.fresh()
+    let target = Target { tab: cyclops.page.Tab.new(id, context), opener }
+    if opener != 0 && b.target(opener) is .Some(o) {
+        target.tab.user_agent = b.targets[o].tab.user_agent.clone()
+        target.tab.agent = b.targets[o].tab.agent.clone()
+        target.tab.view = b.targets[o].tab.view.clone()
+    }
+    b.targets.push(move target)
+    let i = b.targets.len() - 1
+    for s in 0..b.sessions.len() {
+        for kind in [Kind.Tab, Kind.Page] { if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetCreated", "{\"targetInfo\":${b.info(i, kind)}}") } }
+    }
+    let waits = false
+    for s in 0..b.sessions.len() {
+        if b.sessions[s].kind != Kind.Browser { continue }
+        for kind in [Kind.Tab, Kind.Page] {
+            if !wants(b.sessions[s].attaches, kind) { continue }
+            let _ = b.attach(s, id, kind, b.sessions[s].makes_wait)
+            waits = waits || b.sessions[s].makes_wait
+        }
+    }
+    if visit.url != "about:blank" { b.targets[i].first_visit = .Some(move visit) }
+    if !waits { b.release(id) }
+    id
+}
+
+/// Starts the first page of a tab that waited for its debugger.
+pub fn Browser.release(mut b: Browser, tab: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let .Some(i) = b.target(tab) else { return }
+    if b.targets[i].first_visit.take() is .Some(visit) { let _ = b.targets[i].tab.visit(mut b.shared, visit) }
+}
+
+fn wants(filter: Option<Vec<(str, bool)>>, kind: Kind) -> bool {
+    let .Some(rules) = filter else { return false }
+    let name = kind_name(kind)
+    for r in rules { if r.0.is_empty() || r.0 == name { return !r.1 } }
+    false
+}
+
+fn kind_name(kind: Kind) -> str { match kind { .Browser => "browser", .Tab => "tab", .Page => "page" } }
+
+/// Opens a session on a target for the client of session `s`.
+pub fn Browser.attach(mut b: Browser, s: u64, tab: u64, kind: Kind, waits: bool) -> str needs { std.sys.Clock, std.sys.Random } {
+    let id = "5E55${context_name(b.fresh())[4..32]}"
+    let parent = b.sessions[s].id.clone()
+    let client = b.sessions[s].client
+    b.sessions.push(Session { id: id.clone(), client, kind, tab, parent: parent.clone() })
+    let info = "{}"
+    if b.target(tab) is .Some(i) {
+        info = b.info(i, kind)
+        if kind == Kind.Page { b.watch(tab) }
+    } else { info = browser_info() }
+    b.send(client, parent, "\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":${q(id)},\"targetInfo\":${info},\"waitingForDebugger\":${waits}}")
+    id
+}
+
+pub fn Browser.detach(mut b: Browser, client: u64, id: str) {
+    let .Some(s) = b.session(client, id) else { return }
+    if b.sessions[s].id.is_empty() { return }
+    let parent = b.sessions[s].parent.clone()
+    let kind = b.sessions[s].kind
+    let tab = b.sessions[s].tab
+    let children: Vec<str> = []
+    for c in b.sessions { if c.client == client && c.parent == id { children.push(c.id.clone()) } }
+    for c in children { b.detach(client, c) }
+    b.sessions.retain { x => x.client != client || x.id != id }
+    let target = if kind == Kind.Tab { tab_name(tab) } else { page_name(tab) }
+    b.send(client, parent, "\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":${q(id)},\"targetId\":${q(target)}}")
+    b.unwatch()
+}
+
+/// Closes a tab.
+pub fn Browser.shut(mut b: Browser, tab: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let .Some(i) = b.target(tab) else { return }
+    b.targets[i].tab.stop(mut b.shared)
+    if !b.targets[i].tab.is_bare { b.targets[i].tab.vm.run_hook("leave", []) }
+    b.targets[i].tab.pump(mut b.shared)
+    b.shared.net.stop_all(tab)
+    b.void_tickets(tab, 0)
+    b.end_journeys(tab, 1_000_000_000, "net::ERR_ABORTED")
+    let _ = b.targets.try_remove(i)
+    let gone: Vec<(u64, str)> = []
+    for s in b.sessions { if s.tab == tab && !s.id.is_empty() { gone.push((s.client, s.id.clone())) } }
+    for g in gone { b.detach(g.0, g.1) }
+    for s in 0..b.sessions.len() {
+        for kind in [Kind.Page, Kind.Tab] {
+            if wants(b.sessions[s].discovers, kind) { b.event(s, "Target.targetDestroyed", "{\"targetId\":${q(if kind == Kind.Tab { tab_name(tab) } else { page_name(tab) })}}") }
+        }
+    }
+}
+
+pub fn browser_info() -> str { "{\"targetId\":\"BR0W5E2\",\"type\":\"browser\",\"title\":\"\",\"url\":\"\",\"attached\":true,\"canAccessOpener\":false}" }
+
+/// `Target.TargetInfo` of a tab.
+pub fn Browser.info(b: Browser, i: u64, kind: Kind) -> str {
+    let t: view Target = b.targets[i]
+    let id = t.tab.id
+    let is_attached = b.sessions.any { s => s.tab == id && s.kind == kind }
+    let name = if kind == Kind.Tab { tab_name(id) } else { page_name(id) }
+    let opener = if t.opener == 0 { "" } else { ",\"openerId\":${q(if kind == Kind.Tab { tab_name(t.opener) } else { page_name(t.opener) })}" }
+    let title = t.tab.title()
+    "{\"targetId\":${q(name)},\"type\":${q(kind_name(kind))},\"title\":${q(if title.is_empty() { t.tab.url.clone() } else { title })},\"url\":${q(t.tab.url)},\"attached\":${is_attached},\"canAccessOpener\":${t.opener != 0},\"browserContextId\":${q(context_name(t.tab.context))}${opener}}"
+}
+
+// The loop
+
+/// How long the loop may sleep, in nanoseconds.
+pub fn Browser.wait_ns(b: Browser, now: u64) -> u64 {
+    let wait: f64 = 1000.0
+    for t in b.targets { wait = std.f64.min(wait, t.tab.wait_ms(now)) }
+    (wait * 1.0e6).to_u64()
+}
+
+/// Passes on what the network brought, and lets every tab do what is due.
+pub fn Browser.turn(mut b: Browser, move events: Vec<cyclops.net.Event>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    for e in move events {
+        if b.target(e.owner) is .Some(i) {
+            b.targets[i].tab.take(mut b.shared, move e)
+            b.targets[i].tab.pump(mut b.shared)
+        }
+    }
+    let now = std.sys.Clock.now()
+    for i in 0..b.targets.len() { b.targets[i].tab.tick(mut b.shared, now) }
+    b.collect()
+}

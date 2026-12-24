@@ -1,0 +1,357 @@
+/// Which declarations apply to an element.
+///
+/// The prelude reads style sheets, since scripts can look at them and change them. It hands over
+/// one index for each tree (the document, a shadow root): every selector with the number of its
+/// rule. What a rule declares is asked for once, when the rule first applies to something.
+/// Elements to which the same rules apply share one table of declarations.
+namespace cyclops.layout
+
+/// One selector of a rule.
+struct Item {
+    selector: cyclops.css.Selector
+    /// `before` for `a::before`, else empty.
+    pseudo: str
+    weight: u64
+    layer: u32
+    rule: u32
+    /// Looks below or beside the element with `:has`.
+    far: bool
+}
+
+/// The rules of one tree, by the id, class or tag that their last part asks for.
+struct Index {
+    items: Vec<Item>
+    ids: Map<str, Vec<u32>>
+    classes: Map<str, Vec<u32>>
+    tags: Map<str, Vec<u32>>
+    rest: Vec<u32>
+    /// `:host`: rules of a shadow tree for the element that holds it.
+    host: Vec<u32>
+    has_far: bool
+}
+
+struct Declaration { name: u32, value: u32, important: bool }
+
+enum Block { Unknown, Asked, Here(Vec<Declaration>) }
+
+/// What applies to all elements with the same rules and the same `style`.
+struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32> }
+
+/// What is known about one element. It holds as long as nothing near the element changed.
+struct Known {
+    /// One more than `Document.changes` when this was last known to be true.
+    at: u64
+    generation: u64
+    merged: u32
+    far: Vec<u32>
+    rules: Vec<u32>
+    own: u32
+}
+
+pub enum Need { Rule(u32), Own(str) }
+
+pub struct Styles {
+    words: Words
+    indexes: Vec<Index>
+    /// The index of a tree, by its root.
+    roots: Map<u64, u32>
+    /// Goes up when an index changes.
+    generation: u64
+    blocks: Vec<Block>
+    own_ids: Map<str, u32>
+    own_texts: Vec<str>
+    own_blocks: Vec<Block>
+    merged: Vec<Merged>
+    merged_ids: Map<u64, u32>
+    known: Vec<Known>
+    /// Blocks that were needed and are not here yet.
+    needs: Vec<Need>
+    slots: Vec<u32>
+    looks: Vec<Look>
+    /// Goes up when blocks arrive: what was worked out without them is void.
+    supplies: u64
+    root_size: f64
+    root_size_at: u64
+    /// The sizes of images that were loaded.
+    images: Map<u64, (f64, f64)>
+    pub view: (f64, f64)
+}
+
+pub fn Styles.new() -> Styles {
+    Styles {
+        words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
+        known: [], needs: [], slots: [], looks: [], supplies: 1, root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
+    }
+}
+
+/// Starts the index of a tree anew.
+pub fn Styles.start_index(mut s: Styles, root: u64) -> u32 {
+    let fresh = Index { items: [], ids: Map.new(), classes: Map.new(), tags: Map.new(), rest: [], host: [], has_far: false }
+    s.generation += 1
+    if s.roots.lookup(root) is .Some(old) {
+        s.indexes[old.to_u64()] = fresh
+        return old
+    }
+    let id = s.indexes.len().to_u32()
+    s.indexes.push(fresh)
+    s.roots.insert(root, id)
+    id
+}
+
+fn put(mut map: Map<str, Vec<u32>>, move key: str, item: u32) {
+    let list = map.remove(key) ?? []
+    list.push(item)
+    map.insert(move key, move list)
+}
+
+/// Adds rule number `rule`. Selectors that cannot be read are left out. Answers whether one of them
+/// looks at `style` attributes.
+pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str) -> bool {
+    let reads_style = selectors.contains("[style")
+    while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
+    for part in cyclops.css.split(selectors, ',') {
+        let (plain, pseudo) = without_pseudo(part)
+        let is_host = plain.starts_with(":host")
+        if is_host {
+            if plain == ":host" { plain = "*" } else if plain.starts_with(":host(") && plain.ends_with(")") { plain = plain[6..plain.len() - 1].clone() } else { continue }
+        }
+        let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(plain)
+        let selector = match move parsed { .Ok(good) => good, .Err(_) => continue }
+        let far = selector.looks_around()
+        let weight = selector.weight() + (if pseudo.is_empty() { 0 } else { 1 })
+        let key = selector.key()
+        let at = index.to_u64()
+        let item = s.indexes[at].items.len().to_u32()
+        if far && pseudo.is_empty() { s.indexes[at].has_far = true }
+        s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { 0 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
+        if is_host { s.indexes[at].host.push(item) } else {
+            match move key {
+                .Id(name) => put(mut s.indexes[at].ids, name, item),
+                .Class(name) => put(mut s.indexes[at].classes, name, item),
+                .Tag(name) => put(mut s.indexes[at].tags, cyclops.html.lower(name), item),
+                .Any => s.indexes[at].rest.push(item),
+            }
+        }
+    }
+    reads_style
+}
+
+/// `a:hover::before` as `a:hover` and `before`.
+fn without_pseudo(text: str) -> (str, str) {
+    let src: [u8] = text
+    let depth: i64 = 0
+    let i: u64 = 0
+    while i < src.len {
+        let c = src[i]
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c is '(' | '[' { depth += 1 }
+        if c is ')' | ']' { depth -= 1 }
+        if c == ':' && depth == 0 {
+            let is_double = i + 1 < src.len && src[i + 1] == ':'
+            let name = cyclops.html.lower(text[if is_double { i + 2 } else { i + 1 }..text.len()].clone())
+            if is_double || (name is "before" | "after" | "first-line" | "first-letter") {
+                let end = name.find("(") ?? name.find(":") ?? name.len()
+                let plain = text[0..i].trim()
+                // `ul > ::before` hangs on any child.
+                let is_open = plain.is_empty() || plain.ends_with(">") || plain.ends_with("+") || plain.ends_with("~") || (i > 0 && src[i - 1] == ' ')
+                return (if is_open { "${plain} *" } else { plain.clone() }, name[0..end].clone())
+            }
+        }
+        i += 1
+    }
+    (text.trim().clone(), "")
+}
+
+/// The declarations of a rule, as names, values and marks for `!important`.
+pub fn Styles.set_rule(mut s: Styles, rule: u32, names: Vec<str>, values: Vec<str>, important: Vec<bool>) {
+    let block = s.block(names, values, important)
+    while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
+    s.blocks[rule.to_u64()] = block
+}
+
+pub fn Styles.set_own(mut s: Styles, text: str, names: Vec<str>, values: Vec<str>, important: Vec<bool>) {
+    let block = s.block(names, values, important)
+    let id = s.own_id(text)
+    s.own_blocks[id.to_u64()] = block
+}
+
+fn Styles.block(mut s: Styles, names: Vec<str>, values: Vec<str>, important: Vec<bool>) -> Block {
+    s.supplies += 1
+    let out: Vec<Declaration> = []
+    for i in 0..names.len() { out.push(Declaration { name: s.words.id(names[i]), value: s.words.id(values[i]), important: important[i] }) }
+    .Here(out)
+}
+
+fn Styles.own_id(mut s: Styles, text: str) -> u32 {
+    if s.own_ids.get_view(text) is .Some(known) { return known.to_owned() }
+    let id = s.own_blocks.len().to_u32()
+    s.own_blocks.push(.Unknown)
+    s.own_texts.push(text.clone())
+    s.own_ids.insert(text.clone(), id)
+    id
+}
+
+pub fn Styles.take_needs(mut s: Styles) -> Vec<Need> { std.mem.take(mut s.needs) }
+
+/// The size of a loaded image, for boxes without a size of their own.
+pub fn Styles.set_image(mut s: Styles, node: u64, width: f64, height: f64) { s.images.insert(node, (width, height)) }
+
+/// Animations write a new `style` for every frame. Now and then everything is thrown away.
+pub fn Styles.tidy(mut s: Styles) {
+    if s.own_blocks.len() < 20_000 && s.merged.len() < 50_000 { return }
+    s.generation += 1
+    s.supplies += 1
+    s.own_ids = Map.new()
+    s.own_texts = []
+    s.own_blocks = []
+    s.merged = []
+    s.merged_ids = Map.new()
+    s.known = []
+}
+
+fn Styles.hits(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, list: Vec<u32>, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
+    for item in list {
+        let it = s.indexes[index.to_u64()].items[item.to_u64()]
+        if it.far != far || it.pseudo != pseudo { continue }
+        if it.selector.matches(doc, node) { out.push((index, item)) }
+    }
+}
+
+/// The rules that match `node`, as places in an index.
+fn Styles.matching(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, inner: u32, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
+    if index != NONE {
+        let i = index.to_u64()
+        for attr in doc.nodes[node].attrs {
+            if attr.name == "id" { if s.indexes[i].ids.get_view(attr.value) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
+            if attr.name == "class" {
+                for class in cyclops.css.classes(attr.value) { if s.indexes[i].classes.get_view(class) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
+            }
+        }
+        let name = doc.nodes[node].name
+        if s.indexes[i].tags.get_view(name) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } else if doc.nodes[node].space != cyclops.dom.Space.Html {
+            if s.indexes[i].tags.get_view(cyclops.html.lower(name)) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) }
+        }
+        s.hits(doc, node, index, s.indexes[i].rest, pseudo, far, mut out)
+    }
+    if inner != NONE { s.hits(doc, node, inner, s.indexes[inner.to_u64()].host, pseudo, far, mut out) }
+}
+
+/// Rule numbers, the weakest first.
+fn Styles.in_order(s: Styles, hits: Vec<(u32, u32)>) -> Vec<u32> {
+    let order: Vec<(u64, u64, u32)> = []
+    for hit in hits {
+        let it = s.indexes[hit.0.to_u64()].items[hit.1.to_u64()]
+        let entry = (it.layer.to_u64() * 4_294_967_296 + hit.1.to_u64(), it.weight, it.rule)
+        // Few rules apply to one element, and most come in order.
+        let at = order.len()
+        while at > 0 && is_before(entry, order[at - 1]) { at -= 1 }
+        try { order.insert(at, entry)? } catch { std.NotFound { .. } => {} }
+    }
+    [entry.2 for entry in order]
+}
+
+/// By layer, weight and place in the sheets.
+fn is_before(a: (u64, u64, u32), b: (u64, u64, u32)) -> bool {
+    let layers = (a.0 / 4_294_967_296, b.0 / 4_294_967_296)
+    if layers.0 != layers.1 { return layers.0 < layers.1 }
+    if a.1 != b.1 { return a.1 < b.1 }
+    a.0 < b.0
+}
+
+fn Styles.index_at(s: Styles, root: u64) -> u32 { s.roots.lookup(root) ?? NONE }
+
+/// The table of declarations for `node`, or `NONE` while blocks are missing.
+fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 {
+    let now = doc.changes + 1
+    while s.known.len() <= node { s.known.push(Known { at: 0, generation: 0, merged: NONE, far: [], rules: [], own: NONE }) }
+    let is_current = s.known[node].at == now && s.known[node].generation == s.generation
+    if is_current && s.known[node].merged != NONE { return s.known[node].merged }
+    if !is_current {
+        let index = s.index_at(doc.root_of(node))
+        let shadow = doc.shadow_of(node)
+        let inner = if shadow == cyclops.dom.NIL { NONE } else { s.index_at(shadow) }
+        let far: Vec<(u32, u32)> = []
+        if (index != NONE && s.indexes[index.to_u64()].has_far) || (inner != NONE && s.indexes[inner.to_u64()].has_far) { s.matching(doc, node, index, inner, "", true, mut far) }
+        let far_rules = s.in_order(far)
+        let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node) < s.known[node].at && far_rules == s.known[node].far
+        s.known[node].at = now
+        if stays { return s.known[node].merged }
+        s.matching(doc, node, index, inner, "", false, mut far)
+        s.known[node].rules = s.in_order(far)
+        s.known[node].far = far_rules
+        s.known[node].generation = s.generation
+        s.known[node].merged = NONE
+        s.known[node].own = if doc.attr(node, "style") is .Some(text) && !text.is_empty() { s.own_id(text) } else { NONE }
+    }
+    let rules = std.mem.take(mut s.known[node].rules)
+    let merged = s.merge(rules, s.known[node].own)
+    if merged == NONE { s.known[node].rules = rules }
+    s.known[node].merged = merged
+    merged
+}
+
+fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
+    let hash: u64 = 14695981039346656037
+    for rule in rules { hash = mix(hash, rule) }
+    hash = mix(hash, own)
+    if s.merged_ids.lookup(hash) is .Some(id) {
+        if s.merged[id.to_u64()].own == own && s.merged[id.to_u64()].rules == rules { return id }
+    }
+    let is_complete = true
+    for rule in rules {
+        if s.blocks[rule.to_u64()] is .Here(_) { continue }
+        is_complete = false
+        if s.blocks[rule.to_u64()] is .Unknown {
+            s.blocks[rule.to_u64()] = .Asked
+            s.needs.push(.Rule(rule))
+        }
+    }
+    if own != NONE && !(s.own_blocks[own.to_u64()] is .Here(_)) {
+        is_complete = false
+        if s.own_blocks[own.to_u64()] is .Unknown {
+            s.own_blocks[own.to_u64()] = .Asked
+            s.needs.push(.Own(s.own_texts[own.to_u64()].clone()))
+        }
+    }
+    if !is_complete { return NONE }
+    let values: Map<u32, u32> = Map.new()
+    let important: std.Set<u32> = std.Set.new()
+    for rule in rules { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
+    if own != NONE { if s.own_blocks[own.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
+    let id = s.merged.len().to_u32()
+    s.merged.push(Merged { rules: rules.clone(), own, values })
+    s.merged_ids.insert(hash, id)
+    id
+}
+
+fn apply(block: Vec<Declaration>, mut values: Map<u32, u32>, mut important: std.Set<u32>) {
+    for d in block {
+        if d.important { important.insert(d.name) } else if important.len() > 0 && important.contains(d.name) { continue }
+        values.insert(d.name, d.value)
+    }
+}
+
+@overflow(wrap)
+fn mix(hash: u64, n: u32) -> u64 { (hash ^ n.to_u64()) * 1099511628211 }
+
+/// The author's value for one property, or `NONE`.
+fn Styles.declared(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let merged = s.merged_of(doc, node)
+    if merged == NONE { return NONE }
+    s.merged[merged.to_u64()].values.lookup(name) ?? NONE
+}
+
+/// The same for `::before` and its like, which are asked for one at a time.
+fn Styles.declared_pseudo(mut s: Styles, doc: cyclops.dom.Document, node: u64, pseudo: str, name: u32) -> u32 {
+    let shadow = doc.shadow_of(node)
+    let (index, inner) = (s.index_at(doc.root_of(node)), if shadow == cyclops.dom.NIL { NONE } else { s.index_at(shadow) })
+    let hits: Vec<(u32, u32)> = []
+    s.matching(doc, node, index, inner, pseudo, false, mut hits)
+    s.matching(doc, node, index, inner, pseudo, true, mut hits)
+    let merged = s.merge(s.in_order(hits), NONE)
+    if merged == NONE { return NONE }
+    s.merged[merged.to_u64()].values.lookup(name) ?? NONE
+}

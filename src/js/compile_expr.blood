@@ -1,0 +1,830 @@
+/// The compiler, second half: expressions, patterns and classes.
+namespace cyclops.js
+
+const MAX_CHAIN: u64 = 1500
+
+/// Leaves the value on the stack.
+fn Compiler.expr(mut c: Compiler, id: u32) fails { SyntaxError } {
+    // `a.b.c...` is no nesting to the parser, but each dot is a call here.
+    c.depth += 1
+    if c.depth > MAX_CHAIN { fail c.wrong(id, "nested too deeply") }
+    c.expr_inside(id)?
+    c.depth -= 1
+}
+
+fn Compiler.expr_inside(mut c: Compiler, id: u32) fails { SyntaxError } {
+    match c.ast.e(id) {
+        .Null => { let _ = c.emit(.Null) },
+        .This => c.this_(),
+        .Super => fail c.wrong(id, "`super` cannot stand alone"),
+        .NewTarget => c.load(A_TARGET),
+        .ImportMeta => if c.ast.meta == NONE { fail c.wrong(id, "cannot use import.meta outside a module") } else { c.load(c.ast.meta) },
+        .Bool(b) => { let _ = c.emit(.Bool(b)) },
+        .Number(n) => c.number(n),
+        .Big(atom) => { let _ = c.emit(.Big(atom)) },
+        .String(atom) => { let _ = c.emit(.Str(atom)) },
+        .Name(name) => c.load_name(name),
+        .Regex { body, flags } => {
+            c.out.regexes.push((body, flags))
+            let _ = c.emit(.Regex((c.out.regexes.len() - 1).to_u32()))
+        },
+        .Template(pieces) => {
+            for i in 0..pieces.len { c.expr(c.ast.item(pieces, i))? }
+            let _ = c.emit(.Concat(pieces.len))
+        },
+        .Tagged { tag, texts, values } => {
+            c.callee(tag)?
+            let cooked = [c.ast.item(texts, i * 2) for i in 0..texts.len / 2]
+            let raw = [c.ast.item(texts, i * 2 + 1) for i in 0..texts.len / 2]
+            c.out.tagged.push(Tagged { cooked, raw, object: .None })
+            let _ = c.emit(.TemplateObject((c.out.tagged.len() - 1).to_u32()))
+            for i in 0..values.len { c.expr(c.ast.item(values, i))? }
+            let _ = c.emit(.Call(values.len + 1))
+        },
+        .Array(items) => c.array(items)?,
+        .Object(members) => c.object(members)?,
+        .Function(function) => c.closure(function, A_EMPTY)?,
+        .Class(class) => c.class_(class, A_EMPTY)?,
+        .Unary { op, value } => c.unary(op, value)?,
+        .Binary { .. } => c.binary(id)?,
+        .Conditional { test_, yes, no } => {
+            c.expr(test_)?
+            let to_no = c.emit(.JumpIfFalse(0))
+            c.expr(yes)?
+            let to_end = c.emit(.Jump(0))
+            c.land(to_no)
+            c.expr(no)?
+            c.land(to_end)
+        },
+        .Assign { target, value } => c.assign(target, value, true)?,
+        .AssignOp { op, target, value } => c.assign_op(op, target, value, true)?,
+        .Update { target, is_plus, prefix } => c.update(target, is_plus, prefix, true)?,
+        .Member { object, name } => {
+            if c.ast.e(object) is .Super {
+                let _ = c.emit(.Str(name))
+                c.super_get()
+            } else {
+                c.expr(object)?
+                c.mark(c.ast.places[id.to_u64()])
+                let _ = c.emit(.GetField(name))
+            }
+        },
+        .Index { object, key } => {
+            if c.ast.e(object) is .Super {
+                c.expr(key)?
+                let _ = c.emit(.ToKey)
+                c.super_get()
+            } else {
+                c.expr(object)?
+                c.expr(key)?
+                c.mark(c.ast.places[id.to_u64()])
+                let _ = c.emit(.GetIndex)
+            }
+        },
+        .Private { object, name } => {
+            c.expr(object)?
+            let key = c.private(name, id)?
+            let _ = c.emit(.GetPrivate(c.private_key(key)))
+        },
+        .PrivateIn { name, object } => {
+            c.expr(object)?
+            let key = c.private(name, id)?
+            let _ = c.emit(.HasPrivate(c.private_key(key)))
+        },
+        .Call { callee, args } => c.call(id, callee, args)?,
+        .New { callee, args } => {
+            c.expr(callee)?
+            let _ = c.emit(.Dup)
+            let is_spread = c.args(args)?
+            c.mark(c.ast.places[callee.to_u64()])
+            let _ = c.emit(if is_spread { .NewSpread } else { .New(args.len) })
+        },
+        .ImportCall(name) => {
+            c.expr(name)?
+            let _ = c.emit(.ImportCall)
+        },
+        .Optional(inner) => {
+            c.expr(inner)?
+            let jump = c.emit(.JumpIfMissing(0))
+            c.leave_chain(jump)
+        },
+        .Chain(inner) => {
+            c.chains.push([])
+            c.expr(inner)?
+            c.end_chain()
+        },
+        .Spread(_) => fail c.wrong(id, "unexpected `...`"),
+        .Comma { left, right } => {
+            c.effect(left)?
+            c.expr(right)?
+        },
+        .Await(value) => {
+            c.expr(value)?
+            let _ = c.emit(.Await)
+        },
+        .Yield(value) => {
+            if value == NONE { let _ = c.emit(.Undef) } else { c.expr(value)? }
+            let f = c.top()
+            if c.fns[f].is_async { let _ = c.emit(.Await) }
+            let _ = c.emit(.Yield)
+            c.after_yield()
+        },
+        .YieldAll(value) => {
+            c.expr(value)?
+            let f = c.top()
+            // The third slot says what an async delegation is waiting for.
+            let slot = c.slots(3)
+            let _ = c.emit(if c.fns[f].is_async { .GetAsyncIter(slot) } else { .GetIter(slot) })
+            let _ = c.emit(.Undef)
+            let _ = c.emit(.SetLocal(slot + 2))
+            let _ = c.emit(.Undef)
+            let _ = c.emit(.YieldAll(slot))
+            c.after_yield()
+        },
+    }
+}
+
+/// `generator.return()` continues here as a `return`, so that every `finally` runs.
+fn Compiler.after_yield(mut c: Compiler) {
+    let next = c.emit(.JumpIfNext(0))
+    c.return_()
+    c.land(next)
+}
+
+fn Compiler.wrong(c: Compiler, id: u32, message: view str) -> SyntaxError {
+    SyntaxError { message: message.to_owned(), at: c.ast.places[id.to_u64()].to_u64() }
+}
+
+/// Only what the expression does; nothing is left on the stack.
+fn Compiler.effect(mut c: Compiler, id: u32) fails { SyntaxError } {
+    match c.ast.e(id) {
+        .Assign { target, value } => c.assign(target, value, false)?,
+        .AssignOp { op, target, value } => c.assign_op(op, target, value, false)?,
+        .Update { target, is_plus, .. } => c.update(target, is_plus, true, false)?,
+        .Comma { left, right } => {
+            c.effect(left)?
+            c.effect(right)?
+        },
+        _ => {
+            c.expr(id)?
+            let _ = c.emit(.Pop)
+        },
+    }
+}
+
+/// A value that takes the name of what it is assigned to: `const f = () => {}`.
+fn Compiler.named(mut c: Compiler, value: u32, target: u32) fails { SyntaxError } {
+    if c.ast.e(target) is .Name(name) { c.value_named(value, name)? } else { c.expr(value)? }
+}
+
+fn Compiler.value_named(mut c: Compiler, value: u32, name: u32) fails { SyntaxError } {
+    match c.ast.e(value) {
+        .Function(function) => c.closure(function, name)?,
+        .Class(class) => c.class_(class, name)?,
+        _ => c.expr(value)?,
+    }
+}
+
+fn Compiler.number(mut c: Compiler, n: f64) {
+    let whole = std.f64.trunc(n)
+    if whole == n && std.f64.abs(n) < 2147483648.0 && !(n == 0.0 && 1.0 / n < 0.0) {
+        let _ = c.emit(.Int(n.to_i32()))
+        return
+    }
+    c.out.numbers.push(n)
+    let _ = c.emit(.Num((c.out.numbers.len() - 1).to_u32()))
+}
+
+fn Compiler.leave_chain(mut c: Compiler, jump: u32) {
+    let last = c.chains.len()
+    if last > 0 { c.chains[last - 1].push(jump) }
+}
+
+fn Compiler.end_chain(mut c: Compiler) {
+    for jump in c.chains.try_pop() ?? [] { c.land(jump) }
+}
+
+fn Compiler.unary(mut c: Compiler, op: UnaryOp, value: u32) fails { SyntaxError } {
+    if op == UnaryOp.Delete {
+        let place = if c.ast.e(value) is .Chain(inner) { inner } else { value }
+        let is_chain = place != value
+        if is_chain { c.chains.push([]) }
+        match c.ast.e(place) {
+            .Member { object, name } => {
+                c.expr(object)?
+                let _ = c.emit(.DeleteField(name))
+            },
+            .Index { object, key } => {
+                c.expr(object)?
+                c.expr(key)?
+                let _ = c.emit(.DeleteIndex)
+            },
+            .Name(_) => { let _ = c.emit(.Bool(false)) },
+            _ => {
+                c.effect(place)?
+                let _ = c.emit(.Bool(true))
+            },
+        }
+        if is_chain { c.end_chain() }
+        return
+    }
+    if op == UnaryOp.TypeOf && c.ast.e(value) is .Name(name) && name != A_UNDEFINED && !c.imports.contains(name) {
+        let f = c.top()
+        if c.find_local(f, name).is_none() && c.find_outer(f, name).is_none() {
+            let ends = c.ask_withs(c.withs_over(name), name, [.GetField(name)])
+            let _ = c.emit(.GetGlobalOrUndef(name))
+            for jump in ends { c.land(jump) }
+            let _ = c.emit(.TypeOf)
+            return
+        }
+    }
+    if op == UnaryOp.Void {
+        c.effect(value)?
+        let _ = c.emit(.Undef)
+        return
+    }
+    if op == UnaryOp.Minus && c.ast.e(value) is .Number(n) {
+        c.number(-n)
+        return
+    }
+    c.expr(value)?
+    let _ = c.emit(match op { .Not => .Not, .Minus => .Negate, .Plus => .ToNumber, .BitNot => .BitNot, _ => .TypeOf })
+}
+
+/// `a + b + c + ...` leans to the left, and generated code can have thousands of terms. So the
+/// left side is a loop, not a call.
+fn Compiler.binary(mut c: Compiler, id: u32) fails { SyntaxError } {
+    let rest: Vec<(BinaryOp, u32)> = []
+    let at = id
+    while c.ast.e(at) is .Binary { op, left, right } {
+        rest.push((op, right))
+        at = left
+    }
+    c.expr(at)?
+    while !rest.is_empty() {
+        let (op, right) = rest[rest.len() - 1]
+        rest.truncate(rest.len() - 1)
+        let skip = match op {
+            .And => c.emit(.JumpIfFalseKeep(0)),
+            .Or => c.emit(.JumpIfTrueKeep(0)),
+            .Nullish => c.emit(.JumpIfPresentKeep(0)),
+            _ => NONE,
+        }
+        c.expr(right)?
+        if skip == NONE { let _ = c.emit(.Bin(op)) } else { c.land(skip) }
+    }
+}
+
+// Assignment
+
+fn Compiler.assign(mut c: Compiler, target: u32, value: u32, is_used: bool) fails { SyntaxError } {
+    match c.ast.e(target) {
+        .Member { object, name } => {
+            if c.ast.e(object) is .Super { c.this_() } else { c.expr(object)? }
+            c.expr(value)?
+            c.mark(c.ast.places[target.to_u64()])
+            let _ = c.emit(.SetField(name))
+            if !is_used { let _ = c.emit(.Pop) }
+        },
+        .Index { object, key } => {
+            if c.ast.e(object) is .Super { c.this_() } else { c.expr(object)? }
+            c.expr(key)?
+            c.expr(value)?
+            c.mark(c.ast.places[target.to_u64()])
+            let _ = c.emit(.SetIndex)
+            if !is_used { let _ = c.emit(.Pop) }
+        },
+        .Private { object, name } => {
+            c.expr(object)?
+            c.expr(value)?
+            let key = c.private(name, target)?
+            let _ = c.emit(.SetPrivate(c.private_key(key)))
+            if !is_used { let _ = c.emit(.Pop) }
+        },
+        .Name(name) if !c.withs.is_empty() => {
+            let base = c.with_base(name)
+            c.named(value, target)?
+            if is_used { let _ = c.emit(.Dup) }
+            c.store_based(name, base)
+        },
+        _ => {
+            c.named(value, target)?
+            if is_used { let _ = c.emit(.Dup) }
+            c.pattern(target, .Assign)?
+        },
+    }
+}
+
+fn Compiler.target_base(mut c: Compiler, target: u32) -> Option<u32> {
+    if c.ast.e(target) is .Name(name) { c.with_base(name) } else { .None }
+}
+
+/// Pushes what is needed to read the target and later write it, then its present value. `base`
+/// is what `with_base` answered for a name.
+fn Compiler.read_place(mut c: Compiler, target: u32, base: Option<u32>) -> Op fails { SyntaxError } {
+    match c.ast.e(target) {
+        .Name(name) => {
+            c.load_based(name, base)
+            .Nop
+        },
+        .Member { object, name } => {
+            if c.ast.e(object) is .Super { c.this_() } else { c.expr(object)? }
+            let _ = c.emit(.GetFieldKeep(name))
+            .SetField(name)
+        },
+        .Private { object, name } => {
+            c.expr(object)?
+            let atom = c.private(name, target)?
+            let _ = c.emit(.GetPrivateKeep(c.private_key(atom)))
+            .SetPrivate(atom)
+        },
+        .Index { object, key } => {
+            if c.ast.e(object) is .Super { c.this_() } else { c.expr(object)? }
+            c.expr(key)?
+            let _ = c.emit(.ToKey)
+            let _ = c.emit(.Dup2)
+            let _ = c.emit(.GetIndex)
+            .SetIndex
+        },
+        _ => fail c.wrong(target, "cannot assign to this"),
+    }
+}
+
+fn Compiler.assign_op(mut c: Compiler, op: BinaryOp, target: u32, value: u32, is_used: bool) fails { SyntaxError } {
+    let base = c.target_base(target)
+    let write = c.read_place(target, base)?
+    let skip = match op {
+        .And => c.emit(.JumpIfFalseKeep(0)),
+        .Or => c.emit(.JumpIfTrueKeep(0)),
+        .Nullish => c.emit(.JumpIfPresentKeep(0)),
+        _ => NONE,
+    }
+    if skip == NONE {
+        c.expr(value)?
+        let _ = c.emit(.Bin(op))
+    } else {
+        c.named(value, target)?
+    }
+    if c.ast.e(target) is .Name(name) {
+        // Kept even when unused if there is a short cut, so that both paths leave one value.
+        if is_used || skip != NONE { let _ = c.emit(.Dup) }
+        c.store_based(name, base)
+        if skip != NONE {
+            c.land(skip)
+            if !is_used { let _ = c.emit(.Pop) }
+        }
+        return
+    }
+    c.write_back(write)
+    if skip != NONE {
+        // The short cut still has the object (and key) under the value.
+        let done = c.emit(.Jump(0))
+        c.land(skip)
+        let _ = c.emit(.Swap)
+        let _ = c.emit(.Pop)
+        if write is .SetIndex {
+            let _ = c.emit(.Swap)
+            let _ = c.emit(.Pop)
+        }
+        c.land(done)
+    }
+    if !is_used { let _ = c.emit(.Pop) }
+}
+
+fn Compiler.update(mut c: Compiler, target: u32, is_plus: bool, prefix: bool, is_used: bool) fails { SyntaxError } {
+    let base = c.target_base(target)
+    let write = c.read_place(target, base)?
+    let keeps_old = is_used && !prefix
+    if keeps_old {
+        let _ = c.emit(.ToNumeric)
+        let _ = c.emit(.Dup)
+        if write is .SetField(_) | .SetPrivate(_) { let _ = c.emit(.Rot3) }
+        if write is .SetIndex { let _ = c.emit(.Rot4) }
+    }
+    let _ = c.emit(if is_plus { .Increase } else { .Decrease })
+    if c.ast.e(target) is .Name(name) {
+        if is_used && prefix { let _ = c.emit(.Dup) }
+        c.store_based(name, base)
+        return
+    }
+    c.write_back(write)
+    if keeps_old || !is_used { let _ = c.emit(.Pop) }
+}
+
+/// Takes the value from the stack and puts it, or its parts, where the pattern says.
+fn Compiler.pattern(mut c: Compiler, target: u32, mode: Mode) fails { SyntaxError } {
+    match c.ast.e(target) {
+        .Name(name) => if mode == Mode.Init { c.init(name) } else { c.store(name) },
+        .Assign { target: inner, value } => {
+            let skip = c.emit(.JumpIfDefinedKeep(0))
+            c.named(value, inner)?
+            c.land(skip)
+            c.pattern(inner, mode)?
+        },
+        .Member { object, name } => {
+            if c.ast.e(object) is .Super { c.this_() } else { c.expr(object)? }
+            let _ = c.emit(.Swap)
+            let _ = c.emit(.SetField(name))
+            let _ = c.emit(.Pop)
+        },
+        .Index { object, key } => {
+            c.expr(object)?
+            c.expr(key)?
+            let _ = c.emit(.Rot3)
+            let _ = c.emit(.Rot3)
+            let _ = c.emit(.SetIndex)
+            let _ = c.emit(.Pop)
+        },
+        .Private { object, name } => {
+            c.expr(object)?
+            let _ = c.emit(.Swap)
+            let key = c.private(name, target)?
+            let _ = c.emit(.SetPrivate(c.private_key(key)))
+            let _ = c.emit(.Pop)
+        },
+        .Array(items) => {
+            let f = c.top()
+            let before = c.fns[f].next_slot
+            let slot = c.slots(2)
+            let _ = c.emit(.GetIter(slot))
+            for i in 0..items.len {
+                let item = c.ast.item(items, i)
+                if item == NONE {
+                    let _ = c.emit(.IterNext(slot))
+                    let _ = c.emit(.Pop)
+                } else if c.ast.e(item) is .Spread(inner) {
+                    let _ = c.emit(.IterRest(slot))
+                    c.pattern(inner, mode)?
+                } else {
+                    let _ = c.emit(.IterNext(slot))
+                    c.pattern(item, mode)?
+                }
+            }
+            let _ = c.emit(.IterClose(slot))
+            c.fns[f].next_slot = std.num.max(before, c.fns[f].floor)
+        },
+        .Object(members) => c.object_pattern(members, mode)?,
+        _ => fail c.wrong(target, "cannot assign to this"),
+    }
+}
+
+fn Compiler.object_pattern(mut c: Compiler, members: Span, mode: Mode) fails { SyntaxError } {
+    let _ = c.emit(.NeedObject)
+    let f = c.top()
+    let before = c.fns[f].next_slot
+    let has_rest = members.len > 0 && c.ast.members[(members.from + members.len - 1).to_u64()].kind == MemberKind.Spread
+    // The rest is everything not named before, so computed names have to be remembered.
+    let names: Vec<Op> = []
+    for i in 0..members.len {
+        let m = c.ast.members[(members.from + i).to_u64()]
+        let _ = c.emit(.Dup)
+        if m.kind == MemberKind.Spread {
+            let _ = c.emit(.NewArray)
+            for op in names {
+                let _ = c.emit(op)
+                let _ = c.emit(.ArrayPush)
+            }
+            let _ = c.emit(.ObjectRest)
+        } else if !m.is_computed && c.ast.e(m.key) is .String(atom) && index_of_text(c.atoms.texts[atom.to_u64()]).is_none() {
+            if has_rest { names.push(.Str(atom)) }
+            let _ = c.emit(.GetField(atom))
+        } else {
+            c.expr(m.key)?
+            let _ = c.emit(.ToKey)
+            if has_rest {
+                let slot = c.slot()
+                let _ = c.emit(.Dup)
+                let _ = c.emit(.SetLocal(slot))
+                names.push(.GetLocal(slot))
+            }
+            let _ = c.emit(.GetIndex)
+        }
+        c.pattern(m.value, mode)?
+    }
+    let _ = c.emit(.Pop)
+    c.fns[f].next_slot = std.num.max(before, c.fns[f].floor)
+}
+
+// Calls
+
+/// Pushes `this` for the call and the function.
+fn Compiler.callee(mut c: Compiler, id: u32) fails { SyntaxError } {
+    match c.ast.e(id) {
+        .Member { object, name } => {
+            if c.ast.e(object) is .Super {
+                c.this_()
+                let _ = c.emit(.Str(name))
+                c.super_get()
+            } else {
+                c.expr(object)?
+                c.mark(c.ast.places[id.to_u64()])
+                let _ = c.emit(.GetFieldKeep(name))
+            }
+        },
+        .Index { object, key } => {
+            if c.ast.e(object) is .Super {
+                c.this_()
+                c.expr(key)?
+                let _ = c.emit(.ToKey)
+                c.super_get()
+            } else {
+                c.expr(object)?
+                c.expr(key)?
+                c.mark(c.ast.places[id.to_u64()])
+                let _ = c.emit(.GetIndexKeep)
+            }
+        },
+        .Private { object, name } => {
+            c.expr(object)?
+            let key = c.private(name, id)?
+            let _ = c.emit(.GetPrivateKeep(c.private_key(key)))
+        },
+        .Optional(inner) => {
+            c.callee(inner)?
+            let jump = c.emit(.JumpIfMissing2(0))
+            c.leave_chain(jump)
+        },
+        .Name(name) if !c.withs.is_empty() => {
+            let ends = c.ask_withs(c.withs_over(name), name, [.GetFieldKeep(name)])
+            let _ = c.emit(.Undef)
+            c.load(name)
+            for jump in ends { c.land(jump) }
+        },
+        _ => {
+            let _ = c.emit(.Undef)
+            c.expr(id)?
+        },
+    }
+}
+
+/// key - value, looked up in the parent of the class.
+fn Compiler.super_get(mut c: Compiler) {
+    c.this_()
+    let _ = c.emit(.Swap)
+    c.load(A_HOME)
+    let _ = c.emit(.Swap)
+    let _ = c.emit(.GetSuper)
+}
+
+/// Pushes the arguments. With a spread among them they come as one array.
+fn Compiler.args(mut c: Compiler, args: Span) -> bool fails { SyntaxError } {
+    let is_spread = false
+    for i in 0..args.len { if c.ast.e(c.ast.item(args, i)) is .Spread(_) { is_spread = true } }
+    if is_spread { c.array(args)? } else { for i in 0..args.len { c.expr(c.ast.item(args, i))? } }
+    is_spread
+}
+
+fn Compiler.call(mut c: Compiler, id: u32, callee: u32, args: Span) fails { SyntaxError } {
+    if c.ast.e(callee) is .Super {
+        c.load(A_TARGET)
+        c.load(A_FUNCTION)
+        let _ = c.emit(.GetParent)
+        let is_spread = c.args(args)?
+        c.mark(c.ast.places[id.to_u64()])
+        let _ = c.emit(if is_spread { .NewSpread } else { .New(args.len) })
+        let _ = c.emit(.Dup)
+        // `this` is set once, by the first `super()`.
+        let f = c.top()
+        if c.find_local(f, A_THIS) is .Some(i) {
+            let slot = c.fns[f].locals[i].slot
+            c.touch(i, .SetLocal(slot))
+        } else if c.find_outer(f, A_THIS) is .Some(i) {
+            let _ = c.emit(.SetUp(i.to_u32()))
+        }
+        c.init_fields()
+        return
+    }
+    c.callee(callee)?
+    let is_spread = c.args(args)?
+    c.mark(c.ast.places[callee.to_u64()])
+    let _ = c.emit(if is_spread { .CallSpread } else { .Call(args.len) })
+}
+
+// Literals
+
+fn Compiler.array(mut c: Compiler, items: Span) fails { SyntaxError } {
+    let _ = c.emit(.NewArray)
+    for i in 0..items.len {
+        let item = c.ast.item(items, i)
+        if item == NONE { let _ = c.emit(.ArrayHole) } else if c.ast.e(item) is .Spread(inner) {
+            c.expr(inner)?
+            let _ = c.emit(.ArraySpread)
+        } else {
+            c.expr(item)?
+            let _ = c.emit(.ArrayPush)
+        }
+    }
+}
+
+/// Pushes the key of a member, ready for use.
+fn Compiler.key(mut c: Compiler, m: Member) fails { SyntaxError } {
+    if m.is_private && c.ast.e(m.key) is .String(name) {
+        let key = c.private(name, m.key)?
+        if c.renewed.contains(key) { c.load(key) } else { let _ = c.emit(.Sym(key)) }
+        return
+    }
+    c.expr(m.key)?
+    if m.is_computed || c.ast.e(m.key) is .Number(_) { let _ = c.emit(.ToKey) }
+}
+
+fn Compiler.object(mut c: Compiler, members: Span) fails { SyntaxError } {
+    let _ = c.emit(.NewObject)
+    for i in 0..members.len {
+        let m = c.ast.members[(members.from + i).to_u64()]
+        match m.kind {
+            .Spread => {
+                c.expr(m.value)?
+                let _ = c.emit(.ObjectSpread)
+            },
+            .Value => {
+                let name = if m.is_computed { NONE } else if c.ast.e(m.key) is .String(atom) { atom } else { NONE }
+                if name != NONE && index_of_text(c.atoms.texts[name.to_u64()]).is_none() {
+                    c.value_named(m.value, name)?
+                    let _ = c.emit(.DefField(name))
+                } else {
+                    c.key(m)?
+                    c.expr(m.value)?
+                    let _ = c.emit(.DefMember(DEF_VALUE))
+                }
+            },
+            _ => {
+                c.key(m)?
+                c.expr(m.value)?
+                let _ = c.emit(.DefMember(match m.kind { .Getter => DEF_GETTER, .Setter => DEF_SETTER, _ => DEF_METHOD }))
+            },
+        }
+    }
+}
+
+// Classes
+
+/// The atom of `#name`, from the innermost class that has one.
+fn Compiler.private(c: Compiler, name: u32, id: u32) -> u32 fails { SyntaxError } {
+    let i = c.privates.len()
+    while i > 0 {
+        i -= 1
+        if c.privates[i].get_view(name) is .Some(atom) { return atom.to_owned() }
+    }
+    fail c.wrong(id, "no class here has this private name")
+}
+
+/// What the instructions for private names take. A name made at run time is put aside first.
+fn Compiler.private_key(mut c: Compiler, atom: u32) -> u32 {
+    if !c.renewed.contains(atom) { return atom }
+    c.load(atom)
+    let _ = c.emit(.TakePrivate)
+    NONE
+}
+
+fn Compiler.write_back(mut c: Compiler, write: Op) {
+    let _ = c.emit(if write is .SetPrivate(atom) { .SetPrivate(c.private_key(atom)) } else { write })
+}
+
+/// Whether the code here can run more than once, so that a class in it is many classes. The parts
+/// of the prelude are functions that run once.
+fn Compiler.can_repeat(c: Compiler) -> bool {
+    let once: u64 = if c.out.sources[c.source.to_u64()].url.starts_with("cyclops:") { 1 } else { 0 }
+    if c.top() > once { return true }
+    for f in c.fns { for t in f.targets { if t.is_loop { return true } } }
+    false
+}
+
+/// A constructor for a class that has none.
+fn Compiler.default_constructor(mut c: Compiler, class: u64) -> u32 {
+    let is_derived = c.ast.classes[class].parent != NONE
+    let items: Vec<u32> = []
+    let params: Vec<u32> = []
+    if is_derived {
+        let args = c.atoms.of_str("args")
+        params.push(c.ast.expr(.Spread(c.ast.expr(.Name(args)))))
+        let passed = c.ast.expr(.Spread(c.ast.expr(.Name(args))))
+        let call = c.ast.expr(.Call { callee: c.ast.expr(.Super), args: c.ast.list([passed]) })
+        items.push(c.ast.stmt(.Expr(call)))
+    }
+    let body = c.ast.stmt(.Block { body: c.ast.list(items), names: NO_SPAN })
+    c.synthetic(c.ast.list(params), body, class, true, is_derived)
+}
+
+fn Compiler.synthetic(mut c: Compiler, params: Span, body: u32, class: u64, is_constructor: bool, is_derived: bool) -> u32 {
+    c.ast.functions.push(Function {
+        name: A_EMPTY, params, body, vars: NO_SPAN, is_constructor, is_derived, is_method: !is_constructor, is_strict: true
+        from: c.ast.classes[class].from, to: c.ast.classes[class].to
+    })
+    (c.ast.functions.len() - 1).to_u32()
+}
+
+fn Compiler.class_(mut c: Compiler, id: u32, given: u32) fails { SyntaxError } {
+    let class = id.to_u64()
+    let members = c.ast.classes[class].members
+    let own = c.ast.classes[class].name
+    let name = if own != NONE { own } else { given }
+    let f = c.top()
+    let was_strict = c.fns[f].is_strict
+    c.fns[f].is_strict = true
+    let mark = (c.fns[f].locals.len(), c.fns[f].next_slot)
+    // The class sees its own name even if the outside gives it to something else later.
+    let inner = if own != NONE { own } else { c.atoms.unique(Text.of_str("class"), .Private) }
+    let slot = c.slot()
+    c.add_local(inner, .Const, slot, false)
+    c.touch(c.fns[f].locals.len() - 1, .ClearLocal(slot))
+
+    let private_names: Map<u32, u32> = Map.new()
+    let has_fields = false
+    for i in 0..members.len {
+        let m = c.ast.members[(members.from + i).to_u64()]
+        if m.kind == MemberKind.Field && !m.is_static { has_fields = true }
+        if m.is_private && c.ast.e(m.key) is .String(key) && private_names.get_view(key).is_none() {
+            let text = c.atoms.texts[key.to_u64()].clone()
+            let atom = c.atoms.unique(move text, .Private)
+            private_names.insert(key, atom)
+            if c.can_repeat() {
+                c.renewed.insert(atom)
+                let key_slot = c.slot()
+                c.add_local(atom, .Const, key_slot, false)
+                c.touch(c.fns[f].locals.len() - 1, .ClearLocal(key_slot))
+                let _ = c.emit(.NewPrivate(atom))
+                c.init(atom)
+            }
+        }
+    }
+
+    // What the class extends is outside: it sees none of the private names.
+    let parent = c.ast.classes[class].parent
+    if parent == NONE { let _ = c.emit(.Undef) } else { c.expr(parent)? }
+    c.privates.push(move private_names)
+    let constructor = c.ast.classes[class].constructor
+    if constructor == NONE { constructor = c.default_constructor(class) }
+    c.ast.functions[constructor.to_u64()].name = name
+    c.ast.functions[constructor.to_u64()].from = c.ast.classes[class].from
+    c.ast.functions[constructor.to_u64()].to = c.ast.classes[class].to
+    let _ = c.function(constructor, false, has_fields)?
+    let _ = c.emit(.NewClass(parent != NONE))
+
+    // Fields run later, but their computed names are worked out now, in order.
+    let fields: Vec<u32> = []
+    let statics: Vec<(u32, bool)> = []
+    for i in 0..members.len {
+        let m = c.ast.members[(members.from + i).to_u64()]
+        if m.kind == MemberKind.Field || m.kind == MemberKind.StaticBlock {
+            let key = m.key
+            if m.is_computed {
+                let hidden = c.atoms.unique(Text.of_str("key"), .Private)
+                let key_slot = c.slot()
+                c.add_local(hidden, .Let, key_slot, false)
+                c.touch(c.fns[f].locals.len() - 1, .ClearLocal(key_slot))
+                c.expr(m.key)?
+                let _ = c.emit(.ToKey)
+                c.init(hidden)
+                key = c.ast.expr(.Name(hidden))
+            }
+            c.ast.members[(members.from + i).to_u64()].key = key
+            if m.is_static { statics.push(((members.from + i), m.kind == MemberKind.Field)) } else { fields.push(members.from + i) }
+            continue
+        }
+        if m.is_static { let _ = c.emit(.Swap) }
+        c.key(m)?
+        c.expr(m.value)?
+        let _ = c.emit(.DefMember(DEF_HIDDEN + (match m.kind { .Getter => DEF_GETTER, .Setter => DEF_SETTER, _ => DEF_METHOD })))
+        if m.is_static { let _ = c.emit(.Swap) }
+    }
+    if has_fields {
+        c.fields_function(fields, class)?
+        let _ = c.emit(.SetFields)
+    }
+    let _ = c.emit(.Pop)
+    let _ = c.emit(.Dup)
+    c.init(inner)
+    for entry in statics {
+        // Runs as a small method of the class: the class is `this` and home at once.
+        let _ = c.emit(.Dup)
+        if entry.1 { c.fields_function([entry.0], class)? } else { c.expr(c.ast.members[entry.0.to_u64()].value)? }
+        let _ = c.emit(.SetHome)
+        let _ = c.emit(.Call(0))
+        let _ = c.emit(.Pop)
+    }
+    let _ = try c.privates.pop()
+    c.close(mark)
+    c.fns[f].is_strict = was_strict
+}
+
+/// A function that sets the given fields on `this`.
+fn Compiler.fields_function(mut c: Compiler, fields: Vec<u32>, class: u64) fails { SyntaxError } {
+    // Built from tree nodes that no source text can produce: an object literal whose object is
+    // `this`. See `define_fields`.
+    let list = c.ast.list(fields)
+    let body = c.ast.stmt(.Block { body: NO_SPAN, names: NO_SPAN })
+    let function = c.synthetic(NO_SPAN, body, class, false, false)
+    c.field_lists.insert(function, list)
+    let _ = c.function(function, false, false)?
+}
+
+fn Compiler.define_fields(mut c: Compiler, list: Span) fails { SyntaxError } {
+    for i in 0..list.len {
+        let m = c.ast.members[c.ast.item(list, i).to_u64()]
+        let _ = c.emit(.This)
+        c.key(Member { is_computed: false, ..m })?
+        if m.value == NONE { let _ = c.emit(.Undef) } else if !m.is_computed && c.ast.e(m.key) is .String(name) { c.value_named(m.value, name)? } else { c.expr(m.value)? }
+        let _ = c.emit(.DefMember(DEF_VALUE))
+        let _ = c.emit(.Pop)
+    }
+}

@@ -1,0 +1,453 @@
+/// Iterators, generators, and async functions: everything that stops and goes on later.
+namespace cyclops.js
+
+/// A function that was put aside, with its part of the stack.
+pub struct Coroutine {
+    frame: Frame
+    values: Vec<Value>
+    handlers: Vec<Handler>
+    state: CoState
+    /// Calls to an async generator that wait for their turn: mode, value, promise.
+    requests: std.VecDeque<(Resume, Value, u32)>
+}
+
+@derive(Copy, Eq)
+pub enum CoState { Fresh, Paused, Running, Done }
+
+// Iterators
+//
+// A loop keeps its iterator in two slots: the iterator and its `next` function. An array that is
+// iterated in the usual way does not need either, so there the second slot is a plain number: the
+// next index.
+
+pub fn Vm.get_iterator(mut vm: Vm, value: Value) -> (Value, Value) fails { Throw } {
+    let method = if value is .Undefined | .Null { Value.Undefined } else { vm.get(value, S_ITERATOR)? }
+    if value is .Object(id) && (vm.objects[id.to_u64()].class is .Array | .Arguments) && vm.same(method, vm.hook("arrayValues")) { return (value, .Number(0.0)) }
+    if !vm.is_function(method) { fail vm.type_error("${vm.describe(value)} is not iterable") }
+    let iterator = vm.call(method, value, [])?
+    if !(iterator is .Object(_)) { fail vm.type_error("Result of the Symbol.iterator method is not an object") }
+    (iterator, vm.get(iterator, A_NEXT)?)
+}
+
+fn Vm.get_async_iterator(mut vm: Vm, value: Value) -> (Value, Value) fails { Throw } {
+    let method = if value is .Undefined | .Null { Value.Undefined } else { vm.get(value, S_ASYNC_ITERATOR)? }
+    if !vm.is_function(method) {
+        // A plain iterator will do; its values are awaited one by one.
+        let wrapped = vm.call(vm.hook("asyncFromSync"), .Undefined, [value])?
+        return (wrapped, vm.get(wrapped, A_NEXT)?)
+    }
+    let iterator = vm.call(method, value, [])?
+    (iterator, vm.get(iterator, A_NEXT)?)
+}
+
+fn Vm.same(vm: Vm, a: Value, b: Value) -> bool { if a is .Object(x) && b is .Object(y) { x == y } else { false } }
+
+/// The next value of the iterator in `slot`, or `None` at the end. After the end the slot is empty.
+fn Vm.iterate(mut vm: Vm, slot: u32) -> Option<Value> fails { Throw } {
+    let at = vm.base + slot.to_u64()
+    let iterator = vm.stack.at[at]
+    let next = vm.stack.at[at + 1]
+    let .Object(id) = iterator else { return .None }
+    if next is .Number(n) {
+        let i = n.to_u64()
+        if i >= vm.objects[id.to_u64()].items.len() {
+            vm.stack.at[at] = .Undefined
+            return .None
+        }
+        vm.stack.at[at + 1] = .Number(n + 1.0)
+        let value = vm.objects[id.to_u64()].items[i]
+        return .Some(if value is .Unset { vm.get(iterator, i.to_u32() | INDEX_BIT)? } else { value })
+    }
+    // Generators and maps can be asked directly, without an object around each answer.
+    if next is .Object(f) {
+        if vm.objects[f.to_u64()].class is .Native(.GeneratorNext) && vm.objects[id.to_u64()].class is .Generator(co) {
+            let value = vm.resume(co, .Next, .Undefined)?
+            if vm.coroutines[co.to_u64()].state == CoState.Done {
+                vm.stack.at[at] = .Undefined
+                return .None
+            }
+            return .Some(value)
+        }
+        if vm.objects[f.to_u64()].class is .Native(.MapIteratorNext) && vm.objects[id.to_u64()].class is .MapIterator { .. } {
+            let found = vm.map_iterator_step(id)
+            if found.is_none() { vm.stack.at[at] = .Undefined }
+            return found
+        }
+    }
+    let result: Result<Value, Throw> = try vm.call_open(next, iterator, [])
+    let .Ok(answer) = result else {
+        // An iterator that failed is not asked to close.
+        vm.stack.at[at] = .Undefined
+        if result is .Err(e) { fail e }
+        return .None
+    }
+    if !(answer is .Object(_)) { fail vm.type_error("Iterator result ${vm.describe(answer)} is not an object") }
+    let done = vm.get(answer, A_DONE)?
+    if vm.truthy(done) {
+        vm.stack.at[at] = .Undefined
+        return .None
+    }
+    .Some(vm.get(answer, A_VALUE)?)
+}
+
+/// Tells an iterator that nobody will ask for the rest.
+fn Vm.close_iterator(mut vm: Vm, slot: u32) fails { Throw } {
+    let at = vm.base + slot.to_u64()
+    let iterator = vm.stack.at[at]
+    vm.stack.at[at] = .Undefined
+    if !(iterator is .Object(_)) || (vm.stack.at[at + 1] is .Number(_)) { return }
+    let method = vm.get(iterator, A_RETURN)?
+    if method is .Undefined | .Null { return }
+    let _ = vm.call(method, iterator, [])?
+}
+
+/// All values of anything that can be iterated.
+pub fn Vm.list_from(mut vm: Vm, value: Value) -> Vec<Value> fails { Throw } {
+    let (iterator, next) = vm.get_iterator(value)?
+    if next is .Number(_) && iterator is .Object(id) {
+        return vm.elements(id)?
+    }
+    let out: Vec<Value> = []
+    while true {
+        let answer = vm.call(next, iterator, [])?
+        if !(answer is .Object(_)) { fail vm.type_error("Iterator result ${vm.describe(answer)} is not an object") }
+        let done = vm.get(answer, A_DONE)?
+        if vm.truthy(done) { break }
+        out.push(vm.get(answer, A_VALUE)?)
+    }
+    out
+}
+
+/// The elements of an array. What looks like a hole can be a getter or come from a prototype.
+fn Vm.elements(mut vm: Vm, id: u32) -> Vec<Value> fails { Throw } {
+    let out = vm.objects[id.to_u64()].items.clone()
+    for i in 0..out.len() { if out[i] is .Unset { out[i] = vm.get(.Object(id), i.to_u32() | INDEX_BIT)? } }
+    out
+}
+
+/// The elements of an array or of anything with a `length`.
+pub fn Vm.list_of(mut vm: Vm, value: Value) -> Vec<Value> fails { Throw } {
+    let .Object(id) = value else { fail vm.type_error("CreateListFromArrayLike called on non-object") }
+    if vm.objects[id.to_u64()].class is .Array { return vm.elements(id)? }
+    let length = vm.get(value, A_LENGTH)?
+    let n = vm.to_number(length)?
+    let out: Vec<Value> = []
+    if n > 5.0e6 { fail vm.error(.RangeError, "Invalid array length") }
+    for i in 0..(if n > 0.0 { n.to_u32() } else { 0 }) { out.push(vm.get(value, i | INDEX_BIT)?) }
+    out
+}
+
+pub fn Vm.iter_result(mut vm: Vm, value: Value, done: bool) -> Value {
+    let id = vm.plain()
+    vm.define(id, A_VALUE, value, OPEN)
+    vm.define(id, A_DONE, .Bool(done), OPEN)
+    .Object(id)
+}
+
+// Generators
+
+fn Vm.new_coroutine(mut vm: Vm, frame: Frame, state: CoState) -> u32 {
+    let made = Coroutine { frame, values: [], handlers: [], state, requests: std.VecDeque.new() }
+    let id = vm.free_coroutines.try_pop() ?? NONE
+    if id != NONE {
+        vm.coroutines[id.to_u64()] = move made
+        return id
+    }
+    vm.coroutines.push(move made)
+    (vm.coroutines.len() - 1).to_u32()
+}
+
+/// Runs when a generator function has read its parameters: puts it aside before its first line.
+fn Vm.start_generator(mut vm: Vm) -> Value fails { Throw } {
+    let top = vm.frames.len() - 1
+    let function = vm.frames[top].function
+    let is_async = vm.program.codes[vm.frames[top].code.to_u64()].kind == FunctionKind.AsyncGenerator
+    let proto = vm.proto_for(function, if is_async { PROTO_ASYNC_GENERATOR } else { PROTO_GENERATOR })?
+    let co = vm.new_coroutine(vm.frames[top], .Fresh)
+    let id = vm.new_object(.Generator(co), proto)
+    vm.frames[top].owner = id
+    vm.suspend(.Undefined, false)
+    vm.coroutines[co.to_u64()].state = .Fresh
+    .Object(id)
+}
+
+/// Moves the top frame off the stack and into its coroutine.
+fn Vm.suspend(mut vm: Vm, value: Value, is_yield: bool) {
+    let top = vm.frames.len() - 1
+    vm.frames[top].pc = vm.pc.to_u32()
+    let frame = vm.frames[top]
+    let .Generator(co) = vm.objects[frame.owner.to_u64()].class else { return }
+    let i = co.to_u64()
+    let base = frame.base.to_u64()
+    vm.coroutines[i].values = vm.stack.slice(base, vm.stack.len())
+    vm.memory += VALUE_BYTES * vm.coroutines[i].values.len()
+    let own: Vec<Handler> = []
+    for handler in vm.handlers { if handler.frame.to_u64() == top { own.push(Handler { height: handler.height - frame.base, ..handler }) } }
+    vm.coroutines[i].handlers = move own
+    vm.coroutines[i].frame = frame
+    vm.coroutines[i].state = .Paused
+    vm.drop_frame()
+    if is_yield && vm.program.codes[frame.code.to_u64()].kind == FunctionKind.AsyncGenerator { vm.answer_request(frame.owner, value, false) }
+}
+
+/// Goes on with a function that was put aside. Answers what it yields or returns next.
+pub fn Vm.resume(mut vm: Vm, co: u32, mode: Resume, value: Value) -> Value fails { Throw } {
+    let i = co.to_u64()
+    if vm.nested >= MAX_NESTED { fail vm.error(.RangeError, "Maximum call stack size exceeded") }
+    match vm.coroutines[i].state {
+        .Running => fail vm.type_error("Generator is already running"),
+        .Done => {
+            if mode == Resume.Throw { fail Throw { value } }
+            return if mode == Resume.Return { value } else { .Undefined }
+        },
+        .Fresh => if mode != Resume.Next {
+            vm.coroutines[i].state = .Done
+            vm.coroutines[i].values = []
+            if mode == Resume.Throw { fail Throw { value } }
+            return value
+        },
+        .Paused => {},
+    }
+    let is_fresh = vm.coroutines[i].state == CoState.Fresh
+    let frame = vm.coroutines[i].frame
+    let floor = vm.frames.len()
+    let height = vm.stack.len()
+    let pc = vm.pc
+    let base = vm.base
+    if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() }
+    vm.stack.push(.Undefined)
+    vm.stack.push(.Object(frame.function))
+    let new_base = vm.stack.len()
+    vm.stack.append_copy(vm.coroutines[i].values)
+    vm.coroutines[i].values = []
+    for handler in vm.coroutines[i].handlers.clone() { vm.handlers.push(Handler { frame: floor.to_u32(), pc: handler.pc, height: handler.height + new_base.to_u32() }) }
+    vm.coroutines[i].handlers = []
+    vm.coroutines[i].state = .Running
+    vm.frames.push(Frame { base: new_base.to_u32(), is_resumed: true, mode, ..frame })
+    vm.base = new_base
+    vm.pc = frame.pc.to_u64()
+    let nested = vm.nested
+    vm.nested += 1
+    // `yield*` passes errors on to the inner generator instead of throwing them here.
+    let throws = mode == Resume.Throw && !(vm.program.ops[vm.pc] is .YieldAll(_))
+    let result: Result<Value, Throw> = if throws { try vm.throw_into(value, floor) } else {
+        if !is_fresh { vm.stack.push(value) }
+        try vm.run_frames(floor)
+    }
+    vm.nested = nested
+    vm.stack.truncate(height)
+    vm.pc = pc
+    vm.base = base
+    match result { .Ok(answer) => answer, .Err(e) => fail e }
+}
+
+fn Vm.throw_into(mut vm: Vm, error: Value, floor: u64) -> Value fails { Throw } {
+    if vm.unwind(error, floor)? is .Some(value) { return value }
+    vm.run_frames(floor)?
+}
+
+fn Vm.finish_coroutine(mut vm: Vm, owner: u32) {
+    if vm.objects[owner.to_u64()].class is .Generator(co) { vm.coroutines[co.to_u64()].state = .Done }
+}
+
+/// One step of `yield* inner`. Answers what to yield, or `None` when the inner one is through and
+/// its result is on the stack.
+fn Vm.delegate(mut vm: Vm, slot: u32) -> Option<Value> fails { Throw } {
+    if vm.program.codes[vm.frames[vm.frames.len() - 1].code.to_u64()].kind == FunctionKind.AsyncGenerator { return vm.delegate_async(slot)? }
+    let top = vm.frames.len() - 1
+    let at = vm.base + slot.to_u64()
+    let mode = vm.frames[top].mode
+    let received = vm.stack.at[vm.stack.len() - 1]
+    let iterator = vm.stack.at[at]
+    if vm.stack.at[at + 1] is .Number(_) {
+        // An array: there is nobody to pass `throw` and `return` on to.
+        vm.frames[top].mode = if mode == Resume.Return { .Return } else { .Next }
+        if mode == Resume.Throw { fail Throw { value: received } }
+        if mode == Resume.Return { return .None }
+        let _ = vm.pop()
+        let .Some(value) = vm.iterate(slot)? else {
+            vm.push(.Undefined)
+            return .None
+        }
+        vm.pc -= 1
+        vm.suspend(value, true)
+        return .Some(value)
+    }
+    let method: Value = match mode {
+        .Next => vm.stack.at[at + 1],
+        .Throw => vm.get(iterator, A_THROW)?,
+        .Return => vm.get(iterator, A_RETURN)?,
+    }
+    if method is .Undefined | .Null {
+        if mode == Resume.Return { return .None }
+        vm.close_iterator(slot)?
+        fail vm.type_error("The iterator does not provide a 'throw' method")
+    }
+    let answer = vm.call(method, iterator, [received])?
+    if !(answer is .Object(_)) { fail vm.type_error("Iterator result ${vm.describe(answer)} is not an object") }
+    let done = vm.get(answer, A_DONE)?
+    let value = vm.get(answer, A_VALUE)?
+    let _ = vm.pop()
+    if vm.truthy(done) {
+        if mode == Resume.Throw { vm.frames[top].mode = .Next }
+        vm.push(value)
+        return .None
+    }
+    vm.pc -= 1
+    vm.suspend(value, true)
+    .Some(value)
+}
+
+/// What `yield*` in an async generator waits for.
+const WAIT_NEXT: u32 = 0
+const WAIT_THROW: u32 = 1
+const WAIT_RETURN: u32 = 2
+/// The value given to `return()`, before it is passed on.
+const WAIT_GIVEN: u32 = 3
+/// The same when there is nobody to pass it to.
+const WAIT_LAST: u32 = 4
+/// The closing of an inner iterator that cannot take an error.
+const WAIT_CLOSE: u32 = 5
+
+/// `yield* inner` where each answer of the inner one has to be waited for. The instruction runs
+/// once to ask and once more when the answer is there.
+fn Vm.delegate_async(mut vm: Vm, slot: u32) -> Option<Value> fails { Throw } {
+    let top = vm.frames.len() - 1
+    let at = vm.base + slot.to_u64()
+    let mode = vm.frames[top].mode
+    let received = vm.stack.at[vm.stack.len() - 1]
+    let iterator = vm.stack.at[at]
+    let waited: Option<u32> = if vm.stack.at[at + 2] is .Number(n) { .Some(n.to_u32()) } else { .None }
+    vm.stack.at[at + 2] = .Undefined
+    if waited is .Some(what) {
+        if mode == Resume.Throw {
+            vm.frames[top].mode = .Next
+            fail Throw { value: received }
+        }
+        if what == WAIT_LAST {
+            vm.frames[top].mode = .Return
+            return .None
+        }
+        if what != WAIT_GIVEN { return vm.take_answer(what, received)? }
+        vm.frames[top].mode = .Return
+    }
+    let is_return = vm.frames[top].mode == Resume.Return
+    if is_return && waited.is_none() { return vm.delegate_wait(slot, WAIT_GIVEN)? }
+    let method: Value = match vm.frames[top].mode {
+        .Next => vm.stack.at[at + 1],
+        .Throw => vm.get(iterator, A_THROW)?,
+        .Return => vm.get(iterator, A_RETURN)?,
+    }
+    let _ = vm.pop()
+    if !(method is .Undefined | .Null) {
+        let what = if is_return { WAIT_RETURN } else if mode == Resume.Throw { WAIT_THROW } else { WAIT_NEXT }
+        let answer = vm.call(method, iterator, [received])?
+        vm.push(answer)
+        return vm.delegate_wait(slot, what)?
+    }
+    if is_return {
+        vm.push(received)
+        return vm.delegate_wait(slot, WAIT_LAST)?
+    }
+    let close = vm.get(iterator, A_RETURN)?
+    if close is .Undefined | .Null { fail vm.type_error("The iterator does not provide a 'throw' method") }
+    let answer = vm.call(close, iterator, [])?
+    vm.push(answer)
+    vm.delegate_wait(slot, WAIT_CLOSE)?
+}
+
+/// Waits for the value on the stack and comes back to this instruction.
+fn Vm.delegate_wait(mut vm: Vm, slot: u32, what: u32) -> Option<Value> fails { Throw } {
+    vm.stack.at[vm.base + slot.to_u64() + 2] = .Number(what.to_f64())
+    vm.pc -= 1
+    .Some(vm.await_()?)
+}
+
+/// The inner iterator has answered.
+fn Vm.take_answer(mut vm: Vm, what: u32, answer: Value) -> Option<Value> fails { Throw } {
+    let top = vm.frames.len() - 1
+    if !(answer is .Object(_)) { fail vm.type_error("Iterator result ${vm.describe(answer)} is not an object") }
+    if what == WAIT_CLOSE { fail vm.type_error("The iterator does not provide a 'throw' method") }
+    let done = vm.get(answer, A_DONE)?
+    let value = vm.get(answer, A_VALUE)?
+    let _ = vm.pop()
+    if vm.truthy(done) {
+        // After `return()` the generator returns as well; otherwise `yield*` has its value.
+        vm.frames[top].mode = if what == WAIT_RETURN { .Return } else { .Next }
+        vm.push(value)
+        return .None
+    }
+    vm.pc -= 1
+    vm.suspend(value, true)
+    .Some(value)
+}
+
+// Async functions
+
+/// Puts the running function aside until the value on the stack has settled. Answers what its
+/// caller gets meanwhile.
+fn Vm.await_(mut vm: Vm) -> Value fails { Throw } {
+    let value = vm.pop()
+    let promise = vm.promise_for(value)?
+    let top = vm.frames.len() - 1
+    if vm.frames[top].owner == NONE {
+        let co = vm.new_coroutine(vm.frames[top], .Paused)
+        let id = vm.new_object(.Generator(co), NONE)
+        vm.frames[top].owner = id
+    }
+    let frame = vm.frames[top]
+    vm.frames[top].mode = .Next
+    vm.suspend(.Undefined, false)
+    vm.react(promise, Reaction { kind: .Resume, on_done: .Object(frame.owner), on_error: .Undefined, target: NONE })
+    if frame.is_resumed || frame.promise == NONE { .Undefined } else { .Object(frame.promise) }
+}
+
+/// The promise an async function waited for has settled.
+fn Vm.wake(mut vm: Vm, owner: u32, is_error: bool, value: Value) {
+    let .Generator(co) = vm.objects[owner.to_u64()].class else { return }
+    let result: Result<Value, Throw> = try vm.resume(co, if is_error { .Throw } else { .Next }, value)
+    if vm.is_async_generator(co) { vm.after_step(owner, co, result) }
+}
+
+// Async generators: calls are answered one after the other.
+
+fn Vm.is_async_generator(vm: Vm, co: u32) -> bool {
+    vm.program.codes[vm.coroutines[co.to_u64()].frame.code.to_u64()].kind == FunctionKind.AsyncGenerator
+}
+
+pub fn Vm.ask_async_generator(mut vm: Vm, owner: u32, mode: Resume, value: Value) -> Value {
+    let promise = vm.new_promise()
+    let .Generator(co) = vm.objects[owner.to_u64()].class else { return .Undefined }
+    vm.coroutines[co.to_u64()].requests.push_back((mode, value, promise))
+    if vm.coroutines[co.to_u64()].requests.len() == 1 { vm.serve(owner, co) }
+    .Object(promise)
+}
+
+fn Vm.serve(mut vm: Vm, owner: u32, co: u32) {
+    let .Some(request) = vm.coroutines[co.to_u64()].requests.front() else { return }
+    let mode = request.0
+    let value = request.1
+    let result: Result<Value, Throw> = try vm.resume(co, mode, value)
+    vm.after_step(owner, co, result)
+}
+
+/// The generator stopped: at a `yield` (which answered already), an `await`, or its end.
+fn Vm.after_step(mut vm: Vm, owner: u32, co: u32, result: Result<Value, Throw>) {
+    if vm.coroutines[co.to_u64()].state != CoState.Done { return }
+    match result {
+        .Ok(value) => vm.answer_request(owner, value, true),
+        .Err(e) => {
+            if vm.coroutines[co.to_u64()].requests.pop_front() is .Some(request) { vm.reject(request.2, e.value) }
+            if !vm.coroutines[co.to_u64()].requests.is_empty() { vm.serve(owner, co) }
+        },
+    }
+}
+
+fn Vm.answer_request(mut vm: Vm, owner: u32, value: Value, done: bool) {
+    let .Generator(co) = vm.objects[owner.to_u64()].class else { return }
+    let .Some(request) = vm.coroutines[co.to_u64()].requests.pop_front() else { return }
+    let answer = vm.iter_result(value, done)
+    vm.resolve(request.2, answer)
+    // The next call waits in the queue; serve it from a job, not from inside this one.
+    if !vm.coroutines[co.to_u64()].requests.is_empty() { vm.jobs.push_back(.Serve { owner, co }) }
+}

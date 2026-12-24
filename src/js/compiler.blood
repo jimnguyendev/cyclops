@@ -1,0 +1,944 @@
+/// Syntax tree to bytecode, in one walk.
+///
+/// The walk decides where each variable lives. A variable starts out in a slot of its function.
+/// When the walk later meets a closure that uses it, the variable moves into a cell, and the
+/// instructions written so far are changed to go through the cell.
+namespace cyclops.js
+
+struct Local {
+    name: u32
+    kind: Bind
+    slot: u32
+    in_cell: bool
+    /// Whether the walk has passed the place that sets it, so that no check is needed.
+    is_set: bool
+    /// The instructions that touch it.
+    uses: Vec<u32>
+}
+
+struct Outer { name: u32, needs_check: bool, is_const: bool }
+
+@derive(Copy, Eq)
+enum Leave { Nothing, Try, Finally, Iterator }
+
+/// Something `break`, `continue` or `return` can leave.
+struct Target {
+    labels: Vec<u32>
+    is_loop: bool
+    /// Whether a `break` without a label ends here.
+    is_plain: bool
+    leave: Leave
+    slot: u32
+    breaks: Vec<u32>
+    continues: Vec<u32>
+    /// Jumps into the `finally` block.
+    calls: Vec<u32>
+}
+
+struct Fn {
+    ops: Vec<Op>
+    marks: Vec<Mark>
+    locals: Vec<Local>
+    outers: Vec<Outer>
+    captures: Vec<Capture>
+    specials: Vec<(u32, u32)>
+    boxed: Vec<u32>
+    targets: Vec<Target>
+    next_slot: u32
+    most_slots: u32
+    /// Slots below this one are taken until the function ends.
+    floor: u32
+    is_arrow: bool
+    is_strict: bool
+    is_derived: bool
+    is_async: bool
+    is_generator: bool
+    is_script: bool
+    has_fields: bool
+}
+
+/// How a pattern treats the names in it.
+@derive(Copy, Eq)
+enum Mode { Assign, Init }
+
+pub struct Compiler {
+    pub ast: Ast
+    pub atoms: Atoms
+    pub out: Program
+    fns: Vec<Fn>
+    depth: u64
+    /// For each class around the current place, its private names and their atoms.
+    privates: Vec<Map<u32, u32>>
+    /// Those that are made anew each time the class is, and live in a variable.
+    renewed: std.Set<u32>
+    imports: Map<u32, (u32, u32)>
+    /// Jumps out of the optional chains being compiled.
+    chains: Vec<Vec<u32>>
+    labels: Vec<u32>
+    /// The objects of the `with` statements around this place: function, place among its locals, name.
+    withs: Vec<(u64, u64, u32)>
+    /// Keeps the value of the last expression statement of a script.
+    completion: u32
+    source: u32
+    /// Made-up functions that set the fields of a class, and which fields.
+    field_lists: Map<u32, Span>
+}
+
+pub fn Compiler.new(move ast: Ast, move atoms: Atoms, move out: Program) -> Compiler {
+    let source = (out.sources.len() - 1).to_u32()
+    let imports: Map<u32, (u32, u32)> = Map.new()
+    for entry in ast.imports { imports.insert(entry.0, (entry.1, entry.2)) }
+    Compiler { imports: move imports, ast: move ast, atoms: move atoms, out: move out, fns: [], privates: [], depth: 0, renewed: std.Set.new(), chains: [], labels: [], withs: [], completion: NONE, source, field_lists: Map.new() }
+}
+
+/// Compiles the function and everything in it, and returns its index in `Program.codes`.
+pub fn Compiler.script(mut c: Compiler, function: u32) -> u32 fails { SyntaxError } { c.function(function, true, false)? }
+
+// Writing instructions
+
+fn Compiler.top(c: Compiler) -> u64 { c.fns.len() - 1 }
+
+fn Compiler.emit(mut c: Compiler, op: Op) -> u32 {
+    let f = c.fns.len() - 1
+    c.fns[f].ops.push(op)
+    (c.fns[f].ops.len() - 1).to_u32()
+}
+
+fn Compiler.here(c: Compiler) -> u32 { c.fns[c.top()].ops.len().to_u32() }
+
+/// Aims an earlier jump at the next instruction.
+fn Compiler.land(mut c: Compiler, jump: u32) {
+    let at = c.here()
+    c.aim(jump, at)
+}
+
+fn Compiler.aim(mut c: Compiler, jump: u32, at: u32) {
+    let f = c.top()
+    let op = c.fns[f].ops[jump.to_u64()]
+    c.fns[f].ops[jump.to_u64()] = op.aimed(at)
+}
+
+fn Compiler.mark(mut c: Compiler, place: u32) {
+    let pc = c.here()
+    let f = c.top()
+    c.fns[f].marks.push(Mark { pc, at: place })
+}
+
+fn Compiler.slot(mut c: Compiler) -> u32 { c.slots(1) }
+
+fn Compiler.slots(mut c: Compiler, count: u32) -> u32 {
+    let f = c.top()
+    let slot = c.fns[f].next_slot
+    c.fns[f].next_slot += count
+    c.fns[f].most_slots = std.num.max(c.fns[f].most_slots, c.fns[f].next_slot)
+    slot
+}
+
+// Names
+
+fn Compiler.add_local(mut c: Compiler, name: u32, kind: Bind, slot: u32, is_set: bool) {
+    let f = c.top()
+    c.fns[f].locals.push(Local { name, kind, slot, in_cell: false, is_set, uses: [] })
+}
+
+/// `this` and its like are variables of every function that is not an arrow, so that arrow
+/// functions inside find them the way they find anything else.
+const SPECIALS: [u32; 5] = [A_THIS, A_HOME, A_FUNCTION, A_TARGET, A_ARGUMENTS]
+
+fn Compiler.find_local(mut c: Compiler, f: u64, name: u32) -> Option<u64> {
+    let i = c.fns[f].locals.len()
+    while i > 0 {
+        i -= 1
+        if c.fns[f].locals[i].name != name { continue }
+        if c.fns[f].locals[i].slot == NONE {
+            // The first use of `arguments` and so on gives it a slot, which each call fills. No
+            // block before this place may have used the slot, and none after it may.
+            let slot = c.fns[f].most_slots
+            c.fns[f].most_slots = slot + 1
+            c.fns[f].next_slot = slot + 1
+            c.fns[f].floor = slot + 1
+            c.fns[f].locals[i].slot = slot
+            c.fns[f].specials.push((name, slot))
+        }
+        return .Some(i)
+    }
+    .None
+}
+
+/// Moves a variable into a cell.
+fn Compiler.box_local(mut c: Compiler, f: u64, i: u64) {
+    if c.fns[f].locals[i].in_cell { return }
+    c.fns[f].locals[i].in_cell = true
+    let slot = c.fns[f].locals[i].slot
+    let makes_cell = false
+    for at in c.fns[f].locals[i].uses.clone() {
+        let op = c.fns[f].ops[at.to_u64()]
+        if op is .ClearLocal(_) { makes_cell = true }
+        c.fns[f].ops[at.to_u64()] = op.in_cell()
+    }
+    if !makes_cell { c.fns[f].boxed.push(slot) }
+}
+
+/// The place of `name` among the variables function `f` gets from outside.
+fn Compiler.find_outer(mut c: Compiler, f: u64, name: u32) -> Option<u64> {
+    for i in 0..c.fns[f].outers.len() { if c.fns[f].outers[i].name == name { return .Some(i) } }
+    if f == 0 { return .None }
+    let found: (Capture, Outer) = if c.find_local(f - 1, name) is .Some(i) {
+        c.box_local(f - 1, i)
+        let kind = c.fns[f - 1].locals[i].kind
+        let needs_check = !c.fns[f - 1].locals[i].is_set
+        (Capture { from_local: true, index: c.fns[f - 1].locals[i].slot }, Outer { name, needs_check, is_const: kind == Bind.Const })
+    } else if c.find_outer(f - 1, name) is .Some(i) {
+        (Capture { from_local: false, index: i.to_u32() }, Outer { name, needs_check: c.fns[f - 1].outers[i].needs_check, is_const: c.fns[f - 1].outers[i].is_const })
+    } else {
+        return .None
+    }
+    c.fns[f].captures.push(found.0)
+    c.fns[f].outers.push(Outer { name, needs_check: found.1.needs_check, is_const: found.1.is_const })
+    .Some(c.fns[f].outers.len() - 1)
+}
+
+/// Writes an instruction for a local and remembers it in case the local moves.
+fn Compiler.touch(mut c: Compiler, i: u64, op: Op) {
+    let f = c.top()
+    let at = c.emit(if c.fns[f].locals[i].in_cell { op.in_cell() } else { op })
+    c.fns[f].locals[i].uses.push(at)
+}
+
+fn Compiler.load(mut c: Compiler, name: u32) {
+    let f = c.top()
+    if c.find_local(f, name) is .Some(i) {
+        let slot = c.fns[f].locals[i].slot
+        c.touch(i, if c.fns[f].locals[i].is_set { .GetLocal(slot) } else { .GetLocalCheck(slot) })
+    } else if c.find_outer(f, name) is .Some(i) {
+        let _ = c.emit(if c.fns[f].outers[i].needs_check { .GetUpCheck(i.to_u32()) } else { .GetUp(i.to_u32()) })
+    } else if name == A_UNDEFINED {
+        let _ = c.emit(.Undef)
+    } else if !c.load_import(name) {
+        let _ = c.emit(.GetGlobal(name))
+    }
+}
+
+/// The objects of `with` statements that stand between this place and the variable `name`, nearest first.
+fn Compiler.withs_over(c: Compiler, name: u32) -> Vec<u32> {
+    if c.withs.is_empty() { return [] }
+    let f = c.fns.len()
+    let i: u64 = 0
+    while f > 0 && i == 0 {
+        f -= 1
+        i = c.fns[f].locals.len()
+        while i > 0 && c.fns[f].locals[i - 1].name != name { i -= 1 }
+    }
+    // Now `i - 1` is the place of the variable in function `f`, or `i` is 0.
+    let out: Vec<u32> = []
+    let k = c.withs.len()
+    while k > 0 {
+        k -= 1
+        let (at, place, object) = c.withs[k]
+        if i == 0 || at > f || (at == f && place > i - 1) { out.push(object) }
+    }
+    out
+}
+
+/// Asks each of `objects` for `name`. `found` is what to do with the first that has it, given
+/// that object on the stack. Answers the jumps from there to the end.
+fn Compiler.ask_withs(mut c: Compiler, objects: Vec<u32>, name: u32, found: [Op]) -> Vec<u32> {
+    let ends: Vec<u32> = []
+    for object in objects {
+        c.load(object)
+        let _ = c.emit(.WithHas(name))
+        let next = c.emit(.JumpIfFalse(0))
+        c.load(object)
+        for op in found { let _ = c.emit(op) }
+        ends.push(c.emit(.Jump(0)))
+        c.land(next)
+    }
+    ends
+}
+
+/// The value of a name in the source, which a `with` may have an answer for.
+fn Compiler.load_name(mut c: Compiler, name: u32) {
+    let ends = c.ask_withs(c.withs_over(name), name, [.GetField(name)])
+    c.load(name)
+    for jump in ends { c.land(jump) }
+}
+
+/// `x = value`, taking the value from the stack.
+fn Compiler.store(mut c: Compiler, name: u32) {
+    let ends = c.ask_withs(c.withs_over(name), name, [.Swap, .SetField(name), .Pop])
+    c.store_plain(name)
+    for jump in ends { c.land(jump) }
+}
+
+fn Compiler.store_plain(mut c: Compiler, name: u32) {
+    let f = c.top()
+    if c.find_local(f, name) is .Some(i) {
+        let slot = c.fns[f].locals[i].slot
+        if c.fns[f].locals[i].kind == Bind.Const {
+            let _ = c.emit(.ThrowConst(name))
+        } else {
+            c.touch(i, if c.fns[f].locals[i].is_set { .SetLocal(slot) } else { .SetLocalCheck(slot) })
+        }
+    } else if c.find_outer(f, name) is .Some(i) {
+        let _ = c.emit(if c.fns[f].outers[i].is_const { .ThrowConst(name) } else if c.fns[f].outers[i].needs_check { .SetUpCheck(i.to_u32()) } else { .SetUp(i.to_u32()) })
+    } else if c.imports.contains(name) {
+        let _ = c.emit(.ThrowConst(name))
+    } else {
+        let _ = c.emit(if c.fns[f].is_strict { .SetGlobalStrict(name) } else { .SetGlobal(name) })
+    }
+}
+
+/// Inside `with`, what a name stands for is settled before the value to assign is worked out.
+/// Keeps the object that has it, or `undefined`, in a slot.
+fn Compiler.with_base(mut c: Compiler, name: u32) -> Option<u32> {
+    let objects = c.withs_over(name)
+    if objects.is_empty() { return .None }
+    let slot = c.slot()
+    let ends: Vec<u32> = []
+    for object in objects {
+        c.load(object)
+        let _ = c.emit(.WithHas(name))
+        let next = c.emit(.JumpIfFalse(0))
+        c.load(object)
+        ends.push(c.emit(.Jump(0)))
+        c.land(next)
+    }
+    let _ = c.emit(.Undef)
+    for jump in ends { c.land(jump) }
+    let _ = c.emit(.SetLocal(slot))
+    .Some(slot)
+}
+
+fn Compiler.load_based(mut c: Compiler, name: u32, base: Option<u32>) {
+    let .Some(slot) = base else {
+        c.load(name)
+        return
+    }
+    let _ = c.emit(.GetLocal(slot))
+    let plain = c.emit(.JumpIfFalse(0))
+    let _ = c.emit(.GetLocal(slot))
+    let _ = c.emit(.GetField(name))
+    let end = c.emit(.Jump(0))
+    c.land(plain)
+    c.load(name)
+    c.land(end)
+}
+
+fn Compiler.store_based(mut c: Compiler, name: u32, base: Option<u32>) {
+    let .Some(slot) = base else {
+        c.store_plain(name)
+        return
+    }
+    let _ = c.emit(.GetLocal(slot))
+    let none = c.emit(.JumpIfFalse(0))
+    // Strict code may not bring back a property that the value's expression deleted.
+    let gone = if c.fns[c.top()].is_strict {
+        let _ = c.emit(.GetLocal(slot))
+        let _ = c.emit(.WithHas(name))
+        c.emit(.JumpIfFalse(0))
+    } else { NONE }
+    let _ = c.emit(.GetLocal(slot))
+    let _ = c.emit(.Swap)
+    let _ = c.emit(.SetField(name))
+    let _ = c.emit(.Pop)
+    let end = c.emit(.Jump(0))
+    c.land(none)
+    if gone != NONE { c.land(gone) }
+    c.store_plain(name)
+    c.land(end)
+}
+
+/// Gives a declared name its first value.
+fn Compiler.init(mut c: Compiler, name: u32) {
+    let f = c.top()
+    if c.find_local(f, name) is .Some(i) {
+        let slot = c.fns[f].locals[i].slot
+        c.touch(i, .SetLocal(slot))
+        c.fns[f].locals[i].is_set = true
+    } else {
+        let _ = c.emit(.InitGlobal(name))
+    }
+}
+
+// Scopes
+
+/// Starts a block. Its functions exist from the first line on.
+fn Compiler.open(mut c: Compiler, names: Span, body: Span) -> (u64, u32) fails { SyntaxError } {
+    let f = c.top()
+    let mark = (c.fns[f].locals.len(), c.fns[f].next_slot)
+    c.declare(names)
+    c.hoist(body)?
+    mark
+}
+
+fn Compiler.declare(mut c: Compiler, names: Span) {
+    let f = c.top()
+    for i in 0..names.len / 2 {
+        let kind: Bind = match c.ast.item(names, i * 2) { 0 => .Let, 1 => .Const, 2 => .Class, _ => .Function }
+        let name = c.ast.item(names, i * 2 + 1)
+        if kind == Bind.Function && c.has_local_since(name, names, i) { continue }
+        let slot = c.slot()
+        c.add_local(name, kind, slot, kind == Bind.Function)
+        let last = c.fns[f].locals.len() - 1
+        c.touch(last, .ClearLocal(slot))
+    }
+}
+
+/// Two functions of one block may share a name; the later one wins.
+fn Compiler.has_local_since(c: Compiler, name: u32, names: Span, end: u32) -> bool {
+    for i in 0..end { if c.ast.item(names, i * 2 + 1) == name { return true } }
+    false
+}
+
+fn Compiler.hoist(mut c: Compiler, body: Span) fails { SyntaxError } {
+    for i in 0..body.len {
+        if c.ast.s(c.ast.item(body, i)) is .Function { name, function } {
+            let _ = c.function(function, false, false)?
+            c.init_function(name)
+        }
+    }
+}
+
+fn Compiler.init_function(mut c: Compiler, name: u32) {
+    let f = c.top()
+    if c.fns[f].is_script && c.find_local(f, name).is_none() { let _ = c.emit(.SetGlobal(name)) } else { c.init(name) }
+}
+
+fn Compiler.close(mut c: Compiler, mark: (u64, u32)) {
+    let f = c.top()
+    c.fns[f].locals.truncate(mark.0)
+    c.fns[f].next_slot = std.num.max(mark.1, c.fns[f].floor)
+}
+
+// Functions
+
+/// Compiles function `id` of the tree. The running code gets an instruction that makes a closure
+/// of it, except for a script, which nothing refers to.
+fn Compiler.function(mut c: Compiler, id: u32, is_script: bool, has_fields: bool) -> u32 fails { SyntaxError } {
+    let i = id.to_u64()
+    let params = c.ast.functions[i].params
+    let body = c.ast.functions[i].body
+    let vars = c.ast.functions[i].vars
+    let is_arrow = c.ast.functions[i].is_arrow
+    let f = Fn {
+        ops: [], marks: [], locals: [], outers: [], captures: [], specials: [], boxed: [], targets: []
+        next_slot: params.len, most_slots: params.len, floor: 0
+        is_arrow, is_strict: c.ast.functions[i].is_strict, is_derived: c.ast.functions[i].is_derived
+        is_async: c.ast.functions[i].is_async, is_generator: c.ast.functions[i].is_generator, is_script, has_fields
+    }
+    // The name of a function expression lies outside its parameters, so anything can hide it.
+    let own_name = if c.ast.functions[i].binds_name { c.ast.functions[i].name } else { NONE }
+    c.fns.push(move f)
+    let labels = std.mem.take(mut c.labels)
+    let chains = std.mem.take(mut c.chains)
+    let completion = c.completion
+    c.completion = NONE
+    if !is_arrow {
+        for name in SPECIALS {
+            if is_script && name == A_ARGUMENTS { continue }
+            c.add_local(name, .Var, NONE, !(name == A_THIS && c.ast.functions[i].is_derived))
+        }
+    }
+    if own_name != NONE {
+        let slot = c.slot()
+        c.add_local(own_name, .Function, slot, true)
+        let _ = c.load(A_FUNCTION)
+        c.init(own_name)
+    }
+    let length = c.params(params)?
+    if is_script { c.globals(vars, body)? } else { c.vars(vars) }
+    if c.ast.functions[i].is_constructor && !c.ast.functions[i].is_derived && has_fields { c.init_fields() }
+    if c.ast.functions[i].is_generator { let _ = c.emit(.InitialYield) }
+    if c.ast.functions[i].returns_body {
+        c.expr(body)?
+        let _ = c.emit(.Return)
+    } else {
+        if is_script {
+            c.completion = c.slot()
+            let _ = c.emit(.Undef)
+            let _ = c.emit(.SetLocal(c.completion))
+        }
+        if c.field_lists.lookup(id) is .Some(list) { c.define_fields(list)? }
+        if c.ast.s(body) is .Block { body: items, names } {
+            if is_script { c.statements(items)? } else {
+                let mark = c.open(names, items)?
+                c.statements(items)?
+                c.close(mark)
+            }
+        }
+        let _ = if is_script { c.emit(.GetLocal(c.completion)) } else { c.emit(.Undef) }
+        c.finish_return()
+    }
+    c.labels = move labels
+    c.chains = move chains
+    c.completion = completion
+    let done = c.fns.try_pop() ?? fail SyntaxError { message: "no function", at: 0 }
+    let start = c.out.ops.len().to_u32()
+    for op in done.ops { c.out.ops.push(op.moved(start)) }
+    fuse(mut c.out.ops, start.to_u64())
+    for m in done.marks { c.out.marks.push(Mark { pc: m.pc + start, at: m.at }) }
+    let is_async = c.ast.functions[i].is_async
+    let has_rest = params.len > 0 && c.ast.e(c.ast.item(params, params.len - 1)) is .Spread(_)
+    let is_light = !c.ast.functions[i].is_generator && !is_async && !c.ast.functions[i].is_constructor && !has_rest
+    for special in done.specials { if special.0 == A_ARGUMENTS { is_light = false } }
+    let code = Code {
+        is_light
+        name: c.ast.functions[i].name, start, slots: done.most_slots, params: params.len, length, has_rest
+        kind: if c.ast.functions[i].is_generator { if is_async { .AsyncGenerator } else { .Generator } } else if is_async { .Async } else { .Plain }
+        is_arrow, is_strict: c.ast.functions[i].is_strict, is_method: c.ast.functions[i].is_method
+        is_constructor: c.ast.functions[i].is_constructor, is_derived: c.ast.functions[i].is_derived
+        specials: done.specials.clone(), boxed: done.boxed.clone(), captures: done.captures.clone(), source: c.source
+        from: c.ast.functions[i].from.to_u32(), to: c.ast.functions[i].to.to_u32()
+    }
+    c.out.codes.push(move code)
+    let index = (c.out.codes.len() - 1).to_u32()
+    if !is_script { let _ = c.emit(.Closure(index)) }
+    index
+}
+
+/// Arguments arrive in the first slots. Plain names stay there; patterns take them apart.
+fn Compiler.params(mut c: Compiler, params: Span) -> u32 fails { SyntaxError } {
+    let length = params.len
+    let is_simple = true
+    let names: Vec<u32> = []
+    for i in 0..params.len {
+        let p = c.ast.item(params, i)
+        if c.ast.e(p) is .Assign { .. } | .Spread(_) { length = std.num.min(length, i) }
+        if !(c.ast.e(p) is .Name(_)) { is_simple = false }
+        c.ast.pattern_names(p, mut names)
+    }
+    if is_simple {
+        for i in 0..params.len { if c.ast.e(c.ast.item(params, i)) is .Name(name) { c.add_local(name, .Let, i, true) } }
+        return length
+    }
+    // A default value may not read a parameter that comes later, so none is set from the start,
+    // and each lives apart from the slot its argument arrived in.
+    let f = c.top()
+    for name in names {
+        let slot = c.slot()
+        c.add_local(name, .Let, slot, false)
+        c.touch(c.fns[f].locals.len() - 1, .ClearLocal(slot))
+    }
+    for i in 0..params.len {
+        let p = c.ast.item(params, i)
+        let _ = c.emit(.GetLocal(i))
+        c.pattern(if c.ast.e(p) is .Spread(inner) { inner } else { p }, .Init)?
+    }
+    length
+}
+
+fn Compiler.vars(mut c: Compiler, vars: Span) {
+    let f = c.top()
+    for i in 0..vars.len {
+        let name = c.ast.item(vars, i)
+        let k = c.fns[f].locals.len()
+        let found = false
+        while k > 0 && !found {
+            k -= 1
+            if c.fns[f].locals[k].name == name && c.fns[f].locals[k].slot != NONE && c.fns[f].locals[k].kind != Bind.Function { found = true }
+        }
+        if !found {
+            let slot = c.slot()
+            c.add_local(name, .Let, slot, true)
+        }
+    }
+}
+
+/// Names at the top of a script belong to the page, not to a function.
+fn Compiler.globals(mut c: Compiler, vars: Span, body: u32) fails { SyntaxError } {
+    for i in 0..vars.len { let _ = c.emit(.DeclareVar(c.ast.item(vars, i))) }
+    let .Block { body: items, names } = c.ast.s(body) else { return }
+    for i in 0..names.len / 2 {
+        let name = c.ast.item(names, i * 2 + 1)
+        let _ = match c.ast.item(names, i * 2) { 1 => c.emit(.DeclareConst(name)), 3 | 4 => c.emit(.DeclareVar(name)), _ => c.emit(.DeclareLet(name)) }
+    }
+    c.hoist(items)?
+}
+
+/// Ends the function with the value on the stack.
+fn Compiler.finish_return(mut c: Compiler) {
+    if c.fns[c.top()].is_derived {
+        // A constructor answers the new object, unless it returns another one.
+        let is_object = c.emit(.JumpIfObjectKeep(0))
+        c.load(A_THIS)
+        c.land(is_object)
+    }
+    let _ = c.emit(.Return)
+}
+
+/// `this` and the running constructor for `InitFields`, if the class has fields at all.
+fn Compiler.init_fields(mut c: Compiler) {
+    c.this_()
+    c.load(A_FUNCTION)
+    let _ = c.emit(.InitFields)
+}
+
+fn Compiler.this_(mut c: Compiler) {
+    let f = c.top()
+    if c.fns[f].is_arrow || c.fns[f].is_derived { c.load(A_THIS) } else { let _ = c.emit(.This) }
+}
+
+/// A closure for `function`, called `name` unless it has a name already.
+fn Compiler.closure(mut c: Compiler, function: u32, name: u32) fails { SyntaxError } {
+    if c.ast.functions[function.to_u64()].name == A_EMPTY { c.ast.functions[function.to_u64()].name = name }
+    let _ = c.function(function, false, false)?
+}
+
+// Statements
+
+fn Compiler.statements(mut c: Compiler, items: Span) fails { SyntaxError } {
+    for i in 0..items.len { c.statement(c.ast.item(items, i))? }
+}
+
+fn Compiler.statement(mut c: Compiler, id: u32) fails { SyntaxError } {
+    // Labels belong to the statement right behind them.
+    let labels = std.mem.take(mut c.labels)
+    match c.ast.s(id) {
+        .Empty => {},
+        .Expr(e) => if c.completion == NONE { c.effect(e)? } else {
+            c.expr(e)?
+            let _ = c.emit(.SetLocal(c.completion))
+        },
+        .Declare { kind, bindings } => for i in 0..bindings.len / 2 {
+            let target = c.ast.item(bindings, i * 2)
+            let value = c.ast.item(bindings, i * 2 + 1)
+            if value == NONE {
+                if kind == Bind.Var { continue }
+                let _ = c.emit(.Undef)
+            } else {
+                c.named(value, target)?
+            }
+            c.pattern(target, if kind == Bind.Var { .Assign } else { .Init })?
+        },
+        // Made when the block started.
+        .Function { .. } => {},
+        .Class(class) => {
+            c.class_(class, A_EMPTY)?
+            c.init(c.ast.classes[class.to_u64()].name)
+        },
+        .Return(value) => {
+            if value == NONE { let _ = c.emit(.Undef) } else { c.expr(value)? }
+            let f = c.top()
+            if c.fns[f].is_async && c.fns[f].is_generator { let _ = c.emit(.Await) }
+            c.return_()
+        },
+        .Throw(value) => {
+            c.expr(value)?
+            c.mark(c.ast.places[value.to_u64()])
+            let _ = c.emit(.Throw)
+        },
+        .Break(label) => c.break_(label)?,
+        .Continue(label) => c.continue_(label)?,
+        .Block { body, names } => {
+            c.target(labels, false, false)
+            let mark = c.open(names, body)?
+            c.statements(body)?
+            c.close(mark)
+            c.end_target()
+        },
+        .If { test_, yes, no } => {
+            c.expr(test_)?
+            let to_no = c.emit(.JumpIfFalse(0))
+            c.statement(yes)?
+            if no == NONE { c.land(to_no) } else {
+                let to_end = c.emit(.Jump(0))
+                c.land(to_no)
+                c.statement(no)?
+                c.land(to_end)
+            }
+        },
+        .With { object, body } => {
+            let f = c.top()
+            let mark = (c.fns[f].locals.len(), c.fns[f].next_slot)
+            c.expr(object)?
+            let _ = c.emit(.ToObject)
+            let name = c.atoms.unique(Text.of_str("with"), .Private)
+            let slot = c.slot()
+            c.add_local(name, .Let, slot, true)
+            c.touch(mark.0, .ClearLocal(slot))
+            c.touch(mark.0, .SetLocal(slot))
+            c.withs.push((f, mark.0, name))
+            c.statement(body)?
+            let _ = c.withs.try_pop()
+            c.close(mark)
+        },
+        .While { test_, body } => {
+            c.target(labels, true, true)
+            let top = c.here()
+            c.expr(test_)?
+            let out = c.emit(.JumpIfFalse(0))
+            c.statement(body)?
+            c.land_continues()
+            let _ = c.emit(.Jump(top))
+            c.land(out)
+            c.end_target()
+        },
+        .DoWhile { test_, body } => {
+            c.target(labels, true, true)
+            let top = c.here()
+            c.statement(body)?
+            c.land_continues()
+            c.expr(test_)?
+            let _ = c.emit(.JumpIfTrue(top))
+            c.end_target()
+        },
+        .For { init, test_, step, body, names } => {
+            let mark = c.open(names, NO_SPAN)?
+            if init != NONE {
+                let completion = std.mem.replace(mut c.completion, NONE)
+                c.statement(init)?
+                c.completion = completion
+            }
+            c.target(labels, true, true)
+            let top = c.here()
+            let out = NONE
+            if test_ != NONE {
+                c.expr(test_)?
+                out = c.emit(.JumpIfFalse(0))
+            }
+            c.statement(body)?
+            c.land_continues()
+            // Closures made in this turn keep its variables; the next turn gets copies.
+            let f = c.top()
+            for i in mark.0..c.fns[f].locals.len() { c.touch(i, .Renew(c.fns[f].locals[i].slot)) }
+            if step != NONE { c.effect(step)? }
+            let _ = c.emit(.Jump(top))
+            if out != NONE { c.land(out) }
+            c.end_target()
+            c.close(mark)
+        },
+        .ForIn { declares, target, subject, body, names } => {
+            c.expr(subject)?
+            let _ = c.emit(.ForInKeys)
+            c.for_each(labels, declares, target, body, names, false, false)?
+        },
+        .ForOf { declares, target, subject, body, names, is_await } => {
+            c.expr(subject)?
+            c.for_each(labels, declares, target, body, names, true, is_await)?
+        },
+        .Try { body, param, names, handler, finalizer } => c.try_(body, param, names, handler, finalizer)?,
+        .Switch { subject, cases, names } => c.switch_(labels, subject, cases, names)?,
+        .Labeled { label, body } => {
+            c.labels = move labels
+            c.labels.push(label)
+            let is_loop = c.ast.s(body) is .While { .. } | .DoWhile { .. } | .For { .. } | .ForIn { .. } | .ForOf { .. } | .Switch { .. } | .Block { .. } | .Labeled { .. }
+            if is_loop { c.statement(body)? } else {
+                let own = std.mem.take(mut c.labels)
+                c.target(own, false, false)
+                c.statement(body)?
+                c.end_target()
+            }
+        },
+    }
+}
+
+/// The value to loop over is on the stack.
+fn Compiler.for_each(mut c: Compiler, labels: Vec<u32>, declares: Option<Bind>, target: u32, body: u32, names: Span, closes: bool, is_await: bool) fails { SyntaxError } {
+    let f = c.top()
+    let before = c.fns[f].next_slot
+    let slot = c.slots(2)
+    let _ = c.emit(if is_await { .GetAsyncIter(slot) } else { .GetIter(slot) })
+    let handler = if closes { c.emit(.PushTry(0)) } else { NONE }
+    c.target(labels, true, true)
+    let t = c.fns[f].targets.len() - 1
+    if closes {
+        c.fns[f].targets[t].leave = .Iterator
+        c.fns[f].targets[t].slot = slot
+    }
+    let top = c.here()
+    if is_await {
+        let _ = c.emit(.AsyncNext(slot))
+        let _ = c.emit(.Await)
+        let _ = c.emit(.AsyncStep)
+    } else {
+        let _ = c.emit(.ForNext(slot))
+    }
+    let out = c.emit(.Jump(0))
+    let mark = c.open(names, NO_SPAN)?
+    c.pattern(target, if declares is .Some(kind) && kind != Bind.Var { .Init } else { .Assign })?
+    c.statement(body)?
+    c.close(mark)
+    c.land_continues()
+    let _ = c.emit(.Jump(top))
+    c.land(out)
+    if closes {
+        let _ = c.emit(.PopTry)
+        let to_end = c.emit(.Jump(0))
+        c.land(handler)
+        let _ = c.emit(.IterCloseQuiet(slot))
+        let _ = c.emit(.Throw)
+        c.land(to_end)
+    }
+    c.end_target()
+    c.fns[f].next_slot = std.num.max(before, c.fns[f].floor)
+}
+
+fn Compiler.switch_(mut c: Compiler, labels: Vec<u32>, subject: u32, cases: Span, names: Span) fails { SyntaxError } {
+    let f = c.top()
+    let before = c.fns[f].next_slot
+    let slot = c.slot()
+    c.expr(subject)?
+    let _ = c.emit(.SetLocal(slot))
+    c.target(labels, false, true)
+    let mark = (c.fns[f].locals.len(), c.fns[f].next_slot)
+    c.declare(names)
+    for i in 0..cases.len / 2 { if c.ast.s(c.ast.item(cases, i * 2 + 1)) is .Block { body, .. } { c.hoist(body)? } }
+    let jumps: Vec<u32> = []
+    let fallback = NONE
+    for i in 0..cases.len / 2 {
+        let test_ = c.ast.item(cases, i * 2)
+        if test_ == NONE {
+            fallback = i
+            jumps.push(NONE)
+            continue
+        }
+        let _ = c.emit(.GetLocal(slot))
+        c.expr(test_)?
+        let _ = c.emit(.Bin(.StrictEq))
+        jumps.push(c.emit(.JumpIfTrue(0)))
+    }
+    let otherwise = c.emit(.Jump(0))
+    for i in 0..cases.len / 2 {
+        if i == fallback { c.land(otherwise) } else { c.land(jumps[i.to_u64()]) }
+        // A case can be entered without passing the ones before it, so nothing counts as set.
+        for k in mark.0..c.fns[f].locals.len() { if c.fns[f].locals[k].kind != Bind.Function { c.fns[f].locals[k].is_set = false } }
+        if c.ast.s(c.ast.item(cases, i * 2 + 1)) is .Block { body, .. } { c.statements(body)? }
+    }
+    if fallback == NONE { c.land(otherwise) }
+    c.close(mark)
+    c.end_target()
+    c.fns[f].next_slot = std.num.max(before, c.fns[f].floor)
+}
+
+/// `finally` is one piece of code that several paths run through: the normal one, a `return`, a
+/// `break`, an error. Each notes where to go on before it jumps there.
+fn Compiler.try_(mut c: Compiler, body: u32, param: u32, names: Span, handler: u32, finalizer: u32) fails { SyntaxError } {
+    let f = c.top()
+    let before = c.fns[f].next_slot
+    let back = NONE
+    let outer = NONE
+    if finalizer != NONE {
+        back = c.slot()
+        outer = c.emit(.PushTry(0))
+        c.target([], false, false)
+        let t = c.fns[f].targets.len() - 1
+        c.fns[f].targets[t].leave = .Finally
+        c.fns[f].targets[t].slot = back
+    }
+    if handler == NONE { c.statement(body)? } else {
+        let inner = c.emit(.PushTry(0))
+        c.target([], false, false)
+        c.fns[f].targets[c.fns[f].targets.len() - 1].leave = .Try
+        c.statement(body)?
+        c.end_target()
+        let _ = c.emit(.PopTry)
+        let to_end = c.emit(.Jump(0))
+        c.land(inner)
+        let mark = c.open(names, NO_SPAN)?
+        if param == NONE { let _ = c.emit(.Pop) } else { c.pattern(param, .Init)? }
+        c.statement(handler)?
+        c.close(mark)
+        c.land(to_end)
+    }
+    if finalizer == NONE { return }
+    let calls = c.fns[f].targets[c.fns[f].targets.len() - 1].calls.clone()
+    c.end_target()
+    let _ = c.emit(.PopTry)
+    let _ = c.emit(.Gosub(back))
+    calls.push(c.emit(.Jump(0)))
+    let to_end = c.emit(.Jump(0))
+    c.land(outer)
+    let error = c.slot()
+    let _ = c.emit(.SetLocal(error))
+    let _ = c.emit(.Gosub(back))
+    calls.push(c.emit(.Jump(0)))
+    let _ = c.emit(.GetLocal(error))
+    let _ = c.emit(.Throw)
+    for call in calls { c.land(call) }
+    let completion = std.mem.replace(mut c.completion, NONE)
+    c.statement(finalizer)?
+    c.completion = completion
+    let _ = c.emit(.Ret(back))
+    c.land(to_end)
+    c.fns[f].next_slot = std.num.max(before, c.fns[f].floor)
+}
+
+// Leaving loops and blocks
+
+fn Compiler.target(mut c: Compiler, labels: Vec<u32>, is_loop: bool, is_plain: bool) {
+    let f = c.top()
+    c.fns[f].targets.push(Target { labels: labels.clone(), is_loop, is_plain, leave: .Nothing, slot: 0, breaks: [], continues: [], calls: [] })
+}
+
+fn Compiler.end_target(mut c: Compiler) {
+    let f = c.top()
+    let breaks = c.fns[f].targets[c.fns[f].targets.len() - 1].breaks.clone()
+    for jump in breaks { c.land(jump) }
+    let _ = try c.fns[f].targets.pop()
+}
+
+fn Compiler.land_continues(mut c: Compiler) {
+    let f = c.top()
+    for jump in c.fns[f].targets[c.fns[f].targets.len() - 1].continues.clone() { c.land(jump) }
+}
+
+/// What has to happen when control jumps out of target `t`.
+fn Compiler.leave(mut c: Compiler, t: u64) {
+    let f = c.top()
+    let slot = c.fns[f].targets[t].slot
+    match c.fns[f].targets[t].leave {
+        .Nothing => {},
+        .Try => { let _ = c.emit(.PopTry) },
+        .Iterator => {
+            let _ = c.emit(.PopTry)
+            let _ = c.emit(.IterClose(slot))
+        },
+        .Finally => {
+            let _ = c.emit(.PopTry)
+            let _ = c.emit(.Gosub(slot))
+            let jump = c.emit(.Jump(0))
+            c.fns[f].targets[t].calls.push(jump)
+        },
+    }
+}
+
+fn Compiler.break_(mut c: Compiler, label: u32) fails { SyntaxError } {
+    let f = c.top()
+    let t = c.fns[f].targets.len()
+    while t > 0 {
+        t -= 1
+        c.leave(t)
+        if if label == NONE { c.fns[f].targets[t].is_plain } else { c.fns[f].targets[t].labels.contains(label) } {
+            let jump = c.emit(.Jump(0))
+            c.fns[f].targets[t].breaks.push(jump)
+            return
+        }
+    }
+    fail SyntaxError { message: "`break` outside a loop", at: 0 }
+}
+
+fn Compiler.continue_(mut c: Compiler, label: u32) fails { SyntaxError } {
+    let f = c.top()
+    let t = c.fns[f].targets.len()
+    while t > 0 {
+        t -= 1
+        if c.fns[f].targets[t].is_loop && (label == NONE || c.fns[f].targets[t].labels.contains(label)) {
+            let jump = c.emit(.Jump(0))
+            c.fns[f].targets[t].continues.push(jump)
+            return
+        }
+        c.leave(t)
+    }
+    fail SyntaxError { message: "`continue` outside a loop", at: 0 }
+}
+
+/// Returns the value on the stack, passing through every `finally` on the way out.
+fn Compiler.return_(mut c: Compiler) {
+    let f = c.top()
+    let t = c.fns[f].targets.len()
+    while t > 0 {
+        t -= 1
+        c.leave(t)
+    }
+    c.finish_return()
+}

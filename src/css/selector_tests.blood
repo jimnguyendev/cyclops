@@ -1,0 +1,50 @@
+namespace cyclops.css
+
+fn ids(source: str, selector: str) -> str fails { BadSelector } {
+    let doc = cyclops.html.parse(source)
+    let found = parse(selector)?.select(doc, 0, false)
+    std.text.join([doc.attr(id, "id") ?? "?" for id in found], " ")
+}
+
+test "combinators" {
+    let page = "<div id=a class='box big'><p id=b><i id=c></i></p><i id=d></i><i id=e></i></div>"
+    assert ids(page, "div i")? == "c d e"
+    assert ids(page, "div > i")? == "d e"
+    assert ids(page, "p + i")? == "d"
+    assert ids(page, "p ~ i")? == "d e"
+    assert ids(page, ".big, #c")? == "a c"
+    assert ids(page, "div.box.big > p > i:first-child")? == "c"
+}
+
+test "attributes" {
+    let page = "<a id=a href='/x.png'></a><a id=b href='https://y'></a><a id=c></a>"
+    assert ids(page, "a[href]")? == "a b"
+    assert ids(page, "[href^=https]")? == "b"
+    assert ids(page, "a[href$='.png']")? == "a"
+    assert ids(page, "[id=\"c\"]")? == "c"
+}
+
+test "what is not a selector is refused" {
+    for bad in ["", "div >", "..a", "a[", "a[b", "a[b=", "a:nope", ",", "a:not(", "a b)", "1a"] {
+        assert (try parse(bad)).is_err()
+    }
+}
+
+test "pseudo classes" {
+    let page = "<ul id=u><li id=a><li id=b class=x><li id=c><b id=d></b></ul><input id=i disabled><input id=k type=checkbox checked>"
+    assert ids(page, "li:nth-child(odd)")? == "a c"
+    assert ids(page, "li:nth-last-child(-n+2)")? == "b c"
+    assert ids(page, "li:not(.x):not(:first-child)")? == "c"
+    assert ids(page, ":is(li, b):has(> b)")? == "c"
+    assert ids(page, "li:has(+ .x)")? == "a"
+    assert ids(page, "input:enabled, input:disabled")? == "i k"
+    assert ids(page, ":checked")? == "k"
+    assert ids(page, "b:only-child")? == "d"
+    assert ids(page, "li:hover")? == ""
+}
+
+test "names with escapes, as Tailwind writes them" {
+    assert ids("<i id=a class='md:w-1/2'></i>", ".md\\:w-1\\/2")? == "a"
+    assert ids("<i id='1a'></i>", "#\\31 a")? == "1a"
+    assert ids("<i id=a data-x='A B'></i>", "[data-x = 'a b' i]")? == "a"
+}

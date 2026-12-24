@@ -1,0 +1,60 @@
+namespace cyclops.net
+
+test "a status line and its headers" {
+    let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nX-A:  b \r\n\r\n"
+    assert status_line(head) == Option.Some((404u64, "Not Found"))
+    assert header(parse_headers(head), "x-a") == Option.Some("b")
+    assert status_line("SSH-2.0") == .None
+}
+
+test "chunks may be cut anywhere" {
+    let raw = "5;x=1\r\nhello\r\nA\r\n0123456789\r\n0\r\nX: y\r\n\r\n"
+    let bytes = std.bytes.of_str(raw)
+    for cut in 0..bytes.len() {
+        let d = Dechunker {}
+        let out: Vec<u8> = []
+        let _ = d.push(bytes.view_of()[0..cut], mut out)
+        assert !d.is_done()
+        let _ = d.push(bytes.view_of()[cut..bytes.len()], mut out)
+        assert d.is_done()
+        assert out == std.bytes.of_str("hello0123456789")
+    }
+    let bad = Dechunker {}
+    let out: Vec<u8> = []
+    let _ = bad.push(std.bytes.of_str("zz\r\n"), mut out)
+    assert bad.is_bad()
+}
+
+test "cookies go back only where they came from" {
+    let jar = Jar {}
+    let url = cyclops.url.parse("https://a.shop.example/x/y?q=1")?
+    jar.set(url, "one=1", 0.0, false)
+    jar.set(url, "two=2; Domain=shop.example; Path=/; Secure; HttpOnly", 0.0, false)
+    jar.set(url, "evil=1; Domain=other.example", 0.0, false)
+    jar.set(url, "wide=1; Domain=example", 0.0, false)
+    assert jar.header(url, 0.0, true, false) == "one=1; two=2"
+    assert jar.header(url, 0.0, true, true) == "one=1"
+    assert jar.header(cyclops.url.parse("https://b.shop.example/x/z")?, 0.0, true, false) == "two=2"
+    assert jar.header(cyclops.url.parse("http://b.shop.example/x/z")?, 0.0, true, false) == ""
+    jar.set(url, "one=; Max-Age=0", 5.0, false)
+    jar.set(url, "two=9", 5.0, true)
+    assert jar.header(url, 5.0, true, true) == "two=9"
+}
+
+test "dates and sites" {
+    assert parse_date("Wed, 21 Oct 2026 07:28:00 GMT") == Option.Some(1792567680000.0)
+    assert parse_date("Thursday, 01-Jan-70 00:00:00 GMT") == Option.Some(0.0)
+    assert parse_date("soon") == .None
+    assert site_of("a.b.example.co.uk") == "example.co.uk"
+    assert site_of("chat.example.com") == "example.com"
+}
+
+test "a frame goes there and back" {
+    for size in [0u64, 5, 126, 70000] {
+        let data = std.Vec.filled(size, 7u8)
+        let bytes = frame(.Binary, data, .Some([1u8, 2, 3, 4])).into_vec()
+        let got = take_frame(mut bytes, true)?
+        if got is .Some(f) { assert f.payload == data } else { assert false }
+        assert bytes.is_empty()
+    }
+}

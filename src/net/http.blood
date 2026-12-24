@@ -1,0 +1,111 @@
+/// HTTP/1.1 as text: writing a request, reading an answer.
+namespace cyclops.net
+
+/// Where the header block ends, blank line included.
+pub fn head_end(raw: [u8]) -> Option<u64> {
+    if raw.len < 4 { return .None }
+    for i in 0..raw.len - 3 {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' { return .Some(i + 4) }
+    }
+    .None
+}
+
+pub fn parse_headers(head: str) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = []
+    let lines = head.split("\r\n")
+    for i in 1..lines.len() {
+        let line: view str = lines[i]
+        let colon = line.find(":") ?? continue
+        headers.push((cyclops.html.lower(line[0..colon].trim()), line[colon + 1..line.len()].trim().clone()))
+    }
+    headers
+}
+
+pub fn header(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers { if h.0 == name { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// How the end of a body is found.
+@derive(Copy)
+pub enum Framing { Nothing, Length(u64), Chunked, UntilClosed }
+
+pub fn framing(method: str, status: u64, headers: Vec<(str, str)>) -> Framing {
+    if method == "HEAD" || status == 204 || status == 304 || status < 200 { return .Nothing }
+    if cyclops.html.lower(header(headers, "transfer-encoding") ?? "").contains("chunked") { return .Chunked }
+    match header(headers, "content-length") {
+        .Some(text) => .Length(std.num.parse_u64(text) ?? 0),
+        .None => .UntilClosed,
+    }
+}
+
+/// `HTTP/1.1 404 Not Found` is `(404, "Not Found")`.
+pub fn status_line(head: str) -> Option<(u64, str)> {
+    if !head.starts_with("HTTP/1.") { return .None }
+    let line: view str = head[0..head.find("\r\n") ?? head.len()]
+    let space = line.find(" ") ?? return .None
+    let rest: view str = line[space + 1..line.len()]
+    let end = rest.find(" ") ?? rest.len()
+    let code = std.num.parse_u64(rest[0..end]) ?? return .None
+    .Some((code, if end < rest.len() { rest[end + 1..rest.len()].clone() } else { "" }))
+}
+
+/// Reads a chunked body piece by piece: `5\r\nhello\r\n0\r\n\r\n` is `hello`.
+pub struct Dechunker { left: u64 = 0, state: ChunkState = .Size, size: u64 = 0, digits: u64 = 0, seen: u64 = 0 }
+
+@derive(Copy, Eq)
+priv enum ChunkState { Size, Extension, Data, DataEnd, Trailer, Done, Bad }
+
+pub fn Dechunker.is_done(d: Dechunker) -> bool { d.state == ChunkState.Done }
+pub fn Dechunker.is_bad(d: Dechunker) -> bool { d.state == ChunkState.Bad }
+
+/// Answers how many bytes of `input` belonged to the body and its framing.
+pub fn Dechunker.push(mut d: Dechunker, input: [u8], mut out: Vec<u8>) -> u64 {
+    let at: u64 = 0
+    while at < input.len {
+        let c = input[at]
+        match d.state {
+            .Size => {
+                let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 16 }
+                if digit < 16 {
+                    d.size = d.size * 16 + digit
+                    d.digits += 1
+                    if d.digits > 8 { d.state = .Bad }
+                } else if d.digits == 0 { d.state = .Bad } else if c == '\n' { d.start_chunk() } else { d.state = .Extension }
+                at += 1
+            },
+            .Extension => {
+                if c == '\n' { d.start_chunk() }
+                at += 1
+            },
+            .Data => {
+                let n = std.num.min(d.left, input.len - at)
+                out.push_bytes(input[at..at + n])
+                at += n
+                d.left -= n
+                if d.left == 0 { d.state = .DataEnd }
+            },
+            .DataEnd => {
+                if c == '\n' { d.state = .Size }
+                at += 1
+            },
+            .Trailer => {
+                // Lines until an empty one.
+                if c == '\n' {
+                    if d.seen == 0 { d.state = .Done }
+                    d.seen = 0
+                } else if c != '\r' { d.seen += 1 }
+                at += 1
+            },
+            .Done | .Bad => return at,
+        }
+    }
+    at
+}
+
+priv fn Dechunker.start_chunk(mut d: Dechunker) {
+    d.left = d.size
+    d.state = if d.size == 0 { .Trailer } else { .Data }
+    d.size = 0
+    d.digits = 0
+}

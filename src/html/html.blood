@@ -1,0 +1,489 @@
+/// HTML text in, DOM tree out.
+///
+/// A browser never rejects a page, so this parser has no error type: a missing `</li>`, a stray
+/// `</div>` or a lone `<` all have an answer. The HTML standard describes 23 insertion modes for
+/// that; the handful of rules here cover pages that are roughly well formed.
+namespace cyclops.html
+
+struct Parser {
+    at: u64
+    /// Open elements, outermost first. New nodes go into the last one.
+    open: Vec<u64>
+    /// `None` when parsing a fragment for `innerHTML`, which gets no head or body of its own.
+    shell: Option<Shell>
+}
+
+@derive(Copy)
+struct Shell { root: u64, html: u64, head: u64, body: u64, in_body: bool }
+
+pub fn parse(source: str) -> cyclops.dom.Document {
+    let doc = cyclops.dom.Document.new()
+    // An element has two tags and, as a rule, a text next to it.
+    let bytes: [u8] = source
+    let tags: u64 = 64
+    for i in 0..bytes.len { if bytes[i] == '<' { tags += 1 } }
+    doc.nodes.reserve(tags + tags / 8)
+    parse_page(mut doc, cyclops.dom.ROOT, source)
+    doc
+}
+
+/// Fills an empty document node with a whole page.
+pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str) {
+    let html = doc.create_element("html")
+    let head = doc.create_element("head")
+    let body = doc.create_element("body")
+    let _ = doc.append(root, html)
+    let _ = doc.append(html, head)
+    let _ = doc.append(html, body)
+    let p = Parser { at: 0, open: [head], shell: .Some(Shell { root, html, head, body, in_body: false }) }
+    run(mut p, source, mut doc)
+}
+
+/// Keeps the quoted names of `<!DOCTYPE html PUBLIC "-//W3C//..." "http://...">`.
+fn doctype_ids(mut doc: cyclops.dom.Document, id: u64, text: str, is_system: bool) {
+    let quoted: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let quote = text.byte(at)
+        at += 1
+        if quote != '"' && quote != '\'' { continue }
+        let start = at
+        while at < text.len() && text.byte(at) != quote { at += 1 }
+        quoted.push(text[start..at].clone())
+        at += 1
+    }
+    if quoted.is_empty() { return }
+    doc.set_attr(id, if is_system { "system" } else { "public" }, quoted[0])
+    if quoted.len() > 1 { doc.set_attr(id, "system", quoted[1]) }
+}
+
+/// Replaces the children of `parent` with the parsed `source`.
+pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
+    doc.clear_children(parent)
+    let p = Parser { at: 0, open: [parent], shell: .None }
+    run(mut p, source, mut doc)
+}
+
+fn run(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
+    while p.at < s.len() {
+        if s.byte(p.at) != '<' {
+            text(mut p, s, mut doc)
+        } else if starts_at(s, p.at, "<!--") {
+            comment(mut p, s, mut doc)
+        } else if starts_at(s, p.at, "<!") || starts_at(s, p.at, "<?") {
+            let from = p.at + 2
+            p.at = after(s, p.at, ">")
+            if p.shell is .Some(shell) && p.at > from + 8 && lower(s[from..from + 7]) == "doctype" && doc.nodes[shell.html].prev == cyclops.dom.NIL {
+                let rest = lower(s[from + 7..p.at - 1]).trim().clone()
+                let id = doc.add(.Doctype, rest[0..rest.find(" ") ?? rest.len()], "")
+                doctype_ids(mut doc, id, s[from + 7..p.at - 1], rest.contains(" system"))
+                let _ = doc.insert_before(shell.root, id, shell.html)
+            }
+        } else if starts_at(s, p.at, "</") {
+            end_tag(mut p, s, mut doc)
+        } else if p.at + 1 < s.len() && is_letter(s.byte(p.at + 1)) {
+            start_tag(mut p, s, mut doc)
+        } else {
+            text(mut p, s, mut doc)
+        }
+    }
+}
+
+fn current(p: Parser) -> u64 { p.open[p.open.len() - 1] }
+
+/// What goes into a `<template>` goes into its content instead.
+fn insert(p: Parser, mut doc: cyclops.dom.Document, id: u64) {
+    let holder = current(p)
+    if doc.nodes[holder].content != cyclops.dom.NIL && p.open.len() > 1 { holder = doc.nodes[holder].content }
+    let _ = doc.append(holder, id)
+}
+
+/// The first thing that cannot be in the head opens the body.
+fn enter_body(mut p: Parser) {
+    if p.shell is .Some(shell) {
+        // A `<template>` in the head keeps what follows until it ends.
+        if !shell.in_body && p.open.len() == 1 {
+            p.open = [shell.body]
+            p.shell = .Some(Shell { in_body: true, ..shell })
+        }
+    }
+}
+
+fn text(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
+    let end = find(s, p.at + 1, "<")
+    let content: view str = s[p.at..end]
+    p.at = end
+    if p.shell is .Some(shell) {
+        if !shell.in_body {
+            if content.trim().is_empty() { return }
+            enter_body(mut p)
+        }
+    }
+    let id = doc.create_text(decode_entities(content))
+    insert(p, mut doc, id)
+}
+
+fn comment(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
+    let start = p.at + 4
+    let end = find(s, start, "-->")
+    let id = doc.create_comment(s[start..end])
+    insert(p, mut doc, id)
+    p.at = std.num.min(end + 3, s.len())
+}
+
+fn end_tag(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
+    let start = p.at + 2
+    let end = name_end(s, start)
+    let name = lower(s[start..end])
+    p.at = after(s, end, ">")
+    if name == "head" {
+        enter_body(mut p)
+        return
+    }
+    if name == "body" || name == "html" { return }
+    // Index 0 is the element the parser started in; only what it opened itself may be closed.
+    let i = p.open.len()
+    while i > 1 {
+        i -= 1
+        if lower(doc.nodes[p.open[i]].name) == name {
+            p.open.truncate(i)
+            return
+        }
+    }
+    // Two end tags that mean something without a start.
+    if name is "p" | "br" {
+        enter_body(mut p)
+        let id = doc.create_element(name)
+        insert(p, mut doc, id)
+    }
+}
+
+fn start_tag(mut p: Parser, s: str, mut doc: cyclops.dom.Document) {
+    let name_from = p.at + 1
+    let name_to = name_end(s, name_from)
+    let name = lower(s[name_from..name_to])
+    p.at = name_to
+    let attrs: Vec<cyclops.dom.Attr> = []
+    let self_closing = attributes(mut p, s, mut attrs)
+
+    if p.shell is .Some(shell) {
+        let existing: Option<u64> = match name {
+            "html" => .Some(shell.html),
+            "head" => .Some(shell.head),
+            "body" => .Some(shell.body),
+            _ => .None,
+        }
+        if existing is .Some(id) {
+            if name == "body" { enter_body(mut p) }
+            for attr in attrs { doc.set_attr(id, attr.name, attr.value) }
+            return
+        }
+        if !is_head_element(name) { enter_body(mut p) }
+    }
+
+    close_implied(mut p, doc, name)
+    // Rows live in a `tbody`, whether the page says so or not.
+    if name == "tr" && doc.nodes[current(p)].name == "table" {
+        let body = doc.create_element("tbody")
+        insert(p, mut doc, body)
+        p.open.push(body)
+    }
+    let space = space_of(p, doc, name)
+    let id = doc.create_element(if space == cyclops.dom.Space.Svg { svg_name(name) } else { name })
+    if name == "template" && space == cyclops.dom.Space.Html {
+        let content = doc.add(.Fragment, "", "")
+        doc.nodes[id].content = content
+    }
+    doc.nodes[id].space = space
+    if space == cyclops.dom.Space.Svg { for i in 0..attrs.len() { attrs[i].name = svg_attr(attrs[i].name) } }
+    if !attrs.is_empty() { doc.nodes[id].attrs = Vec.with_capacity(attrs.len()) }
+    for attr in attrs { doc.set_attr(id, attr.name, attr.value) }
+    insert(p, mut doc, id)
+    if is_raw_text(name) && space == cyclops.dom.Space.Html {
+        let end = find_end_tag(s, p.at, name)
+        if end > p.at {
+            let content: view str = s[p.at..end]
+            let decoded = if name == "title" || name == "textarea" { decode_entities(content) } else { content.to_owned() }
+            let child = doc.create_text(decoded)
+            let _ = doc.append(id, child)
+        }
+        p.at = after(s, end, ">")
+        return
+    }
+    // Only foreign elements such as `<path/>` close themselves; `<div/>` is an open div.
+    if cyclops.dom.is_void(name) || (self_closing && space != cyclops.dom.Space.Html) { return }
+    p.open.push(id)
+}
+
+fn space_of(p: Parser, doc: cyclops.dom.Document, name: str) -> cyclops.dom.Space {
+    if name == "svg" { return .Svg }
+    if name == "math" { return .Math }
+    let holder = current(p)
+    if doc.nodes[holder].name is "foreignObject" | "desc" { return .Html }
+    if doc.nodes[holder].name == "title" { return .Html }
+    doc.nodes[holder].space
+}
+
+/// SVG names have capital letters, which the parser has made small.
+fn svg_name(name: str) -> str {
+    match name {
+        "foreignobject" => "foreignObject", "lineargradient" => "linearGradient", "radialgradient" => "radialGradient", "clippath" => "clipPath"
+        "textpath" => "textPath", "animatetransform" => "animateTransform", "animatemotion" => "animateMotion", "fegaussianblur" => "feGaussianBlur"
+        "feoffset" => "feOffset", "feblend" => "feBlend", "fecolormatrix" => "feColorMatrix", "fecomposite" => "feComposite", "feflood" => "feFlood"
+        "femerge" => "feMerge", "femergenode" => "feMergeNode", "fedropshadow" => "feDropShadow", "feimage" => "feImage"
+        _ => name.clone(),
+    }
+}
+
+fn svg_attr(name: str) -> str {
+    match name {
+        "viewbox" => "viewBox", "preserveaspectratio" => "preserveAspectRatio", "gradientunits" => "gradientUnits", "gradienttransform" => "gradientTransform"
+        "patternunits" => "patternUnits", "patterntransform" => "patternTransform", "clippathunits" => "clipPathUnits", "maskunits" => "maskUnits"
+        "stddeviation" => "stdDeviation", "filterunits" => "filterUnits", "markerwidth" => "markerWidth", "markerheight" => "markerHeight"
+        "refx" => "refX", "refy" => "refY", "pathlength" => "pathLength", "textlength" => "textLength", "attributename" => "attributeName"
+        "repeatcount" => "repeatCount", "tablevalues" => "tableValues", "startoffset" => "startOffset", "spreadmethod" => "spreadMethod"
+        _ => name.clone(),
+    }
+}
+
+/// `<li>` ends an open `<li>`, a block ends an open `<p>`, and so on.
+fn close_implied(mut p: Parser, doc: cyclops.dom.Document, name: str) {
+    while p.open.len() > 1 {
+        let inner: view str = doc.nodes[current(p)].name
+        let closes = match inner {
+            "li" => name == "li",
+            "option" => name is "option" | "optgroup",
+            "dt" | "dd" => name == "dt" || name == "dd",
+            "td" | "th" => name == "td" || name == "th" || name == "tr",
+            "tr" => name is "tr" | "tbody" | "thead" | "tfoot",
+            "tbody" | "thead" | "tfoot" => name is "tbody" | "thead" | "tfoot",
+            "optgroup" => name == "optgroup",
+            "p" => is_block(name),
+            _ => false,
+        }
+        if !closes { return }
+        p.open.truncate(p.open.len() - 1)
+    }
+}
+
+/// Reads up to and including the closing `>`. Returns whether the tag ended in `/>`.
+fn attributes(mut p: Parser, s: str, mut attrs: Vec<cyclops.dom.Attr>) -> bool {
+    let slash = false
+    while p.at < s.len() {
+        let c = s.byte(p.at)
+        if c == '>' {
+            p.at += 1
+            return slash
+        }
+        if is_space(c) || c == '/' {
+            slash = c == '/'
+            p.at += 1
+            continue
+        }
+        slash = false
+        let from = p.at
+        // An attribute may start with `=`; stepping over one byte keeps the loop moving.
+        p.at += 1
+        while p.at < s.len() && !ends_attr_name(s.byte(p.at)) { p.at += 1 }
+        let name = lower(s[from..p.at])
+        skip_spaces(mut p, s)
+        let value = ""
+        if p.at < s.len() && s.byte(p.at) == '=' {
+            p.at += 1
+            skip_spaces(mut p, s)
+            value = attr_value(mut p, s)
+        }
+        let seen = attrs.filter { attr => attr.name == name }
+        if seen.is_empty() { attrs.push(cyclops.dom.Attr { name, value }) }
+    }
+    false
+}
+
+fn attr_value(mut p: Parser, s: str) -> str {
+    if p.at >= s.len() { return "" }
+    let quote = s.byte(p.at)
+    if quote == '"' || quote == '\'' {
+        let from = p.at + 1
+        let end = find(s, from, if quote == '"' { "\"" } else { "'" })
+        p.at = std.num.min(end + 1, s.len())
+        return decode_entities(s[from..end])
+    }
+    let from = p.at
+    while p.at < s.len() && !is_space(s.byte(p.at)) && s.byte(p.at) != '>' { p.at += 1 }
+    decode_entities(s[from..p.at])
+}
+
+fn skip_spaces(mut p: Parser, s: str) {
+    while p.at < s.len() && is_space(s.byte(p.at)) { p.at += 1 }
+}
+
+fn ends_attr_name(c: u8) -> bool { is_space(c) || c == '=' || c == '>' || c == '/' }
+fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+fn name_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' { i += 1 }
+    i
+}
+
+/// Where `needle` starts at or after `from`, or the end of the text.
+fn find(s: str, from: u64, needle: str) -> u64 {
+    if from >= s.len() { return s.len() }
+    s.find_from(needle, from) ?? s.len()
+}
+
+fn after(s: str, from: u64, needle: str) -> u64 {
+    std.num.min(find(s, from, needle) + needle.len(), s.len())
+}
+
+fn starts_at(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(at + i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+/// `</script` in any case, so that `"</b>"` inside a script does not end it.
+fn find_end_tag(s: str, from: u64, name: str) -> u64 {
+    let at = from
+    while true {
+        at = find(s, at, "</")
+        if at >= s.len() { return s.len() }
+        let end = std.num.min(at + 2 + name.len(), s.len())
+        let same = true
+        for i in at + 2..end {
+            if lower_byte(s.byte(i)) != name.byte(i - at - 2) { same = false }
+        }
+        if same && end - at - 2 == name.len() { return at }
+        at += 2
+    }
+    s.len()
+}
+
+pub fn lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+pub fn lower(s: view str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(lower_byte(s.byte(i))) }
+    out.to_str() ?? s.to_owned()
+}
+
+fn is_raw_text(name: str) -> bool {
+    match name { "script" | "style" | "title" | "textarea" | "noscript" | "iframe" | "xmp" | "noembed" | "noframes" => true, _ => false }
+}
+
+fn is_head_element(name: str) -> bool {
+    match name {
+        "title" | "meta" | "link" | "script" | "style" | "base" | "noscript" | "template" => true,
+        _ => false,
+    }
+}
+
+fn is_block(name: str) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "div" | "dl" | "fieldset" | "footer" | "form" => true,
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "main" | "nav" | "ol" | "p" | "pre" => true,
+        "section" | "table" | "ul" => true,
+        _ => false,
+    }
+}
+
+/// `&lt;` and `&#225;` become the characters they stand for. An unknown name stays as written.
+pub fn decode_entities(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    while true {
+        let amp = find(s, start, "&")
+        out.push(s[start..amp])
+        if amp >= s.len() { break }
+        let end = find(s, amp, ";")
+        let char = if end < s.len() && end - amp <= 10 { entity(s[amp + 1..end]) } else { "" }
+        if char.is_empty() {
+            out.push("&")
+            start = amp + 1
+        } else {
+            out.push(char)
+            start = end + 1
+        }
+    }
+    out
+}
+
+fn entity(name: str) -> str {
+    if name.len() > 1 && name.byte(0) == '#' {
+        let hex = name.len() > 2 && lower_byte(name.byte(1)) == 'x'
+        let code = if hex { parse_digits(name, 2, 16) } else { parse_digits(name, 1, 10) }
+        return match code { .Some(c) => char_str(c), .None => "" }
+    }
+    let low: u64 = 0
+    let high = ENTITIES.len
+    while low < high {
+        let middle = (low + high) / 2
+        if ENTITIES[middle].0 < name { low = middle + 1 } else { high = middle }
+    }
+    if low < ENTITIES.len && ENTITIES[low].0 == name { char_str(ENTITIES[low].1) } else { "" }
+}
+
+pub fn parse_digits(s: str, from: u64, base: u32) -> Option<u32> {
+    if from >= s.len() { return .None }
+    let value: u32 = 0
+    for i in from..s.len() {
+        let c = lower_byte(s.byte(i))
+        let digit: u32 = if c >= '0' && c <= '9' {
+            (c - '0').to_u32()
+        } else if c >= 'a' && c <= 'f' {
+            (c - 'a').to_u32() + 10
+        } else {
+            99
+        }
+        if digit >= base || value > 0x10ffff { return .None }
+        value = value * base + digit
+    }
+    .Some(value)
+}
+
+/// A code point as UTF-8 text; U+FFFD for the ones UTF-8 cannot hold.
+pub fn char_str(code: u32) -> str {
+    let c = if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) || code == 0 { 0xfffd } else { code }
+    let out = std.bytes.Bytes.new()
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+    out.to_str() ?? ""
+}
+
+/// Bytes to text. Bytes that are not UTF-8 become U+FFFD instead of losing the page.
+pub fn decode_utf8(body: [u8]) -> str {
+    let whole: Option<str> = try { Option.Some(std.text.from_utf8_slice(body)?) } catch { std.Malformed { .. } => .None }
+    if whole is .Some(text) { return text.clone() }
+    let out = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < body.len {
+        let size: u64 = match body[at] { c if c < 0x80 => 1, c if c < 0xe0 => 2, c if c < 0xf0 => 3, _ => 4 }
+        let end = std.num.min(at + size, body.len)
+        let good = (try std.text.from_utf8_slice(body[at..end])).is_ok()
+        if !good {
+            out.push(std.text.from_utf8_slice(body[start..at]) ?? "")
+            out.push("\u{fffd}")
+            start = at + 1
+        }
+        at = if good { end } else { at + 1 }
+    }
+    out.push(std.text.from_utf8_slice(body[start..body.len]) ?? "")
+    out
+}

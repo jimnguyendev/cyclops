@@ -1,0 +1,132 @@
+/// URLs: taking one apart, and resolving a link against the page it is on.
+namespace cyclops.url
+
+pub struct Url {
+    pub scheme: str
+    /// Host name without the port. Empty for `file`.
+    pub host: str
+    pub port: u16
+    /// Path and query, always starting with `/`. The fragment never leaves the browser.
+    pub path: str
+}
+
+@derive(Show)
+pub struct BadUrl { pub text: str }
+
+priv fn default_port(scheme: str) -> u16 {
+    match scheme { "http" | "ws" => 80, "https" | "wss" => 443, _ => 0 }
+}
+
+pub fn parse(text: view str) -> Url fails { BadUrl } {
+    let bad = BadUrl { text: text.to_owned() }
+    let trimmed = text.trim()
+    let sep = trimmed.find("://") ?? fail bad.clone()
+    let scheme = cyclops.html.lower(trimmed[0..sep])
+    if !(scheme is "http" | "https" | "ws" | "wss" | "file") { fail move bad }
+    let rest: view str = trimmed[sep + 3..trimmed.len()]
+    let end = authority_end(rest)
+    let path = drop_fragment(rest[end..rest.len()])
+    if path.is_empty() || path.byte(0) != '/' { path = "/${path}" }
+    if scheme == "file" { return Url { scheme, host: "", port: 0, path } }
+
+    let authority: view str = rest[0..end]
+    // `https://good.example@evil.example/` is a login on evil.example; refuse instead of guessing.
+    if authority.is_empty() || authority.contains("@") { fail move bad }
+    let bracket: u64 = if authority.starts_with("[") { authority.find("]") ?? fail bad.clone() } else { 0 }
+    let colon = authority.find_from(":", bracket) ?? authority.len()
+    let host = cyclops.html.lower(authority[0..colon])
+    if host.is_empty() { fail move bad }
+    let port = default_port(scheme)
+    if colon + 1 < authority.len() {
+        let number = try { std.num.parse_u64(authority[colon + 1..authority.len()])? } catch { _ => fail move bad }
+        if number == 0 || number > 65535 { fail move bad }
+        port = number.to_u16()
+    }
+    Url { scheme, host, port, path }
+}
+
+priv fn authority_end(rest: str) -> u64 {
+    for i in 0..rest.len() {
+        if rest.byte(i) is '/' | '?' | '#' { return i }
+    }
+    rest.len()
+}
+
+priv fn drop_fragment(path: str) -> str {
+    let end = path.find("#") ?? path.len()
+    let out = ""
+    let from: u64 = 0
+    // Spaces and letters beyond ASCII are not allowed on the wire.
+    for i in 0..end {
+        let c = path.byte(i)
+        if c > 32 && c < 127 { continue }
+        out.push(path[from..i])
+        out.push("%")
+        out.push(HEX[(c / 16).to_u64()])
+        out.push(HEX[(c % 16).to_u64()])
+        from = i + 1
+    }
+    out.push(path[from..end])
+    out
+}
+
+priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+
+/// The host as the `Host` header wants it: with the port only when it is not the usual one.
+pub fn Url.authority(u: Url) -> str {
+    if u.port == default_port(u.scheme) { u.host.clone() } else { "${u.host}:${u.port}" }
+}
+
+pub fn Url.origin(u: Url) -> str { "${u.scheme}://${u.authority()}" }
+pub fn Url.to_text(u: Url) -> str { "${u.origin()}${u.path}" }
+
+/// What `link` means on the page `base`.
+pub fn Url.resolve(base: Url, link: str) -> Url fails { BadUrl } {
+    let target = link.trim()
+    if target.contains("://") {
+        let sep = target.find("://") ?? 0
+        let slash = target.find("/") ?? 0
+        // `/go?to=https://x` has its first slash before the scheme mark, so it is only a path.
+        if slash == sep + 1 { return parse(target)? }
+    }
+    if target.starts_with("//") { return parse("${base.scheme}:${target}")? }
+    let query = base.path.find("?") ?? base.path.len()
+    let base_path: view str = base.path[0..query]
+    let joined = if target.is_empty() || target.starts_with("#") {
+        base.path.clone()
+    } else if target.starts_with("/") {
+        target.clone()
+    } else if target.starts_with("?") {
+        "${base_path}${target}"
+    } else {
+        "${base_path[0..last_slash(base_path) + 1]}${target}"
+    }
+    Url { scheme: base.scheme.clone(), host: base.host.clone(), port: base.port, path: remove_dots(drop_fragment(joined)) }
+}
+
+priv fn last_slash(path: str) -> u64 {
+    let last: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { last = i }
+    }
+    last
+}
+
+/// `/a/./b/../c` is `/a/c`. The query is left alone.
+priv fn remove_dots(path: str) -> str {
+    let query = path.find("?") ?? path.len()
+    let kept: Vec<str> = []
+    let parts = path[0..query].clone().split("/")
+    for i in 1..parts.len() {
+        let last = i + 1 == parts.len()
+        match parts[i] {
+            "." => if last { kept.push("") },
+            ".." => {
+                if kept.len() > 0 { kept.truncate(kept.len() - 1) }
+                if last { kept.push("") }
+            },
+            _ => kept.push(parts[i].clone()),
+        }
+    }
+    "/${std.text.join(kept, "/")}${path[query..path.len()]}"
+}

@@ -1,0 +1,37 @@
+/// The stack of values that functions work on.
+///
+/// Room above `top` stays allocated, so that `Vm.run_simple` can write there without asking.
+namespace cyclops.js
+
+pub struct Stack { at: Vec<Value>, top: u64 }
+
+/// More than the locals of nearly any function. The stack doubles when this is not enough.
+const FIRST_ROOM: u64 = 256
+
+fn Stack.new() -> Stack { Stack { at: Vec.filled(FIRST_ROOM, UNDEFINED), top: 0 } }
+
+@inline
+fn Stack.len(s: Stack) -> u64 { s.top }
+
+@inline
+fn Stack.push(mut s: Stack, value: Value) {
+    if s.top >= s.at.len() { s.grow() }
+    s.at[s.top] = value
+    s.top += 1
+}
+
+fn Stack.grow(mut s: Stack) { for _ in 0..s.at.len() { s.at.push(.Undefined) } }
+
+@inline
+fn Stack.try_pop(mut s: Stack) -> Option<Value> {
+    if s.top == 0 { return .None }
+    s.top -= 1
+    .Some(s.at[s.top])
+}
+
+@inline
+fn Stack.truncate(mut s: Stack, len: u64) { if len < s.top { s.top = len } }
+
+fn Stack.slice(s: Stack, from: u64, to: u64) -> Vec<Value> { s.at.slice(from, to) }
+
+fn Stack.append_copy(mut s: Stack, values: Vec<Value>) { for value in values { s.push(value) } }

@@ -1,0 +1,606 @@
+/// Reading and writing properties: own ones, inherited ones, getters, and the objects that answer
+/// in their own way.
+namespace cyclops.js
+
+/// The object whose prototype answers for a value that is not an object itself.
+fn Vm.proto_of(vm: Vm, value: Value) -> u32 {
+    match value {
+        .Object(id) => vm.objects[id.to_u64()].proto,
+        .String(_) => vm.protos[PROTO_STRING],
+        .Number(_) => vm.protos[PROTO_NUMBER],
+        .Bool(_) => vm.protos[PROTO_BOOLEAN],
+        .Symbol(_) => vm.protos[PROTO_SYMBOL],
+        .Big(_) => vm.protos[PROTO_BIGINT],
+        _ => NONE,
+    }
+}
+
+/// With `opens` a getter or a proxy's trap is not run here: the call is laid out on the stack and
+/// the answer is `.Cell(number of arguments)`. Run by the interpreter like any call, it does not
+/// keep the collector waiting.
+pub fn Vm.get(mut vm: Vm, value: Value, key: u32, opens: bool = false) -> Value fails { Throw } {
+    match value {
+        .Object(id) => vm.get_from(id, key, value, opens)?,
+        .Undefined | .Null | .Unset | .Cell(_) => {
+            let what = if value is .Null { "null" } else { "undefined" }
+            fail vm.type_error("Cannot read properties of ${what} (reading '${vm.atoms.text(key).to_utf8()}')")
+        },
+        .String(s) => {
+            if key == A_LENGTH { return .Number(vm.strings[s.to_u64()].len.to_f64()) }
+            if key & INDEX_BIT != 0 {
+                let i = (key ^ INDEX_BIT).to_u64()
+                if i >= vm.strings[s.to_u64()].len.to_u64() { return .Undefined }
+                vm.flatten(s)
+                return vm.char(vm.text(s).at(i))
+            }
+            vm.get_from(vm.protos[PROTO_STRING], key, value, opens)?
+        },
+        _ => vm.get_from(vm.proto_of(value), key, value, opens)?,
+    }
+}
+
+/// Looks along the prototypes. `receiver` is what a getter sees as `this`.
+pub fn Vm.get_from(mut vm: Vm, start: u32, key: u32, receiver: Value, opens: bool = false) -> Value fails { Throw } {
+    if start == NONE { return .Undefined }
+    if vm.look_up(start, key) is .Some(place) {
+        if place.holder == NONE { return .Undefined }
+        let o = if place.holder == HERE { start.to_u64() } else { place.holder.to_u64() }
+        if place.flags & ACCESSOR == 0 { return vm.objects[o].slots[place.slot.to_u64()] }
+        return vm.read_slot(o, place, receiver, opens)?
+    }
+    let at = start
+    while at != NONE {
+        let o = at.to_u64()
+        match vm.objects[o].class {
+            .Array | .Arguments => {
+                if key & INDEX_BIT != 0 {
+                    let i = (key ^ INDEX_BIT).to_u64()
+                    if i < vm.objects[o].items.len() {
+                        let found = vm.objects[o].items[i]
+                        if !(found is .Unset) { return found }
+                    }
+                } else if key == A_LENGTH && (vm.objects[o].class is .Array) {
+                    return .Number(vm.objects[o].items.len().to_f64())
+                }
+            },
+            .Typed { kind, buffer, from, len } => {
+                if key & INDEX_BIT != 0 {
+                    let i = key ^ INDEX_BIT
+                    return if i < len { vm.typed_get(kind, buffer, from, i) } else { .Undefined }
+                }
+            },
+            .Boxed => {
+                if vm.objects[o].items[0] is .String(s) && (key == A_LENGTH || key & INDEX_BIT != 0) { return vm.get(.String(s), key)? }
+            },
+            .Proxy => return vm.proxy_get(at, key, receiver, opens)?,
+            .Function { .. } => if key is A_NAME | A_LENGTH | A_PROTOTYPE { vm.finish_function(at) },
+            _ => {},
+        }
+        if vm.spot(o, key) is .Some(place) { return vm.read_slot(o, place, receiver, opens)? }
+        at = vm.objects[o].proto
+    }
+    .Undefined
+}
+
+fn Vm.read_slot(mut vm: Vm, o: u64, place: Place, receiver: Value, opens: bool) -> Value fails { Throw } {
+    let value = vm.objects[o].slots[place.slot.to_u64()]
+    if place.flags & ACCESSOR == 0 { return value }
+    let .Object(pair) = value else { return .Undefined }
+    let getter = vm.objects[pair.to_u64()].items[0]
+    if getter is .Undefined { return .Undefined }
+    if !opens { return vm.call(getter, receiver, [])? }
+    vm.stack.push(receiver)
+    vm.stack.push(getter)
+    .Cell(0)
+}
+
+/// `value[key]` with a key that is any value. Arrays with numbers are the common case.
+pub fn Vm.get_index(mut vm: Vm, value: Value, key: Value, opens: bool = false) -> Value fails { Throw } {
+    if key is .Number(n) && value is .Object(id) && n >= 0.0 {
+        let i = n.to_u64()
+        if i.to_f64() == n {
+            let o = id.to_u64()
+            match vm.objects[o].class {
+                .Array | .Arguments => if i < vm.objects[o].items.len() {
+                    let found = vm.objects[o].items[i]
+                    if !(found is .Unset) { return found }
+                },
+                .Typed { kind, buffer, from, len } => return if i < len.to_u64() { vm.typed_get(kind, buffer, from, i.to_u32()) } else { .Undefined },
+                _ => {},
+            }
+        }
+    }
+    if value is .Undefined | .Null {
+        let what = if value is .Null { "null" } else { "undefined" }
+        fail vm.type_error("Cannot read properties of ${what} (reading '${vm.describe(key)}')")
+    }
+    let k = vm.to_key(key)?
+    vm.get(value, k, opens)?
+}
+
+pub fn Vm.to_key(mut vm: Vm, value: Value) -> u32 fails { Throw } {
+    match value {
+        .String(id) => vm.string_key(id),
+        .Symbol(atom) => atom,
+        .Number(n) => {
+            if n >= 0.0 && n < 2147483647.0 && n.to_u32().to_f64() == n { return n.to_u32() | INDEX_BIT }
+            vm.string_key(vm.to_string(value)?)
+        },
+        .Object(_) => {
+            let plain = vm.to_primitive(value, true)?
+            vm.to_key(plain)?
+        },
+        _ => vm.string_key(vm.to_string(value)?),
+    }
+}
+
+pub fn Vm.key_value(mut vm: Vm, key: u32) -> Value { vm.atom_value(key) }
+
+pub fn Vm.set_index(mut vm: Vm, target: Value, key: Value, value: Value) fails { Throw } {
+    if vm.set_element(target, key, value)? { return }
+    let k = vm.to_key(key)?
+    vm.set(target, k, value)?
+}
+
+/// Writes an element that an array has already, or any of a typed array. Answers `false` if it is
+/// something else.
+@inline
+fn Vm.set_element(mut vm: Vm, target: Value, key: Value, value: Value) -> bool fails { Throw } {
+    if key is .Number(n) && target is .Object(id) && n >= 0.0 {
+        let i = n.to_u64()
+        if i.to_f64() == n {
+            let o = id.to_u64()
+            match vm.objects[o].class {
+                .Array => if i < vm.objects[o].items.len() && !(vm.objects[o].items[i] is .Unset) && vm.objects[o].item_flags == OPEN {
+                    vm.objects[o].items[i] = value
+                    return true
+                },
+                .Typed { kind, buffer, from, len } => {
+                    let number = vm.typed_value(kind, value)?
+                    if i < len.to_u64() { vm.typed_set(kind, buffer, from, i.to_u32(), number) }
+                    return true
+                },
+                _ => {},
+            }
+        }
+    }
+    false
+}
+
+/// `target.key = value`.
+pub fn Vm.set(mut vm: Vm, target: Value, key: u32, value: Value) fails { Throw } {
+    let .Object(id) = target else {
+        if target is .Undefined | .Null {
+            let what = if target is .Null { "null" } else { "undefined" }
+            fail vm.type_error("Cannot set properties of ${what} (setting '${vm.atoms.text(key).to_utf8()}')")
+        }
+        return
+    }
+    if !vm.set_on(id, key, value, target)? { fail vm.type_error("Cannot assign to read only property '${vm.atoms.text(key).to_utf8()}'") }
+}
+
+/// Answers `false` if the property cannot be written.
+pub fn Vm.set_on(mut vm: Vm, id: u32, key: u32, value: Value, receiver: Value) -> bool fails { Throw } {
+    let o = id.to_u64()
+    let is_own = receiver is .Object(r) && r == id
+    // An own plain property, or none anywhere, is by far the most common case.
+    if is_own && vm.look_up(id, key) is .Some(place) && (place.holder == NONE || place.flags & (ACCESSOR | WRITABLE) == WRITABLE) {
+        if place.holder == HERE {
+            vm.objects[o].slots[place.slot.to_u64()] = value
+            return true
+        }
+        if !vm.objects[o].is_extensible { return false }
+        vm.append(o, key, value, OPEN)
+        return true
+    }
+    if key is A_NAME | A_LENGTH | A_PROTOTYPE { vm.finish_function(id) }
+    if is_own && vm.spot(o, key) is .Some(found) && found.flags & (ACCESSOR | WRITABLE) == WRITABLE {
+        vm.objects[o].slots[found.slot.to_u64()] = value
+        return true
+    }
+    match vm.objects[o].class {
+        .Array | .Arguments if !is_own => {
+            // The array is only somebody's prototype or stands behind a proxy. It may still forbid the change.
+            if vm.own(id, key)? is .Some(slot) && slot.flags & ACCESSOR == 0 { return if slot.flags & WRITABLE == 0 { false } else { vm.put_on(receiver, key, value)? } }
+        },
+        .Array | .Arguments => {
+            // An element with a getter or special flags is among the names, like any property.
+            let is_named = vm.objects[o].shape != SHAPE_EMPTY && vm.spot(o, key).is_some()
+            if key & INDEX_BIT != 0 && !is_named {
+                let i = (key ^ INDEX_BIT).to_u64()
+                if i < vm.objects[o].items.len() && !(vm.objects[o].items[i] is .Unset) {
+                    if vm.objects[o].item_flags & WRITABLE == 0 { return false }
+                    vm.objects[o].items[i] = value
+                    return true
+                }
+                if !vm.objects[o].is_extensible { return false }
+                if i > vm.objects[o].items.len() + 50_000_000 { fail vm.error(.RangeError, "Invalid array length") }
+                vm.set_item(o, i, value)
+                return true
+            }
+            if key == A_LENGTH && (vm.objects[o].class is .Array) {
+                if vm.objects[o].item_flags & WRITABLE == 0 { return false }
+                vm.set_length(id, value)?
+                return true
+            }
+        },
+        .Typed { kind, buffer, from, len } => if key & INDEX_BIT != 0 {
+            if !is_own { return if key ^ INDEX_BIT < len { vm.put_on(receiver, key, value)? } else { true } }
+            let number = vm.typed_value(kind, value)?
+            let i = key ^ INDEX_BIT
+            if i < len { vm.typed_set(kind, buffer, from, i, number) }
+            return true
+        },
+        .Proxy => return vm.proxy_set(id, key, value, receiver)?,
+        _ => {},
+    }
+    // A setter or a read-only property further up decides too.
+    let at = id
+    while at != NONE {
+        let holder = at.to_u64()
+        if vm.objects[holder].class is .Proxy { return vm.proxy_set(at, key, value, receiver)? }
+        if vm.spot(holder, key) is .Some(slot) {
+            if slot.flags & ACCESSOR != 0 {
+                let .Object(pair) = vm.objects[holder].slots[slot.slot.to_u64()] else { return false }
+                let setter = vm.objects[pair.to_u64()].items[1]
+                if setter is .Undefined { return false }
+                let _ = vm.call(setter, receiver, [value])?
+                return true
+            }
+            if slot.flags & WRITABLE == 0 { return false }
+            break
+        }
+        at = vm.objects[holder].proto
+    }
+    if !is_own { return vm.put_on(receiver, key, value)? }
+    if !vm.objects[o].is_extensible { return false }
+    vm.define(id, key, value, OPEN)
+    true
+}
+
+/// The end of an assignment: `receiver` gets the value as its own, whoever was asked first.
+fn Vm.put_on(mut vm: Vm, receiver: Value, key: u32, value: Value) -> bool fails { Throw } {
+    let .Object(r) = receiver else { return false }
+    let wanted = vm.plain()
+    vm.define(wanted, A_VALUE, value, OPEN)
+    let height = vm.roots.len()
+    vm.roots.push(.Object(wanted))
+    let old = vm.own(r, key)?
+    let can_write = if old is .Some(slot) { slot.flags & (ACCESSOR | WRITABLE) == WRITABLE } else { true }
+    if old.is_none() { for name in [A_WRITABLE, A_ENUMERABLE, A_CONFIGURABLE] { vm.define(wanted, name, .Bool(true), OPEN) } }
+    let done = can_write && vm.define_property(r, key, .Object(wanted))?
+    vm.roots.truncate(height)
+    done
+}
+
+pub fn Vm.set_length(mut vm: Vm, id: u32, value: Value) fails { Throw } {
+    let n = vm.to_number(value)?
+    if !(n >= 0.0 && n <= 4294967295.0) || n != std.f64.trunc(n) { fail vm.error(.RangeError, "Invalid array length") }
+    let len = n.to_u64()
+    let o = id.to_u64()
+    if len > vm.objects[o].items.len() + 50_000_000 { fail vm.error(.RangeError, "Array is too long") }
+    vm.objects[o].items.truncate(len)
+    let missing = len - vm.objects[o].items.len()
+    vm.memory += VALUE_BYTES * missing
+    for _ in 0..missing { vm.objects[o].items.push(.Unset) }
+}
+
+pub fn Vm.delete(mut vm: Vm, target: Value, key: u32) -> bool fails { Throw } {
+    let .Object(id) = target else {
+        if target is .Undefined | .Null { fail vm.type_error("Cannot convert undefined or null to object") }
+        return true
+    }
+    let o = id.to_u64()
+    if vm.objects[o].class is .Proxy { return vm.proxy_delete(id, key)? }
+    if key is A_NAME | A_LENGTH | A_PROTOTYPE { vm.finish_function(id) }
+    if key & INDEX_BIT != 0 && (vm.objects[o].class is .Array | .Arguments) {
+        let i = (key ^ INDEX_BIT).to_u64()
+        if i < vm.objects[o].items.len() && !(vm.objects[o].items[i] is .Unset) {
+            if vm.objects[o].item_flags & CONFIGURABLE == 0 { return false }
+            vm.objects[o].items[i] = .Unset
+            return true
+        }
+    }
+    if key == A_LENGTH && (vm.objects[o].class is .Array) { return false }
+    if vm.spot(o, key) is .Some(found) {
+        if found.flags & CONFIGURABLE == 0 { return false }
+        vm.remove(o, found.slot.to_u64())
+    }
+    true
+}
+
+/// The own property `key`, whatever kind of object holds it.
+pub fn Vm.own(mut vm: Vm, id: u32, key: u32) -> Option<Slot> fails { Throw } {
+    let o = id.to_u64()
+    match vm.objects[o].class {
+        .Array | .Arguments => {
+            if key & INDEX_BIT != 0 {
+                let i = (key ^ INDEX_BIT).to_u64()
+                if i < vm.objects[o].items.len() {
+                    let value = vm.objects[o].items[i]
+                    if !(value is .Unset) { return .Some(Slot { value, flags: vm.objects[o].item_flags }) }
+                }
+            }
+            if key == A_LENGTH && (vm.objects[o].class is .Array) { return .Some(Slot { value: .Number(vm.objects[o].items.len().to_f64()), flags: vm.objects[o].item_flags & WRITABLE }) }
+        },
+        .Typed { kind, buffer, from, len } => if key & INDEX_BIT != 0 {
+            let i = key ^ INDEX_BIT
+            return if i < len { .Some(Slot { value: vm.typed_get(kind, buffer, from, i), flags: OPEN }) } else { .None }
+        },
+        .Boxed => if vm.objects[o].items[0] is .String(s) {
+            if key == A_LENGTH { return .Some(Slot { value: .Number(vm.strings[s.to_u64()].len.to_f64()), flags: 0 }) }
+            if key & INDEX_BIT != 0 && (key ^ INDEX_BIT) < vm.strings[s.to_u64()].len { return .Some(Slot { value: vm.get(.String(s), key)?, flags: ENUMERABLE }) }
+        },
+        .Proxy => return vm.proxy_own(id, key)?,
+        .Function { .. } => if key is A_NAME | A_LENGTH | A_PROTOTYPE { vm.finish_function(id) },
+        _ => {},
+    }
+    if vm.spot(o, key) is .Some(found) { .Some(Slot { value: vm.objects[o].slots[found.slot.to_u64()], flags: found.flags }) } else { .None }
+}
+
+/// The value of a slot, calling its getter if it has one.
+pub fn Vm.slot_value(mut vm: Vm, slot: Slot, receiver: Value) -> Value fails { Throw } {
+    if slot.flags & ACCESSOR == 0 { return slot.value }
+    let .Object(pair) = slot.value else { return .Undefined }
+    let getter = vm.objects[pair.to_u64()].items[0]
+    if getter is .Undefined { .Undefined } else { vm.call(getter, receiver, [])? }
+}
+
+/// `key in object`
+pub fn Vm.has(mut vm: Vm, id: u32, key: u32) -> bool fails { Throw } {
+    if vm.look_up(id, key) is .Some(place) { return place.holder != NONE }
+    let at = id
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy { return vm.proxy_has(at, key)? }
+        if vm.own(at, key)?.is_some() { return true }
+        at = vm.objects[at.to_u64()].proto
+    }
+    false
+}
+
+/// Own keys: indexes from small to large, then names in the order they were added, then symbols.
+pub fn Vm.own_keys(mut vm: Vm, id: u32, names: bool, symbols: bool) -> Vec<u32> fails { Throw } {
+    let o = id.to_u64()
+    let out: Vec<u32> = []
+    match vm.objects[o].class {
+        .Array | .Arguments => if names {
+            for i in 0..vm.objects[o].items.len() { if !(vm.objects[o].items[i] is .Unset) { out.push(i.to_u32() | INDEX_BIT) } }
+        },
+        .Typed { len, .. } => if names { for i in 0..len { out.push(i | INDEX_BIT) } },
+        .Boxed => if names && vm.objects[o].items[0] is .String(s) { for i in 0..vm.strings[s.to_u64()].len { out.push(i | INDEX_BIT) } },
+        .Proxy => return vm.proxy_keys(id, names, symbols)?,
+        .Function { .. } => vm.finish_function(id),
+        _ => {},
+    }
+    let own = [name.0 for name in vm.names(o)]
+    if vm.objects[o].class is .Function { .. } {
+        // They come first, although they are only made when somebody asks.
+        let first: Vec<u32> = [key for key in [A_LENGTH, A_NAME, A_PROTOTYPE] if own.contains(key)]
+        for key in own { if !is_odd(key) { first.push(key) } }
+        own = move first
+    }
+    // An element with special flags is among the names. It still has its place between the others.
+    let numbers: Vec<u32> = []
+    for key in own { if names && key & INDEX_BIT != 0 { numbers.push(key) } }
+    if !numbers.is_empty() {
+        numbers.append_copy(out)
+        numbers.sort()
+        out = move numbers
+    }
+    for key in own {
+        if key & INDEX_BIT != 0 || key == GONE { continue }
+        if names && vm.atoms.kinds[key.to_u64()] == AtomKind.Text { out.push(key) }
+    }
+    if symbols {
+        for key in own { if key & INDEX_BIT == 0 && key != GONE && vm.atoms.kinds[key.to_u64()] == AtomKind.Symbol { out.push(key) } }
+    }
+    out
+}
+
+/// The own names that `Object.keys` and `...` go through.
+pub fn Vm.visible_keys(mut vm: Vm, id: u32, symbols: bool) -> Vec<u32> fails { Throw } {
+    let all = vm.own_keys(id, true, symbols)?
+    let simple = vm.objects[id.to_u64()].class is .Array | .Typed { .. } && vm.objects[id.to_u64()].shape == SHAPE_EMPTY
+    if simple { return all }
+    let out: Vec<u32> = []
+    for key in all {
+        if vm.own(id, key)? is .Some(slot) && slot.flags & ENUMERABLE != 0 { out.push(key) }
+    }
+    out
+}
+
+/// Makes a getter or setter, keeping the other half if there is one.
+pub fn Vm.define_accessor(mut vm: Vm, object: u32, key: u32, getter: Option<Value>, setter: Option<Value>, flags: u8) {
+    let o = object.to_u64()
+    if vm.spot(o, key) is .Some(found) && found.flags & ACCESSOR != 0 {
+        if vm.objects[o].slots[found.slot.to_u64()] is .Object(pair) {
+            if getter is .Some(g) { vm.objects[pair.to_u64()].items[0] = g }
+            if setter is .Some(s) { vm.objects[pair.to_u64()].items[1] = s }
+            let wanted = (flags & ~WRITABLE) | ACCESSOR
+            if found.flags != wanted { vm.set_flags(o, found.slot.to_u64(), wanted) }
+            return
+        }
+    }
+    let pair = vm.new_object(.Accessor, NONE)
+    vm.objects[pair.to_u64()].items = [getter ?? .Undefined, setter ?? .Undefined]
+    vm.define(object, key, .Object(pair), (flags & ~WRITABLE) | ACCESSOR)
+}
+
+// Typed arrays
+
+fn TypedKind.size(kind: TypedKind) -> u32 {
+    match kind { .Int8 | .Uint8 | .Uint8Clamped => 1, .Int16 | .Uint16 => 2, .Int32 | .Uint32 | .Float32 => 4, .Float64 | .BigInt64 | .BigUint64 => 8 }
+}
+
+@inline
+fn TypedKind.is_big(kind: TypedKind) -> bool { kind == TypedKind.BigInt64 || kind == TypedKind.BigUint64 }
+
+/// What goes into an array of this kind: a number, or a BigInt.
+fn Vm.typed_value(mut vm: Vm, kind: TypedKind, value: Value) -> Value fails { Throw } {
+    if !kind.is_big() { return .Number(vm.to_number(value)?) }
+    let b = vm.to_big(value)?
+    vm.new_big(move b)?
+}
+
+fn Vm.typed_get(mut vm: Vm, kind: TypedKind, buffer: u32, from: u32, i: u32) -> Value {
+    vm.read_bytes(kind, buffer, (from + i * kind.size()).to_u64(), true)
+}
+
+pub fn Vm.read_bytes(mut vm: Vm, kind: TypedKind, buffer: u32, at: u64, little: bool) -> Value {
+    let b = buffer.to_u64()
+    let size = kind.size().to_u64()
+    if at + size > vm.buffers[b].len() { return .Undefined }
+    if size == 1 {
+        let byte = vm.buffers[b][at]
+        return .Number(if kind == TypedKind.Int8 { byte.to_i8().to_f64() } else { byte.to_f64() })
+    }
+    let raw: u64 = 0
+    for k in 0..size { raw = (raw << 8) | vm.buffers[b][if little { at + size - 1 - k } else { at + k }].to_u64() }
+    if kind.is_big() {
+        let b = if kind == TypedKind.BigInt64 && raw >> 63 == 1 { Big.of_u64((raw ^ 0xffff_ffff_ffff_ffff) + 1).negated() } else { Big.of_u64(raw) }
+        return vm.put_big(move b)
+    }
+    .Number(match kind {
+        .Int16 => raw.to_u16().to_i16().to_f64(),
+        .Int32 => raw.to_u32().to_i32().to_f64(),
+        .Float32 => std.f32.from_bits(raw.to_u32()).to_f64(),
+        .Float64 => std.f64.from_bits(raw),
+        _ => raw.to_f64(),
+    })
+}
+
+fn Vm.typed_set(mut vm: Vm, kind: TypedKind, buffer: u32, from: u32, i: u32, n: Value) {
+    vm.write_bytes(kind, buffer, (from + i * kind.size()).to_u64(), n, true)
+}
+
+pub fn Vm.write_bytes(mut vm: Vm, kind: TypedKind, buffer: u32, at: u64, value: Value, little: bool) {
+    let b = buffer.to_u64()
+    let size = kind.size().to_u64()
+    if at + size > vm.buffers[b].len() { return }
+    let n = if value is .Number(given) { given } else { 0.0 }
+    let raw: u64 = match kind {
+        .BigInt64 | .BigUint64 => if value is .Big(id) { vm.big(id).to_bits() } else { 0 },
+        .Uint8Clamped => if n > 0.0 { std.f64.round_ties_even(std.f64.min(n, 255.0)).to_u64() } else { 0 },
+        .Float32 => std.f32.to_bits(n.to_f32()).to_u64(),
+        .Float64 => std.f64.to_bits(n),
+        _ => to_int32(n).to_u32().to_u64(),
+    }
+    for k in 0..size {
+        vm.buffers[b][if little { at + k } else { at + size - 1 - k }] = (raw & 255).to_u8()
+        raw = raw >> 8
+    }
+}
+
+/// A proxy without a trap asks its target, which can be a proxy again, or have this one as its
+/// prototype. Counts how deep that goes; the caller counts back. After an error `run_frames` and
+/// `call_open` put the count right.
+fn Vm.deeper(mut vm: Vm) fails { Throw } {
+    if vm.nested >= MAX_NESTED { fail vm.error(.RangeError, "Maximum call stack size exceeded") }
+    vm.nested += 1
+}
+
+// Proxies
+
+/// The handler's function called `name`, with the target.
+fn Vm.trap(mut vm: Vm, id: u32, name: str) -> (Value, u32, Value) fails { Throw } {
+    let target = vm.objects[id.to_u64()].items[0]
+    let handler = vm.objects[id.to_u64()].items[1]
+    let .Object(t) = target else { fail vm.type_error("Cannot perform '${name}' on a proxy that has been revoked") }
+    let key = vm.atoms.of_str(name)
+    (vm.get(handler, key)?, t, handler)
+}
+
+fn Vm.proxy_get(mut vm: Vm, id: u32, key: u32, receiver: Value, opens: bool) -> Value fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "get")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.get_from(target, key, receiver, opens)?
+        vm.nested -= 1
+        return answer
+    }
+    let name = vm.key_value(key)
+    if opens {
+        for part in [handler, f, .Object(target), name, receiver] { vm.stack.push(part) }
+        return .Cell(3)
+    }
+    vm.call(f, handler, [.Object(target), name, receiver])?
+}
+
+fn Vm.proxy_set(mut vm: Vm, id: u32, key: u32, value: Value, receiver: Value) -> bool fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "set")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.set_on(target, key, value, receiver)?
+        vm.nested -= 1
+        return answer
+    }
+    let name = vm.key_value(key)
+    let done = vm.call(f, handler, [.Object(target), name, value, receiver])?
+    vm.truthy(done)
+}
+
+fn Vm.proxy_has(mut vm: Vm, id: u32, key: u32) -> bool fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "has")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.has(target, key)?
+        vm.nested -= 1
+        return answer
+    }
+    let name = vm.key_value(key)
+    let found = vm.call(f, handler, [.Object(target), name])?
+    vm.truthy(found)
+}
+
+fn Vm.proxy_delete(mut vm: Vm, id: u32, key: u32) -> bool fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "deleteProperty")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.delete(.Object(target), key)?
+        vm.nested -= 1
+        return answer
+    }
+    let name = vm.key_value(key)
+    let done = vm.call(f, handler, [.Object(target), name])?
+    vm.truthy(done)
+}
+
+fn Vm.proxy_own(mut vm: Vm, id: u32, key: u32) -> Option<Slot> fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "getOwnPropertyDescriptor")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.own(target, key)?
+        vm.nested -= 1
+        return answer
+    }
+    let name = vm.key_value(key)
+    let found = vm.call(f, handler, [.Object(target), name])?
+    if !(found is .Object(_)) { return .None }
+    let flags: u8 = 0
+    for (name, bit) in [(A_ENUMERABLE, ENUMERABLE), (A_CONFIGURABLE, CONFIGURABLE), (A_WRITABLE, WRITABLE)] {
+        let is_on = vm.get(found, name)?
+        if vm.truthy(is_on) { flags |= bit }
+    }
+    let getter = vm.get(found, A_GET)?
+    let setter = vm.get(found, A_SET)?
+    if getter is .Undefined && setter is .Undefined { return .Some(Slot { value: vm.get(found, A_VALUE)?, flags }) }
+    let pair = vm.new_object(.Accessor, NONE)
+    vm.objects[pair.to_u64()].items = [getter, setter]
+    .Some(Slot { value: .Object(pair), flags: (flags & ~WRITABLE) | ACCESSOR })
+}
+
+fn Vm.proxy_keys(mut vm: Vm, id: u32, names: bool, symbols: bool) -> Vec<u32> fails { Throw } {
+    let (f, target, handler) = vm.trap(id, "ownKeys")?
+    if f is .Undefined {
+        vm.deeper()?
+        let answer = vm.own_keys(target, names, symbols)?
+        vm.nested -= 1
+        return answer
+    }
+    let list = vm.call(f, handler, [.Object(target)])?
+    let out: Vec<u32> = []
+    for value in vm.list_of(list)? {
+        if if value is .Symbol(_) { symbols } else { names } { out.push(vm.to_key(value)?) }
+    }
+    out
+}

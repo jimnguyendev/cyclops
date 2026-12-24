@@ -1,0 +1,169 @@
+/// Promises, and the jobs that run once the current script is through.
+namespace cyclops.js
+
+/// How many one task may leave behind. More is a loop without an end.
+const MAX_JOBS: u64 = 1_000_000
+
+@derive(Copy, Eq)
+pub enum PromiseState { Waiting, Done, Failed }
+
+pub struct PromiseData {
+    pub state: PromiseState
+    pub value: Value
+    pub reactions: Vec<Reaction>
+    /// Whether anybody would hear of an error.
+    pub is_handled: bool
+}
+
+@derive(Copy, Eq)
+pub enum ReactionKind { Then, Resume }
+
+/// What to do when a promise settles: call one of two functions and settle `target` with the
+/// result, or go on with the async function `on_done`.
+@derive(Copy)
+pub struct Reaction { pub kind: ReactionKind, pub on_done: Value, pub on_error: Value, pub target: u32 }
+
+@derive(Copy)
+pub enum Job {
+    React { reaction: Reaction, is_error: bool, value: Value },
+    /// `resolve(x)` where `x` has a `then` of its own.
+    Follow { promise: u32, value: Value, then: Value },
+    Serve { owner: u32, co: u32 },
+    Call(Value),
+}
+
+pub fn Vm.new_promise(mut vm: Vm) -> u32 {
+    let made = PromiseData { state: .Waiting, value: .Undefined, reactions: [], is_handled: false }
+    vm.memory += 80
+    let i = vm.free_promises.try_pop() ?? NONE
+    if i != NONE { vm.promises[i.to_u64()] = move made } else {
+        vm.promises.push(move made)
+        i = (vm.promises.len() - 1).to_u32()
+    }
+    vm.new_object(.Promise(i), vm.protos[PROTO_PROMISE])
+}
+
+fn Vm.promise_data(vm: Vm, id: u32) -> u64 {
+    if vm.objects[id.to_u64()].class is .Promise(i) { i.to_u64() } else { 0 }
+}
+
+/// Settles a promise with a value, or lets it follow another promise.
+pub fn Vm.resolve(mut vm: Vm, id: u32, value: Value) {
+    if value is .Object(other) {
+        if other == id {
+            let error = vm.type_error("Chaining cycle detected for promise")
+            return vm.reject(id, error.value)
+        }
+        let then: Result<Value, Throw> = try vm.get(value, A_THEN)
+        match then {
+            .Err(e) => return vm.reject(id, e.value),
+            .Ok(f) => if vm.is_function(f) {
+                vm.jobs.push_back(.Follow { promise: id, value, then: f })
+                return
+            },
+        }
+    }
+    vm.settle(id, .Done, value)
+}
+
+pub fn Vm.reject(mut vm: Vm, id: u32, error: Value) { vm.settle(id, .Failed, error) }
+
+fn Vm.settle(mut vm: Vm, id: u32, state: PromiseState, value: Value) {
+    let p = vm.promise_data(id)
+    if vm.promises[p].state != PromiseState.Waiting { return }
+    vm.promises[p].state = state
+    vm.promises[p].value = value
+    for reaction in std.mem.take(mut vm.promises[p].reactions) { vm.jobs.push_back(.React { reaction, is_error: state == PromiseState.Failed, value }) }
+    if state == PromiseState.Failed && !vm.promises[p].is_handled { vm.unhandled.push(.Object(id)) }
+}
+
+pub fn Vm.react(mut vm: Vm, id: u32, reaction: Reaction) {
+    let p = vm.promise_data(id)
+    vm.promises[p].is_handled = true
+    match vm.promises[p].state {
+        .Waiting => vm.promises[p].reactions.push(reaction),
+        .Done => vm.jobs.push_back(.React { reaction, is_error: false, value: vm.promises[p].value }),
+        .Failed => vm.jobs.push_back(.React { reaction, is_error: true, value: vm.promises[p].value }),
+    }
+}
+
+/// `value` itself if it is a promise, or a promise for it.
+pub fn Vm.promise_for(mut vm: Vm, value: Value) -> u32 fails { Throw } {
+    if value is .Object(id) && vm.objects[id.to_u64()].class is .Promise(_) {
+        let constructor = vm.get(value, A_CONSTRUCTOR)?
+        if constructor is .Object(c) && vm.objects[c.to_u64()].class is .Native(.Promise) { return id }
+    }
+    let id = vm.new_promise()
+    vm.resolve(id, value)
+    id
+}
+
+/// Two functions that settle `id`; only the first call of either counts.
+pub fn Vm.settlers(mut vm: Vm, id: u32) -> (Value, Value) {
+    let used = vm.new_cell(.Bool(false))
+    let resolve = vm.new_object(.Native(.PromiseResolver), vm.protos[PROTO_FUNCTION])
+    vm.objects[resolve.to_u64()].items = [.Object(id), used]
+    vm.define(resolve, A_LENGTH, .Number(1.0), CONFIGURABLE)
+    let reject = vm.new_object(.Native(.PromiseRejecter), vm.protos[PROTO_FUNCTION])
+    vm.objects[reject.to_u64()].items = [.Object(id), used]
+    vm.define(reject, A_LENGTH, .Number(1.0), CONFIGURABLE)
+    (.Object(resolve), .Object(reject))
+}
+
+/// Runs jobs until none is left. Every entry into a script ends with this.
+pub fn Vm.run_jobs(mut vm: Vm) {
+    if vm.is_in_jobs { return }
+    vm.is_in_jobs = true
+    while vm.jobs.pop_front() is .Some(job) {
+        // `queueMicrotask` and mutation observers run whole functions of the page each time.
+        vm.jobs_done += if job is .Call(_) { 10 } else { 1 }
+        vm.run_job(job)
+        if vm.steps > vm.step_limit || vm.jobs_done > MAX_JOBS {
+            vm.jobs = std.VecDeque.new()
+            vm.console.push(ConsoleLine { kind: "error", text: "Uncaught RangeError: Promises ran for too long", at_ms: vm.epoch_ms + vm.clock() })
+        }
+    }
+    vm.is_in_jobs = false
+}
+
+fn Vm.run_job(mut vm: Vm, job: Job) {
+    // The collector must see what the job holds.
+    let height = vm.roots.len()
+    match job {
+        .React { reaction, is_error, value } => {
+            vm.roots.push(reaction.on_done)
+            vm.roots.push(reaction.on_error)
+            vm.roots.push(value)
+            if reaction.target != NONE { vm.roots.push(.Object(reaction.target)) }
+            if reaction.kind == ReactionKind.Resume {
+                if reaction.on_done is .Object(owner) { vm.wake(owner, is_error, value) }
+            } else {
+                let handler = if is_error { reaction.on_error } else { reaction.on_done }
+                if vm.is_function(handler) {
+                    let result: Result<Value, Throw> = try vm.call_open(handler, .Undefined, [value])
+                    if reaction.target != NONE {
+                        match result { .Ok(v) => vm.resolve(reaction.target, v), .Err(e) => vm.reject(reaction.target, e.value) }
+                    }
+                } else if reaction.target != NONE {
+                    if is_error { vm.reject(reaction.target, value) } else { vm.resolve(reaction.target, value) }
+                }
+            }
+        },
+        .Follow { promise, value, then } => {
+            let (resolve, reject) = vm.settlers(promise)
+            for v in [Value.Object(promise), value, then, resolve, reject] { vm.roots.push(v) }
+            let result: Result<Value, Throw> = try vm.call_open(then, value, [resolve, reject])
+            if result is .Err(e) { let _ = try vm.call(reject, .Undefined, [e.value]) }
+        },
+        .Serve { owner, co } => {
+            vm.roots.push(.Object(owner))
+            vm.serve(owner, co)
+        },
+        .Call(function) => {
+            vm.roots.push(function)
+            let result: Result<Value, Throw> = try vm.call_open(function, .Undefined, [])
+            if result is .Err(e) { vm.report(e.value) }
+        },
+    }
+    vm.roots.truncate(height)
+}

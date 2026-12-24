@@ -1,0 +1,877 @@
+/// Every connection of the browser, in one loop.
+///
+/// Nothing here waits for a single server. `Network.start` begins a request and returns at once,
+/// `Network.poll` sleeps until any socket has something and answers what happened. HTTP/1.1 over
+/// TCP or TLS 1.3, with connections kept for the next request, and WebSocket.
+namespace cyclops.net
+
+pub struct Request {
+    /// Whose request it is: the page, and its number within that page.
+    pub owner: u64
+    pub id: u64
+    pub method: str = "GET"
+    pub url: cyclops.url.Url
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    pub redirect: Redirect = .Follow
+    /// Whether to send and take cookies.
+    pub has_cookies: bool = true
+    pub jar: u64 = 0
+    /// The host of the page that asks; empty when the user does.
+    pub site: str = ""
+    /// The origin that needs the server's permission to read the answer (CORS).
+    pub cors: str = ""
+    pub needs_preflight: bool = false
+    /// Hand over the body as it comes instead of all at once.
+    pub is_stream: bool = false
+    pub is_socket: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Redirect { Follow, Manual, Error }
+
+pub struct Event { pub owner: u64, pub id: u64, pub kind: EventKind }
+
+pub enum EventKind {
+    Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool },
+    /// The answer was to ask elsewhere, and that is done now.
+    Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: str, method: str },
+    Data(Vec<u8>),
+    /// The rest of the body, or all of it.
+    End(Vec<u8>),
+    Fail(str),
+    Message { is_text: bool, data: Vec<u8> },
+    Closed { code: u64, reason: str, is_clean: bool },
+}
+
+priv const TIMEOUT_NS: u64 = 30_000_000_000
+priv const IDLE_NS: u64 = 30_000_000_000
+priv const MAX_BYTES: u64 = 128_000_000
+priv const MAX_REDIRECTS: u64 = 20
+priv const MAX_PER_HOST: u64 = 6
+/// Tokens below this belong to whoever shares the poller.
+pub const FIRST_TOKEN: u64 = 1000
+
+/// What a connection is made of right now.
+priv enum Wire {
+    Gone,
+    Connecting(std.os.Fd),
+    Plain(std.os.Fd),
+    Shaking(tls.io.Handshake),
+    Secure(tls.io.Stream),
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Preflight, Head, Body, Socket }
+
+priv struct Conn {
+    token: u64 = 0
+    fd: i32 = -1
+    /// `https://host:443`: what else can use it.
+    origin: str = ""
+    phase: Phase = .Idle
+    request: Option<Request> = .None
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    input: Vec<u8> = []
+    body: Vec<u8> = []
+    framing: Framing = .Nothing
+    chunks: Dechunker = Dechunker {}
+    left: u64 = 0
+    is_packed: bool = false
+    keeps: bool = true
+    /// When to give up, by the monotonic clock; 0 waits for ever.
+    deadline: u64 = 0
+    /// Whether it served another request before, so that a loss may only mean it was too old.
+    is_used: bool = false
+    /// The untried addresses of the host.
+    addresses: Vec<std.sys.SocketAddr> = []
+    fragment: Vec<u8> = []
+    is_text: bool = false
+    is_closing: bool = false
+    trouble: str = ""
+    /// Redirects followed so far.
+    hops: u64 = 0
+}
+
+pub struct Network {
+    pub poller: std.sys.Poller
+    /// One jar for each browser context; the first is the default one.
+    pub jars: Vec<Jar>
+    pub user_agent: str
+    priv conns: Vec<Conn>
+    /// The socket of each connection. A free place is `Gone`, and the next connection takes it.
+    priv wires: Vec<Wire>
+    priv queue: Vec<(Request, u64)>
+    priv events: Vec<Event>
+    priv roots: Option<tls.TrustStore>
+    priv names: Map<str, Vec<std.sys.SocketAddr>>
+    /// `origin url` that allowed a method and headers before.
+    priv allowed: Set<str>
+    priv next: u64
+}
+
+pub fn Network.new(user_agent: str) -> Network needs { std.sys.Poll } fails { std.sys.IoError } {
+    Network {
+        poller: std.sys.Poll.open()?, jars: [Jar {}], user_agent: user_agent.clone()
+        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], roots: .None, names: Map.new(), allowed: Set.new(), next: FIRST_TOKEN
+    }
+}
+
+fn origin_of(url: cyclops.url.Url) -> str { "${if url.scheme is "wss" | "https" { "https" } else { "http" }}://${url.host}:${url.port}" }
+
+priv fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.push(Event { owner: r.owner, id: r.id, kind: move kind }) }
+
+/// Begins a request. What comes of it is told by `poll`.
+pub fn Network.start(mut n: Network, move r: Request)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } { n.start_hop(move r, 0) }
+
+priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    // A line break in a URL would let a page add headers of its own.
+    for i in 0..r.url.path.len() { if r.url.path.byte(i) <= 32 { return n.tell(r, .Fail("net::ERR_INVALID_URL")) } }
+    let origin = origin_of(r.url)
+    let count: u64 = 0
+    for i in 0..n.conns.len() {
+        if n.conns[i].origin != origin { continue }
+        if n.conns[i].phase == Phase.Idle && !r.is_socket {
+            n.conns[i].hops = hops
+            n.begin(i, move r)
+            return n.step(i)
+        }
+        if n.conns[i].phase != Phase.Socket { count += 1 }
+    }
+    if count >= MAX_PER_HOST && !r.is_socket {
+        n.queue.push((move r, hops))
+        return
+    }
+    n.dial(move r, hops)
+}
+
+priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
+    let key = "${url.host}:${url.port}"
+    if n.names.lookup(key) is .Some(known) { return known }
+    let host = if url.host.starts_with("[") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
+    let texts: Result<Vec<str>, std.sys.DnsError> = try std.sys.Dns.resolve(host)
+    let out: Vec<std.sys.SocketAddr> = []
+    let later: Vec<std.sys.SocketAddr> = []
+    if texts is .Ok(all) {
+        for text in all {
+            let v4: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(text)
+            if v4 is .Ok(ip) {
+                out.push(std.sys.SocketAddr.v4(ip, url.port))
+                continue
+            }
+            let v6: Result<std.sys.Ipv6Addr, std.Malformed> = try std.sys.Ipv6Addr.parse(text)
+            if v6 is .Ok(ip) { later.push(std.sys.SocketAddr.V6 { ip, port: url.port }) }
+        }
+    }
+    // Machines without IPv6 are common, and a dead route takes long to notice.
+    for address in later { out.push(address) }
+    if !out.is_empty() { n.names.insert(key, out.clone()) }
+    out
+}
+
+priv fn Network.dial(mut n: Network, move r: Request, hops: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let addresses = n.lookup(r.url)
+    if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_NAME_NOT_RESOLVED")) }
+    let conn = Conn { token: n.next, origin: origin_of(r.url), deadline: std.sys.Clock.now() + TIMEOUT_NS, addresses, hops }
+    n.next += 1
+    let i = n.free_place()
+    n.conns[i] = move conn
+    n.begin(i, move r)
+    n.connect_next(i)
+}
+
+/// A place for one more connection.
+priv fn Network.free_place(mut n: Network) -> u64 {
+    for i in 0..n.conns.len() { if n.wires[i] is .Gone { return i } }
+    n.wires.push_linear(.Gone)
+    n.conns.push(Conn {})
+    n.conns.len() - 1
+}
+
+/// Tries the next address of the host.
+priv fn Network.connect_next(mut n: Network, i: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    while !n.conns[i].addresses.is_empty() {
+        let address = n.conns[i].addresses.try_remove(0) ?? break
+        let started: Result<std.os.TcpConnectStart, std.sys.IoError> = try std.sys.Net.connect_start(address)
+        match move started {
+            .Err(_) => continue,
+            .Ok(.Connected { fd }) | .Ok(.InProgress { fd }) => {
+                n.conns[i].fd = fd.borrow().raw_fd()
+                n.set_wire(i, .Connecting(move fd))
+                let _ = try std.sys.Poll.register(mut n.poller, n.conns[i].fd, std.sys.Token { raw: n.conns[i].token }, std.sys.Interest.of(.Writable))
+                return
+            },
+        }
+    }
+    n.lose(i, "net::ERR_CONNECTION_REFUSED")
+}
+
+/// Puts a request on a connection.
+priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.Clock, std.sys.Random } {
+    let now_ms = wall_ms()
+    n.conns[i].deadline = std.sys.Clock.now() + TIMEOUT_NS
+    n.conns[i].out.clear()
+    n.conns[i].sent = 0
+    n.conns[i].body = []
+    n.conns[i].is_closing = false
+    let path: view str = r.url.path[0..r.url.path.find("?") ?? r.url.path.len()]
+    let key = "${r.cors} ${r.method} ${origin_of(r.url)}${path}"
+    let text = ""
+    if r.needs_preflight && !r.cors.is_empty() && !n.allowed.contains(key) {
+        let names = ""
+        for h in r.headers {
+            let name = cyclops.html.lower(h.0)
+            if name is "accept" | "origin" | "referer" { continue }
+            names.push(if names.is_empty() { name } else { ",${name}" })
+        }
+        text = "OPTIONS ${r.url.path} HTTP/1.1\r\nHost: ${r.url.authority()}\r\nUser-Agent: ${n.user_agent}\r\nAccept: */*\r\nOrigin: ${r.cors}\r\nAccess-Control-Request-Method: ${r.method}\r\n"
+        if !names.is_empty() { text.push("Access-Control-Request-Headers: ${names}\r\n") }
+        text.push("\r\n")
+        n.conns[i].phase = .Preflight
+        n.conns[i].out.push_bytes(std.bytes.of_str(text))
+    } else {
+        text = "${r.method} ${r.url.path} HTTP/1.1\r\nHost: ${r.url.authority()}\r\n"
+        let has_agent = false
+        let has_language = false
+        for h in r.headers {
+            let name = cyclops.html.lower(h.0)
+            if name is "host" | "connection" | "content-length" | "cookie" | "accept-encoding" { continue }
+            if name == "user-agent" { has_agent = true }
+            if name == "accept-language" { has_language = true }
+            text.push("${h.0}: ${h.1}\r\n")
+        }
+        if !has_agent { text.push("User-Agent: ${n.user_agent}\r\n") }
+        if !has_language { text.push("Accept-Language: en-US,en;q=0.9\r\n") }
+        if r.is_socket {
+            let nonce = try { std.sys.Random.bytes(16)? } catch { _ => std.Vec.filled(16u64, 7u8) }
+            text.push("Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${std.enc.base64_str(nonce, .Standard)}\r\n")
+        } else { text.push("Accept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n") }
+        if r.has_cookies {
+            let cookies = n.jars[r.jar].header(r.url, now_ms, r.site.is_empty() || site_of(r.site) == site_of(r.url.host), false)
+            if !cookies.is_empty() { text.push("Cookie: ${cookies}\r\n") }
+        }
+        if !r.body.is_empty() || r.method is "POST" | "PUT" | "PATCH" { text.push("Content-Length: ${r.body.len()}\r\n") }
+        text.push("\r\n")
+        n.conns[i].phase = .Head
+        n.conns[i].out.push_bytes(std.bytes.of_str(text))
+        n.conns[i].out.push_bytes(r.body)
+    }
+    n.conns[i].request = .Some(move r)
+}
+
+pub fn wall_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e6 }
+
+/// Stops a request. Nothing more is told about it.
+pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, std.sys.Poll } {
+    n.queue.retain { q => q.0.owner != owner || q.0.id != id }
+    n.events.retain { e => e.owner != owner || e.id != id }
+    for i in 0..n.conns.len() {
+        if n.conns[i].request is .Some(r) { if r.owner == owner && r.id == id { n.hang_up(i) } }
+    }
+}
+
+/// Stops everything a page asked for.
+pub fn Network.stop_all(mut n: Network, owner: u64) needs { std.sys.Net, std.sys.Poll } {
+    n.queue.retain { q => q.0.owner != owner }
+    n.events.retain { e => e.owner != owner }
+    for i in 0..n.conns.len() {
+        if n.conns[i].request is .Some(r) { if r.owner == owner { n.hang_up(i) } }
+    }
+}
+
+/// How many requests of a page are still on their way. WebSockets do not count.
+pub fn Network.open_count(n: Network, owner: u64) -> u64 {
+    let count: u64 = 0
+    for q in n.queue { if q.0.owner == owner { count += 1 } }
+    for c in n.conns { if c.request is .Some(r) { if r.owner == owner && !r.is_socket { count += 1 } } }
+    for e in n.events { if e.owner == owner { count += 1 } }
+    count
+}
+
+/// Sends a WebSocket message.
+pub fn Network.send(mut n: Network, owner: u64, id: u64, is_text: bool, data: [u8])
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    n.send_frame(owner, id, if is_text { .Text } else { .Binary }, data)
+}
+
+pub fn Network.close_socket(mut n: Network, owner: u64, id: u64, code: u64, reason: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let payload: Vec<u8> = []
+    if code != 1005 {
+        payload.push((code / 256).to_u8())
+        payload.push((code % 256).to_u8())
+        payload.push_bytes(std.bytes.of_str(reason))
+    }
+    n.send_frame(owner, id, .Close, payload)
+}
+
+priv fn Network.send_frame(mut n: Network, owner: u64, id: u64, opcode: Opcode, data: [u8])
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    for i in 0..n.conns.len() {
+        let is_it = if n.conns[i].request is .Some(r) { r.owner == owner && r.id == id } else { false }
+        if !is_it { continue }
+        if n.conns[i].phase != Phase.Socket {
+            // Closed before it opened.
+            n.finish(i, .Closed { code: 1006, reason: "", is_clean: false })
+            return n.hang_up(i)
+        }
+        n.push_frame(i, opcode, data)
+        if opcode == Opcode.Close {
+            n.conns[i].is_closing = true
+            n.conns[i].deadline = std.sys.Clock.now() + 3_000_000_000
+        }
+        return n.step(i)
+    }
+}
+
+priv fn Network.push_frame(mut n: Network, i: u64, opcode: Opcode, data: [u8]) needs { std.sys.Random } {
+    let random = try { std.sys.Random.bytes(4)? } catch { _ => std.Vec.filled(4u64, 1u8) }
+    let mask: [u8; 4] = [random[0], random[1], random[2], random[3]]
+    let bytes = frame(opcode, data, .Some(mask))
+    n.conns[i].out.push_bytes(bytes.view_of())
+}
+
+/// Waits at most `timeout_ns` for any socket, does what can be done, and answers what happened.
+/// Tokens of descriptors that are not the network's go into `others`.
+pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Vec<Event>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let wait = if n.events.is_empty() { timeout_ns } else { 0 }
+    for c in n.conns {
+        let now = std.sys.Clock.now()
+        if c.deadline != 0 { wait = std.num.min(wait, if c.deadline > now { c.deadline - now } else { 0 }) }
+    }
+    let _ = try std.sys.Poll.wait(mut n.poller, mut ready, .Some(wait))
+    for event in ready {
+        if event.token.raw < FIRST_TOKEN {
+            if !others.contains(event.token.raw) { others.push(event.token.raw) }
+            continue
+        }
+        for i in 0..n.conns.len() { if n.conns[i].token == event.token.raw { n.step(i) } }
+    }
+    let now = std.sys.Clock.now()
+    for i in 0..n.conns.len() {
+        if n.conns[i].deadline == 0 || n.conns[i].deadline > now || (n.wires[i] is .Gone) { continue }
+        match n.conns[i].phase {
+            .Idle => n.hang_up(i),
+            .Socket => {
+                n.finish(i, .Closed { code: 1006, reason: "", is_clean: false })
+                n.hang_up(i)
+            },
+            _ => n.lose(i, "net::ERR_TIMED_OUT"),
+        }
+    }
+    // Room for those that wait?
+    let waiting = std.mem.take(mut n.queue)
+    for (r, hops) in move waiting { n.start_hop(move r, hops) }
+    std.mem.take(mut n.events)
+}
+
+/// Whether anything is going on at all.
+pub fn Network.is_busy(n: Network) -> bool {
+    if !n.queue.is_empty() || !n.events.is_empty() { return true }
+    for c in n.conns { if c.phase != Phase.Idle && c.phase != Phase.Socket { return true } }
+    false
+}
+
+priv fn Network.hang_up(mut n: Network, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    if n.conns[i].fd >= 0 { let _ = try std.sys.Poll.deregister(mut n.poller, n.conns[i].fd) }
+    n.conns[i].fd = -1
+    n.conns[i].request = .None
+    n.conns[i].phase = .Idle
+    // A place without a socket belongs to no server.
+    n.conns[i].origin = ""
+    close(std.mem.replace(mut n.wires[i], .Gone))
+}
+
+priv fn Network.set_wire(mut n: Network, i: u64, move wire: Wire) needs { std.sys.Net } { close(std.mem.replace(mut n.wires[i], move wire)) }
+
+priv fn close(move wire: Wire) needs { std.sys.Net } {
+    match move wire {
+        .Gone => {},
+        .Connecting(fd) | .Plain(fd) => std.sys.Net.close_quiet(move fd),
+        .Shaking(hs) => tls.io.Handshake.close(move hs),
+        .Secure(stream) => tls.io.Stream.close(move stream),
+    }
+}
+
+/// The connection broke before the answer was complete.
+priv fn Network.lose(mut n: Network, i: u64, why: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let request = n.conns[i].request.take()
+    let phase = n.conns[i].phase
+    let was_old = n.conns[i].is_used && n.conns[i].input.is_empty() && (phase == Phase.Head || phase == Phase.Preflight)
+    let hops = n.conns[i].hops
+    n.hang_up(i)
+    let .Some(r) = move request else { return }
+    // The server closed a kept connection just as it was used again.
+    if was_old { return n.dial(move r, hops) }
+    n.tell(r, if phase == Phase.Socket { .Closed { code: 1006, reason: "", is_clean: false } } else { .Fail(why.clone()) })
+}
+
+/// Tells the last thing about a request and frees the connection from it.
+priv fn Network.finish(mut n: Network, i: u64, move kind: EventKind) {
+    if n.conns[i].request.take() is .Some(r) { n.tell(r, move kind) }
+}
+
+@derive(Copy, Eq)
+priv enum Moved { Blocked, Progress, Broken, Ended }
+
+/// Does everything a connection can do right now without waiting.
+priv fn Network.step(mut n: Network, i: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let token = n.conns[i].token
+    for _ in 0..10_000 {
+        let moved = n.move_bytes(i)
+        if !n.conns[i].input.is_empty() || moved == Moved.Ended { n.read_input(i, moved == Moved.Ended) }
+        // What came may have ended this connection, and another may have its place by now.
+        if n.conns[i].token != token { return }
+        match moved {
+            .Progress => if n.wires[i] is .Gone { return },
+            .Blocked => break,
+            .Ended | .Broken => {
+                if n.conns[i].phase == Phase.Idle { return n.hang_up(i) }
+                let trouble = n.conns[i].trouble.clone()
+                return n.lose(i, if trouble.is_empty() { "net::ERR_CONNECTION_CLOSED" } else { trouble })
+            },
+        }
+    }
+    if n.wires[i] is .Gone { return }
+    n.watch(i)
+}
+
+/// Asks the poller for what the connection waits for.
+priv fn Network.watch(mut n: Network, i: u64) needs { std.sys.Poll } {
+    let has_more = n.conns[i].sent < n.conns[i].out.len()
+    let wants_write = match n.wires[i] { .Gone => return, .Connecting(_) => true, .Plain(_) => has_more, .Shaking(hs) => hs.wants_write(), .Secure(s) => s.wants_write() || has_more }
+    let interest = std.sys.Interest.of(.Readable)
+    if n.wires[i] is .Connecting(_) { interest = std.sys.Interest.of(.Writable) } else if wants_write { interest = interest.with(.Writable) }
+    let _ = try std.sys.Poll.modify(mut n.poller, n.conns[i].fd, std.sys.Token { raw: n.conns[i].token }, interest)
+}
+
+priv fn would_block(e: std.sys.IoError) -> bool { e.kind is .WouldBlock }
+
+priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    match std.mem.replace(mut n.wires[i], .Gone) {
+        .Gone => .Broken,
+        .Connecting(fd) => {
+            let done: Result<(), std.sys.IoError> = try std.sys.Net.connect_finish(fd)
+            if done is .Err(_) {
+                let _ = try std.sys.Poll.deregister(mut n.poller, n.conns[i].fd)
+                std.sys.Net.close_quiet(move fd)
+                n.conns[i].fd = -1
+                n.connect_next(i)
+                return .Blocked
+            }
+            if !n.conns[i].origin.starts_with("https") {
+                n.set_wire(i, .Plain(move fd))
+                return .Progress
+            }
+            match n.start_tls(i, move fd) {
+                .Some(hs) => {
+                    n.set_wire(i, .Shaking(move hs))
+                    .Progress
+                },
+                .None => .Broken,
+            }
+        },
+        .Shaking(hs) => {
+            let drive: Result<tls.io.Drive, tls.Error> = try tls.io.Handshake.advance(move hs)
+            match move drive {
+                .Err(error) => {
+                    n.conns[i].fd = -1
+                    n.conns[i].trouble = reason(error)
+                    .Broken
+                },
+                .Ok(.Open { stream }) => {
+                    n.set_wire(i, .Secure(move stream))
+                    .Progress
+                },
+                .Ok(.Waiting { hs: waiting }) => {
+                    n.set_wire(i, .Shaking(move waiting))
+                    .Blocked
+                },
+            }
+        },
+        .Plain(fd) => {
+            let moved = n.move_plain(i, fd)
+            n.set_wire(i, .Plain(move fd))
+            moved
+        },
+        .Secure(stream) => n.move_secure(i, move stream),
+    }
+}
+
+priv fn Network.sent_some(mut n: Network, i: u64, count: u64) {
+    n.conns[i].sent += count
+    if n.conns[i].sent >= n.conns[i].out.len() {
+        n.conns[i].out.clear()
+        n.conns[i].sent = 0
+    }
+}
+
+priv fn Network.move_plain(mut n: Network, i: u64, fd: std.os.Fd) -> Moved needs { std.sys.Net } {
+    let sent = false
+    if n.conns[i].sent < n.conns[i].out.len() {
+        let result: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(fd, n.conns[i].out, n.conns[i].sent)
+        match result {
+            .Ok(count) => {
+                n.sent_some(i, count)
+                sent = true
+            },
+            .Err(e) => if !would_block(e) { return .Broken },
+        }
+    }
+    let bytes = std.bytes.Bytes.new()
+    let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut bytes, 65536)
+    match got {
+        .Ok(0) => .Ended,
+        .Ok(_) => {
+            n.conns[i].input.push_bytes(bytes.view_of())
+            .Progress
+        },
+        .Err(e) => if would_block(e) { if sent && n.conns[i].out.is_empty() { .Blocked } else if sent { .Progress } else { .Blocked } } else { .Broken },
+    }
+}
+
+priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) -> Moved needs { std.sys.Net } {
+    let s = move stream
+    let sent = false
+    if n.conns[i].sent < n.conns[i].out.len() && !s.wants_write() {
+        let (next, flow) = tls.io.Stream.write(move s, n.conns[i].out.view_of()[n.conns[i].sent..n.conns[i].out.len()])
+        s = move next
+        match flow {
+            .Moved { n: count } => {
+                n.sent_some(i, count)
+                sent = true
+            },
+            .Blocked => {},
+            .Ended | .Failed { .. } => {
+                n.set_wire(i, .Secure(move s))
+                return .Broken
+            },
+        }
+    } else if s.wants_write() { let _ = s.flush() }
+    let bytes = std.bytes.Bytes.new()
+    let (next, flow) = tls.io.Stream.read(move s, mut bytes)
+    s = move next
+    let moved: Moved = match flow {
+        .Moved { .. } => {
+            n.conns[i].input.push_bytes(bytes.view_of())
+            .Progress
+        },
+        .Blocked => if sent && !n.conns[i].out.is_empty() { .Progress } else { .Blocked },
+        .Ended | .Failed { .. } => .Ended,
+    }
+    n.set_wire(i, .Secure(move s))
+    moved
+}
+
+priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if n.roots.is_none() {
+        let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
+        if read is .Ok(store) { n.roots = .Some(store) }
+    }
+    let origin: view str = n.conns[i].origin
+    let host = origin[8..origin.rfind(":") ?? origin.len()].clone()
+    let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(host)
+    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
+    if name is .Ok(server_name) && random is .Ok(bytes) && n.roots.clone() is .Some(roots) {
+        let seed: [u8; 32] = [0; 32]
+        for k in 0..32u64 { seed[k] = bytes[k] }
+        return .Some(tls.io.Handshake.client_manual(tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }, move fd, seed, std.sys.Clock.wall()))
+    }
+    std.sys.Net.close_quiet(move fd)
+    n.conns[i].fd = -1
+    .None
+}
+
+priv fn reason(error: tls.Error) -> str {
+    match error {
+        .Cert { .. } => "net::ERR_CERT_AUTHORITY_INVALID",
+        // This client speaks TLS 1.3 only.
+        .Alert { .. } | .Protocol { .. } => "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
+        .Truncated { .. } | .Io { .. } => "net::ERR_CONNECTION_CLOSED",
+    }
+}
+
+// Reading answers
+
+priv fn Network.read_input(mut n: Network, i: u64, is_over: bool)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    loop {
+        match n.conns[i].phase {
+            // Nobody asked for this.
+            .Idle => return if !n.conns[i].input.is_empty() || is_over { n.hang_up(i) },
+            .Socket => return n.read_frames(i),
+            .Head | .Preflight => if !n.read_head(i) { return },
+            .Body => return n.read_body(i, is_over),
+        }
+        if n.wires[i] is .Gone { return }
+    }
+}
+
+/// Reads the header of the answer. Answers whether there is more to do.
+priv fn Network.read_head(mut n: Network, i: u64) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let end = head_end(n.conns[i].input) ?? {
+        if n.conns[i].input.len() > 262144 { n.lose(i, "net::ERR_RESPONSE_HEADERS_TOO_BIG") }
+        return false
+    }
+    let head = latin1(n.conns[i].input.view_of()[0..end])
+    n.conns[i].input.consume(end)
+    let .Some((status, words)) = status_line(head) else {
+        n.lose(i, "net::ERR_INVALID_HTTP_RESPONSE")
+        return false
+    }
+    let headers = parse_headers(head)
+    let .Some(r) = n.conns[i].request.take() else { return false }
+    // `100 Continue` and friends come before the real answer.
+    if status < 200 && status != 101 {
+        n.conns[i].request = .Some(move r)
+        return !n.conns[i].input.is_empty()
+    }
+    let is_preflight = n.conns[i].phase == Phase.Preflight
+    n.conns[i].framing = framing(if is_preflight { "OPTIONS" } else { r.method.clone() }, status, headers)
+    n.conns[i].left = match n.conns[i].framing { .Length(size) => size, _ => 0 }
+    n.conns[i].chunks = Dechunker {}
+    n.conns[i].body = []
+    n.conns[i].is_packed = (header(headers, "content-encoding") ?? "") is "gzip" | "x-gzip" | "deflate"
+    n.conns[i].keeps = cyclops.html.lower(header(headers, "connection") ?? "") != "close" && !head.starts_with("HTTP/1.0")
+    n.conns[i].deadline = std.sys.Clock.now() + TIMEOUT_NS
+    if is_preflight {
+        if status < 200 || status > 299 || !may_read(r, headers) || !allows(r, headers) {
+            n.tell(r, .Fail("net::ERR_FAILED (blocked by CORS policy: the preflight of ${r.url.to_text()} was refused)"))
+            n.hang_up(i)
+            return false
+        }
+        let path: view str = r.url.path[0..r.url.path.find("?") ?? r.url.path.len()]
+        n.allowed.insert("${r.cors} ${r.method} ${origin_of(r.url)}${path}")
+        // The body of the preflight is of no interest, and mostly there is none.
+        let is_empty = match n.conns[i].framing { .Nothing => true, .Length(size) => size == 0, _ => false }
+        if is_empty && n.conns[i].keeps { n.begin(i, move r) } else {
+            let hops = n.conns[i].hops
+            n.hang_up(i)
+            n.dial(move r, hops)
+        }
+        return false
+    }
+    if r.has_cookies {
+        let now_ms = wall_ms()
+        for h in headers { if h.0 == "set-cookie" { n.jars[r.jar].set(r.url, h.1, now_ms, false) } }
+    }
+    if status == 101 && r.is_socket {
+        n.conns[i].phase = .Socket
+        n.conns[i].deadline = 0
+        n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: false })
+        n.conns[i].request = .Some(move r)
+        return true
+    }
+    if r.is_socket {
+        n.tell(r, .Fail("Unexpected response code: ${status}"))
+        n.hang_up(i)
+        return false
+    }
+    if status is 301 | 302 | 303 | 307 | 308 && header(headers, "location") is .Some(location) {
+        match r.redirect {
+            .Error => {
+                n.tell(r, .Fail("net::ERR_FAILED"))
+                n.hang_up(i)
+                return false
+            },
+            .Follow => {
+                n.follow(i, move r, status, words, location, headers)
+                return false
+            },
+            .Manual => {},
+        }
+    }
+    if !may_read(r, headers) {
+        n.tell(r, .Fail("net::ERR_FAILED (blocked by CORS policy: no 'Access-Control-Allow-Origin' for ${r.cors} at ${r.url.to_text()})"))
+        n.hang_up(i)
+        return false
+    }
+    let hops = n.conns[i].hops
+    n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: hops > 0 })
+    n.conns[i].request = .Some(move r)
+    n.conns[i].phase = .Body
+    true
+}
+
+priv fn latin1(bytes: [u8]) -> str {
+    let good: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes)
+    if good is .Ok(text) { return text }
+    let out = ""
+    for b in bytes { out.push(cyclops.html.char_str(b.to_u32())) }
+    out
+}
+
+/// Whether the page that asked may see the answer.
+priv fn may_read(r: Request, headers: Vec<(str, str)>) -> bool {
+    if r.cors.is_empty() { return true }
+    let allowed = header(headers, "access-control-allow-origin") ?? ""
+    if allowed == "*" { return !r.has_cookies }
+    allowed == r.cors && (!r.has_cookies || (header(headers, "access-control-allow-credentials") ?? "") == "true")
+}
+
+/// Whether a preflight permits the method and the headers.
+priv fn allows(r: Request, headers: Vec<(str, str)>) -> bool {
+    let methods = header(headers, "access-control-allow-methods") ?? ""
+    let is_star = methods == "*" && !r.has_cookies
+    let has_method = r.method is "GET" | "HEAD" | "POST" || is_star
+    for m in methods.split(",") { if m.trim() == r.method { has_method = true } }
+    if !has_method { return false }
+    let names = cyclops.html.lower(header(headers, "access-control-allow-headers") ?? "")
+    if names == "*" && !r.has_cookies { return true }
+    let known: Vec<str> = [name.trim().clone() for name in names.split(",")]
+    for h in r.headers {
+        let name = cyclops.html.lower(h.0)
+        if name is "accept" | "accept-language" | "content-language" | "origin" | "referer" { continue }
+        if name == "content-type" && (h.1.starts_with("text/plain") || h.1.starts_with("application/x-www-form-urlencoded") || h.1.starts_with("multipart/form-data")) { continue }
+        if !known.contains(name) { return false }
+    }
+    true
+}
+
+priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, words: str, location: str, headers: Vec<(str, str)>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let hops = n.conns[i].hops + 1
+    let is_empty = match n.conns[i].framing { .Nothing => true, .Length(size) => size == 0, _ => false }
+    if is_empty && n.conns[i].keeps { n.rest(i) } else { n.hang_up(i) }
+    if hops > MAX_REDIRECTS { return n.tell(r, .Fail("net::ERR_TOO_MANY_REDIRECTS")) }
+    if !may_read(r, headers) { return n.tell(r, .Fail("net::ERR_FAILED (blocked by CORS policy)")) }
+    let next: Result<cyclops.url.Url, cyclops.url.BadUrl> = try r.url.resolve(location)
+    let .Ok(url) = next else { return n.tell(r, .Fail("net::ERR_INVALID_REDIRECT")) }
+    // A site must not be able to point the browser at files of this machine.
+    if url.scheme == "file" { return n.tell(r, .Fail("net::ERR_UNSAFE_REDIRECT")) }
+    if (status == 303 && r.method != "HEAD") || (status is 301 | 302 && r.method == "POST") {
+        r.method = "GET"
+        r.body = []
+        r.headers.retain { h => !(cyclops.html.lower(h.0) is "content-type" | "origin") }
+        r.needs_preflight = false
+    }
+    // A password for one server is none of another's business.
+    if origin_of(url) != origin_of(r.url) { r.headers.retain { h => cyclops.html.lower(h.0) != "authorization" } }
+    n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.to_text(), method: r.method.clone() })
+    r.url = url
+    n.start_hop(move r, hops)
+}
+
+/// The connection is free for the next request.
+priv fn Network.rest(mut n: Network, i: u64) needs { std.sys.Clock } {
+    n.conns[i].phase = .Idle
+    n.conns[i].request = .None
+    n.conns[i].is_used = true
+    n.conns[i].deadline = std.sys.Clock.now() + IDLE_NS
+}
+
+priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let input = std.mem.take(mut n.conns[i].input)
+    let is_done = false
+    let has_grown = !input.is_empty()
+    match n.conns[i].framing {
+        .Nothing => is_done = true,
+        .Length(_) => {
+            let take = std.num.min(n.conns[i].left, input.len())
+            n.conns[i].body.push_bytes(input.view_of()[0..take])
+            n.conns[i].left -= take
+            is_done = n.conns[i].left == 0
+            // More than was promised: this connection cannot be trusted with another request.
+            if take < input.len() { n.conns[i].keeps = false }
+        },
+        .Chunked => {
+            let used = n.conns[i].chunks.push(input, mut n.conns[i].body)
+            is_done = n.conns[i].chunks.is_done()
+            if used < input.len() { n.conns[i].keeps = false }
+            if n.conns[i].chunks.is_bad() { return n.lose(i, "net::ERR_INVALID_CHUNKED_ENCODING") }
+        },
+        .UntilClosed => {
+            n.conns[i].body.push_bytes(input)
+            is_done = is_over
+            n.conns[i].keeps = false
+        },
+    }
+    if n.conns[i].body.len() > MAX_BYTES { return n.lose(i, "net::ERR_INSUFFICIENT_RESOURCES") }
+    let is_stream = if n.conns[i].request is .Some(r) { r.is_stream } else { false }
+    if has_grown { n.conns[i].deadline = if is_stream { 0 } else { std.sys.Clock.now() + TIMEOUT_NS } }
+    if !is_done {
+        if is_over { return n.lose(i, "net::ERR_CONTENT_LENGTH_MISMATCH") }
+        if is_stream && !n.conns[i].is_packed && !n.conns[i].body.is_empty() {
+            let data = std.mem.take(mut n.conns[i].body)
+            if n.conns[i].request is .Some(r) { n.events.push(Event { owner: r.owner, id: r.id, kind: .Data(move data) }) }
+        }
+        return
+    }
+    let body = std.mem.take(mut n.conns[i].body)
+    if n.conns[i].is_packed && !body.is_empty() {
+        match unpack(body) { .Some(plain) => body = plain, .None => return n.lose(i, "net::ERR_CONTENT_DECODING_FAILED") }
+    }
+    n.finish(i, .End(move body))
+    if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
+}
+
+priv fn unpack(body: Vec<u8>) -> Option<Vec<u8>> {
+    if body.len() > 2 && body[0] == 0x1f && body[1] == 0x8b {
+        return match (try std.compress.gzip.decompress(body, MAX_BYTES)) { .Ok(plain) => .Some(plain), .Err(_) => .None }
+    }
+    // "deflate" means zlib, but some servers leave its two bytes out.
+    let options = std.compress.deflate.Options.default()
+    let start: u64 = if body.len() > 6 && body[0] & 15 == 8 && (body[0].to_u64() * 256 + body[1].to_u64()) % 31 == 0 { 2 } else { 0 }
+    match (try std.compress.deflate.inflate(body.view_of()[start..body.len()], options)) { .Ok(plain) => .Some(plain), .Err(_) => .None }
+}
+
+priv fn Network.read_frames(mut n: Network, i: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    loop {
+        let taken: Result<Option<Frame>, BadFrame> = try take_frame(mut n.conns[i].input, false)
+        match move taken {
+            .Err(_) => {
+                n.finish(i, .Closed { code: 1002, reason: "", is_clean: false })
+                return n.hang_up(i)
+            },
+            .Ok(.None) => return,
+            .Ok(.Some(found)) => match found.opcode {
+                .Ping => n.push_frame(i, .Pong, found.payload),
+                .Pong => {},
+                .Close => {
+                    let code: u64 = if found.payload.len() >= 2 { found.payload[0].to_u64() * 256 + found.payload[1].to_u64() } else { 1005 }
+                    let why = if found.payload.len() > 2 { latin1(found.payload.view_of()[2..found.payload.len()]) } else { "" }
+                    if !n.conns[i].is_closing {
+                        n.push_frame(i, .Close, found.payload)
+                        let _ = n.move_bytes(i)
+                    }
+                    n.finish(i, .Closed { code, reason: why, is_clean: true })
+                    return n.hang_up(i)
+                },
+                .Text | .Binary | .More => {
+                    if found.opcode != Opcode.More { n.conns[i].is_text = found.opcode == Opcode.Text }
+                    n.conns[i].fragment.push_bytes(found.payload)
+                    if n.conns[i].fragment.len() > MAX_MESSAGE {
+                        n.finish(i, .Closed { code: 1009, reason: "", is_clean: false })
+                        return n.hang_up(i)
+                    }
+                    if found.last {
+                        let data = std.mem.take(mut n.conns[i].fragment)
+                        let is_text = n.conns[i].is_text
+                        if n.conns[i].request is .Some(r) { n.events.push(Event { owner: r.owner, id: r.id, kind: .Message { is_text, data: move data } }) }
+                    }
+                },
+            },
+        }
+    }
+}
+
+/// Hangs up everywhere. A `Network` holds sockets, so the compiler insists on this call.
+pub fn Network.close(move n: Network) needs { std.sys.Net, std.sys.Poll } {
+    let Network { poller, wires, .. } = move n
+    std.Vec.drain_with(move wires) { move wire => close(move wire) }
+    let _ = try std.sys.Poll.close(mut poller)
+}

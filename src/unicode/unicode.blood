@@ -1,0 +1,223 @@
+/// What is known about characters: letters, digits, upper and lower case, accents.
+namespace cyclops.unicode
+
+/// The run a character is in, for tables that list where runs start.
+fn run_of(table: [u32], c: u32, bits: u32) -> u32 {
+    let low: u64 = 0
+    let high = table.len
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if table[middle] >> bits <= c { low = middle } else { high = middle }
+    }
+    table[low] & ((1 << bits) - 1)
+}
+
+/// The number of the general category, such as `Lu`, in `CATEGORY_NAMES`.
+pub fn category(c: u32) -> u32 { run_of(CATEGORIES, c, 5) }
+
+
+/// For tables of the form start, end, start, end...
+pub fn in_ranges(table: [u32], c: u32) -> bool {
+    let low: u64 = 0
+    let high = table.len
+    while low < high {
+        let middle = (low + high) / 2
+        if table[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+
+pub fn to_lower(c: u32) -> u32 {
+    if c < 128 { return if c >= 65 && c <= 90 { c + 32 } else { c } }
+    moved(TO_LOWER, c)
+}
+
+pub fn to_upper(c: u32) -> u32 {
+    if c < 128 { return if c >= 97 && c <= 122 { c - 32 } else { c } }
+    moved(TO_UPPER, c)
+}
+
+fn moved(table: [u32], c: u32) -> u32 {
+    let low: u64 = 0
+    let high = table.len / 4
+    while low < high {
+        let middle = (low + high) / 2
+        if table[middle * 4 + 1] < c { low = middle + 1 } else { high = middle }
+    }
+    // Runs that skip every other character can lie inside each other.
+    for i in low..std.num.min(low + 2, table.len / 4) {
+        let from = table[i * 4]
+        if c >= from && c <= table[i * 4 + 1] && (c - from) % table[i * 4 + 2] == 0 { return (c.to_u64() + table[i * 4 + 3].to_u64()).to_u32() }
+    }
+    c
+}
+
+/// Where in `CASE_SPECIAL` a character that turns into several is.
+pub fn special_case(c: u32, lower: bool) -> Option<u64> {
+    let wanted = c * 2 + (if lower { 1 } else { 0 })
+    let i: u64 = 0
+    while i < CASE_SPECIAL.len {
+        if CASE_SPECIAL[i] == wanted { return .Some(i) }
+        i += 4
+    }
+    .None
+}
+
+/// Characters equal under this are the same letter to a regular expression with the `i` flag.
+pub fn fold(c: u32, is_unicode: bool) -> u32 {
+    if c < 128 { return if c >= 97 && c <= 122 { c - 32 } else { c } }
+    let up = to_upper(c)
+    if is_unicode { return to_upper(to_lower(up)) }
+    // Without the `u` flag no other character turns into an ASCII one.
+    if up < 128 || special_case(c, false).is_some() { c } else { up }
+}
+
+pub fn is_space(c: u32) -> bool { in_ranges(WHITE_SPACE, c) }
+
+fn mark_class(c: u32) -> u32 { if c < 0x300 { 0 } else { run_of(MARK_CLASSES, c, 8) } }
+
+/// Splits letters from their accents, and puts them together again if `compose`.
+pub fn normalize(text: Vec<u32>, compose: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in text { split(c, mut out) }
+    // Marks on one letter go in order of their class; equal classes keep their order.
+    let i: u64 = 1
+    while i < out.len() {
+        let k = i
+        let class = mark_class(out[i])
+        while class != 0 && k > 0 && mark_class(out[k - 1]) > class {
+            out.swap(k, k - 1)
+            k -= 1
+        }
+        i += 1
+    }
+    if compose { join(out) } else { out }
+}
+
+fn split(c: u32, mut out: Vec<u32>) {
+    if c < 0xc0 {
+        out.push(c)
+        return
+    }
+    if c >= 0xac00 && c <= 0xd7a3 {
+        let i = c - 0xac00
+        out.push(0x1100 + i / 588)
+        out.push(0x1161 + (i % 588) / 28)
+        if i % 28 != 0 { out.push(0x11a7 + i % 28) }
+        return
+    }
+    let low: u64 = 0
+    let high = DECOMPOSED.len / 3
+    while low < high {
+        let middle = (low + high) / 2
+        if DECOMPOSED[middle * 3] < c { low = middle + 1 } else { high = middle }
+    }
+    if low * 3 < DECOMPOSED.len && DECOMPOSED[low * 3] == c {
+        split(DECOMPOSED[low * 3 + 1], mut out)
+        if DECOMPOSED[low * 3 + 2] != 0 { split(DECOMPOSED[low * 3 + 2], mut out) }
+        return
+    }
+    out.push(c)
+}
+
+fn join(parts: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let starter: Option<u64> = .None
+    let last_class: u32 = 0
+    for c in parts {
+        let class = mark_class(c)
+        if starter is .Some(at) && (last_class == 0 && out.len() == at + 1 || last_class != 0 && last_class < class) {
+            if pair(out[at], c) is .Some(one) {
+                out[at] = one
+                continue
+            }
+        }
+        if class == 0 { starter = .Some(out.len()) }
+        last_class = class
+        out.push(c)
+    }
+    out
+}
+
+fn pair(a: u32, b: u32) -> Option<u32> {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 { return .Some(0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28) }
+    if a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b < 0x11c3 { return .Some(a + b - 0x11a7) }
+    let low: u64 = 0
+    let high = COMPOSED.len / 3
+    while low < high {
+        let middle = (low + high) / 2
+        let x = COMPOSED[middle * 3]
+        if x < a || (x == a && COMPOSED[middle * 3 + 1] < b) { low = middle + 1 } else { high = middle }
+    }
+    if low * 3 < COMPOSED.len && COMPOSED[low * 3] == a && COMPOSED[low * 3 + 1] == b { .Some(COMPOSED[low * 3 + 2]) } else { .None }
+}
+
+/// The characters of `\p{name}` or `\p{name=value}` as ranges, or `None` if there is no such property.
+pub fn property(name: str, value: str) -> Option<Vec<(u32, u32)>> {
+    if name is "Script" | "sc" { return listed("sc=${value}") }
+    if name is "Script_Extensions" | "scx" { return listed("scx=${value}") }
+    let is_category = name is "General_Category" | "gc"
+    if !value.is_empty() && !is_category { return .None }
+    let wanted = if is_category { value } else { name }
+    if !is_category {
+        match wanted {
+            "Any" => return .Some([(0, 0x10ffff)]),
+            "ASCII" => return .Some([(0, 127)]),
+            "Assigned" => return .Some(runs_with(CATEGORIES, [i for i in 1..CATEGORY_NAMES.len.to_u32()])),
+            "ID_Start" | "IDS" => return .Some(ranges(ID_START, 0, ID_START.len)),
+            "ID_Continue" | "IDC" => return .Some(ranges(ID_CONTINUE, 0, ID_CONTINUE.len)),
+            "White_Space" | "space" => return .Some(ranges(WHITE_SPACE, 0, WHITE_SPACE.len)),
+            _ => {},
+        }
+        if !wanted.contains("=") { if listed(wanted) is .Some(found) { return .Some(found) } }
+    }
+    let short = match wanted {
+        "Letter" => "L", "Cased_Letter" => "LC", "Uppercase_Letter" => "Lu", "Lowercase_Letter" => "Ll", "Titlecase_Letter" => "Lt"
+        "Modifier_Letter" => "Lm", "Other_Letter" => "Lo", "Mark" | "Combining_Mark" => "M", "Nonspacing_Mark" => "Mn"
+        "Spacing_Mark" => "Mc", "Enclosing_Mark" => "Me", "Number" => "N", "Decimal_Number" | "digit" => "Nd", "Letter_Number" => "Nl"
+        "Other_Number" => "No", "Punctuation" | "punct" => "P", "Connector_Punctuation" => "Pc", "Dash_Punctuation" => "Pd"
+        "Open_Punctuation" => "Ps", "Close_Punctuation" => "Pe", "Initial_Punctuation" => "Pi", "Final_Punctuation" => "Pf"
+        "Other_Punctuation" => "Po", "Symbol" => "S", "Math_Symbol" => "Sm", "Currency_Symbol" => "Sc", "Modifier_Symbol" => "Sk"
+        "Other_Symbol" => "So", "Separator" => "Z", "Space_Separator" => "Zs", "Line_Separator" => "Zl", "Paragraph_Separator" => "Zp"
+        "Other" => "C", "Control" | "cntrl" => "Cc", "Format" => "Cf", "Surrogate" => "Cs", "Private_Use" => "Co", "Unassigned" => "Cn"
+        _ => wanted.clone(),
+    }
+    let kinds: Vec<u32> = []
+    for i in 0..CATEGORY_NAMES.len {
+        let name_ = CATEGORY_NAMES[i]
+        if name_ == short || (short.len() == 1 && name_.starts_with(short)) || (short == "LC" && (name_ is "Lu" | "Ll" | "Lt")) { kinds.push(i.to_u32()) }
+    }
+    if kinds.is_empty() { .None } else { .Some(runs_with(CATEGORIES, kinds)) }
+}
+
+/// The ranges of a property in PROPERTY_NAMES.
+fn listed(name: str) -> Option<Vec<(u32, u32)>> {
+    let low: u64 = 0
+    let high = PROPERTY_NAMES.len
+    while low < high {
+        let middle = (low + high) / 2
+        if PROPERTY_NAMES[middle] < name { low = middle + 1 } else { high = middle }
+    }
+    if low == PROPERTY_NAMES.len || PROPERTY_NAMES[low] != name { return .None }
+    .Some(ranges(PROPERTY_RANGES, PROPERTY_PLACES[low * 2].to_u64(), PROPERTY_PLACES[low * 2 + 1].to_u64()))
+}
+
+fn ranges(table: [u32], from: u64, to: u64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let i = from
+    while i < to {
+        out.push((table[i], table[i + 1] - 1))
+        i += 2
+    }
+    out
+}
+
+fn runs_with(table: [u32], kinds: Vec<u32>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for i in 0..table.len {
+        if !kinds.contains(table[i] & 31) { continue }
+        let to = if i + 1 < table.len { (table[i + 1] >> 5) - 1 } else { 0x10ffff }
+        out.push((table[i] >> 5, to))
+    }
+    out
+}

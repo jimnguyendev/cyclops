@@ -1,0 +1,583 @@
+/// Reads the source of a regular expression into a tree.
+namespace cyclops.regex
+
+/// Children are numbers of other nodes.
+enum Node {
+    Empty,
+    Char(u32),
+    Any,
+    Set(u32),
+    Seq(Vec<u32>),
+    Alt(Vec<u32>),
+    Group { number: u32, body: u32 },
+    Look { ahead: bool, negative: bool, body: u32 },
+    /// `first..last` are the groups inside, which every turn starts without.
+    Repeat { body: u32, min: u32, max: u32, greedy: bool, first: u32, last: u32 },
+    Start,
+    End,
+    WordEdge(bool),
+    Same(u32),
+    SameName(u32),
+}
+
+/// A set of characters: ranges in order, without overlaps.
+/// With the `v` flag a set may also hold strings of more or less than one character.
+pub struct CharSet { ranges: Vec<(u32, u32)>, strings: Vec<Vec<u32>> = [] }
+
+pub struct BadRegex { pub message: str }
+
+const MANY: u32 = 0xffff_ffff
+
+struct Parser {
+    src: Vec<u32>
+    at: u64
+    nodes: Vec<Node>
+    sets: Vec<CharSet>
+    groups: u32
+    /// Names of groups, with their numbers.
+    names: Vec<(str, u32)>
+    /// Names used by `\k`, which may come before the group.
+    wanted: Vec<str>
+    has_names: bool
+    total: u32
+    is_unicode: bool
+    is_sets: bool
+    ignore_case: bool
+    depth: u64
+}
+
+fn bad(message: str) -> BadRegex { BadRegex { message: "Invalid regular expression: ${message}" } }
+
+fn Parser.node(mut p: Parser, move node: Node) -> u32 {
+    p.nodes.push(move node)
+    (p.nodes.len() - 1).to_u32()
+}
+
+fn Parser.sees(p: Parser, c: u32) -> bool { p.at < p.src.len() && p.src[p.at] == c }
+
+fn Parser.sees_at(p: Parser, ahead: u64, c: u32) -> bool { p.at + ahead < p.src.len() && p.src[p.at + ahead] == c }
+
+fn Parser.take(mut p: Parser, c: u32) -> bool {
+    if !p.sees(c) { return false }
+    p.at += 1
+    true
+}
+
+/// Counts groups before reading, because `\2` can stand before the second group.
+fn Parser.count_groups(mut p: Parser) {
+    let in_set = false
+    let i: u64 = 0
+    while i < p.src.len() {
+        match p.src[i] {
+            '\\' => i += 1,
+            '[' => in_set = true,
+            ']' => in_set = false,
+            '(' if !in_set => {
+                let is_plain = !(i + 1 < p.src.len() && p.src[i + 1] == '?')
+                let is_named = !is_plain && i + 3 < p.src.len() && p.src[i + 2] == '<' && p.src[i + 3] != '=' && p.src[i + 3] != '!'
+                if is_plain || is_named { p.total += 1 }
+                if is_named { p.has_names = true }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+}
+
+fn Parser.alternatives(mut p: Parser) -> u32 fails { BadRegex } {
+    p.depth += 1
+    if p.depth > 200 { fail bad("nested too deep") }
+    let all: Vec<u32> = [p.sequence()?]
+    while p.take('|') { all.push(p.sequence()?) }
+    p.depth -= 1
+    if all.len() == 1 { all[0] } else { p.node(.Alt(move all)) }
+}
+
+fn Parser.sequence(mut p: Parser) -> u32 fails { BadRegex } {
+    let items: Vec<u32> = []
+    while p.at < p.src.len() && !p.sees('|') && !p.sees(')') { items.push(p.term()?) }
+    match items.len() { 0 => p.node(.Empty), 1 => items[0], _ => p.node(.Seq(move items)) }
+}
+
+fn Parser.term(mut p: Parser) -> u32 fails { BadRegex } {
+    let c = p.src[p.at]
+    let first = p.groups + 1
+    let can_repeat = true
+    p.at += 1
+    let atom: u32 = match c {
+        '^' => return p.node(.Start),
+        '$' => return p.node(.End),
+        '.' => p.node(.Any),
+        '(' => {
+            if p.sees('?') && (p.sees_at(1, '=') || p.sees_at(1, '!')) {
+                // Without `u` a lookahead can be repeated, for whatever that is worth.
+                can_repeat = !p.is_unicode
+            } else if p.sees('?') && p.sees_at(1, '<') && (p.sees_at(2, '=') || p.sees_at(2, '!')) {
+                can_repeat = false
+            }
+            p.group()?
+        },
+        '[' => {
+            let set = p.class_()?
+            p.add_with_strings(set)
+        },
+        '\\' => {
+            if p.take('b') { return p.node(.WordEdge(true)) }
+            if p.take('B') { return p.node(.WordEdge(false)) }
+            p.escape()?
+        },
+        '*' | '+' | '?' => fail bad("nothing to repeat"),
+        '{' => {
+            if p.is_unicode { fail bad("nothing to repeat") }
+            p.at -= 1
+            if p.count()?.is_some() { fail bad("nothing to repeat") }
+            p.at += 1
+            p.node(.Char('{'))
+        },
+        '}' | ']' if p.is_unicode => fail bad("lone quantifier brackets"),
+        _ => p.node(.Char(c)),
+    }
+    p.repeated(atom, first, can_repeat)?
+}
+
+fn Parser.repeated(mut p: Parser, atom: u32, first: u32, can_repeat: bool) -> u32 fails { BadRegex } {
+    let (min, max): (u32, u32) = if p.take('*') { (0, MANY) } else if p.take('+') { (1, MANY) } else if p.take('?') { (0, 1) } else {
+        match p.count()? { .Some(range) => range, .None => return atom }
+    }
+    if !can_repeat { fail bad("nothing to repeat") }
+    if min > max { fail bad("numbers out of order in {} quantifier") }
+    let greedy = !p.take('?')
+    p.node(.Repeat { body: atom, min, max, greedy, first, last: p.groups })
+}
+
+/// `{2}`, `{2,}`, `{2,5}`; anything else in braces is text unless `u` is set.
+fn Parser.count(mut p: Parser) -> Option<(u32, u32)> fails { BadRegex } {
+    if !p.sees('{') { return .None }
+    let from = p.at
+    p.at += 1
+    let min = p.number()
+    let max = min
+    if min.is_some() && p.take(',') { max = if p.sees('}') { .Some(MANY) } else { p.number() } }
+    if min is .Some(low) && max is .Some(high) && p.take('}') { return .Some((low, high)) }
+    if p.is_unicode { fail bad("incomplete quantifier") }
+    p.at = from
+    .None
+}
+
+fn Parser.number(mut p: Parser) -> Option<u32> {
+    let n: u64 = 0
+    let from = p.at
+    while p.at < p.src.len() && p.src[p.at] >= '0' && p.src[p.at] <= '9' {
+        n = std.num.min(n * 10 + (p.src[p.at] - '0').to_u64(), 0xffff_fffe)
+        p.at += 1
+    }
+    if p.at == from { .None } else { .Some(n.to_u32()) }
+}
+
+fn Parser.group(mut p: Parser) -> u32 fails { BadRegex } {
+    let number: u32 = 0
+    let look: Option<(bool, bool)> = .None
+    if p.take('?') {
+        if p.take(':') {} else if p.take('=') { look = .Some((true, false)) } else if p.take('!') { look = .Some((true, true)) } else if p.take('<') {
+            if p.take('=') { look = .Some((false, false)) } else if p.take('!') { look = .Some((false, true)) } else {
+                p.groups += 1
+                number = p.groups
+                let name = p.name()?
+                for other in p.names { if other.0 == name { fail bad("Duplicate capture group name") } }
+                p.names.push((name, number))
+            }
+        } else { fail bad("Invalid group") }
+    } else {
+        p.groups += 1
+        number = p.groups
+    }
+    let body = p.alternatives()?
+    if !p.take(')') { fail bad("Unterminated group") }
+    if look is .Some(found) { return p.node(.Look { ahead: found.0, negative: found.1, body }) }
+    if number == 0 { body } else { p.node(.Group { number, body }) }
+}
+
+/// The name of a group, up to and with `>`.
+fn Parser.name(mut p: Parser) -> str fails { BadRegex } {
+    let out: Vec<u8> = []
+    while !p.take('>') {
+        if p.at >= p.src.len() { fail bad("Invalid capture group name") }
+        let c = p.src[p.at]
+        p.at += 1
+        if c == '\\' {
+            if !p.take('u') { fail bad("Invalid capture group name") }
+            c = p.unicode_escape(true)? ?? fail bad("Invalid Unicode escape")
+        }
+        // The two halves of a character arrive one by one without `u`.
+        if c >= 0xd800 && c < 0xdc00 && p.at < p.src.len() && p.src[p.at] >= 0xdc00 && p.src[p.at] < 0xe000 {
+            c = 0x10000 + ((c - 0xd800) << 10) + (p.src[p.at] - 0xdc00)
+            p.at += 1
+        }
+        let fits = c == '$' || c == '_' || (if out.is_empty() { cyclops.unicode.in_ranges(cyclops.unicode.ID_START, c) } else { cyclops.unicode.in_ranges(cyclops.unicode.ID_CONTINUE, c) })
+        if !fits { fail bad("Invalid capture group name") }
+        cyclops.js.push_utf8(mut out, c)
+    }
+    if out.is_empty() { fail bad("Invalid capture group name") }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// After a backslash, outside of `[...]`.
+fn Parser.escape(mut p: Parser) -> u32 fails { BadRegex } {
+    if p.at >= p.src.len() { fail bad("\\ at end of pattern") }
+    let c = p.src[p.at]
+    if c >= '1' && c <= '9' {
+        let from = p.at
+        let n = p.number() ?? 0
+        if p.is_unicode || n <= p.total {
+            if n > p.total { fail bad("Invalid escape") }
+            return p.node(.Same(n))
+        }
+        p.at = from
+    }
+    if c == 'k' && (p.is_unicode || p.has_names) {
+        p.at += 1
+        if !p.take('<') { fail bad("Invalid named reference") }
+        let name = p.name()?
+        p.wanted.push(name)
+        return p.node(.SameName((p.wanted.len() - 1).to_u32()))
+    }
+    if p.shared_set()? is .Some(set) { return p.add_set(set) }
+    let char = p.char_escape(false)?
+    p.node(.Char(char))
+}
+
+/// The strings of a set are tried first, the longest before the others, as ways of their own.
+fn Parser.add_with_strings(mut p: Parser, move set: CharSet) -> u32 {
+    if set.strings.is_empty() { return p.add_set(move set) }
+    let strings = set.strings.clone()
+    strings.sort_by_key(|s| 0xffff_ffffu64 - s.len())
+    let ways: Vec<u32> = []
+    let has_empty = false
+    for s in strings {
+        if s.is_empty() {
+            has_empty = true
+            continue
+        }
+        let items: Vec<u32> = []
+        for c in s { items.push(p.node(.Char(c))) }
+        ways.push(p.node(.Seq(move items)))
+    }
+    set.strings = []
+    ways.push(p.add_set(move set))
+    if has_empty { ways.push(p.node(.Empty)) }
+    p.node(.Alt(move ways))
+}
+
+/// `\q{abc|d}`, from the brace on. A string of one character is just a character.
+fn Parser.string_set(mut p: Parser) -> CharSet fails { BadRegex } {
+    if !p.take('{') { fail bad("Invalid escape") }
+    let ranges: Vec<(u32, u32)> = []
+    let strings: Vec<Vec<u32>> = []
+    let current: Vec<u32> = []
+    while true {
+        if p.at >= p.src.len() { fail bad("Invalid escape") }
+        let c = p.src[p.at]
+        p.at += 1
+        if c == '|' || c == '}' {
+            if current.len() == 1 { ranges.push((current[0], current[0])) } else { strings.push(current.clone()) }
+            current = []
+            if c == '}' { break }
+        } else if c == '\\' {
+            if p.at >= p.src.len() { fail bad("Invalid escape") }
+            current.push(p.char_escape(true)?)
+        } else {
+            p.check_set_char(c)?
+            current.push(c)
+        }
+    }
+    CharSet { ranges: tidy(ranges), strings }
+}
+
+/// With `v`, the characters with a meaning in a class, and pairs kept for later, need a `\`.
+fn Parser.check_set_char(p: Parser, c: u32) fails { BadRegex } {
+    if c is '(' | ')' | '{' | '}' | '/' | '-' | '|' { fail bad("Invalid character in character class") }
+    let pairs = c is '&' | '!' | '#' | '$' | '%' | '*' | '+' | ',' | '.' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '^' | '`' | '~'
+    if pairs && p.sees(c) { fail bad("Invalid set operation in character class") }
+}
+
+fn Parser.add_set(mut p: Parser, move set: CharSet) -> u32 {
+    p.sets.push(move set)
+    p.node(.Set((p.sets.len() - 1).to_u32()))
+}
+
+/// `\d`, `\w`, `\s`, `\p{...}` and their opposites.
+fn Parser.shared_set(mut p: Parser) -> Option<CharSet> fails { BadRegex } {
+    if p.at >= p.src.len() { return .None }
+    let c = p.src[p.at]
+    let set: CharSet = match c {
+        'd' | 'D' => CharSet { ranges: [('0', '9')] },
+        'w' | 'W' => word_set(p.is_unicode && p.ignore_case),
+        's' | 'S' => CharSet { ranges: [(9, 13), (32, 32), (0xa0, 0xa0), (0x1680, 0x1680), (0x2000, 0x200a), (0x2028, 0x2029), (0x202f, 0x202f), (0x205f, 0x205f), (0x3000, 0x3000), (0xfeff, 0xfeff)] },
+        'p' | 'P' if p.is_unicode => {
+            p.at += 1
+            let ranges = p.property()?
+            let found = CharSet { ranges }
+            return .Some(if c == 'P' { found.opposite() } else { found })
+        },
+        _ => return .None,
+    }
+    p.at += 1
+    .Some(if c is 'D' | 'W' | 'S' { set.opposite() } else { set })
+}
+
+pub fn word_set(folded: bool) -> CharSet {
+    if folded { CharSet { ranges: [('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z'), (0x17f, 0x17f), (0x212a, 0x212a)] } } else { CharSet { ranges: [('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')] } }
+}
+
+fn Parser.property(mut p: Parser) -> Vec<(u32, u32)> fails { BadRegex } {
+    if !p.take('{') { fail bad("Invalid property name") }
+    let name = ""
+    let value = ""
+    let in_value = false
+    while !p.take('}') {
+        if p.at >= p.src.len() || p.src[p.at] >= 128 { fail bad("Invalid property name") }
+        let c = p.src[p.at]
+        p.at += 1
+        if c == '=' && !in_value { in_value = true } else if in_value { value.push(cyclops.html.char_str(c)) } else { name.push(cyclops.html.char_str(c)) }
+    }
+    if in_value && value.is_empty() { fail bad("Invalid property name") }
+    cyclops.unicode.property(name, value) ?? fail bad("Invalid property name")
+}
+
+/// One character written with a backslash, which has been read already.
+fn Parser.char_escape(mut p: Parser, in_set: bool) -> u32 fails { BadRegex } {
+    let c = p.src[p.at]
+    p.at += 1
+    match c {
+        't' => return 9,
+        'n' => return 10,
+        'v' => return 11,
+        'f' => return 12,
+        'r' => return 13,
+        'b' if in_set => return 8,
+        '-' if in_set && p.is_unicode => return c,
+        'c' => {
+            if p.at < p.src.len() {
+                let letter = p.src[p.at]
+                let is_letter = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')
+                let is_loose = in_set && !p.is_unicode && ((letter >= '0' && letter <= '9') || letter == '_')
+                if is_letter || is_loose {
+                    p.at += 1
+                    return letter % 32
+                }
+            }
+            if p.is_unicode { fail bad("Invalid unicode escape") }
+            p.at -= 1
+            return '\\'
+        },
+        'x' => {
+            if p.hex(2) is .Some(n) { return n }
+            if p.is_unicode { fail bad("Invalid escape") }
+            return c
+        },
+        'u' => {
+            if p.unicode_escape(p.is_unicode)? is .Some(n) { return n }
+            if p.is_unicode { fail bad("Invalid Unicode escape") }
+            return c
+        },
+        _ => {},
+    }
+    let next_is_digit = p.at < p.src.len() && p.src[p.at] >= '0' && p.src[p.at] <= '9'
+    if c == '0' && !next_is_digit { return 0 }
+    if p.is_unicode {
+        let is_syntax = c is '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/'
+        let is_extra = p.is_sets && in_set && (c is '&' | '-' | '!' | '#' | '%' | ',' | ':' | ';' | '<' | '=' | '>' | '@' | '`' | '~')
+        if !is_syntax && !is_extra { fail bad("Invalid escape") }
+        return c
+    }
+    if c >= '0' && c <= '7' {
+        let n = c - '0'
+        for _ in 0..2 {
+            if p.at < p.src.len() && p.src[p.at] >= '0' && p.src[p.at] <= '7' && n * 8 + p.src[p.at] - '0' < 256 {
+                n = n * 8 + p.src[p.at] - '0'
+                p.at += 1
+            }
+        }
+        return n
+    }
+    if c == 'k' && p.has_names { fail bad("Invalid named reference") }
+    c
+}
+
+fn Parser.hex(mut p: Parser, count: u64) -> Option<u32> {
+    if p.at + count > p.src.len() { return .None }
+    let n: u32 = 0
+    for i in 0..count {
+        let c = p.src[p.at + i]
+        let d = if c < 128 { cyclops.js.digit_value(c.to_u8()) } else { 99 }
+        if d >= 16 { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    p.at += count
+    .Some(n)
+}
+
+/// After `\u`: four digits, digits in braces, or two escapes that form one character.
+fn Parser.unicode_escape(mut p: Parser, whole: bool) -> Option<u32> fails { BadRegex } {
+    if whole && p.take('{') {
+        let n: u32 = 0
+        let digits: u64 = 0
+        while !p.take('}') {
+            let d = p.hex(1) ?? fail bad("Invalid Unicode escape")
+            n = n * 16 + d
+            digits += 1
+            if n > 0x10ffff { fail bad("Invalid Unicode escape") }
+        }
+        if digits == 0 { fail bad("Invalid Unicode escape") }
+        return .Some(n)
+    }
+    let .Some(high) = p.hex(4) else { return .None }
+    if whole && high >= 0xd800 && high < 0xdc00 && p.sees('\\') && p.sees_at(1, 'u') {
+        let from = p.at
+        p.at += 2
+        let low = p.hex(4) ?? 0
+        if low >= 0xdc00 && low < 0xe000 { return .Some(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)) }
+        p.at = from
+    }
+    .Some(high)
+}
+
+/// `[...]`, after its opening bracket.
+fn Parser.class_(mut p: Parser) -> CharSet fails { BadRegex } {
+    let is_negative = p.take('^')
+    let ranges: Vec<(u32, u32)> = []
+    let strings: Vec<Vec<u32>> = []
+    let is_first = true
+    while !p.take(']') {
+        if p.at >= p.src.len() { fail bad("Unterminated character class") }
+        if p.is_sets && !is_first && ((p.sees('-') && p.sees_at(1, '-')) || (p.sees('&') && p.sees_at(1, '&'))) {
+            let is_minus = p.sees('-')
+            p.at += 2
+            let left = CharSet { ranges: tidy(ranges) }
+            let right = match p.class_part()? { .Set(set) => set, .One(c) => CharSet { ranges: [(c, c)] } }
+            let kept: Vec<Vec<u32>> = []
+            for s in strings { if right.strings.contains(s) != is_minus { kept.push(s.clone()) } }
+            strings = kept
+            // a - b is a without b; a & b is a without what is not in b.
+            ranges = left.without(if is_minus { right } else { right.opposite() }).ranges
+            continue
+        }
+        is_first = false
+        match p.class_part()? {
+            .Set(set) => {
+                ranges.append_copy(set.ranges)
+                for s in set.strings { if !strings.contains(s) { strings.push(s.clone()) } }
+                if p.is_unicode && p.sees('-') && !p.sees_at(1, ']') && !(p.is_sets && p.sees_at(1, '-')) { fail bad("Invalid character class") }
+            },
+            .One(low) => {
+                if !p.sees('-') || p.sees_at(1, ']') || p.at + 1 >= p.src.len() || (p.is_sets && p.sees_at(1, '-')) {
+                    ranges.push((low, low))
+                    continue
+                }
+                p.at += 1
+                match p.class_part()? {
+                    .One(high) => {
+                        if low > high { fail bad("Range out of order in character class") }
+                        ranges.push((low, high))
+                    },
+                    .Set(set) => {
+                        if p.is_unicode { fail bad("Invalid character class") }
+                        ranges.push((low, low))
+                        ranges.push(('-', '-'))
+                        ranges.append_copy(set.ranges)
+                    },
+                }
+            },
+        }
+    }
+    let set = CharSet { ranges: tidy(ranges) }
+    if p.ignore_case { set = set.folded(p.is_unicode) }
+    if is_negative {
+        if !strings.is_empty() { fail bad("Negated character class may contain strings") }
+        return set.opposite()
+    }
+    set.strings = move strings
+    set
+}
+
+enum ClassPart { One(u32), Set(CharSet) }
+
+fn Parser.class_part(mut p: Parser) -> ClassPart fails { BadRegex } {
+    if p.at >= p.src.len() { fail bad("Unterminated character class") }
+    let c = p.src[p.at]
+    p.at += 1
+    if p.is_sets && c == '[' {
+        p.depth += 1
+        if p.depth > 200 { fail bad("nested too deep") }
+        let inner = p.class_()?
+        p.depth -= 1
+        return .Set(inner)
+    }
+    if c != '\\' {
+        if p.is_sets { p.check_set_char(c)? }
+        return .One(c)
+    }
+    if p.at >= p.src.len() { fail bad("\\ at end of pattern") }
+    if p.is_sets && p.take('q') { return .Set(p.string_set()?) }
+    if p.shared_set()? is .Some(set) { return .Set(set) }
+    .One(p.char_escape(true)?)
+}
+
+/// Sorts ranges and joins those that touch.
+fn tidy(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let sorted = ranges.clone()
+    sorted.sort_by_key(|r| r.0)
+    let out: Vec<(u32, u32)> = []
+    for r in sorted {
+        let n = out.len()
+        if n > 0 && r.0 <= out[n - 1].1 + 1 { out[n - 1] = (out[n - 1].0, std.num.max(out[n - 1].1, r.1)) } else { out.push(r) }
+    }
+    out
+}
+
+fn CharSet.opposite(set: CharSet) -> CharSet {
+    let out: Vec<(u32, u32)> = []
+    let next: u32 = 0
+    for r in tidy(set.ranges) {
+        if r.0 > next { out.push((next, r.0 - 1)) }
+        next = r.1 + 1
+    }
+    if next <= 0x10ffff { out.push((next, 0x10ffff)) }
+    CharSet { ranges: out }
+}
+
+/// What is in `a` but not in `b`: the opposite of everything outside `a` together with `b`.
+fn CharSet.without(a: CharSet, b: CharSet) -> CharSet {
+    let all = a.opposite().ranges
+    all.append_copy(b.ranges)
+    CharSet { ranges: all }.opposite()
+}
+
+/// The set after `fold`, to be asked with folded characters. Every character of a big range would
+/// have to be folded one by one, so ranges beyond the letters with case are kept as they are.
+fn CharSet.folded(set: CharSet, is_unicode: bool) -> CharSet {
+    let out: Vec<(u32, u32)> = []
+    for r in set.ranges {
+        out.push(r)
+        let c = r.0
+        while c <= r.1 && c < 0x1e944 {
+            if c == 0x3000 { c = 0xa640 }
+            if c == 0xac00 { c = 0xff00 }
+            if c > r.1 { break }
+            let f = cyclops.unicode.fold(c, is_unicode)
+            if f != c { out.push((f, f)) }
+            c += 1
+        }
+    }
+    CharSet { ranges: tidy(out) }
+}
+
+pub fn CharSet.has(set: CharSet, c: u32) -> bool {
+    let low: u64 = 0
+    let high = set.ranges.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if set.ranges[middle].1 < c { low = middle + 1 } else { high = middle }
+    }
+    low < set.ranges.len() && set.ranges[low].0 <= c
+}

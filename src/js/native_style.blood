@@ -1,0 +1,136 @@
+/// The way from scripts to the styles and the layout of `cyclops.layout`.
+///
+/// What needs declarations that the prelude has not handed over yet answers with a list of them:
+/// numbers of rules and texts of `style` attributes. The prelude reads those and asks again.
+namespace cyclops.js
+
+@derive(Copy, Eq)
+enum StyleFn { StartIndex, AddRule, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, Inherits, Initial }
+
+fn style_table() -> Vec<(str, StyleFn)> {
+    [
+        ("startIndex", .StartIndex), ("addRule", .AddRule), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
+        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
+        ("isInherited", .Inherits), ("initialOf", .Initial)
+    ]
+}
+
+fn Vm.needs(mut vm: Vm) -> Option<Value> {
+    let needs = vm.layout.styles.take_needs()
+    if needs.is_empty() { return .None }
+    let out: Vec<Value> = []
+    for need in needs { out.push(match need { .Rule(n) => .Number(n.to_f64()), .Own(text) => vm.str_(text) }) }
+    .Some(vm.array(move out))
+}
+
+fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value fails { Throw } {
+    let a = vm.arg(args, 0)
+    let b = vm.arg(args, 1)
+    let c = vm.arg(args, 2)
+    let d = vm.arg(args, 3)
+    match f {
+        .StartIndex => return .Number(vm.layout.styles.start_index(vm.need_node(a)?).to_f64()),
+        // index, number of the rule, layer, selectors
+        .AddRule => {
+            let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
+            let selectors = vm.to_utf8(d)?
+            if vm.layout.styles.add_rule(index, rule, layer, selectors) { vm.document.style_is_matched = true }
+            return .Undefined
+        },
+        // number of a rule or text of an attribute, then name, value, importance and so on
+        .SetBlock => {
+            let list = vm.list_of(b)?
+            let names: Vec<str> = []
+            let values: Vec<str> = []
+            let important: Vec<bool> = []
+            for i in 0..list.len() / 3 {
+                names.push(vm.to_utf8(list[i * 3])?)
+                values.push(vm.to_utf8(list[i * 3 + 1])?)
+                important.push(vm.truthy(list[i * 3 + 2]))
+            }
+            if a is .Number(n) { vm.layout.styles.set_rule(n.to_u32(), names, values, important) } else {
+                let text = vm.to_utf8(a)?
+                vm.layout.styles.set_own(text, names, values, important)
+            }
+            return .Undefined
+        },
+        // text, what a percentage is of (or null), size of the text
+        .LengthIn => {
+            let text = vm.to_utf8(a)?
+            let whole = if b is .Number(n) { n } else { std.f64.NAN }
+            let size = vm.to_number(c)?
+            let length = vm.layout.styles.length_of(vm.document, text, whole, size)
+            return if length == length { .Number(length) } else { .Null }
+        },
+        // width and height of the window, how far it is scrolled
+        .Run => {
+            let view = (vm.to_number(a)?, vm.to_number(b)?)
+            let scroll = (vm.to_number(c)?, vm.to_number(d)?)
+            if vm.layout.run(vm.document, view, scroll) { return .Undefined }
+            return vm.needs() ?? .Undefined
+        },
+        .HitAt => {
+            let at = (vm.to_number(a)?, vm.to_number(b)?)
+            let found = vm.layout.hit(vm.document, at.0, at.1)
+            return vm.node_list(found)
+        },
+        .Inherits => {
+            let name = vm.to_utf8(a)?
+            return .Bool(cyclops.layout.inherits(name))
+        },
+        .Initial => {
+            let name = vm.to_utf8(a)?
+            return vm.str_(cyclops.layout.first_value(name))
+        },
+        _ => {},
+    }
+    let node = vm.need_node(a)?
+    match f {
+        .SetShadow => {
+            let root = vm.need_node(b)?
+            vm.document.set_shadow(node, root)
+            .Undefined
+        },
+        // element, name, name of a pseudo-element
+        .Value => {
+            let name = vm.to_utf8(b)?
+            if c is .Undefined {
+                let value = vm.layout.styles.value(vm.document, node, name)
+                return vm.needs() ?? vm.str_(value)
+            }
+            let pseudo = vm.to_utf8(c)?
+            let value = vm.layout.styles.pseudo_value(vm.document, node, pseudo, name)
+            if vm.needs() is .Some(needs) { return needs }
+            if value is .Some(text) { vm.str_(text) } else { .Undefined }
+        },
+        .FontSize => {
+            let size = vm.layout.styles.text_size(vm.document, node)
+            vm.needs() ?? .Number(size)
+        },
+        .BoxAt => {
+            let .Some((r, scroll)) = vm.layout.box_of(node) else { return .Undefined }
+            vm.array([.Number(r.x), .Number(r.y), .Number(r.width), .Number(r.height), if scroll == scroll { .Number(scroll) } else { .Undefined }])
+        },
+        .SpotsAt => {
+            let out: Vec<Value> = []
+            for s in vm.layout.spots_of(node) { for n in [s.x, s.y, s.width, s.height, s.at.to_f64(), s.len.to_f64()] { out.push(.Number(n)) } }
+            vm.array(move out)
+        },
+        .ContentOf => {
+            let size = vm.layout.content_size(vm.document, node)
+            vm.array([.Number(size.0), .Number(size.1)])
+        },
+        .SetScrolled => {
+            let by = (vm.to_number(b)?, vm.to_number(c)?)
+            vm.layout.set_scrolled(node, by.0, by.1)
+            .Undefined
+        },
+        .SetImage => {
+            let size = (vm.to_number(b)?, vm.to_number(c)?)
+            vm.layout.styles.set_image(node, size.0, size.1)
+            vm.document.changes += 1
+            .Undefined
+        },
+        _ => .Undefined,
+    }
+}

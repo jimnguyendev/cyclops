@@ -1,0 +1,533 @@
+/// Where values live.
+///
+/// Every string, object and cell sits in a table of the `Vm` and is named by its place there, so a
+/// `Value` is a small number that can be copied freely. `gc.blood` empties the places that nothing
+/// refers to any more, and they are used again.
+namespace cyclops.js
+
+@derive(Copy)
+pub enum Value {
+    Undefined, Null, Bool(bool), Number(f64), String(u32), Symbol(u32), Object(u32), Big(u32),
+    /// A variable shared by closures. Only slots and closures hold these, never a script.
+    Cell(u32),
+    /// A `let` before its line, or a hole in an array.
+    Unset,
+}
+
+pub const UNDEFINED: Value = .Undefined
+
+/// A string joined from two others is only written out when someone looks at it. That makes
+/// building a long text piece by piece cheap.
+pub struct StringCell {
+    pub text: Text
+    left: u32
+    right: u32
+    len: u32
+    /// The atom with the same text, once somebody asked for it.
+    atom: u32
+}
+
+@derive(Copy, Eq)
+pub enum TypedKind { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float32, Float64, BigInt64, BigUint64 }
+
+/// What an object is beyond a bag of properties. Numbers point into tables of the `Vm`.
+@derive(Copy)
+pub enum Class {
+    Plain,
+    Array,
+    /// Like an array to the engine, but not to `Array.isArray`.
+    Arguments,
+    /// `items` holds the cells it took from outside.
+    Function { code: u32, home: u32 },
+    Native(Native),
+    /// `items` is the target, `this` and the first arguments.
+    Bound,
+    Error,
+    /// `new Number(1)`: the value is `items[0]`.
+    Boxed,
+    Date(f64),
+    RegExp(u32),
+    Map(u32),
+    Set(u32),
+    MapIterator { map: u32, at: u32, kind: u8 },
+    Promise(u32),
+    Generator(u32),
+    Buffer(u32),
+    Typed { kind: TypedKind, buffer: u32, from: u32, len: u32 },
+    /// `items` is the target and the handler.
+    Proxy,
+    /// Getter and setter of one property. Never seen by a script.
+    Accessor,
+    /// The script's view of a DOM node.
+    Node(u32),
+    Free,
+}
+
+pub const WRITABLE: u8 = 1
+pub const ENUMERABLE: u8 = 2
+pub const CONFIGURABLE: u8 = 4
+pub const ACCESSOR: u8 = 8
+pub const OPEN: u8 = 7
+/// How built-in methods are defined: they can be replaced but do not show up in `for...in`.
+pub const HIDDEN: u8 = 5
+
+@derive(Copy)
+pub struct Slot { pub value: Value, pub flags: u8 }
+
+pub struct Object {
+    pub class: Class
+    pub proto: u32
+    pub is_extensible: bool
+    /// What may be done with the elements in `items`: less after `Object.freeze`.
+    pub item_flags: u8
+    /// The properties of a function that are made late were made; a script may have deleted some.
+    pub is_finished: bool
+    /// Some other object has this one as its prototype.
+    is_parent: bool
+    /// The names of the properties, and their values in the same order. See `shapes.blood`.
+    shape: u32
+    dict: u32
+    pub slots: Vec<Value>
+    /// Elements of an array, and whatever else a class needs.
+    pub items: Vec<Value>
+}
+
+/// A key whose property was deleted.
+const GONE: u32 = 0x7fff_ffff
+const INDEX_FROM: u64 = 12
+
+/// A JavaScript exception on its way to a `catch`.
+@derive(Copy)
+pub struct Throw { pub value: Value }
+
+/// Arguments of a running native function: a run of the stack.
+@derive(Copy)
+pub struct Args { pub from: u64, pub len: u64 }
+
+@derive(Copy)
+pub struct Frame {
+    code: u32
+    pc: u32
+    base: u32
+    function: u32
+    this_: Value
+    new_target: u32
+    is_construct: bool
+    /// The generator object this frame belongs to, or `NONE`.
+    owner: u32
+    /// What an async function answers.
+    promise: u32
+    is_resumed: bool
+    mode: Resume
+}
+
+@derive(Copy, Eq)
+pub enum Resume { Next, Throw, Return }
+
+@derive(Copy)
+pub struct Handler { frame: u32, pc: u32, height: u32 }
+
+pub struct Vm {
+    pub atoms: Atoms
+    pub program: Program
+    pub strings: Vec<StringCell>
+    pub objects: Vec<Object>
+    shapes: Vec<Shape>
+    /// Which shape follows another when a property with this name and these flags is added.
+    steps_taken: Map<(u64, u8), u32>
+    dicts: Vec<Dict>
+    free_dicts: Vec<u32>
+    next_own: u32
+    /// What `look_up` found. All of it from before the last change of `epoch` is outdated.
+    seen: Vec<Seen>
+    epoch: u32
+    pub cells: Vec<Value>
+    free_strings: Vec<u32>
+    pub bigs: Vec<Big>
+    free_bigs: Vec<u32>
+    free_objects: Vec<u32>
+    free_cells: Vec<u32>
+    /// The string of each atom that was needed as a value.
+    atom_strings: Vec<u32>
+    /// Strings of one character, which scripts make all the time.
+    chars: Vec<u32>
+
+    pub stack: Stack
+    pub frames: Vec<Frame>
+    handlers: Vec<Handler>
+    pc: u64
+    base: u64
+
+    pub global: u32
+    /// `let` and `const` of scripts: visible everywhere, but not properties of `window`.
+    lets: Map<u32, (u32, bool)>
+    protos: Vec<u32>
+
+    pub maps: Vec<MapData>
+    pub promises: Vec<PromiseData>
+    pub coroutines: Vec<Coroutine>
+    pub buffers: Vec<Vec<u8>>
+    pub regexes: Vec<cyclops.regex.Regex>
+    regex_cache: Map<(u32, u32), u32>
+    free_maps: Vec<u32>
+    free_promises: Vec<u32>
+    free_coroutines: Vec<u32>
+    free_buffers: Vec<u32>
+    pub jobs: std.VecDeque<Job>
+    /// Values a native function holds while it calls a script.
+    pub roots: Vec<Value>
+
+    pub document: cyclops.dom.Document
+    layout: cyclops.layout.Layout
+    pub url: str
+    /// One object per DOM node, so that `a === a` and properties set on a node stay.
+    pub wrappers: Map<u32, u32>
+    pub timers: Vec<Timer>
+    pub next_timer: u64
+    /// Milliseconds the page has lived, as far as its timers can tell, and when that started.
+    pub now_ms: f64
+    pub epoch_ms: f64
+    pub random: u64
+    pub console: Vec<ConsoleLine>
+    /// Calls to functions the debugger added with `Runtime.addBinding`: name and argument.
+    pub binding_calls: Vec<(str, str)>
+    /// What the page asked the browser for and has not got yet.
+    pub requests: Vec<Request>
+    pub next_request: u64
+    /// Functions of the prelude the browser calls, by name.
+    pub hooks: Map<str, Value>
+    /// The object with the functions only the prelude may use.
+    host: u32
+    /// Promises that failed with nobody listening yet.
+    unhandled: Vec<Value>
+    is_in_jobs: bool
+    /// Arrays whose `join` is running, so that one inside itself ends.
+    joining: Vec<u32>
+    /// Symbols made without a description, and those of `Symbol.for`.
+    nameless: Set<u32>
+    shared_symbols: Map<u32, u32>
+    regex_texts: Vec<(u32, u32)>
+    selectors: Vec<cyclops.css.Selector>
+    selector_cache: Map<str, u64>
+    seed: Vec<u8>
+    /// How many blocks of secret bytes were drawn.
+    drawn: u64
+
+    /// Jumps and calls one task may make; an endless loop ends here instead of hanging the browser.
+    pub step_limit: u64
+    steps: u64
+    jobs_done: u64
+    private_key: u32
+    pub memory_limit: u64
+    /// About how many bytes the tables hold, and at how many to look for garbage.
+    pub memory: u64
+    gc_at: u64
+    /// Above zero while some native function holds values that the collector cannot see.
+    no_gc: u64
+    nested: u64
+    pub collections: u64
+    /// How many atoms there were before the prelude, see `image.blood`.
+    own_atoms: u64
+    /// Parts that `load_tools` can start without compiling them.
+    tools: Vec<(str, u32)>
+}
+
+pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, pub handler: Value, pub args: Vec<Value> }
+
+/// `text` is JSON for everything but the body.
+pub struct Request { pub id: u64, pub kind: str, pub text: str, pub body: Vec<u8> }
+
+pub struct ConsoleLine { pub kind: str, pub text: str, pub at_ms: f64 }
+
+pub const STRING_BYTES: u64 = 64
+pub const OBJECT_BYTES: u64 = 130
+pub const VALUE_BYTES: u64 = 16
+
+// Strings
+
+pub fn Vm.string(mut vm: Vm, move text: Text) -> Value { .String(vm.new_string(move text)) }
+
+pub fn Vm.str_(mut vm: Vm, text: str) -> Value { .String(vm.new_string(Text.of_str(text))) }
+
+pub fn Vm.new_string(mut vm: Vm, move text: Text) -> u32 {
+    let len = text.len()
+    if len == 1 && text.at(0) < 256 && !vm.chars.is_empty() { return vm.chars[text.at(0).to_u64()] }
+    vm.memory += STRING_BYTES + len
+    vm.add_string(StringCell { text: move text, left: NONE, right: NONE, len: len.to_u32(), atom: NONE })
+}
+
+fn Vm.add_string(mut vm: Vm, move cell: StringCell) -> u32 {
+    let id = vm.free_strings.try_pop() ?? NONE
+    if id != NONE {
+        vm.strings[id.to_u64()] = move cell
+        return id
+    }
+    vm.strings.push(move cell)
+    (vm.strings.len() - 1).to_u32()
+}
+
+const ROPE_FROM: u32 = 64
+
+pub fn Vm.concat(mut vm: Vm, a: u32, b: u32) -> u32 fails { Throw } {
+    let x = vm.strings[a.to_u64()].len
+    let y = vm.strings[b.to_u64()].len
+    if x == 0 { return b }
+    if y == 0 { return a }
+    if x.to_u64() + y.to_u64() > 0x1fff_ffff { fail vm.error(.RangeError, "Invalid string length") }
+    if x + y >= ROPE_FROM {
+        vm.memory += STRING_BYTES
+        return vm.add_string(StringCell { text: .Narrow([]), left: a, right: b, len: x + y, atom: NONE })
+    }
+    vm.flatten(a)
+    vm.flatten(b)
+    let out = Units.new()
+    out.push_text(vm.strings[a.to_u64()].text)
+    out.push_text(vm.strings[b.to_u64()].text)
+    vm.new_string(out.take())
+}
+
+/// Writes out a joined string. The pieces can be nested thousands deep, so this keeps its own list
+/// of what is left instead of calling itself.
+pub fn Vm.flatten(mut vm: Vm, id: u32) {
+    if vm.strings[id.to_u64()].left == NONE { return }
+    let out = Units.new()
+    let left: Vec<u32> = [id]
+    while !left.is_empty() {
+        let at = left[left.len() - 1].to_u64()
+        left.truncate(left.len() - 1)
+        if vm.strings[at].left == NONE { out.push_text(vm.strings[at].text) } else {
+            left.push(vm.strings[at].right)
+            left.push(vm.strings[at].left)
+        }
+    }
+    let cell = id.to_u64()
+    vm.memory += vm.strings[cell].len.to_u64()
+    vm.strings[cell].text = out.take()
+    vm.strings[cell].left = NONE
+    vm.strings[cell].right = NONE
+}
+
+/// The text of a string that is written out. `to_string` only answers such strings.
+@inline
+pub fn Vm.text(vm: Vm, id: u32) -> view Text { vm.strings[id.to_u64()].text }
+
+pub fn Vm.char(mut vm: Vm, unit: u32) -> Value {
+    if unit < 256 { return .String(vm.chars[unit.to_u64()]) }
+    vm.string(.Wide([unit.to_u16()]))
+}
+
+/// The value of an atom: a string, or a symbol.
+pub fn Vm.atom_value(mut vm: Vm, atom: u32) -> Value {
+    if atom & INDEX_BIT != 0 { return vm.str_("${atom ^ INDEX_BIT}") }
+    let i = atom.to_u64()
+    if vm.atoms.kinds[i] != AtomKind.Text { return .Symbol(atom) }
+    while vm.atom_strings.len() <= i { vm.atom_strings.push(NONE) }
+    if vm.atom_strings[i] == NONE {
+        let id = vm.new_string(vm.atoms.texts[i].clone())
+        // As a property key the text "12" is the index 12.
+        vm.strings[id.to_u64()].atom = vm.atoms.key(vm.strings[id.to_u64()].text)
+        vm.atom_strings[i] = id
+    }
+    .String(vm.atom_strings[i])
+}
+
+/// The property key for a string.
+pub fn Vm.string_key(mut vm: Vm, id: u32) -> u32 {
+    let i = id.to_u64()
+    if vm.strings[i].atom != NONE { return vm.strings[i].atom }
+    vm.flatten(id)
+    let key = vm.atoms.key(vm.strings[i].text)
+    vm.strings[i].atom = key
+    key
+}
+
+// Objects
+
+pub fn Vm.new_object(mut vm: Vm, class: Class, proto: u32) -> u32 {
+    vm.memory += OBJECT_BYTES
+    if proto != NONE { vm.objects[proto.to_u64()].is_parent = true }
+    let shape = if class is .Proxy { SHAPE_PROXY } else { SHAPE_EMPTY }
+    let id = vm.free_objects.try_pop() ?? NONE
+    if id != NONE {
+        let i = id.to_u64()
+        vm.objects[i].class = class
+        vm.objects[i].proto = proto
+        vm.objects[i].is_extensible = true
+        vm.objects[i].item_flags = OPEN
+        vm.objects[i].is_finished = false
+        vm.objects[i].shape = shape
+        return id
+    }
+    vm.objects.push(Object { class, proto, is_extensible: true, item_flags: OPEN, is_finished: false, is_parent: false, shape, dict: NONE, slots: [], items: [] })
+    (vm.objects.len() - 1).to_u32()
+}
+
+pub fn Vm.plain(mut vm: Vm) -> u32 { vm.new_object(.Plain, vm.protos[PROTO_OBJECT]) }
+
+pub fn Vm.array(mut vm: Vm, move items: Vec<Value>) -> Value {
+    let id = vm.new_object(.Array, vm.protos[PROTO_ARRAY])
+    vm.memory += VALUE_BYTES * items.len()
+    vm.objects[id.to_u64()].items = move items
+    .Object(id)
+}
+
+pub fn Vm.new_cell(mut vm: Vm, value: Value) -> Value {
+    vm.memory += VALUE_BYTES
+    let id = vm.free_cells.try_pop() ?? NONE
+    if id != NONE {
+        vm.cells[id.to_u64()] = value
+        return .Cell(id)
+    }
+    vm.cells.push(value)
+    .Cell((vm.cells.len() - 1).to_u32())
+}
+
+/// Sets an own property without asking setters or prototypes.
+pub fn Vm.define(mut vm: Vm, object: u32, key: u32, value: Value, flags: u8) {
+    let o = object.to_u64()
+    if key & INDEX_BIT != 0 && flags == OPEN && (vm.objects[o].class is .Array | .Arguments) {
+        vm.set_item(o, (key ^ INDEX_BIT).to_u64(), value)
+        return
+    }
+    if vm.spot(o, key) is .Some(found) {
+        if found.flags != flags { vm.set_flags(o, found.slot.to_u64(), flags) }
+        vm.objects[o].slots[found.slot.to_u64()] = value
+        return
+    }
+    vm.append(o, key, value, flags)
+}
+
+pub fn Vm.set_item(mut vm: Vm, o: u64, i: u64, value: Value) {
+    let len = vm.objects[o].items.len()
+    if i < len {
+        vm.objects[o].items[i] = value
+        return
+    }
+    vm.memory += VALUE_BYTES * (i + 1 - len)
+    for _ in len..i { vm.objects[o].items.push(.Unset) }
+    vm.objects[o].items.push(value)
+}
+
+/// `define` by name, for the engine's own objects.
+pub fn Vm.put(mut vm: Vm, object: u32, name: str, value: Value) {
+    let key = vm.atoms.of_str(name)
+    vm.define(object, key, value, OPEN)
+}
+
+// Errors
+
+@derive(Copy, Eq)
+pub enum ErrorKind { Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError }
+
+pub fn ErrorKind.name(kind: ErrorKind) -> str {
+    match kind {
+        .Error => "Error", .TypeError => "TypeError", .RangeError => "RangeError", .SyntaxError => "SyntaxError"
+        .ReferenceError => "ReferenceError", .URIError => "URIError", .EvalError => "EvalError"
+    }
+}
+
+pub fn Vm.error(mut vm: Vm, kind: ErrorKind, message: view str) -> Throw {
+    let proto = match kind {
+        .Error => PROTO_ERROR, .TypeError => PROTO_TYPE_ERROR, .RangeError => PROTO_RANGE_ERROR
+        .SyntaxError => PROTO_SYNTAX_ERROR, .ReferenceError => PROTO_REFERENCE_ERROR
+        .URIError => PROTO_URI_ERROR, .EvalError => PROTO_EVAL_ERROR
+    }
+    let id = vm.new_object(.Error, vm.protos[proto])
+    let text = vm.str_(message.to_owned())
+    vm.define(id, A_MESSAGE, text, HIDDEN)
+    let trace = vm.trace()
+    let stack = vm.str_("${kind.name()}: ${message}${trace}")
+    vm.define(id, A_STACK, stack, HIDDEN)
+    Throw { value: .Object(id) }
+}
+
+pub fn Vm.type_error(mut vm: Vm, message: view str) -> Throw { vm.error(.TypeError, message) }
+
+/// Where the script is now, innermost call first, the way V8 writes it.
+pub fn Vm.trace(mut vm: Vm) -> str {
+    let out = ""
+    let i = vm.frames.len()
+    let shown: u64 = 0
+    while i > 0 && shown < 10 {
+        i -= 1
+        shown += 1
+        let frame = vm.frames[i]
+        let pc = if i + 1 == vm.frames.len() { vm.pc.to_u32() } else { frame.pc }
+        let code = frame.code.to_u64()
+        let name = vm.atoms.text(vm.program.codes[code].name).to_utf8()
+        let place = vm.place(vm.program.codes[code].source, vm.source_offset(pc, code))
+        out.push("\n    at ${if name.is_empty() { "<anonymous>" } else { name }} (${place})")
+    }
+    out
+}
+
+/// The offset in the source of the last call of this function at or before `pc`, or where it begins.
+pub fn Vm.source_offset(vm: Vm, pc: u32, code: u64) -> u32 {
+    let low: u64 = 0
+    let high = vm.program.marks.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if vm.program.marks[middle].pc < pc { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 || vm.program.marks[low - 1].pc < vm.program.codes[code].start { vm.program.codes[code].from } else { vm.program.marks[low - 1].at }
+}
+
+fn Vm.place(mut vm: Vm, source: u32, at: u32) -> str {
+    let s = source.to_u64()
+    // Pages make errors by the thousand just to look at their stack.
+    if vm.program.sources[s].lines.is_empty() {
+        let lines: Vec<u32> = [0]
+        vm.program.fill_text(s)
+        for i in 0..vm.program.sources[s].text.len() { if vm.program.sources[s].text[i] == '\n' { lines.push(i.to_u32() + 1) } }
+        vm.program.sources[s].lines = move lines
+    }
+    let low: u64 = 0
+    let high = vm.program.sources[s].lines.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if vm.program.sources[s].lines[middle] <= at { low = middle } else { high = middle }
+    }
+    "${vm.program.sources[s].url}:${low + 1}:${at - vm.program.sources[s].lines[low] + 1}"
+}
+
+pub const PROTO_OBJECT: u64 = 0
+pub const PROTO_FUNCTION: u64 = 1
+pub const PROTO_ARRAY: u64 = 2
+pub const PROTO_STRING: u64 = 3
+pub const PROTO_NUMBER: u64 = 4
+pub const PROTO_BOOLEAN: u64 = 5
+pub const PROTO_SYMBOL: u64 = 6
+pub const PROTO_ERROR: u64 = 7
+pub const PROTO_TYPE_ERROR: u64 = 8
+pub const PROTO_RANGE_ERROR: u64 = 9
+pub const PROTO_SYNTAX_ERROR: u64 = 10
+pub const PROTO_REFERENCE_ERROR: u64 = 11
+pub const PROTO_URI_ERROR: u64 = 12
+pub const PROTO_EVAL_ERROR: u64 = 13
+pub const PROTO_DATE: u64 = 14
+pub const PROTO_REGEXP: u64 = 15
+pub const PROTO_MAP: u64 = 16
+pub const PROTO_SET: u64 = 17
+pub const PROTO_PROMISE: u64 = 18
+pub const PROTO_ITERATOR: u64 = 19
+pub const PROTO_GENERATOR: u64 = 20
+pub const PROTO_ASYNC_GENERATOR: u64 = 21
+pub const PROTO_MAP_ITERATOR: u64 = 22
+pub const PROTO_BUFFER: u64 = 23
+pub const PROTO_TYPED: u64 = 24
+/// Nine kinds of typed array follow, in the order of `TypedKind`. The two of BigInts came later.
+pub const PROTO_INT8: u64 = 25
+/// Set by the prelude: what the objects for DOM nodes inherit from.
+pub const PROTO_ELEMENT: u64 = 34
+pub const PROTO_TEXT: u64 = 35
+pub const PROTO_COMMENT: u64 = 36
+pub const PROTO_DOCUMENT: u64 = 37
+pub const PROTO_FRAGMENT: u64 = 38
+pub const PROTO_SET_ITERATOR: u64 = 39
+pub const PROTO_GENERATOR_FUNCTION: u64 = 40
+pub const PROTO_ASYNC_FUNCTION: u64 = 41
+pub const PROTO_ASYNC_GENERATOR_FUNCTION: u64 = 42
+pub const PROTO_BIGINT: u64 = 43
+pub const PROTO_BIG_INT64: u64 = 44
+pub const PROTO_BIG_UINT64: u64 = 45
+pub const PROTO_COUNT: u64 = 46
