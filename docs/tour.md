@@ -16,13 +16,17 @@ Try: write a test for `resolve("//cdn.example/x", ...)` before reading how it is
 
 ## 2. The network
 
-`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`
+`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`, `tls12.blood`
 
 HTTP/1.1 is text: a few header lines out, header lines and a body back. A body ends in one of three ways: after `Content-Length` bytes, after the last chunk, or when the server hangs up. `http.blood` decides which.
 
 One loop serves every connection of a tab. It asks the system which sockets are ready and never waits for a single one.
 
 A connection between two requests belongs to nobody. It goes into the shared `commons.blood`, and the next page that wants the same server gets it, on whichever thread it runs. Before that, every new tab paid 240 ms for a greeting that another tab had already done.
+
+Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `tls12.blood` is for them. It is 400 lines, because the hard parts are borrowed: hashes, AES-GCM, curves and certificates. What is left is the order of the messages and how both sides make the same keys. A server is asked for 1.3 first, and once more for 1.2 if it refuses. That opens a door: somebody in between could throw away the first greeting so that both use the older one. A server that knows 1.3 therefore writes `DOWNGRD` into its random number when it answers in 1.2, and the client hangs up when it reads that.
+
+Try: take the check for `DOWNGRD` out and run `node tools/tls.mjs`.
 
 A page from the network must not be sent on to a `file:` address. Without that rule a website could read files on the machine.
 

@@ -21,10 +21,6 @@ The browser is built like an operating system: first what isolates and schedules
 - `Tracing` and `HeapProfiler`, `Temporal`, and JSPI for WebAssembly.
 - WebGL, audio and video.
 
-## Waiting for Blood
-
-- **TLS 1.2.** Some servers offer nothing newer, and some hang up on the greeting that Blood's TLS package sends. The package speaks TLS 1.3 only and has not been audited.
-
 ## Not planned
 
 Getting past bot checks, such as Cloudflare's, or hiding that the browser is automated. Such sites show the check and not the page.

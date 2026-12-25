@@ -38,6 +38,7 @@ cyclops fetch https://example.com --pdf page.pdf
 cyclops serve --port 9222                                 # DevTools protocol on 127.0.0.1
 cyclops serve --profile-dir ./me                          # keeps cookies and storage in ./me
 cyclops serve --block-private-networks                    # pages reach the open internet only
+cyclops serve --ca-file company.pem                       # also trusts the certificates in this file
 ```
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default). Dates are in the time zone of the system, or the one that `TZ` names.
@@ -114,7 +115,7 @@ Differences of a few milliseconds are noise: Cyclops and obscura start equally f
 - WebGL, audio and video.
 - `Temporal`, and the part of WebAssembly that lets a program wait for a promise (JSPI).
 - Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
-- HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
+- HTTP/2 and HTTP/3, and servers that only know ciphers from before AES-GCM.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
 - Some large sites come out only in part.
 
@@ -122,7 +123,7 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Security
 
-- Blood's TLS package has not been audited and speaks TLS 1.3 only. Do not use Cyclops for accounts you care about.
+- Nobody has audited Blood's TLS package, nor the small client for TLS 1.2 here (`src/net/tls12.blood`). Do not use Cyclops for accounts you care about.
 - The DevTools port has no password. It listens on 127.0.0.1 and refuses web pages that try to connect, but any program on the same machine can use it.
 - Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop. That stop ends the whole browser, not only the tab. V8 and the C code around it (`src/v8`) are not checked in this way. A page can take 2 GB for its objects and 2 GB for its buffers.
 

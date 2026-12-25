@@ -135,7 +135,9 @@ int v8__String__Length(const X *);
 bool v8__String__ContainsOnlyOneByte(const X *);
 int v8__String__Utf8Length(const X *, X *);
 size_t v8__String__WriteUtf8_v2(const X *, X *, char *, size_t, int, size_t *);
-void v8__String__Write_v2(const X *, X *, uint32_t, uint32_t, uint16_t *, int);
+typedef struct { const X *flat; const char *at; uint32_t len; bool is_one_byte; uint64_t rest[8]; } View; /* v8::String::ValueView */
+void v8__String__ValueView__CONSTRUCT(View *, X *, const X *);
+void v8__String__ValueView__DESTRUCT(View *);
 void v8__String__WriteOneByte_v2(const X *, X *, uint32_t, uint32_t, uint8_t *, int);
 const X *v8__Array__New(X *, int);
 int v8__Object__SetIndex(const X *, const X *, uint32_t, const X *);

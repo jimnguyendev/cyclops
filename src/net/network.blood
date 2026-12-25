@@ -2,7 +2,7 @@
 ///
 /// Nothing here waits for a single server. `Network.start` begins a request and returns at once,
 /// `Network.poll` sleeps until any socket has something and answers what happened. HTTP/1.1 over
-/// TCP or TLS 1.3, with connections kept for the next request, and WebSocket.
+/// TCP or TLS, with connections kept for the next request, and WebSocket.
 namespace cyclops.net
 
 pub struct Request {
@@ -67,6 +67,8 @@ priv enum Wire {
     Plain(std.os.Fd),
     Shaking(tls.io.Handshake),
     Secure(tls.io.Stream),
+    /// TLS 1.2, from the greeting to the end.
+    Older { fd: std.os.Fd, talk: Tls12 },
 }
 
 @derive(Copy, Eq)
@@ -95,6 +97,8 @@ priv struct Conn {
     is_used: bool = false
     /// The untried addresses of the host.
     addresses: Vec<std.sys.SocketAddr> = []
+    /// The one that it is connected to.
+    address: Option<std.sys.SocketAddr> = .None
     fragment: Vec<u8> = []
     is_text: bool = false
     is_closing: bool = false
@@ -273,6 +277,7 @@ priv fn Network.connect_next(mut n: Network, i: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     while !n.conns[i].addresses.is_empty() {
         let address = n.conns[i].addresses.try_remove(0) ?? break
+        n.conns[i].address = .Some(address)
         let started: Result<std.os.TcpConnectStart, std.sys.IoError> = try std.sys.Net.connect_start(address)
         match move started {
             .Err(_) => continue,
@@ -481,6 +486,7 @@ priv fn close(move wire: Wire) needs { std.sys.Net } {
         .Connecting(fd) | .Plain(fd) => std.sys.Net.close_quiet(move fd),
         .Shaking(hs) => tls.io.Handshake.close(move hs),
         .Secure(stream) => tls.io.Stream.close(move stream),
+        .Older { fd, talk: _ } => std.sys.Net.close_quiet(move fd),
     }
 }
 
@@ -532,7 +538,7 @@ priv fn Network.step(mut n: Network, i: u64)
 /// Asks the poller for what the connection waits for.
 priv fn Network.watch(mut n: Network, i: u64) needs { std.sys.Poll } {
     let has_more = n.conns[i].sent < n.conns[i].out.len()
-    let wants_write = match n.wires[i] { .Gone => return, .Connecting(_) => true, .Plain(_) => has_more, .Shaking(hs) => hs.wants_write(), .Secure(s) => s.wants_write() || has_more }
+    let wants_write = match n.wires[i] { .Gone => return, .Connecting(_) => true, .Plain(_) => has_more, .Shaking(hs) => hs.wants_write(), .Secure(s) => s.wants_write() || has_more, .Older { fd: _, talk } => !talk.out.is_empty() || (talk.is_open() && has_more) }
     let interest = std.sys.Interest.of(.Readable)
     if n.wires[i] is .Connecting(_) { interest = std.sys.Interest.of(.Writable) } else if wants_write { interest = interest.with(.Writable) }
     let _ = try std.sys.Poll.modify(mut n.poller, n.conns[i].fd, std.sys.Token { raw: n.conns[i].token }, interest)
@@ -557,6 +563,8 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
                 n.set_wire(i, .Plain(move fd))
                 return .Progress
             }
+            let is_old = n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
+            if is_old { return n.greet_older(i, move fd) }
             match n.start_tls(i, move fd) {
                 .Some(hs) => {
                     n.set_wire(i, .Shaking(move hs))
@@ -570,6 +578,15 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
             match move drive {
                 .Err(error) => {
                     n.conns[i].fd = -1
+                    if knows_only_older(error) && n.conns[i].address is .Some(address) {
+                        let origin = n.conns[i].origin.clone()
+                        n.commons.with_mutex { mut c => c.old_servers.insert(origin) }
+                        let addresses: Vec<std.sys.SocketAddr> = [address]
+                        for a in n.conns[i].addresses { addresses.push(a) }
+                        n.conns[i].addresses = addresses
+                        n.connect_next(i)
+                        return .Blocked
+                    }
                     n.conns[i].trouble = reason(error)
                     .Broken
                 },
@@ -589,6 +606,12 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
             moved
         },
         .Secure(stream) => n.move_secure(i, move stream),
+        .Older { fd, talk } => {
+            let t = talk
+            let moved = n.move_older(i, fd, mut t)
+            n.set_wire(i, .Older { fd: move fd, talk: t })
+            moved
+        },
     }
 }
 
@@ -657,34 +680,88 @@ priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) 
     moved
 }
 
-priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
-    let trusted: Option<tls.TrustStore> = n.commons.with_mutex { mut c => c.roots.clone() }
-    if trusted.is_none() {
-        let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
-        if read is .Ok(store) {
-            trusted = .Some(store.clone())
-            n.commons.with_mutex { mut c => c.roots = .Some(store.clone()) }
+/// The same with a server that knows nothing newer than TLS 1.2, see `tls12.blood`.
+priv fn Network.move_older(mut n: Network, i: u64, fd: std.os.Fd, mut talk: Tls12) -> Moved needs { std.sys.Net } {
+    let sent = false
+    if talk.is_open() && talk.out.is_empty() && n.conns[i].sent < n.conns[i].out.len() {
+        let end = std.num.min(n.conns[i].sent + 65536, n.conns[i].out.len())
+        talk.send(n.conns[i].out.view_of()[n.conns[i].sent..end])
+        n.sent_some(i, end - n.conns[i].sent)
+    }
+    if !talk.out.is_empty() {
+        let result: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(fd, talk.out, 0)
+        match result {
+            .Ok(count) => {
+                talk.out.consume(count)
+                sent = true
+            },
+            .Err(e) => if !would_block(e) { return .Broken },
         }
     }
-    let origin: view str = n.conns[i].origin
-    let host = origin[8..origin.rfind(":") ?? origin.len()].clone()
-    let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(host)
-    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
-    if name is .Ok(server_name) && random is .Ok(bytes) && trusted is .Some(roots) {
+    let bytes = std.bytes.Bytes.new()
+    let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut bytes, 65536)
+    match got {
+        .Ok(0) => .Ended,
+        .Ok(_) => {
+            let taken: Result<(), Refused> = try talk.take(bytes.view_of(), mut n.conns[i].input)
+            if taken is .Err(e) {
+                n.conns[i].trouble = e.why.clone()
+                return .Broken
+            }
+            if talk.is_over { .Ended } else { .Progress }
+        },
+        .Err(e) => if !would_block(e) { .Broken } else if sent && (!talk.out.is_empty() || n.conns[i].sent < n.conns[i].out.len()) { .Progress } else { .Blocked },
+    }
+}
+
+priv fn Network.greet_older(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if n.identity(i, 80) is .Some(who) {
+        n.set_wire(i, .Older { fd: move fd, talk: Tls12.new(who.0, who.1, who.2, std.sys.Clock.wall()) })
+        return .Progress
+    }
+    std.sys.Net.close_quiet(move fd)
+    n.conns[i].fd = -1
+    .Broken
+}
+
+priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if n.identity(i, 32) is .Some(who) {
         let seed: [u8; 32] = [0; 32]
-        for k in 0..32u64 { seed[k] = bytes[k] }
-        return .Some(tls.io.Handshake.client_manual(tls.ClientConfig { server_name, roots, alpn: ["http/1.1"] }, move fd, seed, std.sys.Clock.wall()))
+        for k in 0..32u64 { seed[k] = who.2[k] }
+        return .Some(tls.io.Handshake.client_manual(tls.ClientConfig { server_name: who.0, roots: who.1, alpn: ["http/1.1"] }, move fd, seed, std.sys.Clock.wall()))
     }
     std.sys.Net.close_quiet(move fd)
     n.conns[i].fd = -1
     .None
 }
 
+/// What every handshake needs: the name of the server, whom to believe, and random bytes.
+priv fn Network.identity(mut n: Network, i: u64, count: u64) -> Option<(tls.ServerName, tls.TrustStore, Vec<u8>)>
+    needs { std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let trusted = n.commons.with_mutex { mut c => c.trust() }
+    let origin: view str = n.conns[i].origin
+    let host = origin[8..origin.rfind(":") ?? origin.len()].clone()
+    let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(host)
+    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(count)
+    if name is .Ok(server_name) && random is .Ok(bytes) && trusted is .Some(roots) { return .Some((server_name, roots, bytes)) }
+    .None
+}
+
+/// Whether to ask once more for TLS 1.2. Some servers say what they know, some refuse, and some hang up
+/// on a greeting they do not understand. If somebody in between has done that, the server's answer in
+/// TLS 1.2 tells, see `Tls12.hear_hello`.
+priv fn knows_only_older(error: tls.Error) -> bool {
+    match error {
+        .Protocol { rule: .VersionDowngrade, .. } | .Alert { at: .ServerHello, .. } | .Truncated { at: .ServerHello } => true,
+        _ => false,
+    }
+}
+
 priv fn reason(error: tls.Error) -> str {
     match error {
         .Cert { .. } => "net::ERR_CERT_AUTHORITY_INVALID",
-        // This client speaks TLS 1.3 only.
         .Alert { .. } | .Protocol { .. } => "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
         .Truncated { .. } | .Io { .. } => "net::ERR_CONNECTION_CLOSED",
     }
@@ -814,7 +891,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     true
 }
 
-priv fn latin1(bytes: [u8]) -> str {
+fn latin1(bytes: [u8]) -> str {
     let good: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes)
     if good is .Ok(text) { return text }
     let out = ""

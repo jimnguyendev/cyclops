@@ -10,12 +10,14 @@ priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
                | --screenshot FILE [--full] | --pdf FILE] [--console]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
+              [--ca-file FILE]
     load a page, run its scripts, print it
-cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [URL]
+cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE] [URL]
     open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
 
 --profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
 --block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
+--ca-file also trusts the certificates in FILE (PEM), beside those that the system trusts.
 cyclops js [--records] [--console] FILE...
     run scripts, each in a page of its own (A.js+B.js share one)
 cyclops page --html=FILE STEPS
@@ -55,8 +57,17 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 /// What `fetch` and `serve` have in common, or none if the profile cannot be had.
 priv fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio } {
     let is_walled = args.contains("--block-private-networks")
-    let .Some(dir) = option(args, "--profile-dir") else { return .Some(cyclops.net.Setup { profile: cyclops.net.no_profile(), is_walled }) }
-    try { .Some(cyclops.net.Setup { profile: cyclops.net.open_profile(dir)?, is_walled }) } catch { std.sys.IoError { kind, .. } => {
+    let trusted: Vec<Vec<u8>> = []
+    if option(args, "--ca-file") is .Some(path) {
+        let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+        trusted = cyclops.net.certificates_in(read.ok() ?? [])
+        if trusted.is_empty() {
+            std.sys.Stdio.eprintln("cyclops: there are no certificates in ${path}")
+            return .None
+        }
+    }
+    let .Some(dir) = option(args, "--profile-dir") else { return .Some(cyclops.net.Setup { profile: cyclops.net.no_profile(), is_walled, trusted }) }
+    try { .Some(cyclops.net.Setup { profile: cyclops.net.open_profile(dir)?, is_walled, trusted }) } catch { std.sys.IoError { kind, .. } => {
         std.sys.Stdio.eprintln(if kind is .WouldBlock { "cyclops: another browser uses the profile ${dir}" } else { "cyclops: cannot use the profile ${dir}: ${kind.message()}" })
         .None
     } }
@@ -125,7 +136,7 @@ priv fn serve(args: Vec<str>) -> u8
         return 2
     }
     let first = "about:blank"
-    for i in 1..args.len() { if !args[i].starts_with("--") && args[i - 1] != "--port" && args[i - 1] != "--profile-dir" { first = args[i].clone() } }
+    for i in 1..args.len() { if !args[i].starts_with("--") && !(args[i - 1] is "--port" | "--profile-dir" | "--ca-file") { first = args[i].clone() } }
     let .Some(setup) = setup_of(args) else { return 1 }
     try {
         cyclops.cdp.serve(port.to_u16(), first, setup)?

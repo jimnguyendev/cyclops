@@ -15,7 +15,12 @@ priv const NAME_NS: u64 = 60_000_000_000
 priv const MAX_PARKED: u64 = 64
 
 /// What the command line says about the network and what to keep.
-pub struct Setup { pub profile: Profile, pub is_walled: bool }
+pub struct Setup {
+    pub profile: Profile
+    pub is_walled: bool
+    /// Certificates to trust beside those of the system.
+    pub trusted: Vec<Vec<u8>> = []
+}
 
 pub linear struct Commons {
     /// One jar for each browser context; the first is the default one.
@@ -31,13 +36,50 @@ pub linear struct Commons {
     /// Addresses, and until when they count.
     priv names: Map<str, (u64, Vec<std.sys.SocketAddr>)>
     priv roots: Option<tls.TrustStore>
+    priv trusted: Vec<Vec<u8>>
+    /// Origins that know nothing newer than TLS 1.2.
+    priv old_servers: Set<str>
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
-    let Setup { profile, is_walled } = setup
+    let Setup { profile, is_walled, trusted } = setup
     let jar = profile.jar(wall_ms())
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots: .None })
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
 }
+
+/// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.
+fn Commons.trust(mut c: Commons) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
+    if c.roots.is_none() {
+        let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
+        if read is .Ok(store) {
+            let all = store
+            for der in c.trusted { let _ = try all.insert_der(der) }
+            c.roots = .Some(all)
+        }
+    }
+    c.roots.clone()
+}
+
+/// The certificates in a PEM file: base64 between two lines that say so.
+pub fn certificates_in(pem: Vec<u8>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let text = latin1(pem)
+    let at: u64 = 0
+    loop {
+        let from = text[at..text.len()].find(BEGIN) ?? break
+        let start = at + from + BEGIN.len()
+        let size = text[start..text.len()].find(END) ?? break
+        let letters: Vec<u8> = []
+        for i in start..start + size { if text.byte(i) > 32 { letters.push(text.byte(i)) } }
+        let der = std.Vec.filled(letters.len(), 0u8)
+        let read: Result<u64, std.Malformed> = try std.enc.base64_decode_into(letters, .Standard, mut der[..])
+        if read is .Ok(n) { out.push(der.slice(0, n)) }
+        at = start + size + END.len()
+    }
+    out
+}
+priv const BEGIN: str = "-----BEGIN CERTIFICATE-----"
+priv const END: str = "-----END CERTIFICATE-----"
 
 /// Gives up one's hold on the commons. Who lets go last closes the connections.
 pub fn let_go(move commons: std.sync.Shared<std.sync.Mutex<Commons>>) needs { std.sys.Net } {

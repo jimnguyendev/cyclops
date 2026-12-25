@@ -55,14 +55,12 @@ const X *text_in_file(Page *p, const X *text) {
   size_t len = (size_t)v8__String__Length(text);
   /* What is written down in an image must be in it, see image.c. */
   if (len < LONG || p->model || v8__String__IsExternal(text)) return text;
-  bool is_wide = !v8__String__ContainsOnlyOneByte(text);
-  size_t size = is_wide ? len * 2 : len;
-  char *copy = malloc(size), *at;
-  if (!copy) return text;
-  if (is_wide) v8__String__Write_v2(text, p->isolate, 0, (uint32_t)len, (uint16_t *)copy, 0);
-  else v8__String__WriteOneByte_v2(text, p->isolate, 0, (uint32_t)len, (uint8_t *)copy, 0);
-  at = borrow(copy, size, is_wide);
-  free(copy);
+  /* The letters as they lie in the heap. Nothing may collect garbage until the view is closed. */
+  View view; char *at = 0;
+  v8__String__ValueView__CONSTRUCT(&view, p->isolate, text);
+  bool is_wide = !view.is_one_byte;
+  if (view.len == len) at = borrow(view.at, is_wide ? len * 2 : len, is_wide);
+  v8__String__ValueView__DESTRUCT(&view);
   if (!at) return text;
   const X *out = is_wide ? v8__String__NewExternalTwoByte(p->isolate, (uint16_t *)at, len, drop_wide) : v8__String__NewExternalOneByte(p->isolate, at, len, drop);
   return out ? out : text;

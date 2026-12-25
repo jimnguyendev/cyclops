@@ -1,0 +1,468 @@
+/// TLS 1.2 (RFC 5246), for servers that offer nothing newer. Blood's own package speaks 1.3 only.
+///
+/// Only what is still good is here: a fresh key for every connection (ECDHE, RFC 8422) and AES-GCM
+/// (RFC 5288). There is no renegotiation, no resumption, no CBC, and no RSA key exchange. Hashes,
+/// ciphers, curves and certificates come from the package and from `std.crypto`. This file is the
+/// order of the messages and how the keys are made.
+///
+/// It touches no socket: `take` gets what the server sent, and `out` is what it should be sent.
+namespace cyclops.net
+
+/// Why there is no connection, in the words that Chrome has for it.
+pub struct Refused { pub why: str }
+
+priv const BROKEN: str = "net::ERR_SSL_PROTOCOL_ERROR"
+priv const NO_COMMON: str = "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH"
+priv const MOST_PLAIN: u64 = 16384
+/// So many records are safe under one key, see section 5.5 of RFC 8446.
+priv const MOST_RECORDS: u64 = 1 << 24
+/// More than any certificate chain needs.
+priv const MOST_MESSAGE: u64 = 200_000
+
+/// ECDHE with ECDSA or RSA, and AES-GCM with 128 or 256 bits.
+priv const SUITES: [u16; 4] = [0xc02b, 0xc02f, 0xc02c, 0xc030]
+/// ECDSA, RSA-PSS and the older RSA, each with SHA-256, SHA-384 and SHA-512 as far as they exist.
+priv const SIGNATURES: [u16; 8] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]
+priv const X25519: u16 = 29
+priv const P256: u16 = 23
+priv const P384: u16 = 24
+
+/// What the client waits for.
+@derive(Copy, Eq)
+priv enum Await { Hello, Certificate, Exchange, Done, Cipher, Finished, Data }
+
+/// One direction. The counter is a part of what is signed, so no record can be left out or repeated.
+priv struct Half { key: std.crypto.AesGcmKey, salt: [u8; 4], count: u64 }
+
+pub struct Tls12 {
+    /// Records to send.
+    pub out: std.bytes.Bytes
+    /// The server has said that nothing more comes.
+    pub is_over: bool
+    priv name: tls.ServerName
+    priv roots: tls.TrustStore
+    priv now: std.time.Timestamp
+    priv await: Await
+    /// Random numbers: ours, the server's, and the one that nobody else sees.
+    priv client: Vec<u8>
+    priv server: Vec<u8>
+    priv secret: [u8; 48]
+    priv suite: u16
+    /// The keys depend on everything that was said, see RFC 7627.
+    priv is_extended: bool
+    /// Every message so far. Both sides sign them at the end.
+    priv said: Vec<u8>
+    /// What came and is not a whole record, or not a whole message.
+    priv records: Vec<u8>
+    priv messages: Vec<u8>
+    priv leaf: Vec<u8>
+    priv key: Option<tls.PublicKey>
+    priv group: u16
+    priv point: Vec<u8>
+    priv wants_certificate: bool
+    priv master: Vec<u8>
+    priv reader: Option<Half>
+    priv next_reader: Option<Half>
+    priv writer: Option<Half>
+}
+
+/// Begins with the greeting. `random` is 80 bytes that nobody can guess.
+pub fn Tls12.new(name: tls.ServerName, roots: tls.TrustStore, random: [u8], now: std.time.Timestamp) -> Tls12 {
+    let secret: [u8; 48] = [0; 48]
+    for i in 0..48u64 { secret[i] = random[32 + i] }
+    // Below the order of every curve, so that it is good for each.
+    secret[0] = secret[0] & 127
+    let t = Tls12 {
+        out: std.bytes.Bytes.new(), is_over: false, name: name.clone(), roots: roots.clone(), now, await: .Hello, client: random[0..32].to_vec(), server: [], secret, suite: 0, is_extended: false
+        said: [], records: [], messages: [], leaf: [], key: .None, group: 0, point: [], wants_certificate: false, master: [], reader: .None, next_reader: .None, writer: .None
+    }
+    let hello = t.hello()
+    t.say(1, hello)
+    t
+}
+
+/// Whether the page's bytes may go.
+pub fn Tls12.is_open(t: Tls12) -> bool { t.await == Await.Data }
+
+// Numbers and lists
+
+priv fn add(mut out: Vec<u8>, n: u64, size: u64) { for i in 0..size { out.push(((n >> ((size - 1 - i) * 8)) & 255).to_u8()) } }
+priv fn add_list(mut out: Vec<u8>, bytes: [u8], size: u64) {
+    add(mut out, bytes.len, size)
+    out.push_bytes(bytes)
+}
+
+/// Reads a message from front to back. Whoever says that more is there than came is refused.
+priv struct Reader { bytes: Vec<u8>, at: u64 }
+priv fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { Refused } {
+    if n > r.bytes.len() - r.at { fail Refused { why: BROKEN } }
+    r.at += n
+    r.bytes.slice(r.at - n, r.at)
+}
+priv fn Reader.number(mut r: Reader, size: u64) -> u64 fails { Refused } {
+    let n: u64 = 0
+    for b in r.take(size)? { n = n * 256 + b.to_u64() }
+    n
+}
+priv fn Reader.list(mut r: Reader, size: u64) -> Vec<u8> fails { Refused } {
+    let n = r.number(size)?
+    r.take(n)?
+}
+priv fn Reader.is_done(r: Reader) -> bool { r.at == r.bytes.len() }
+
+// What the client says
+
+priv fn Tls12.hello(t: Tls12) -> Vec<u8> {
+    let more: Vec<u8> = []
+    if t.name is .Dns { name } {
+        let entry: Vec<u8> = [0]
+        add_list(mut entry, std.bytes.of_str(name), 2)
+        let names: Vec<u8> = []
+        add_list(mut names, entry, 2)
+        extend(mut more, 0, names)
+    }
+    let groups: Vec<u8> = []
+    add(mut groups, 6, 2)
+    // Servers also read here which curves a certificate may have.
+    for g in [X25519, P256, P384] { add(mut groups, g.to_u64(), 2) }
+    extend(mut more, 10, groups)
+    // Points are written in full.
+    extend(mut more, 11, [1, 0])
+    let schemes: Vec<u8> = []
+    add(mut schemes, SIGNATURES.len * 2, 2)
+    for s in SIGNATURES { add(mut schemes, s.to_u64(), 2) }
+    extend(mut more, 13, schemes)
+    let protocol: Vec<u8> = []
+    add_list(mut protocol, std.bytes.of_str("http/1.1"), 1)
+    let protocols: Vec<u8> = []
+    add_list(mut protocols, protocol, 2)
+    extend(mut more, 16, protocols)
+    extend(mut more, 23, [])
+    // Renegotiation is not done here. Some servers want to hear that it would be done safely.
+    extend(mut more, 0xff01, [0])
+
+    let out: Vec<u8> = [3, 3]
+    out.push_bytes(t.client.view_of())
+    out.push(0)
+    add(mut out, SUITES.len * 2, 2)
+    for s in SUITES { add(mut out, s.to_u64(), 2) }
+    out.push(1)
+    out.push(0)
+    add_list(mut out, more, 2)
+    out
+}
+priv fn extend(mut out: Vec<u8>, kind: u64, body: Vec<u8>) {
+    add(mut out, kind, 2)
+    add_list(mut out, body, 2)
+}
+
+priv fn Tls12.say(mut t: Tls12, kind: u8, body: Vec<u8>) {
+    let message: Vec<u8> = [kind]
+    add_list(mut message, body, 3)
+    t.said.push_bytes(message.view_of())
+    t.write(22, message)
+}
+
+/// Writes bytes of the page. They go in records of at most 16 KB.
+pub fn Tls12.send(mut t: Tls12, bytes: [u8]) {
+    let at: u64 = 0
+    while at < bytes.len {
+        let end = std.num.min(at + MOST_PLAIN, bytes.len)
+        t.write(23, bytes[at..end].to_vec())
+        at = end
+    }
+}
+
+priv fn Tls12.write(mut t: Tls12, kind: u8, body: Vec<u8>) {
+    let record: Vec<u8> = [kind, 3, 3]
+    if std.mem.take(mut t.writer) is .Some(half) {
+        let sealed = std.bytes.Bytes.new()
+        add(mut record, body.len() + 24, 2)
+        add(mut record, half.count, 8)
+        // It can only fail for texts that are longer than a record can be.
+        let _ = try half.key.seal(half.nonce(half.count), half.label(kind, body.len()), body, mut sealed)
+        record.push_bytes(sealed.view_of())
+        half.count += 1
+        t.writer = .Some(half)
+    } else {
+        add_list(mut record, body, 2)
+    }
+    t.out.push_bytes(record.view_of())
+}
+
+/// The salt is secret and stays, the rest is sent along and is never the same twice.
+priv fn Half.nonce(h: Half, explicit: u64) -> Vec<u8> {
+    let out: Vec<u8> = [h.salt[0], h.salt[1], h.salt[2], h.salt[3]]
+    add(mut out, explicit, 8)
+    out
+}
+/// What is signed beside the text: the place of the record, its kind and its size.
+priv fn Half.label(h: Half, kind: u8, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    add(mut out, h.count, 8)
+    out.push(kind)
+    add(mut out, 0x0303, 2)
+    add(mut out, size, 2)
+    out
+}
+
+// What the server says
+
+/// Takes bytes from the server. What is for the page goes into `plain`.
+pub fn Tls12.take(mut t: Tls12, bytes: [u8], mut plain: Vec<u8>) fails { Refused } {
+    t.records.push_bytes(bytes)
+    let at: u64 = 0
+    while !t.is_over && t.records.len() - at >= 5 {
+        let kind = t.records[at]
+        let size = t.records[at + 3].to_u64() * 256 + t.records[at + 4].to_u64()
+        if t.records[at + 1] != 3 || size > MOST_PLAIN + 2048 { fail Refused { why: BROKEN } }
+        if t.records.len() - at - 5 < size { break }
+        let body = t.records.slice(at + 5, at + 5 + size)
+        at += 5 + size
+        t.record(kind, t.unseal(kind, move body)?, mut plain)?
+    }
+    if at > 0 { t.records = t.records.slice(at, t.records.len()) }
+}
+
+priv fn Tls12.unseal(mut t: Tls12, kind: u8, move body: Vec<u8>) -> Vec<u8> fails { Refused } {
+    if std.mem.take(mut t.reader) is .Some(half) {
+        if body.len() < 24 || half.count >= MOST_RECORDS { fail Refused { why: BROKEN } }
+        let explicit: u64 = 0
+        for i in 0..8u64 { explicit = (explicit << 8) | body[i].to_u64() }
+        let out = std.bytes.Bytes.new()
+        let done: Result<(), std.crypto.AeadError> = try half.key.open(half.nonce(explicit), half.label(kind, body.len() - 24), body.view_of()[8..body.len()], mut out)
+        if done is .Err(_) { fail Refused { why: "net::ERR_SSL_BAD_RECORD_MAC_ALERT" } }
+        half.count += 1
+        t.reader = .Some(half)
+        return out.into_vec()
+    }
+    body
+}
+
+priv fn Tls12.record(mut t: Tls12, kind: u8, move body: Vec<u8>, mut plain: Vec<u8>) fails { Refused } {
+    match kind {
+        20 => {
+            // From here on the server encrypts. A message may not go across that line.
+            if t.await != Await.Cipher || body != [1u8] || !t.messages.is_empty() { fail Refused { why: BROKEN } }
+            t.reader = std.mem.take(mut t.next_reader)
+            t.await = .Finished
+        },
+        21 => {
+            if body.len() != 2 { fail Refused { why: BROKEN } }
+            if body[1] == 0 { t.is_over = true } else if body[0] != 1 { fail Refused { why: if body[1] == 40 || body[1] == 70 || body[1] == 71 { NO_COMMON } else { BROKEN } } }
+        },
+        22 => {
+            t.messages.push_bytes(body.view_of())
+            loop {
+                if t.messages.len() < 4 { return }
+                let size = t.messages[1].to_u64() * 65536 + t.messages[2].to_u64() * 256 + t.messages[3].to_u64()
+                if size > MOST_MESSAGE { fail Refused { why: BROKEN } }
+                if t.messages.len() < 4 + size { return }
+                let message = t.messages.slice(0, 4 + size)
+                t.messages = t.messages.slice(4 + size, t.messages.len())
+                t.hear(message)?
+            }
+        },
+        23 => {
+            if t.await != Await.Data { fail Refused { why: BROKEN } }
+            plain.push_bytes(body.view_of())
+        },
+        _ => fail Refused { why: BROKEN },
+    }
+}
+
+priv fn Tls12.hear(mut t: Tls12, message: Vec<u8>) fails { Refused } {
+    let r = Reader { bytes: message.slice(4, message.len()), at: 0 }
+    // The server signs what was said before its last word.
+    if message[0] == 20 && t.await == Await.Finished {
+        if !std.crypto.ct_eq(r.bytes, t.finished("server finished")) { fail Refused { why: BROKEN } }
+        t.await = .Data
+        t.said = []
+        t.master = []
+        return
+    }
+    // A request to start over may be ignored.
+    if message[0] == 0 && r.bytes.is_empty() { return }
+    t.said.push_bytes(message.view_of())
+    match (message[0], t.await) {
+        (2, .Hello) => t.hear_hello(mut r)?,
+        (11, .Certificate) => t.hear_certificates(mut r)?,
+        (12, .Exchange) => t.hear_exchange(mut r)?,
+        // It would like to know who we are.
+        (13, .Done) => t.wants_certificate = true,
+        (14, .Done) => t.answer()?,
+        _ => fail Refused { why: BROKEN },
+    }
+}
+
+priv fn Tls12.hear_hello(mut t: Tls12, mut r: Reader) fails { Refused } {
+    if r.number(2)? != 0x0303 { fail Refused { why: NO_COMMON } }
+    t.server = r.take(32)?
+    // A server that knows TLS 1.3 says so here, so somebody in between has made us ask for less.
+    if t.server.slice(24, 31) == std.bytes.of_str("DOWNGRD") { fail Refused { why: "net::ERR_SSL_VERSION_INTERFERENCE" } }
+    let _ = r.list(1)?
+    t.suite = r.number(2)?.to_u16()
+    let is_ours = false
+    for s in SUITES { if s == t.suite { is_ours = true } }
+    if !is_ours || r.number(1)? != 0 { fail Refused { why: BROKEN } }
+    if !r.is_done() {
+        let more = Reader { bytes: r.list(2)?, at: 0 }
+        while !more.is_done() {
+            let kind = more.number(2)?
+            let body = more.list(2)?
+            match kind {
+                23 => t.is_extended = true,
+                0xff01 => if body != [0u8] { fail Refused { why: BROKEN } },
+                0 | 11 | 16 => {},
+                // Nobody asked for anything else.
+                _ => fail Refused { why: BROKEN },
+            }
+        }
+    }
+    if !r.is_done() { fail Refused { why: BROKEN } }
+    t.await = .Certificate
+}
+
+priv fn Tls12.hear_certificates(mut t: Tls12, mut r: Reader) fails { Refused } {
+    let all = Reader { bytes: r.list(3)?, at: 0 }
+    let spans: Vec<std.bytes.Span> = []
+    while !all.is_done() {
+        let one = all.list(3)?
+        if spans.is_empty() { t.leaf = one.clone() }
+        spans.push(std.bytes.Span { off: (all.at - one.len()).to_u32(), len: one.len().to_u32() })
+    }
+    let found: Result<tls.Verified, tls.CertRejected> = try tls.verify_server_chain(t.roots, all.bytes, spans, t.name, t.now)
+    let .Ok(good) = found else { fail Refused { why: "net::ERR_CERT_AUTHORITY_INVALID" } }
+    let is_rsa = good.leaf.key is tls.PublicKey.Rsa
+    if is_rsa != (t.suite == 0xc02f || t.suite == 0xc030) { fail Refused { why: BROKEN } }
+    t.key = .Some(good.leaf.key)
+    t.roots = tls.TrustStore.new()
+    t.await = .Exchange
+}
+
+/// The server's half of the secret, signed together with both random numbers.
+priv fn Tls12.hear_exchange(mut t: Tls12, mut r: Reader) fails { Refused } {
+    // A curve with a name.
+    if r.number(1)? != 3 { fail Refused { why: BROKEN } }
+    t.group = r.number(2)?.to_u16()
+    t.point = r.list(1)?
+    if !((t.group == X25519 && t.point.len() == 32) || (t.group == P256 && t.point.len() == 65) || (t.group == P384 && t.point.len() == 97)) { fail Refused { why: BROKEN } }
+    let signed = t.client.clone()
+    signed.push_bytes(t.server.view_of())
+    signed.push_bytes(r.bytes.view_of()[0..r.at])
+    let how: tls.SigAlg = match r.number(2)? {
+        0x0403 => .Ecdsa { hash: .Sha256 },
+        0x0503 => .Ecdsa { hash: .Sha384 },
+        0x0804 => .RsaPss { hash: .Sha256 },
+        0x0805 => .RsaPss { hash: .Sha384 },
+        0x0806 => .RsaPss { hash: .Sha512 },
+        0x0401 => .RsaPkcs1 { hash: .Sha256 },
+        0x0501 => .RsaPkcs1 { hash: .Sha384 },
+        0x0601 => .RsaPkcs1 { hash: .Sha512 },
+        _ => fail Refused { why: BROKEN },
+    }
+    let signature = r.list(2)?
+    let .Some(key) = t.key else { fail Refused { why: BROKEN } }
+    let checked: Result<(), tls.BadSignature> = try tls.verify_signature(how, key, t.leaf, signed, signature)
+    if checked is .Err(_) || !r.is_done() { fail Refused { why: BROKEN } }
+    t.await = .Done
+}
+
+/// Our half of the secret to send, and what both halves make together.
+priv fn Tls12.agree(t: Tls12) -> Option<(Vec<u8>, Vec<u8>)> {
+    let short: [u8; 32] = [0; 32]
+    for i in 0..32u64 { short[i] = t.secret[i] }
+    if t.group == X25519 {
+        let theirs: [u8; 32] = [0; 32]
+        for i in 0..32u64 { theirs[i] = t.point[i] }
+        let made: Result<[u8; 32], std.crypto.X25519Error> = try std.crypto.x25519_shared(short, theirs)
+        let .Ok(both) = made else { return .None }
+        return .Some((std.slice.to_vec(std.crypto.x25519_public(short)), std.slice.to_vec(both)))
+    }
+    if t.group == P256 {
+        let point: [u8; 65] = [0; 65]
+        tls.p256_public_into(short, mut point)
+        let made: Result<tls.Secret32, tls.BadKeyShare> = try tls.p256_shared(short, t.point)
+        return match move made {
+            .Ok(both) => {
+                let bytes = std.slice.to_vec(both.expose())
+                both.wipe()
+                .Some((std.slice.to_vec(point), bytes))
+            },
+            .Err(_) => .None,
+        }
+    }
+    let point: [u8; 97] = [0; 97]
+    tls.p384_public_into(t.secret, mut point)
+    let made: Result<tls.Secret48, tls.BadKeyShare> = try tls.p384_shared(t.secret, t.point)
+    match move made {
+        .Ok(both) => {
+            let bytes = std.slice.to_vec(both.expose())
+            both.wipe()
+            .Some((std.slice.to_vec(point), bytes))
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// Sends our half of the secret, and from there on both sides have the same keys.
+priv fn Tls12.answer(mut t: Tls12) fails { Refused } {
+    if t.wants_certificate { t.say(11, [0, 0, 0]) }
+    let (ours, shared) = t.agree() ?? { fail Refused { why: BROKEN } }
+    t.secret = [0; 48]
+    let body: Vec<u8> = []
+    add_list(mut body, ours, 1)
+    t.say(16, body)
+    let numbers = t.client.clone()
+    numbers.push_bytes(t.server.view_of())
+    t.master = if t.is_extended { expand(t.hash(), shared, "extended master secret", t.digest(), 48) } else { expand(t.hash(), shared, "master secret", numbers, 48) }
+
+    let swapped = t.server.clone()
+    swapped.push_bytes(t.client.view_of())
+    let size: u64 = if t.hash() is .Sha384 { 32 } else { 16 }
+    let block = expand(t.hash(), t.master, "key expansion", swapped, size * 2 + 8)
+    t.next_reader = .Some(half_of(block.view_of()[size..size * 2], block.view_of()[size * 2 + 4..size * 2 + 8])?)
+    t.write(20, [1])
+    t.writer = .Some(half_of(block.view_of()[0..size], block.view_of()[size * 2..size * 2 + 4])?)
+    t.say(20, t.finished("client finished"))
+    t.await = .Cipher
+}
+
+// Keys
+
+priv fn half_of(key: [u8], salt: [u8]) -> Half fails { Refused } {
+    let made: Result<std.crypto.AesGcmKey, std.crypto.AeadError> = try std.crypto.AesGcmKey.new(key)
+    let .Ok(k) = made else { fail Refused { why: BROKEN } }
+    Half { key: k, salt: [salt[0], salt[1], salt[2], salt[3]], count: 0 }
+}
+
+priv fn Tls12.hash(t: Tls12) -> tls.HashAlg { if t.suite == 0xc02c || t.suite == 0xc030 { .Sha384 } else { .Sha256 } }
+
+priv fn Tls12.digest(t: Tls12) -> Vec<u8> {
+    let out = std.Vec.filled(t.hash().len(), 0u8)
+    tls.hash_into(t.hash(), t.said, mut out[..])
+    out
+}
+
+/// Proves that both have heard the same.
+priv fn Tls12.finished(t: Tls12, who: str) -> Vec<u8> { expand(t.hash(), t.master, who, t.digest(), 12) }
+
+/// Makes `size` bytes of a secret, section 5 of RFC 5246.
+fn expand(hash: tls.HashAlg, secret: Vec<u8>, label: str, seed: Vec<u8>, size: u64) -> Vec<u8> {
+    let start = std.bytes.of_str(label)
+    start.push_bytes(seed.view_of())
+    let link = start.clone()
+    let out: Vec<u8> = []
+    while out.len() < size {
+        link = mac(hash, secret, link)
+        let all = link.clone()
+        all.push_bytes(start.view_of())
+        out.push_bytes(mac(hash, secret, all).view_of())
+    }
+    out.slice(0, size)
+}
+priv fn mac(hash: tls.HashAlg, key: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
+    let out = std.Vec.filled(hash.len(), 0u8)
+    tls.hmac_into(hash, key, data, mut out[..])
+    out
+}
