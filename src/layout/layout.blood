@@ -337,7 +337,10 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     if is_known(whole) {
         if is_known(highest) { whole = std.f64.min(whole, highest) }
         if is_known(lowest) { whole = std.f64.max(whole, lowest) }
-    } else if is_known(lowest) { look.floor = std.f64.max(0.0, lowest - extra_y) }
+    } else {
+        if is_known(lowest) { look.floor = std.f64.max(0.0, lowest - extra_y) }
+        if is_known(highest) { look.ceiling = std.f64.max(either(look.floor, 0.0), highest - extra_y) }
+    }
     let known = UNKNOWN
     if is_known(whole) {
         at.height = whole

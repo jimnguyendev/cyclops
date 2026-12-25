@@ -352,7 +352,10 @@ fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, move item
         items[i].margins = margins
         let known = if is_known(height) { height } else { UNKNOWN }
         let basis = l.outer(doc, its, its.basis, known, extra)
-        if is_known(basis) && its.basis != V_AUTO { items[i].base = basis + margins }
+        if is_known(basis) && its.basis != V_AUTO { items[i].base = basis + margins } else if its.basis != V_AUTO && its.height != V_AUTO && its.natural.is_none() {
+            // A share of a height that nobody knows: then the content counts, not what `height` says.
+            items[i].base = l.content_height(doc, item.node) + extra + margins
+        }
         let most = l.outer(doc, its, its.max_height, known, extra)
         let least = l.outer(doc, its, its.min_height, known, extra)
         if is_known(most) { items[i].most = most + margins }
@@ -360,7 +363,9 @@ fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, move item
             std.f64.min(g.size.height, l.content_height(doc, item.node) + extra + margins)
         } else { g.size.height }
     }
-    let whole = if is_known(height) { height } else { std.f64.max(either(look.floor, 0.0), if is_known(look.floor) { content + gaps } else { UNKNOWN }) }
+    // `max` with a number that is unknown is the other number, so it must not come to that.
+    let whole = if is_known(height) { height } else if is_known(look.ceiling) && content + gaps > look.ceiling { look.ceiling }
+        else if is_known(look.floor) { std.f64.max(look.floor, content + gaps) } else { UNKNOWN }
     let sizes: Vec<f64> = []
     if is_known(whole) { sizes = shared(items, 0, items.len(), whole - gaps) } else { for item in items { sizes.push(held_in(item, std.f64.max(item.base, item.least))) } }
     let spare = if is_known(whole) { whole - total_of(sizes) - gaps } else { 0.0 }

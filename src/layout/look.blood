@@ -89,6 +89,8 @@ struct Look {
     ratio: f64
     /// How high the content is at least. Known only while a box is laid out.
     floor: f64
+    /// And the most that it may have.
+    ceiling: f64
 }
 
 /// The place of the look of `node` in `looks`.
@@ -224,7 +226,7 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         text_align: if text_align.contains("center") { .Center } else if text_align is "right" | "end" | "-webkit-right" { .End } else { .Start }
         centers: match text_align { "-webkit-center" => .Some(.Center), "-webkit-right" => .Some(.End), _ => .None }, indent: s.specified(doc, node, P_TEXT_INDENT), breaks, lines
         white_space, keeps_space: white is "pre" | "pre-wrap" | "pre-line" | "break-spaces", never_wraps: white is "nowrap" | "pre", line_height
-        natural, ratio, floor: UNKNOWN
+        natural, ratio, floor: UNKNOWN, ceiling: UNKNOWN
     }
 }
 
