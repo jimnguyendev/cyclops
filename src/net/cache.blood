@@ -135,17 +135,6 @@ fn Network.keep(n: Network, r: Request, headers: Vec<(str, str)>, body: Packed) 
     let _ = try swap_file(path, bytes)
 }
 
-/// What the machine has noted about a script that is kept at `place`, see `js/known.blood`.
-pub fn read_notes(place: str) -> Vec<u8> needs { std.sys.Fs } {
-    if place.is_empty() { return [] }
-    let got: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read("${place}.notes")
-    let .Ok(bytes) = move got else { return [] }
-    let end = whole(bytes, 0) ?? return []
-    bytes[HEAD..end].to_vec()
-}
-
-pub fn keep_notes(place: str, notes: Vec<u8>) needs { std.sys.Fs } { let _ = try swap_file("${place}.notes", entry(0, notes)) }
-
 /// Makes the directory, and throws away the oldest until there is room. Answers where it is.
 fn open_cache(profile: str) -> str needs { std.sys.Fs } {
     let dir = "${profile}/cache"

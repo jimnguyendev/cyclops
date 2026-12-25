@@ -1,0 +1,73 @@
+/* A page: an isolate of V8 with one context, and the stack its scripts run on. */
+#pragma once
+#include "fiber.h"
+#include "v8.h"
+
+/* A value as Blood has it, see `Value` in src/js/value.blood. Strings and objects stay with V8; Blood
+ * gets the number of their place in a table. */
+enum { UNDEFINED, NULL_, BOOL, NUMBER, STRING, SYMBOL, OBJECT, BIG, NODE, SURFACE };
+typedef struct { uint32_t tag; union { uint8_t is; double number; uint32_t id; }; } Value;
+
+/* What a script has done when Blood is back. */
+enum { DONE, THREW, NATIVE, WAITS };
+typedef struct { uint32_t native, count; Value value; } Note;
+
+/* What Blood wants of a script. */
+enum { CALL, LOAD, TO_TEXT, TO_NUMBER, JOBS, GET, ANSWER };
+typedef struct {
+  int kind, count;
+  const Value *f, *self, *args;
+  const char *text, *name; size_t len, name_len;
+  bool threw;
+} Command;
+
+typedef struct { const X **at; uint32_t len, room; } List;
+
+/* A module, and the numbers of those that its requests stand for. */
+typedef struct { const X *module, *value; uint32_t *needs; int count; } Module;
+
+typedef struct Page {
+  X *isolate, *buffers;
+  const X *context, *template;
+  uint64_t scope[8]; /* where values live that Blood holds between two tasks */
+  List locals, globals, things[2]; /* nodes and surfaces, by their numbers */
+  uint32_t *spare; uint32_t spare_len, spare_room; /* free places in `globals` */
+  uint32_t *dead; uint32_t dead_len, dead_room; /* surfaces nobody needs any more */
+  List unhandled; /* promises that failed with nobody listening */
+  Module *modules; uint32_t modules_len, modules_room;
+  Fiber fiber;
+  int what, depth;
+  Command command;
+  Note note;
+  const Value *args;
+  const X *import_, *meta; /* hooks of the prelude for modules */
+  /* See watch.c. `is_stopped` is 1 for a script that took too long, 2 if the page is to run nothing more. */
+  struct Page *next; uint64_t until, limit_ms, *leash, leash_name;
+  volatile int is_stopped; int is_full, was_stopped;
+  int64_t weight; /* see `weigh` */
+  X *profiler; char *profile;
+} Page;
+
+/* An id with this bit is of `globals`, and stays good until it is dropped. */
+#define KEPT 0x80000000u
+
+Page *page_in(uint64_t page); /* the page, with its isolate entered */
+Page *page_of(X *isolate);
+uint32_t list_add(List *l, const X *v);
+Value value_of(Page *p, const X *v);
+const X *local_of(Page *p, const Value *v);
+const X *text_of(Page *p, const char *text, size_t len);
+const X *load_script(Page *p, const X *text, const X *name);
+void answer(const X *info, const X *v);
+/* Goes back to Blood with `p->what`, and does what it asks for until it has an answer. */
+bool ask_blood(Page *p, const X **out);
+void install_host(Page *p, const X *host);
+void forget_modules(Page *p);
+void put(Page *p, const X *object, const char *name, const X *v);
+void fail_with(X *isolate, const char *text);
+X *new_buffers(void);
+void end_profiler(Page *p);
+void weigh(Page *p, int64_t bytes);
+void watch_begin(Page *p);
+void watch_end(Page *p);
+uint64_t cyv8_time(void);

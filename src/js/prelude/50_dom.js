@@ -269,15 +269,15 @@ const escapeCss = host.escapeCss = (text) => { text = String(text); let out = ""
 // Text
 
 const setData = host.setText = (node, v) => { const oldValue = host.data(node); host.setData(node, v); if (watchers.size) record("characterData", node, () => ({ oldValue })); const p = host.parent(node); if (p) host.onChildren?.(p); };
+const checkRange = function (at, count) { const d = host.data(this); at = at >>> 0; if (at > d.length) throw fault("IndexSizeError", `The offset ${at} is greater than the node's length (${d.length}).`); return [d, at, Math.min(at + (count >>> 0), d.length)]; };
 class CharacterData extends Node {
   get data() { return host.data(this); } set data(v) { setData(this, v === null ? "" : String(v)); }
   get length() { return host.data(this).length; }
-  #range(at, count) { const d = host.data(this); at = at >>> 0; if (at > d.length) throw fault("IndexSizeError", `The offset ${at} is greater than the node's length (${d.length}).`); return [d, at, Math.min(at + (count >>> 0), d.length)]; }
-  substringData(at, count) { const [d, a, b] = this.#range(at, count); return d.slice(a, b); }
+  substringData(at, count) { const [d, a, b] = call(checkRange, this, at, count); return d.slice(a, b); }
   appendData(v) { setData(this, host.data(this) + v); }
-  insertData(at, v) { const [d, a] = this.#range(at, 0); setData(this, d.slice(0, a) + v + d.slice(a)); }
-  deleteData(at, count) { const [d, a, b] = this.#range(at, count); setData(this, d.slice(0, a) + d.slice(b)); }
-  replaceData(at, count, v) { const [d, a, b] = this.#range(at, count); setData(this, d.slice(0, a) + v + d.slice(b)); }
+  insertData(at, v) { const [d, a] = call(checkRange, this, at, 0); setData(this, d.slice(0, a) + v + d.slice(a)); }
+  deleteData(at, count) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + d.slice(b)); }
+  replaceData(at, count, v) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + v + d.slice(b)); }
 }
 mix(CharacterData, Child); mix(CharacterData, Sibling); platform(CharacterData);
 class Text extends CharacterData {
@@ -391,6 +391,15 @@ const TOKENS = field();
 // Element
 
 const serialize = (e) => host.outer(e);
+const putBeside = function (where, make) {
+    where = String(where).toLowerCase();
+    const p = host.parent(this);
+    if (where === "afterbegin") return insert(this, make(this), host.first(this));
+    if (where === "beforeend") return insert(this, make(this), null);
+    if (where !== "beforebegin" && where !== "afterend") throw fault("SyntaxError", `The value provided ('${where}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.`);
+    if (p === null || host.kind(p) === DOCUMENT) { if (p === null) return null; throw fault("NoModificationAllowedError", "The element has no parent."); }
+    return insert(p, make(p), where === "beforebegin" ? this : host.next(this));
+  };
 class Element extends Node {
   get tagName() { const n = host.name(this); return host.space(this) === 0 && host.isHtmlDocument(ownerOf(this)) ? n.toUpperCase() : n; }
   get localName() { const n = host.name(this); return host.prefixes ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this), i = host.prefixes ? n.indexOf(":") : -1; return i < 0 ? null : n.slice(0, i); }
@@ -417,18 +426,9 @@ class Element extends Node {
   get outerHTML() { return serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
   getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
-  insertAdjacentHTML(where, html) { this.#adjacent(where, (p) => fragmentOf(String(html), p)); }
-  insertAdjacentElement(where, e) { return this.#adjacent(where, () => needNode(e, "insertAdjacentElement")); }
-  insertAdjacentText(where, text) { this.#adjacent(where, () => ownerOf(this).createTextNode(String(text))); }
-  #adjacent(where, make) {
-    where = String(where).toLowerCase();
-    const p = host.parent(this);
-    if (where === "afterbegin") return insert(this, make(this), host.first(this));
-    if (where === "beforeend") return insert(this, make(this), null);
-    if (where !== "beforebegin" && where !== "afterend") throw fault("SyntaxError", `The value provided ('${where}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.`);
-    if (p === null || host.kind(p) === DOCUMENT) { if (p === null) return null; throw fault("NoModificationAllowedError", "The element has no parent."); }
-    return insert(p, make(p), where === "beforebegin" ? this : host.next(this));
-  }
+  insertAdjacentHTML(where, html) { call(putBeside, this, where, (p) => fragmentOf(String(html), p)); }
+  insertAdjacentElement(where, e) { return call(putBeside, this, where, () => needNode(e, "insertAdjacentElement")); }
+  insertAdjacentText(where, text) { call(putBeside, this, where, () => ownerOf(this).createTextNode(String(text))); }
   matches(s) { return host.matches(this, String(s)); } webkitMatchesSelector(s) { return host.matches(this, String(s)); }
   closest(s) { s = String(s); for (let e = this; e !== null && host.kind(e) === ELEMENT; e = host.parent(e)) if (host.matches(e, s)) return e; return null; }
   getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTag(this, name); } getElementsByClassName(names) { return byClass(this, names); }

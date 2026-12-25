@@ -1,21 +1,18 @@
 /// What only the prelude may call: timers, requests, the console, and the DOM in its raw form.
-///
-/// The object `host` with these functions is handed to the prelude and to nobody else.
 namespace cyclops.js
 
-@derive(Copy, Eq, bind.Pack, std.Show)
-pub enum HostFn {
-    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Load, LoadModule, Park, Unpark, BytesHave, Defer
-    SetUrl, FunctionInfo, Report, IsClass, Digest, Cipher, Derive, RunJobs, Pack, Unpack, SplitCss, CssRules
-    BytesOf, TextOf, FromBase64, ToBase64
+@derive(Copy, Eq)
+enum HostFn {
+    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
+    SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, CssRules, BytesOf, TextOf, FromBase64, ToBase64
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
     [
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
-        ("load", .Load), ("loadModule", .LoadModule), ("park", .Park), ("unpark", .Unpark), ("bytesHave", .BytesHave), ("defer", .Defer), ("setUrl", .SetUrl), ("functionInfo", .FunctionInfo), ("report", .Report), ("isClass", .IsClass), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
-        ("runJobs", .RunJobs), ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
+        ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
+        ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
     ]
 }
@@ -40,26 +37,28 @@ fn base64_bytes(text: Vec<u8>) -> Option<Vec<u8>> {
     .Some(out)
 }
 
-fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fails { Throw } {
+fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
-        .SetHook => {
+        .SetHook | .SetProto => {
+            // A function the browser calls, or what the nodes of a kind inherit from.
             let name = vm.to_utf8(a)?
-            vm.hooks.insert(name, b)
-        },
-        .SetProto => {
-            let place: u64 = match vm.to_utf8(a)? {
-                "iterator" => PROTO_ITERATOR, "date" => PROTO_DATE, "generator" => PROTO_GENERATOR, "asyncGenerator" => PROTO_ASYNC_GENERATOR
-                "mapIterator" => PROTO_MAP_ITERATOR, "setIterator" => PROTO_SET_ITERATOR
-                "element" => PROTO_ELEMENT, "text" => PROTO_TEXT, "comment" => PROTO_COMMENT, "document" => PROTO_DOCUMENT, "fragment" => PROTO_FRAGMENT
-                _ => return .Undefined,
-            }
-            if b is .Object(id) { vm.protos[place] = id } else { return .Object(vm.protos[place]) }
+            let kept = vm.keep(b)
+            if f == HostFn.SetHook {
+                if vm.hooks.get_view(name) is .Some(old) { vm.drop(old.to_owned()) }
+                vm.hooks.insert(name, kept)
+            } else { vm.protos.insert(name, kept) }
         },
         .Log => vm.console.push(ConsoleLine { kind: vm.to_utf8(a)?, text: vm.to_utf8(b)?, at_ms: vm.epoch_ms + vm.clock() }),
-        .Now => return .Number(vm.clock()),
-        .WallTime => return .Number(std.f64.floor(vm.epoch_ms + vm.clock())),
+        .Now => {
+            vm.looks += 1
+            return .Number(vm.clock())
+        },
+        .WallTime => {
+            vm.looks += 1
+            return .Number(std.f64.floor(vm.epoch_ms + vm.clock()))
+        },
         .SetTimer => {
             // function, delay, whether to repeat, arguments
             let delay = vm.to_number(b)?
@@ -67,19 +66,24 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
             let id = vm.next_timer
             vm.next_timer += 1
             let every: Option<f64> = if vm.truthy(vm.arg(args, 2)) { .Some(std.f64.max(wait, 1.0)) } else { .None }
-            vm.timers.push(Timer { id, due_ms: vm.clock() + wait, every_ms: every, handler: a, args: vm.args_from(args, 3) })
+            let given = [vm.keep(vm.arg(args, i)) for i in 3..std.num.max(args.len, 3)]
+            vm.timers.push(Timer { id, due_ms: vm.clock() + wait, every_ms: every, handler: vm.keep(a), args: given })
             return .Number(id.to_f64())
         },
         .ClearTimer => {
             let id = vm.to_number(a)?
-            vm.timers.retain { timer => timer.id.to_f64() != id }
+            for i in 0..vm.timers.len() {
+                if vm.timers[i].id.to_f64() != id { continue }
+                if vm.timers.try_remove(i) is .Some(timer) { vm.forget_timer(timer) }
+                break
+            }
         },
         .Request => {
             let kind = vm.to_utf8(a)?
             let text = vm.to_utf8(b)?
             let id = vm.next_request
             vm.next_request += 1
-            let body = vm.body_of(vm.arg(args, 2), vm.arg(args, 3))
+            let body = vm.body_of(vm.arg(args, 2))
             vm.requests.push(Request { id, kind, text, body })
             return .Number(id.to_f64())
         },
@@ -95,54 +99,40 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
             return .Object(vm.new_buffer(vm.secret_bytes(count)))
         },
         .Binding => vm.binding_calls.push((vm.to_utf8(a)?, vm.to_utf8(b)?)),
-        .LoadModule => {
-            let source = vm.to_utf8(a)?
-            let url = vm.to_utf8(b)?
-            return vm.load_module(source, url)?
-        },
-        // `Vm.enter` runs the script, so that no native function is in between.
-        .Load => {},
-        .Park => return vm.park(vm.to_number(a)?, args.from - 2)?,
         .Unpark => vm.unpark(a),
         .BytesHave => {
             let word = vm.to_utf8(b)?
-            let v = vm.view_of(a) ?? return .Bool(false)
-            return .Bool(std.bytes.find(vm.buffers.at[v.0].view_of(), v.1, v.1 + v.2, word) < v.1 + v.2)
+            let bytes = vm.bytes_of(a) ?? return .Bool(false)
+            return .Bool(std.bytes.find(bytes, 0, bytes.len(), word) < bytes.len())
         },
-        .Defer => vm.jobs.push_back(.Call(a)),
         .SetUrl => vm.url = vm.to_utf8(a)?,
-        .FunctionInfo => {
-            // The source of a function of a page; `undefined` for the browser's own.
-            if a is .Object(id) && vm.objects[id.to_u64()].class is .Function { code, .. } { return .Bool(vm.program.codes[code.to_u64()].source != 0) }
-        },
         .Report => vm.report(a),
         .Digest => {
             // The name of the hash and a buffer.
             let name = vm.to_utf8(a)?
-            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
+            let data = vm.need_bytes(b)?
             let out = digest_of(name, data) ?? return .Undefined
-            return .Object(vm.new_buffer(move out))
+            return .Object(vm.new_buffer(out))
         },
         .Cipher => return vm.cipher(args)?,
         .Derive => return vm.derive(args)?,
         // Characters below 256 are bytes, and the other way round.
         .BytesOf => {
-            let text = vm.strings[vm.to_string(a)?.to_u64()].text.clone()
-            return match text { .Narrow(bytes) => .Object(vm.new_buffer(move bytes)), .Wide(_) => .Undefined }
+            let bytes = vm.latin_bytes(a) ?? return .Undefined
+            return .Object(vm.new_buffer(bytes))
         },
         .FromBase64 => {
-            let text = vm.strings[vm.to_string(a)?.to_u64()].text.clone()
-            let .Narrow(bytes) = text else { return .Undefined }
+            let bytes = vm.latin_bytes(a) ?? return .Undefined
             let .Some(out) = base64_bytes(bytes) else { return .Undefined }
-            return .Object(vm.new_buffer(move out))
+            return .Object(vm.new_buffer(out))
         },
         // a buffer, from where, how many
         .TextOf | .ToBase64 => {
-            let buffer = vm.this_buffer(a)?
+            let bytes = vm.need_bytes(a)?
             let (from, count) = (vm.to_number(b)?.to_u64(), vm.to_number(vm.arg(args, 2))?.to_u64())
-            let end = std.num.min(from + count, vm.buffers.at[buffer].len())
-            let part = vm.buffers.at[buffer][std.num.min(from, end)..end].to_vec()
-            return if f == HostFn.TextOf { vm.string(.Narrow(move part)) } else { vm.str_(std.enc.base64_str(part, .Standard)) }
+            let end = std.num.min(from + count, bytes.len())
+            let part = bytes[std.num.min(from, end)..end]
+            return if f == HostFn.TextOf { vm.latin(part) } else { vm.str_(std.enc.base64_str(part, .Standard)) }
         },
         .SplitCss => {
             // Splits CSS at a character (a space stands for any white space) outside brackets and quotes.
@@ -150,7 +140,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
             let by = vm.to_utf8(b)?
             let parts = cyclops.css.split(text, by.byte(0))
             let out: Vec<Value> = [vm.str_(part) for part in parts]
-            return vm.array(move out)
+            return vm.array(out)
         },
         .CssRules => {
             // For each rule its head, its own declarations and the rules inside. No declarations: a statement.
@@ -161,69 +151,35 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
                 out.push(if rule.is_statement { .Undefined } else { vm.str_(rule.body) })
                 out.push(vm.str_(rule.nested))
             }
-            return vm.array(move out)
-        },
-        .RunJobs => {
-            // The jobs a script left behind run before anything else does, even inside another job.
-            let before = std.mem.replace(mut vm.is_in_jobs, false)
-            vm.run_jobs()
-            vm.is_in_jobs = before
+            return vm.array(out)
         },
         .Pack => {
             let format = vm.to_utf8(a)?
-            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
+            let data = vm.need_bytes(b)?
             return .Object(vm.new_buffer(pack(format, data)))
         },
         .Unpack => {
             // `undefined` if the data is not what it says it is.
             let format = vm.to_utf8(a)?
-            let data = vm.buffers.at[vm.this_buffer(b)?].clone()
-            return match unpack(format, data) { .Some(plain) => .Object(vm.new_buffer(move plain)), .None => .Undefined }
-        },
-        .IsClass => {
-            let name = vm.to_utf8(b)?
-            let .Object(id) = a else { return .Bool(false) }
-            return .Bool(match vm.objects[id.to_u64()].class {
-                .Error => name == "Error",
-                .RegExp(_) => name == "RegExp",
-                .Date(_) => name == "Date",
-                .Map(_) => name == "Map",
-                .Set(_) => name == "Set",
-                .Promise(_) => name == "Promise",
-                .Buffer(_) => name == "ArrayBuffer",
-                .Boxed => name == "Boxed",
-                .Generator(_) => name == "Generator",
-                .Proxy => name == "Proxy",
-                .Node(_) => name == "Node",
-                .Function { code, .. } => name == "class" && vm.program.codes[code.to_u64()].is_constructor,
-                _ => false,
-            })
+            let data = vm.need_bytes(b)?
+            return match unpack(format, data) { .Some(plain) => .Object(vm.new_buffer(plain)), .None => .Undefined }
         },
     }
     .Undefined
 }
 
-const MAX_PLAIN: u64 = 128_000_000
-
-/// Compresses for `CompressionStream`. All three formats hold the same data in different wrappers.
-/// The bytes that go along with a request: those of a buffer, or of all typed arrays in a list one
-/// after the other. The script gives the buffer `given` away. If that is all there is, nothing has
-/// to be copied.
-priv fn Vm.body_of(mut vm: Vm, body: Value, given: Value) -> Vec<u8> {
-    let .Object(id) = body else { return [] }
-    if vm.objects[id.to_u64()].class is .Buffer(i) { return vm.buffers.at[i.to_u64()].clone() }
-    let parts = [vm.view_of(part) ?? (0, 0, 0) for part in vm.objects[id.to_u64()].items]
-    if parts.len() == 1 && given is .Object(g) && vm.objects[g.to_u64()].class is .Buffer(i) {
-        let (buffer, from, len) = parts[0]
-        if buffer == i.to_u64() && from == 0 && len == vm.buffers.at[buffer].len() { return vm.take_bytes(i) }
-    }
-    let size: u64 = 0
-    for p in parts { size += p.2 }
-    let out: Vec<u8> = Vec.with_capacity(size)
-    for (buffer, from, len) in parts { if len > 0 { out.push_bytes(vm.buffers.at[buffer][from..from + len]) } }
+/// The bytes that go along with a request: those of a buffer, or of all views in a list one after
+/// the other.
+priv fn Vm.body_of(mut vm: Vm, body: Value) -> Vec<u8> needs { Engine } {
+    if vm.bytes_of(body) is .Some(bytes) { return bytes }
+    let out: Vec<u8> = []
+    for part in vm.list_of(body) { if vm.bytes_of(part) is .Some(bytes) { if out.is_empty() { out = bytes } else { out.push_bytes(bytes) } } }
     out
 }
 
+const MAX_PLAIN: u64 = 128_000_000
+
+/// Compresses for `CompressionStream`. All three formats hold the same data in different wrappers.
 fn pack(format: str, data: Vec<u8>) -> Vec<u8> {
     let whole = std.compress.gzip.compress(data)
     if format == "gzip" { return whole }
@@ -249,8 +205,8 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
     match (try std.compress.deflate.inflate(inner, std.compress.deflate.Options.default())) { .Ok(plain) => .Some(plain), .Err(_) => .None }
 }
 
-@derive(Copy, Eq, bind.Pack, std.Show)
-pub enum DomFn {
+@derive(Copy, Eq)
+enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
     Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Special
 }
@@ -266,27 +222,23 @@ fn dom_table() -> Vec<(str, DomFn)> {
 }
 
 /// The object for a node, always the same one for the same node. `null` for none.
-pub fn Vm.node(mut vm: Vm, id: u64) -> Value needs { Cpu } {
+pub fn Vm.node(mut vm: Vm, id: u64) -> Value needs { Engine } {
     if id == cyclops.dom.NIL { return .Null }
-    let key = id.to_u32()
-    if vm.wrappers.get_view(key) is .Some(object) { return .Object(object.to_owned()) }
-    let proto = match vm.document.nodes[id].kind {
-        .Element => PROTO_ELEMENT, .Text => PROTO_TEXT, .Comment => PROTO_COMMENT, .Document => PROTO_DOCUMENT, .Fragment => PROTO_FRAGMENT, .Doctype => PROTO_COMMENT
-    }
-    let object = vm.new_object(.Node(key), vm.protos[proto])
-    vm.wrappers.insert(key, object)
+    let value = Value.Node(id.to_u32())
+    if Engine.has_thing(vm.page, value) { return value }
+    let kind = vm.document.nodes[id].kind
+    let proto = vm.protos.get_view(match kind { .Element => "element", .Text => "text", .Document => "document", .Fragment => "fragment", .Comment | .Doctype => "comment" })
+    Engine.new_thing(vm.page, value, if proto is .Some(p) { p.to_owned() } else { .Undefined })
     // Which class an element gets depends on its name, and the prelude knows the classes.
-    if vm.document.nodes[id].kind is .Element | .Doctype { let _ = try vm.call_hook("adopt", .Undefined, [.Object(object)]) }
-    .Object(object)
+    if kind is .Element | .Doctype { let _ = try vm.call_hook("adopt", [value]) }
+    value
 }
 
-pub fn Vm.node_of(vm: Vm, value: Value) -> Option<u64> {
-    if value is .Object(id) && vm.objects[id.to_u64()].class is .Node(node) { .Some(node.to_u64()) } else { .None }
-}
+pub fn Vm.node_of(vm: Vm, value: Value) -> Option<u64> { if value is .Node(node) { .Some(node.to_u64()) } else { .None } }
 
-fn Vm.need_node(mut vm: Vm, value: Value) -> u64 fails { Throw } { vm.node_of(value) ?? fail vm.type_error("Illegal invocation: this is not a node") }
+fn Vm.need_node(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } { vm.node_of(value) ?? fail vm.type_error("Illegal invocation: this is not a node") }
 
-fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Cpu } fails { Throw } {
+fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
@@ -317,9 +269,12 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Cpu } fails 
     match f {
         .Kind => .Number(match vm.document.nodes[node].kind { .Element => 1.0, .Text => 3.0, .Comment => 8.0, .Document => 9.0, .Doctype => 10.0, .Fragment => 11.0 }),
         .Name => {
-            // Names repeat all the time; as atoms they are made once.
-            let atom = vm.atoms.of_str(vm.document.nodes[node].name)
-            vm.atom_value(atom)
+            // Names repeat all the time, and so each is made once.
+            let name = vm.document.nodes[node].name.clone()
+            if vm.names.get_view(name) is .Some(known) { return known.to_owned() }
+            let made = vm.keep(vm.str_(name))
+            vm.names.insert(name, made)
+            made
         },
         .Space => .Number(match vm.document.nodes[node].space { .Html => 0.0, .Svg => 1.0, .Math => 2.0 }),
         .Parent => vm.node(vm.document.nodes[node].parent),
@@ -377,7 +332,7 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Cpu } fails 
         .AttrNames => {
             let out: Vec<Value> = []
             for i in 0..vm.document.nodes[node].attrs.len() { out.push(vm.str_(vm.document.nodes[node].attrs[i].name)) }
-            vm.array(move out)
+            vm.array(out)
         },
         .Insert => {
             let child = vm.need_node(b)?
@@ -479,15 +434,14 @@ fn Vm.path_to(vm: Vm, node: u64) -> Vec<u64> {
     out
 }
 
-pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value needs { Cpu } {
+pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value needs { Engine } {
     let items: Vec<Value> = []
-    // The wrappers of the first ones must survive while the others are made; `wrappers` holds them.
     for id in ids { items.push(vm.node(id)) }
-    vm.array(move items)
+    vm.array(items)
 }
 
 /// Pages ask for the same few selectors again and again, so parsed ones are kept.
-fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 needs { Cpu } fails { Throw } {
+fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } {
     let text = vm.to_utf8(value)?
     if vm.selector_cache.get_view(text) is .Some(i) { return i.to_owned() }
     let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(text)
@@ -501,21 +455,8 @@ fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 needs { Cpu } fails { Thro
         .Err(_) => {
             // The hook throws a DOMException, which only the prelude can make.
             let message = vm.str_("'${text}' is not a valid selector")
-            let _ = vm.call_hook("dom.syntax", .Undefined, [message])?
+            let _ = vm.call_hook("dom.syntax", [message])?
             fail vm.error(.SyntaxError, "not a valid selector")
         },
     }
-}
-
-/// Compiles the script that `host.load` was given, by its text or by the bytes that came for it, and its address.
-fn Vm.load_given(mut vm: Vm, args: Args) -> u32 needs { Cpu } fails { Throw } {
-    let source = if vm.view_of(vm.arg(args, 0)) is .Some(v) { script_text(vm.buffers.at[v.0][v.1..v.1 + v.2]) } else { vm.to_utf8(vm.arg(args, 0))? }
-    let url = vm.to_utf8(vm.arg(args, 1))?
-    vm.load(source, url)?
-}
-
-/// The bytes of a script as text, without the mark that some files begin with.
-fn script_text(bytes: [u8]) -> str {
-    let start: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
-    cyclops.html.decode_utf8(bytes[start..bytes.len])
 }

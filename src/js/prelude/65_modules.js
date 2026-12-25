@@ -1,9 +1,8 @@
-// Modules: finding them, tying them together and running them in order. What `import` and
-// `export` mean inside one of them is in ../modules.blood.
+// Modules: finding them and reading them. What they need of each other, and in which order they
+// run, is up to V8, which knows each of them by a number.
 (function (host, window) {
 "use strict";
 const { document, TypeError, SyntaxError } = window;
-const { defineProperty } = Object;
 
 // Addresses
 
@@ -35,22 +34,22 @@ const load = (url) => new Promise((yes, no) => {
   const here = host.localAnswer(url); if (here !== null) { if (here.error) bad(here.error); else yes({ text: host.decode(here.bytes), type: here.type }); return; }
   host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (head.status >= 400) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); });
 });
-const made = (url) => ({ url, space: Object.create(null), readers: new Map(), asks: [], wanted: [], passed: [], stars: [], state: "new", run: null, waits: false, result: undefined, error: undefined });
-const parse = (m, text, base) => {
-  let parts; try { parts = host.loadModule(text, m.url); } catch (e) { throw new Failure(e, false); }
-  const [body, names, types, wanted, passed, stars, waits] = parts;
-  Object.assign(m, { wanted, passed, stars, waits }); m.asks = names.map((n, i) => [n, types[i]]); m.body = body; m.base = base;
-  return m;
+/** What V8 has read, by its number: where a module comes from, and what its addresses start from. */
+const numbered = [];
+const parse = (url, text, base) => {
+  let number, asked; try { [number, ...asked] = host.readModule(text, url); } catch (e) { throw new Failure(e, false); }
+  const asks = []; for (let i = 0; i < asked.length; i += 2) asks.push([asked[i], asked[i + 1]]);
+  return numbered[number] = { url, base, number, asks };
 };
 /** One value under the name `default`: what a JSON file or a style sheet is as a module. */
-const single = (m, value) => { m.readers.set("default", () => value); m.state = "done"; return m; };
+const single = (url, value) => { const number = host.valueModule(url, value); return numbered[number] = { url, base: url, number, asks: [] }; };
 const read = (url, type) => {
   const key = `${type} ${url}`; if (known.has(key)) return known.get(key);
-  const m = made(url), p = load(url).then((got) => {
-    if (type === "json") { let v; try { v = JSON.parse(got.text); } catch (e) { throw new Failure(e, false); } return single(m, v); }
-    if (type === "css") { const sheet = new window.CSSStyleSheet(); sheet.replaceSync(got.text); return single(m, sheet); }
+  const p = load(url).then((got) => {
+    if (type === "json") { let v; try { v = JSON.parse(got.text); } catch (e) { throw new Failure(e, false); } return single(url, v); }
+    if (type === "css") { const sheet = new window.CSSStyleSheet(); sheet.replaceSync(got.text); return single(url, sheet); }
     if (!/javascript|ecmascript/i.test(got.type)) throw new Failure(new TypeError(`Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of "${got.type}".`), true);
-    return parse(m, got.text, got.url ?? url);
+    return parse(url, got.text, got.url ?? url);
   });
   known.set(key, p); return p;
 };
@@ -61,51 +60,34 @@ const readAll = async (m, seen = new Set()) => {
   m.deps = await m.needs; await Promise.all(m.deps.map((d) => readAll(d, seen))); return m;
 };
 
-// Tying together
+// Running
 
-/** The function that reads export `name`: `null` if two stars disagree, `undefined` if there is none. */
-const find = (m, name, seen = []) => {
-  if (seen.some(([a, b]) => a === m && b === name)) return undefined; seen.push([m, name]);
-  const own = m.readers.get(name); if (own !== undefined) return own;
-  for (const [as, i, from] of m.passed) if (as === name) return from === null ? () => m.deps[i].space : find(m.deps[i], from, seen);
-  if (name === "default") return undefined;
-  let found; for (const i of m.stars) { const f = find(m.deps[i], name, seen); if (f === null) return null; if (f !== undefined) { if (found !== undefined && f !== found) return null; found = f; } }
-  return found;
-};
-const namesOf = (m, seen = new Set()) => { if (seen.has(m)) return []; seen.add(m); const out = new Set([...m.readers.keys(), ...m.passed.map((e) => e[0])]); for (const i of m.stars) for (const n of namesOf(m.deps[i], seen)) if (n !== "default") out.add(n); return [...out]; };
-const link = (root) => {
-  const fresh = [], visit = (m) => { if (m.isTied) return; m.isTied = true; fresh.push(m); m.deps ??= []; for (const d of m.deps) visit(d); }; visit(root);
-  for (const m of fresh) if (m.body !== undefined) {
-    const meta = Object.create(null); meta.url = m.url; meta.resolve = (name) => resolve(String(name), m.base);
-    const { body } = m; m.run = body(meta, (readers) => { for (const k of Object.keys(readers)) m.readers.set(k, readers[k]); }, ...m.deps.map((d) => d.space)); m.first = m.run.next();
-  }
-  for (const m of fresh) { for (const name of namesOf(m).sort()) { const get = find(m, name); if (get) defineProperty(m.space, name, { get, enumerable: true, configurable: false }); } defineProperty(m.space, Symbol.toStringTag, { value: "Module" }); Object.preventExtensions(m.space); }
-  for (const m of fresh) for (const [i, name] of m.wanted) { const got = find(m.deps[i], name); if (!got) throw new SyntaxError(got === null ? `The requested module '${m.asks[i][0]}' contains conflicting star exports for name '${name}'` : `The requested module '${m.asks[i][0]}' does not provide an export named '${name}'`); }
-};
-
-// Running: what a module needs comes first. Answers a promise only if something has to be waited for.
-
-const run = (m) => {
-  if (m.state === "failed") throw m.error; if (m.state !== "new") return m.result;
-  m.state = "running"; const waits = [];
-  const fail = (e) => { m.state = "failed"; m.error = e; throw e; };
-  try { for (const d of m.deps) { const w = run(d); if (w !== undefined) waits.push(w); } } catch (e) { fail(e); }
-  if (waits.length === 0 && !m.waits) { try { m.run.next(); } catch (e) { fail(e); } m.state = "done"; return undefined; }
-  m.result = (async () => { try { for (const w of waits) await w; await m.run.next(); } catch (e) { fail(e); } m.state = "done"; m.result = undefined; })();
-  m.result.catch(() => {}); return m.result;
-};
+const tie = (m) => { if (m.isTied) return; m.isTied = true; for (const d of m.deps) tie(d); host.tieModule(m.number, m.deps.map((d) => d.number)); };
 /** `begun` is called when the first part has run: scripts after this one do not wait for its `await`s. */
-const start = async (m, begun) => { await readAll(m); if (m.broken) throw m.broken; try { link(m); } catch (e) { throw m.broken = new Failure(e, false); } try { const rest = run(m); begun?.(); await rest; } catch (e) { throw new Failure(e, false); } return m.space; };
+const start = async (m, begun) => {
+  await readAll(m);
+  try {
+    tie(m); host.linkModule(m.number);
+    const done = host.runModule(m.number), [state, reason] = host.promiseState(done);
+    if (state === "rejected") { done.catch(() => {}); throw reason; }
+    begun?.(); await done;
+  } catch (e) { throw new Failure(e, false); }
+  return host.moduleSpace(m.number);
+};
 
-const early = new WeakMap(); let count = 0;
+const early = new WeakMap();
 /** Starts to read a module script that has to wait for its turn. */
 host.prepareModule = (s) => { if (s.src) { const p = read(s.src, "").then((m) => readAll(m)); p.catch(() => {}); early.set(s, p); } };
 /** Runs a module script. `then(error)` comes once it has run up to its first `await`, or has failed; `late(error)` if it fails after that. */
 host.runModuleScript = (s, text, then, late) => {
-  const base = document.baseURI, first = text === null ? read(s.src, "") : new Promise((yes) => yes(parse(made(document.URL), text, base)));
+  const base = document.baseURI, first = text === null ? read(s.src, "") : new Promise((yes) => yes(parse(document.URL, text, base)));
   let hasBegun = false;
   first.then((m) => start(m, () => { hasBegun = true; then(undefined); })).catch((e) => (hasBegun ? late : then)(e instanceof Failure ? e : new Failure(e, false)));
 };
-/** `import("./x.js")` from the script at `base`. */
-host.setHook("import", (name, base) => (async () => { const url = resolve(String(name), /^[a-z][a-z0-9+.-]*:/i.test(base) ? base : document.baseURI); try { return await start(await read(url, "")); } catch (e) { throw e instanceof Failure ? e.reason : e; } })());
+/** `import("./x.js")` from the script at `from`, and what is in `import.meta`. */
+const bring = async (name, from, type) => {
+  const base = from === document.URL || !/^[a-z][a-z0-9+.-]*:/i.test(from) ? document.baseURI : from;
+  try { return await start(await read(resolve(String(name), base), type)); } catch (e) { throw e instanceof Failure ? e.reason : e; }
+};
+host.onModules(bring, (meta, number) => { const m = numbered[number]; meta.url = m.url; meta.resolve = (name) => resolve(String(name), m.base); });
 })

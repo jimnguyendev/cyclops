@@ -8,7 +8,7 @@
 // worker starts again from nothing in a new machine, with the scripts at hand.
 (function (host, window) {
 "use strict";
-const { platform, fault, ask, windows } = host;
+const { call, platform, fault, ask, windows } = host;
 const { EventTarget, document, MessagePort } = window;
 const { defineProperty, setPrototypeOf } = Object;
 const info = host.infoOf(document), later = (f) => host.setTimer(f, 0, false);
@@ -99,8 +99,8 @@ host.beWorker = (owner) => {
   host.onError = ({ message, filename, lineno, colno }) => note("error", [message, filename, lineno, colno]);
   host.onLetter = (m, data, ports) => { if (m.note === "blobs") keepBlobs(data, sent); else host.fire(window, "message", { data, ports }, window.MessageEvent); };
   const ready = () => {
-    // `function onmessage() {}` takes the place of the handler, and means to be it.
-    for (const k of ["onmessage", "onerror"]) { const d = Object.getOwnPropertyDescriptor(window, k); if (d !== undefined && typeof d.value === "function") { host.handlers(window, [k]); window[k] = d.value; } }
+    // `function onmessage() {}` takes the place of the handler for good, and means to be it.
+    for (const k of ["onmessage", "onerror"]) if (Object.getOwnPropertyDescriptor(window, k)?.configurable === false) window.addEventListener(k.slice(2), (e) => { const f = window[k]; if (typeof f === "function") call(f, window, e); });
     note("ready");
   };
   host.setHook("work", (buffer) => {

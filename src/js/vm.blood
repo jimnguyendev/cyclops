@@ -1,193 +1,245 @@
-/// Setting up a page's machine, and the ways into it from outside.
+/// A page's machine: V8, the document, and all that scripts can ask the browser for.
+///
+/// Here are its beginning and its end, and the ways into it from outside. What scripts reach from
+/// inside is in the files that begin with `native_`.
 namespace cyclops.js
 
+pub struct Vm {
+    /// The page's number at V8, or 0 for a bare machine, which cannot run anything.
+    page: u64
+    pub note: Note = Note {}
+    /// What a script can call, by number.
+    natives: Vec<Native> = []
+    /// Arguments of the native functions that run, one after the other.
+    given: Vec<Value> = []
+    /// How many of these run. Above 0 some of the way back lies on the stack of Blood.
+    depth: u64 = 0
+    host: Value = .Undefined
+    global: Value = .Undefined
+    /// Functions of the prelude the browser calls, and what nodes of each kind inherit from.
+    pub hooks: Map<str, Value> = Map.new()
+    protos: Map<str, Value> = Map.new()
+    /// Names of elements, which scripts ask for all the time.
+    names: Map<str, Value> = Map.new()
+
+    pub document: cyclops.dom.Document
+    layout: cyclops.layout.Layout
+    pub url: str
+    pub timers: Vec<Timer> = []
+    pub next_timer: u64 = 1
+    /// Milliseconds the page has lived, as far as its timers can tell, and when that started.
+    pub now_ms: f64 = 0.0
+    /// What the real clock said at `now_ms`, or 0 if the page does not follow it.
+    real_from: u64 = 0
+    pub epoch_ms: f64
+    /// How often scripts looked at the clock in this task, see `Vm.clock`.
+    looks: u64 = 0
+    pub console: Vec<ConsoleLine> = []
+    /// Calls to functions the debugger added with `Runtime.addBinding`: name and argument.
+    pub binding_calls: Vec<(str, str)> = []
+    /// What the page asked the browser for and has not got yet.
+    pub requests: Vec<Request> = []
+    pub next_request: u64 = 1
+    selectors: Vec<cyclops.css.Selector> = []
+    selector_cache: Map<str, u64> = Map.new()
+    surfaces: Vec<cyclops.paint.Canvas> = []
+    free_surfaces: Vec<u32> = []
+    pixel_bytes: u64 = 0
+    /// What canvases write with. Read before the scripts run that will need it.
+    pub fonts: cyclops.paint.Fonts
+    /// Whether some script of the page mentions canvases.
+    pub draws: bool = false
+    seed: Vec<u8>
+    /// How many blocks of secret bytes were drawn.
+    drawn: u64 = 0
+    /// What was in use after the last look for garbage.
+    live: u64 = 0
+    live_nodes: u64 = 0
+    live_pixels: u64 = 0
+    pub memory_limit: u64
+    /// See `park.blood`: the script that waits, and the tasks that wait for it.
+    parked: Option<Parked> = .None
+    held: Vec<Held> = []
+}
+
+/// `handler` and `args` are kept until the timer is gone.
+pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, handler: Value, args: Vec<Value> }
+
+/// `text` is JSON for everything but the body.
+pub struct Request { pub id: u64, pub kind: str, pub text: str, pub body: Vec<u8> }
+
+pub struct ConsoleLine { pub kind: str, pub text: str, pub at_ms: f64 }
+
+/// For the objects of a page, in bytes. The bytes of buffers are not in it.
+pub const PAGE_MEMORY: u64 = 2_000_000_000
+/// How long a task may run before it is taken for one that never ends.
+pub const PATIENCE_MS: u64 = 15_000
+
 /// `seed` should come from the operating system: `crypto.getRandomValues` is derived from it.
-/// A bare machine has no prelude. It stands in until there is a page.
-pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false) -> Vm needs { Cpu } {
-    let vm = Vm.empty(move document, url, move seed, epoch_ms)
-    if !is_bare {
-        if !vm.thaw() { vm.setup() }
-        vm.no_gc = 0
-        let address = vm.str_(url)
-        vm.run_hook("address", [address])
-    }
-    vm.no_gc = 0
+/// A bare machine has no engine. It stands in until there is a page.
+pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false, memory_limit: u64 = PAGE_MEMORY) -> Vm needs { Engine } {
+    let page = if is_bare { 0 } else { Engine.open(memory_limit) }
+    let vm = Vm { page, document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), epoch_ms, fonts: cyclops.paint.Fonts.new(), seed: move seed, memory_limit }
+    if page == 0 { return vm }
+    vm.limit_time(PATIENCE_MS)
+    vm.global = vm.keep(.Object(Engine.global(page)))
+    vm.host = vm.keep(.Object(Engine.host(page)))
+    vm.install_natives()
+    vm.load_tools(PRELUDE)
+    let address = vm.str_(url)
+    vm.run_hook("address", [address])
     vm
 }
 
-/// A machine with nothing in it, not even the language's own objects.
-fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64) -> Vm {
-    Vm {
-        atoms: Atoms.new(), program: Program {}, strings: [], objects: [], shapes: first_shapes(), steps_taken: Map.new(), dicts: [], free_dicts: [], next_own: SHAPE_OWN, seen: no_seen(), epoch: 1, deletions: 0, hot: Hot {}, made: .None, cells: [], marks: [], free_strings: [], bigs: [], free_bigs: [], private_key: NONE, free_objects: [], free_cells: []
-        atom_strings: [], chars: [], stack: Stack.new(), frames: [], handlers: [], pc: 0, base: 0, global: 0, lets: Map.new(), evals: Map.new(), protos: []
-        maps: [], promises: [], coroutines: [], buffers: Buffers { anchor: Anchor { mark: 0 }, at: [] }, surfaces: [], fonts: cyclops.paint.Fonts.new(), draws: false, wasm: Wasm {}, regexes: [], regex_cache: Map.new(), free_maps: [], free_promises: []
-        free_coroutines: [], free_buffers: [], free_surfaces: [], jobs: std.VecDeque.new(), roots: [], document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), wrappers: Map.new()
-        timers: [], next_timer: 1, now_ms: 0.0, real_from: 0, epoch_ms, random: 88172645463325252, console: [], awaited: [], noted: [], binding_calls: [], requests: [], next_request: 1
-        hooks: Map.new(), host: 0, unhandled: [], is_in_jobs: false, joining: [], nameless: Set.new(), shared_symbols: Map.new(), regex_texts: []
-        selectors: [], selector_cache: Map.new(), seed: seed, drawn: 0
-        step_limit: 1_000_000_000, pause_at: 1_000_000_000, leash: Leash {}, times: Times {}, leash_at: std.u64.MAX, sample_at: 0, profile: .None, steps: 0, jobs_done: 0, memory_limit: 512_000_000, memory: 0, bulk: 0, gc_at: FIRST_GC, live: 0, no_gc: 1, is_gc_due: false, nested: 0, collections: 0, tools: [], parking: .None, parked: .None, held: []
-    }
-}
-
-/// The objects of the language, and what the prelude makes of them.
-fn Vm.setup(mut vm: Vm) needs { Cpu } {
-    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), halves: WHOLE, len: 1, atom: NONE })) }
-    let object_proto = vm.new_object(.Plain, NONE)
-    let function_proto = vm.new_object(.Native(.Object(.Nothing)), object_proto)
-    for i in 0..PROTO_COUNT { vm.protos.push(object_proto) }
-    vm.protos[PROTO_FUNCTION] = function_proto
-    for i in PROTO_ARRAY..PROTO_COUNT {
-        let parent = match i {
-            PROTO_TYPE_ERROR | PROTO_RANGE_ERROR | PROTO_SYNTAX_ERROR | PROTO_REFERENCE_ERROR | PROTO_URI_ERROR | PROTO_EVAL_ERROR => vm.protos[PROTO_ERROR],
-            PROTO_GENERATOR | PROTO_MAP_ITERATOR | PROTO_SET_ITERATOR => vm.protos[PROTO_ITERATOR],
-            PROTO_GENERATOR_FUNCTION | PROTO_ASYNC_FUNCTION | PROTO_ASYNC_GENERATOR_FUNCTION => function_proto,
-            PROTO_INT8 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | PROTO_BIG_INT64 | PROTO_BIG_UINT64 => vm.protos[PROTO_TYPED],
-            _ => object_proto,
-        }
-        vm.protos[i] = vm.new_object(if i == PROTO_ARRAY { .Array } else { .Plain }, parent)
-    }
-    // The prototypes of the wrapper objects hold a value themselves.
-    vm.objects[vm.protos[PROTO_STRING].to_u64()].class = .Boxed
-    let empty = vm.str_("")
-    vm.objects[vm.protos[PROTO_STRING].to_u64()].items = [empty]
-    vm.global = vm.new_object(.Plain, object_proto)
-    vm.host = vm.plain()
-    vm.stop_sharing(vm.global.to_u64())
-    vm.stop_sharing(vm.host.to_u64())
-    vm.install("Object", .Object(.New), 1)
-    vm.install("Function", .Object(.NewFunction), 1)
-    vm.define(function_proto, A_LENGTH, .Number(0.0), CONFIGURABLE)
-    let no_name = vm.str_("")
-    vm.define(function_proto, A_NAME, no_name, CONFIGURABLE)
-    for (name, proto) in [("Object", object_proto), ("Function", function_proto)] {
-        let key = vm.atoms.of_str(name)
-        if vm.own_value(vm.global.to_u64(), key) is .Some(.Object(f)) {
-            vm.define(f, A_PROTOTYPE, .Object(proto), 0)
-            vm.define(proto, A_CONSTRUCTOR, .Object(f), HIDDEN)
-        }
-    }
-    vm.install_all()
-    let next = vm.new_native(.MapIteratorNext, "next", 0)
-    vm.define(vm.protos[PROTO_MAP_ITERATOR], A_NEXT, .Object(next), HIDDEN)
-    let set_next = vm.new_native(.MapIteratorNext, "next", 0)
-    vm.define(vm.protos[PROTO_SET_ITERATOR], A_NEXT, .Object(set_next), HIDDEN)
-    let step = vm.new_native(.GeneratorNext, "next", 1)
-    vm.define(vm.protos[PROTO_GENERATOR], A_NEXT, .Object(step), HIDDEN)
-    let async_step = vm.new_native(.GeneratorNext, "next", 1)
-    vm.define(vm.protos[PROTO_ASYNC_GENERATOR], A_NEXT, .Object(async_step), HIDDEN)
-    for (name, atom) in [("iterator", S_ITERATOR), ("asyncIterator", S_ASYNC_ITERATOR), ("hasInstance", S_HAS_INSTANCE), ("toPrimitive", S_TO_PRIMITIVE), ("toStringTag", S_TO_STRING_TAG), ("species", S_SPECIES), ("unscopables", S_UNSCOPABLES)] {
-        let symbol = vm.atoms.of_str("Symbol")
-        let key = vm.atoms.of_str(name)
-        if vm.own_value(vm.global.to_u64(), symbol) is .Some(.Object(f)) { vm.define(f, key, .Symbol(atom), 0) }
-    }
-    vm.define(vm.global, A_UNDEFINED, .Undefined, 0)
-    vm.put_hidden("NaN", .Number(std.f64.NAN))
-    vm.put_hidden("Infinity", .Number(std.f64.INFINITY))
-    vm.load_prelude()
-}
-
-fn Vm.put_hidden(mut vm: Vm, name: str, value: Value) {
-    let key = vm.atoms.of_str(name)
-    vm.define(vm.global, key, value, 0)
+/// Gives back what V8 has for the page. Nothing can run in it after that.
+pub fn Vm.close(mut vm: Vm) needs { Engine } {
+    if vm.page != 0 { Engine.close(vm.page) }
+    vm.page = 0
 }
 
 /// The time of the page, in milliseconds since it began.
 ///
 /// A page that somebody uses follows the real clock. Without that, as for the command line, time
-/// passes with the steps of the scripts, so that the same page does the same thing each time, and a
-/// loop that waits for the clock still comes to an end.
-pub fn Vm.clock(vm: Vm) -> f64 needs { Cpu } {
-    if vm.real_from == 0 { return vm.now_ms + vm.steps.to_f64() / STEPS_PER_MS }
-    vm.now_ms + (real_time() - vm.real_from).to_f64() / 1.0e6
+/// stands still while a script runs, so that the same page does the same thing each time. Only each
+/// look at the clock moves it a little, and so a loop that waits for it still comes to an end.
+pub fn Vm.clock(vm: Vm) -> f64 needs { Engine } {
+    if vm.real_from == 0 { return vm.now_ms + vm.looks.to_f64() * MS_PER_LOOK }
+    vm.now_ms + (Engine.time() - vm.real_from).to_f64() / 1.0e6
 }
 
-const STEPS_PER_MS: f64 = 50000.0
+const MS_PER_LOOK: f64 = 0.005
 
 /// From now on the real clock counts, and it says `ms`.
-pub fn Vm.set_clock(mut vm: Vm, ms: f64) needs { Cpu } {
+pub fn Vm.set_clock(mut vm: Vm, ms: f64) needs { Engine } {
+    if vm.real_from == 0 && vm.page != 0 { let _ = try vm.call_hook("realTime", []) }
     vm.now_ms = ms
-    vm.real_from = real_time()
+    vm.real_from = Engine.time()
 }
 
-/// Nanoseconds since some moment, never going back.
-fn real_time() -> u64 needs { Cpu } {
-    let parts = [0u64; 2]
-    let _ = Cpu.time(if std.os.target_os() == 1 { 6 } else { 1 }, mut parts[..])
-    parts[0] * 1_000_000_000 + parts[1]
-}
-
-/// A new task begins: the last one took its time.
-fn Vm.begin_task(mut vm: Vm) needs { Cpu } {
-    vm.tasks += 1
-    if !vm.stored.is_empty() { vm.fetch_buffers() }
+/// A new task begins: the last one took its time, and what it made is of no use any more, but for
+/// `needed`.
+fn Vm.begin_task(mut vm: Vm, mut needed: Vec<Value>) needs { Engine } {
     vm.now_ms = vm.clock()
-    if vm.real_from != 0 { vm.real_from = real_time() }
-    vm.sample_at -= std.num.min(vm.steps, vm.sample_at)
-    vm.hot.look_at -= std.num.min(vm.steps, vm.hot.look_at)
-    if vm.leash_at != std.u64.MAX { vm.leash_at -= std.num.min(vm.steps, vm.leash_at) }
-    vm.plan_pause()
-    vm.steps = 0
-    vm.hot.rest = .None
-    vm.jobs_done = 0
+    vm.looks = 0
+    if vm.real_from != 0 { vm.real_from = Engine.time() }
+    if vm.depth == 0 && vm.parked is .None { Engine.fresh(vm.page, mut needed[..]) }
+    vm.bury()
 }
 
-/// Runs a script and everything it leaves to do right after it.
-pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value needs { Cpu } fails { Throw } {
-    vm.begin_task()
-    let result: Result<Value, Throw> = try vm.run_script(source, url)
-    // Keeps the answer alive while promises run.
-    vm.roots.push(match result { .Ok(value) => value, .Err(e) => e.value })
-    vm.run_jobs()
-    vm.report_unhandled()
-    let _ = vm.roots.try_pop()
-    match result { .Ok(value) => value, .Err(e) => fail e }
-}
+/// How a turn of V8 has ended.
+enum Turn { Came(Value), Threw(Value), Waits(f64) }
 
-/// Calls a function as a task of its own, such as a timer.
-pub fn Vm.run_task(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) needs { Cpu } {
-    if vm.holds(function, this_, args) { return }
-    vm.begin_task()
-    let whose = vm.turn_to(SCRIPTS)
-    let height = vm.roots.len()
-    vm.roots.push(function)
-    vm.roots.push(this_)
-    let result: Result<Value, Throw> = try vm.call_open(function, this_, args)
-    vm.roots.truncate(height)
-    if result is .Err(e) && !vm.has_parked() { vm.report(e.value) }
-    vm.run_jobs()
-    vm.report_unhandled()
-    vm.go_on()
-    vm.turn_back(whose)
-}
-
-/// Rejected promises that nobody has looked at by the end of the task.
-fn Vm.report_unhandled(mut vm: Vm) needs { Cpu } {
-    if vm.parked is .Some(_) { return }
-    while !vm.unhandled.is_empty() {
-        for promise in std.mem.take(mut vm.unhandled) {
-            let .Object(id) = promise else { continue }
-            let p = vm.promise_data(id)
-            if vm.promises[p].is_handled { continue }
-            let reason = vm.promises[p].value
-            vm.roots.push(promise)
-            let told: Result<Value, Throw> = try vm.call_hook("unhandled", .Undefined, [promise, reason])
-            if !(told is .Ok(.Bool(true))) { vm.console.push(ConsoleLine { kind: "error", text: "Uncaught (in promise) ${vm.error_text(reason)}", at_ms: vm.epoch_ms + vm.clock() }) }
-            vm.run_jobs()
-            let _ = vm.roots.try_pop()
+/// Does what V8 asks for until it has come to an end. `step` and `vm.note` are what it said first.
+///
+/// This is the one place where scripts and the browser meet. A script runs on a stack of its own
+/// (`src/v8/fiber.h`), so that a native function is not called by V8, but by this loop.
+fn Vm.turns(mut vm: Vm, first: u32) -> Turn needs { Engine } {
+    let step = first
+    loop {
+        let (count, value) = (vm.note.count.to_u64(), vm.note.value)
+        match step {
+            DONE => return .Came(value),
+            THREW => return .Threw(value),
+            NATIVE => {
+                let native = vm.natives[vm.note.native.to_u64()]
+                let from = vm.given.len()
+                for _ in 0..count { vm.given.push(.Undefined) }
+                if count > 0 { Engine.args(vm.page, mut vm.given[from..from + count]) }
+                vm.depth += 1
+                let said: Result<Value, Throw> = try vm.native(native, Args { from, len: count })
+                vm.depth -= 1
+                vm.given.truncate(from)
+                step = match said { .Ok(v) => Engine.answer(vm.page, v, false, mut vm.note), .Err(e) => Engine.answer(vm.page, e.value, true, mut vm.note) }
+            },
+            _ => {
+                if vm.depth == 0 && vm.parked is .None && value is .Number(id) { return .Waits(id) }
+                step = Engine.answer(vm.page, .Bool(false), false, mut vm.note)
+            },
         }
     }
 }
 
-/// Calls a function of the prelude by name.
-pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) needs { Cpu } {
-    vm.note_waking(name)
-    vm.run_task(vm.hook(name), .Undefined, args)
+/// The same for what cannot wait.
+fn Vm.follow(mut vm: Vm, first: u32) -> Value needs { Engine } fails { Throw } {
+    match vm.turns(first) { .Came(value) => value, .Threw(value) => fail Throw { value }, .Waits(_) => .Undefined }
 }
 
+pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) -> Value needs { Engine } fails { Throw } {
+    if vm.page == 0 { return .Undefined }
+    let step = Engine.call(vm.page, function, this_, args[..], mut vm.note)
+    vm.follow(step)?
+}
+
+fn Vm.hook(vm: Vm, name: str) -> Value { if vm.hooks.get_view(name) is .Some(f) { f.to_owned() } else { .Undefined } }
+
+/// Whether the prelude has set this one. Some it sets only when a script needs them.
+pub fn Vm.has_hook(vm: Vm, name: str) -> bool { vm.hooks.contains(name) }
+
+/// Calls a function of the prelude in the middle of a task.
+pub fn Vm.call_hook(mut vm: Vm, name: str, args: Vec<Value>) -> Value needs { Engine } fails { Throw } { vm.call(vm.hook(name), .Undefined, args)? }
+
+/// Runs the promises that are ready, and what they lead to.
+fn Vm.run_jobs(mut vm: Vm) needs { Engine } {
+    if vm.parked is .Some(_) { return }
+    let step = Engine.jobs(vm.page, mut vm.note)
+    if vm.turns(step) is .Waits(id) { vm.parked = .Some(Parked { id, answer: .None }) }
+}
+
+/// Runs a script and everything it leaves to do right after it.
+pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value needs { Engine } fails { Throw } {
+    if vm.page == 0 { return .Undefined }
+    let none: Vec<Value> = []
+    vm.begin_task(mut none)
+    let step = Engine.load(vm.page, source, url, mut vm.note)
+    let result: Result<Value, Throw> = try vm.follow(step)
+    vm.end_task()
+    match result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+fn Vm.end_task(mut vm: Vm) needs { Engine } {
+    vm.run_jobs()
+    vm.report_unhandled()
+}
+
+/// Calls a function as a task of its own, such as a timer.
+pub fn Vm.run_task(mut vm: Vm, function: Value, args: Vec<Value>) needs { Engine } {
+    if vm.page == 0 { return }
+    if vm.holds(function, args) { return }
+    let needed = args.clone()
+    needed.push(function)
+    vm.begin_task(mut needed)
+    let f = needed.try_pop() ?? .Undefined
+    let step = Engine.call(vm.page, f, .Undefined, needed[..], mut vm.note)
+    match vm.turns(step) {
+        .Came(_) => {},
+        .Threw(value) => vm.report(value),
+        .Waits(id) => vm.parked = .Some(Parked { id, answer: .None }),
+    }
+    vm.end_task()
+    vm.go_on()
+}
+
+/// Rejected promises that nobody has looked at by the end of the task.
+fn Vm.report_unhandled(mut vm: Vm) needs { Engine } {
+    if vm.parked is .Some(_) { return }
+    let pair: [Value; 2] = [.Undefined, .Undefined]
+    while Engine.unhandled(vm.page, mut pair[..]) {
+        let reason = pair[1]
+        let told: Result<Value, Throw> = try vm.call_hook("unhandled", [pair[0], reason])
+        if !(told is .Ok(.Bool(true))) { vm.console.push(ConsoleLine { kind: "error", text: "Uncaught (in promise) ${vm.error_text(reason)}", at_ms: vm.epoch_ms + vm.clock() }) }
+        vm.run_jobs()
+    }
+}
+
+/// Calls a function of the prelude by name.
+pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) needs { Engine } { if vm.has_hook(name) { vm.run_task(vm.hook(name), args) } }
+
 /// Calls a function of the prelude and answers what it said, as text; `None` for `null`.
-pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { Cpu } {
-    vm.begin_task()
-    let result: Result<Value, Throw> = try vm.call_open(vm.hook(name), .Undefined, args)
+pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { Engine } {
+    if vm.page == 0 { return .None }
+    let needed = args.clone()
+    vm.begin_task(mut needed)
+    let result: Result<Value, Throw> = try vm.call_hook(name, needed)
     let text: Option<str> = match result {
         .Ok(.Null) | .Ok(.Undefined) => .None,
         .Ok(value) => {
@@ -199,68 +251,57 @@ pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { Cp
             .None
         },
     }
-    vm.run_jobs()
-    vm.report_unhandled()
+    vm.end_task()
     text
 }
 
-/// Runs parts of the prelude that not every page needs.
-pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) needs { Cpu } {
-    vm.no_gc += 1
+/// Runs parts of the prelude. Each is a script whose value is a function that gets `host` and `window`.
+pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) needs { Engine } {
+    if vm.page == 0 { return }
     for (name, source) in tools {
-        let known: Option<u32> = .None
-        for tool in vm.tools { if tool.0 == name { known = .Some(tool.1) } }
-        if known is .Some(code) {
-            vm.start_part(code)
-            continue
-        }
-        let made: Result<u32, Throw> = try vm.load(source, "cyclops:${name}")
-        match made { .Ok(code) => vm.start_part(code), .Err(e) => vm.report(e.value) }
+        let step = Engine.load(vm.page, source, "cyclops:${name}", mut vm.note)
+        let made: Result<Value, Throw> = try vm.follow(step)
+        let done: Result<Value, Throw> = match made { .Ok(f) => try vm.call(f, .Undefined, [vm.host, vm.global]), .Err(e) => .Err(e) }
+        if done is .Err(e) { vm.report(e.value) }
     }
-    vm.no_gc -= 1
     vm.run_jobs()
 }
 
-/// Each part of the prelude is a script whose value is a function that gets `host` and `window`.
-fn Vm.start_part(mut vm: Vm, code: u32) needs { Cpu } {
-    let made: Result<Value, Throw> = try vm.run_code(code)
-    let done: Result<Value, Throw> = match made { .Ok(f) => try vm.call(f, .Undefined, [.Object(vm.host), .Object(vm.global)]), .Err(e) => .Err(e) }
-    if done is .Err(e) { vm.report(e.value) }
-}
-
 /// Tells the page, and then the console, about an error nobody caught.
-pub fn Vm.report(mut vm: Vm, error: Value) needs { Cpu } {
-    let handled: Result<Value, Throw> = try vm.call_hook("report", .Undefined, [error])
+pub fn Vm.report(mut vm: Vm, error: Value) needs { Engine } {
+    if vm.page == 0 { return }
+    let why = Engine.why_stopped(vm.page)
+    if why != 0 {
+        let text = match why { 3 => "Uncaught RangeError: Out of memory: the page uses more than ${vm.memory_limit / 1_000_000} MB", 1 => "The script ran for too long and was stopped", _ => return }
+        vm.console.push(ConsoleLine { kind: "error", text, at_ms: vm.epoch_ms + vm.clock() })
+        return
+    }
+    let handled: Result<Value, Throw> = try vm.call_hook("report", [error])
     if handled is .Ok(.Bool(true)) { return }
     vm.console.push(ConsoleLine { kind: "error", text: "Uncaught ${vm.error_text(error)}", at_ms: vm.epoch_ms + vm.clock() })
 }
 
 /// An error with its stack; anything else as text.
-pub fn Vm.error_text(mut vm: Vm, error: Value) -> str needs { Cpu } {
-    if error is .Object(id) {
-        if vm.own_value(id.to_u64(), A_STACK) is .Some(.String(s)) {
-            vm.flatten(s)
-            return vm.text(s).to_utf8()
-        }
+pub fn Vm.error_text(mut vm: Vm, error: Value) -> str needs { Engine } {
+    if error is .Object(_) {
+        let step = Engine.get(vm.page, error, "stack", mut vm.note)
+        let stack: Result<Value, Throw> = try vm.follow(step)
+        if stack is .Ok(.String(s)) { return vm.text(.String(s)) }
     }
     let text: Result<str, Throw> = try vm.to_utf8(error)
-    match text { .Ok(t) => t, .Err(_) => vm.describe(error) }
+    match text { .Ok(t) => t, .Err(_) => "an error that cannot be shown" }
 }
 
 /// How the console shows a value.
-pub fn Vm.inspect(mut vm: Vm, value: Value) -> str needs { Cpu } {
-    let shown: Result<Value, Throw> = try vm.call_hook("inspect", .Undefined, [value])
-    if shown is .Ok(.String(s)) {
-        vm.flatten(s)
-        return vm.text(s).to_utf8()
-    }
-    vm.describe(value)
+pub fn Vm.inspect(mut vm: Vm, value: Value) -> str needs { Engine } {
+    let shown: Result<Value, Throw> = try vm.call_hook("inspect", [value])
+    if shown is .Ok(.String(s)) { vm.text(.String(s)) } else { vm.error_text(value) }
 }
 
 /// Makes `window[name](text)` call the debugger.
-pub fn Vm.add_binding(mut vm: Vm, name: str) needs { Cpu } {
+pub fn Vm.add_binding(mut vm: Vm, name: str) needs { Engine } {
     let text = vm.str_(name)
-    let _ = try vm.call_hook("addBinding", .Undefined, [text])
+    let _ = try vm.call_hook("addBinding", [text])
 }
 
 /// Bytes nobody can guess: SHA-256 of the seed and a counter.
@@ -276,7 +317,7 @@ pub fn Vm.secret_bytes(mut vm: Vm, count: u64) -> Vec<u8> {
 }
 
 /// Jumps ahead to the next timer and runs it. Answers `false` when none is left.
-pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Cpu } {
+pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Engine } {
     if vm.timers.is_empty() { return false }
     let at: u64 = 0
     for i in 1..vm.timers.len() { if vm.timers[i].due_ms < vm.timers[at].due_ms { at = i } }
@@ -285,11 +326,21 @@ pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Cpu } {
 }
 
 /// Runs timer number `at` and moves the clock to when it was due.
-pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Cpu } {
-    vm.note_waking("a timer")
+pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Engine } {
     if vm.timers[at].due_ms > vm.now_ms && vm.real_from == 0 { vm.now_ms = vm.timers[at].due_ms }
-    let handler = vm.timers[at].handler
-    let args = vm.timers[at].args.clone()
-    if vm.timers[at].every_ms is .Some(every) { vm.timers[at].due_ms = vm.now_ms + every } else { let _ = vm.timers.try_remove(at) }
-    vm.run_task(handler, .Undefined, args)
+    if vm.timers[at].every_ms is .Some(every) {
+        vm.timers[at].due_ms = vm.now_ms + every
+        let args = vm.timers[at].args.clone()
+        return vm.run_task(vm.timers[at].handler, args)
+    }
+    let timer = vm.timers.try_remove(at) ?? return
+    vm.run_task(timer.handler, timer.args)
+    vm.forget_timer(timer)
+}
+
+fn Vm.forget_timer(mut vm: Vm, timer: Timer) needs { Engine } {
+    // What waits for a script that stands still will need them yet.
+    if vm.parked is .Some(_) { return }
+    vm.drop(timer.handler)
+    for a in timer.args { vm.drop(a) }
 }

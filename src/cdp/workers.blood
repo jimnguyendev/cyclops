@@ -12,7 +12,7 @@ priv const MAX_WORKERS: u64 = 64
 
 /// Has the page in tab `i` begin a worker.
 pub fn Browser.hire(mut b: Browser, i: u64, window: u64, move visit: cyclops.page.Visit)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let top = b.top_of(i)
     let count: u64 = 0
     for t in b.targets { if t.tab.maker is .Some(m) && m.is_worker && m.top == top { count += 1 } }
@@ -29,7 +29,7 @@ pub fn Browser.hire(mut b: Browser, i: u64, window: u64, move visit: cyclops.pag
 }
 
 /// What a worker has written to its console goes to that of its page.
-pub fn Browser.pass_console(mut b: Browser, i: u64) needs { cyclops.js.Cpu } {
+pub fn Browser.pass_console(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
     let .Some(m) = b.targets[i].tab.maker else { return }
     if !m.is_worker || b.targets[i].tab.vm.console.is_empty() { return }
     let lines = std.mem.take(mut b.targets[i].tab.vm.console)
@@ -39,7 +39,7 @@ pub fn Browser.pass_console(mut b: Browser, i: u64) needs { cyclops.js.Cpu } {
     }
 }
 
-fn Browser.worker_says(mut b: Browser, k: u64, kind: str, text: str) needs { cyclops.js.Cpu } {
+fn Browser.worker_says(mut b: Browser, k: u64, kind: str, text: str) needs { cyclops.js.Engine } {
     let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(kind), b.targets[k].tab.vm.str_(text)]
     b.targets[k].tab.vm.run_hook("workerSays", args)
 }

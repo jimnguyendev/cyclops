@@ -1,151 +1,89 @@
-/// Where the memory of a page is, and when to look for garbage.
-///
-/// The collector runs when a script has made a lot. But a page that did much work and then waits
-/// would keep what it has thrown away, and with it the largest size it ever had. So there is also
-/// a moment when the browser has nothing else to do, see `Vm.is_worth_tidying`.
+/// What a page takes, and what of it nobody needs any more.
 namespace cyclops.js
 
-/// How much garbage may gather before the next look: the square root of what a look goes through,
-/// times that of `EASE`. A small page looks every 16 MB. For a large one a look takes longer, so it
-/// gets more room, but not in proportion: 200 MB get 69 MB. This is the rule of Marisa Kirisame,
-/// Pranav Shenoy and Pavel Panchekha, "Optimal Heap Limits for Reducing Browser Memory Use" (2022).
+/// Bytes in use: the objects of the scripts, and buffers and the like outside of V8's heap.
+pub fn Vm.memory(vm: Vm) -> u64 needs { Engine } {
+    if vm.page == 0 { return 0 }
+    let n = [0u64; 4]
+    Engine.memory(vm.page, mut n[..])
+    n[0] + n[2]
+}
+
+/// V8 looks for garbage while scripts run. A page that did much work and then waits would keep what
+/// it has thrown away, so there is also a moment when the browser has nothing else to do.
+pub fn Vm.is_worth_tidying(vm: Vm) -> bool needs { Engine } { vm.memory() > vm.live + std.num.max(4_000_000, vm.live / 10) }
+
+/// Whether no script runs.
+pub fn Vm.is_idle(vm: Vm) -> bool { vm.page != 0 && vm.depth == 0 && vm.parked is .None }
+
+/// Looks for garbage while nothing runs, and gives back all that can be given back.
 ///
-/// The two numbers are a trade. With 48 MB and an `EASE` of 43 the scripts of a large page took 7%
-/// less time, but the page a fifth more memory, and a page has many workers that each get this room.
-///
-/// Nobody looks into the bytes of buffers. So a worker with 250 MB of them and little else is
-/// looked through in a moment, and should not let them pile up.
-priv const EASE: f64 = 24.0e6
-priv const MANY_BYTES: u64 = 48_000_000
-priv const NEXT_BYTES: u64 = 12_000_000
-
-fn Vm.next_look(vm: Vm) -> u64 {
-    let heap = vm.memory - std.num.min(vm.bulk, vm.memory)
-    let least = if vm.bulk > MANY_BYTES { NEXT_BYTES } else { FIRST_GC }
-    vm.memory + std.num.max(least, std.f64.sqrt(heap.to_f64() * EASE).to_u64())
+/// Elements of the page stay. A tree outside of it stays as a whole while a script holds any of its
+/// nodes. Nobody can reach the other trees, whether or not a script ever saw them.
+pub fn Vm.tidy(mut vm: Vm) needs { Engine } {
+    if !vm.is_idle() { return }
+    let tops = vm.document.tops()
+    let trees: Map<u64, Vec<u32>> = Map.new()
+    for node in 0..tops.len() {
+        if tops[node] == cyclops.dom.ROOT || !Engine.has_thing(vm.page, .Node(node.to_u32())) { continue }
+        let seen = trees.remove(tops[node]) ?? []
+        seen.push(node.to_u32())
+        trees.insert(tops[node], seen)
+    }
+    let list: Vec<u32> = []
+    trees.for_each({ _, nodes => {
+        list.push(nodes.len().to_u32())
+        for n in nodes { list.push(n) }
+    } })
+    Engine.tidy(vm.page, list)
+    vm.bury()
+    let kept: std.Set<u64> = std.Set.new()
+    trees.for_each({ top, nodes => { if Engine.has_thing(vm.page, .Node(nodes[0])) { let _ = kept.insert(top) } } })
+    for node in 0..tops.len() { if tops[node] != cyclops.dom.ROOT && !kept.contains(tops[node]) { vm.document.forget(node) } }
+    // Scripts may want to know what is gone, and only then the sizes are right.
+    vm.run_jobs()
+    vm.live = vm.memory()
+    vm.live_nodes = vm.document.nodes.len()
+    vm.live_pixels = vm.pixel_bytes
 }
 
-/// Whether enough has gathered since the last look that a page at rest should be looked through.
-pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.memory > vm.live + std.num.max(4_000_000, vm.live / 10) }
-
-/// Whether no script runs, so that everything in use can be found.
-pub fn Vm.is_idle(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 }
-
-/// Looks for garbage while nothing runs.
-pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
-    vm.collect()
-    for id in vm.free_objects { vm.objects[id.to_u64()].slots = [] }
-    vm.shorten()
-    vm.gc_at = vm.next_look()
+/// V8 cannot tell what a node or a canvas costs that only looks as if it were in use, and it takes its
+/// time with large buffers. After a task that made many of them it is time to look, however busy the
+/// page is.
+pub fn Vm.has_made_much(vm: Vm) -> bool needs { Engine } {
+    vm.memory() > vm.live * 2 + 200_000_000 || vm.document.nodes.len() > vm.live_nodes + 50_000 || vm.pixel_bytes > vm.live_pixels * 2 + 64_000_000
 }
 
-/// Gives back the room at the end of the lists that nothing in use needs. A list never gets shorter
-/// by itself, and one moment in which a script makes a million objects is enough to make it long.
-fn Vm.shorten(mut vm: Vm) {
-    let n = first_of_tail(vm.free_objects, vm.objects.len())
-    if n * 8 < vm.objects.cap() * 7 {
-        vm.objects.truncate(n)
-        fit(mut vm.objects)
-        vm.free_objects.retain { id => id.to_u64() < n }
-        fit(mut vm.free_objects)
-    }
-    n = first_of_tail(vm.free_strings, vm.strings.len())
-    if n * 8 < vm.strings.cap() * 7 {
-        vm.strings.truncate(n)
-        fit(mut vm.strings)
-        vm.free_strings.retain { id => id.to_u64() < n }
-        fit(mut vm.free_strings)
-    }
-    n = first_of_tail(vm.free_cells, vm.cells.len())
-    if n * 8 < vm.cells.cap() * 7 {
-        vm.cells.truncate(n)
-        fit(mut vm.cells)
-        vm.marks.truncate(n)
-        fit(mut vm.marks)
-        vm.free_cells.retain { id => id.to_u64() < n }
-        fit(mut vm.free_cells)
+/// Frees the pixels of canvases that no script can reach any more.
+fn Vm.bury(mut vm: Vm) needs { Engine } {
+    let dead = [0u32; 64]
+    loop {
+        let n = Engine.dead(vm.page, mut dead[..]).to_u64()
+        for i in 0..n {
+            let number = dead[i] >> 3
+            if dead[i] & 4 == 0 { continue }
+            let bytes = vm.surfaces[number.to_u64()].pixels.len() * 4
+            vm.pixel_bytes -= bytes
+            Engine.weigh(vm.page, -bytes.to_i64())
+            vm.surfaces[number.to_u64()] = cyclops.paint.Canvas.new(0, 0, cyclops.css.CLEAR)
+            vm.free_surfaces.push(number)
+        }
+        if n < dead.len { return }
     }
 }
 
-/// From where on all numbers up to `len` are free. `free` goes from the highest to the lowest.
-priv fn first_of_tail(free: Vec<u32>, len: u64) -> u64 {
-    let n = len
-    for id in free { if id.to_u64() + 1 == n { n -= 1 } else { break } }
-    n
-}
-
-/// Moves a list to where it has hardly more room than it needs.
-priv fn fit<T: std.Storable>(mut list: Vec<T>) {
-    let old = std.mem.take(mut list)
-    list = Vec.with_capacity(old.len() + old.len() / 16)
-    old.reverse()
-    while old.try_pop() is .Some(x) { list.push(move x) }
-}
-
-/// The parts of a page: name, how many there are, and about how many bytes they take, with the room
-/// that lists keep for more.
-pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
+/// The parts of a page: name, how many there are, and about how many bytes they take.
+pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> needs { Engine } {
     let parts: Vec<(str, u64, u64)> = []
-    let (slots, items) = (0u64, 0u64)
-    let (named, numbered) = (0u64, 0u64)
-    for o in vm.objects {
-        named += o.slots.len()
-        numbered += o.items.len()
-        slots += o.slots.cap() * 16
-        items += o.items.cap() * 16
-    }
-    parts.push(("objects", vm.objects.len(), vm.objects.cap() * std.mem.size_of<Object>()))
-    parts.push(("free objects", vm.free_objects.len(), vm.free_objects.cap() * 4))
-    parts.push(("properties", named, slots))
-    parts.push(("elements", numbered, items))
+    if vm.page == 0 { return parts }
+    let n = [0u64; 4]
+    Engine.memory(vm.page, mut n[..])
+    parts.push(("objects in use", 0, n[0]))
+    parts.push(("heap", 0, n[1]))
+    parts.push(("buffers", 0, n[2]))
     let bytes: u64 = 0
-    for s in vm.strings { bytes += s.text.room() }
-    parts.push(("strings", vm.strings.len(), vm.strings.cap() * std.mem.size_of<StringCell>()))
-    parts.push(("free strings", vm.free_strings.len(), vm.free_strings.cap() * 4))
-    parts.push(("text of strings", 0, bytes))
-    bytes = vm.atoms.texts.cap() * std.mem.size_of<Text>() + vm.atoms.places.cap() * 4
-    for t in vm.atoms.texts { bytes += t.room() }
-    parts.push(("names", vm.atoms.texts.len(), bytes))
-    parts.push(("cells", vm.cells.len(), vm.cells.cap() * 16))
-    parts.push(("shapes", vm.shapes.len(), vm.shapes.cap() * std.mem.size_of<Shape>() + vm.steps_taken.capacity() * 24))
-    bytes = vm.dicts.cap() * std.mem.size_of<Dict>()
-    for d in vm.dicts { bytes += d.keys.cap() * 4 + d.flags.cap() + d.index.capacity() * 12 }
-    parts.push(("tables of names", vm.dicts.len(), bytes))
-    parts.push(("instructions", vm.program.ops.len(), vm.program.ops.cap() * std.mem.size_of<Op>()))
-    bytes = vm.program.codes.cap() * std.mem.size_of<Code>()
-    for c in vm.program.codes { bytes += c.specials.cap() * 8 + c.boxed.cap() * 4 + c.captures.cap() * std.mem.size_of<Capture>() + c.outers.cap() * 12 }
-    parts.push(("functions", vm.program.codes.len(), bytes))
-    parts.push(("places in the source", vm.program.marks.len(), vm.program.marks.cap() * std.mem.size_of<Mark>()))
-    bytes = 0
-    for s in vm.program.sources { bytes += s.text.cap() + s.lines.cap() * 4 + s.notes.weight() }
-    parts.push(("sources", vm.program.sources.len(), bytes))
-    bytes = 0
-    for b in vm.buffers.at { bytes += b.cap() }
-    parts.push(("buffers", vm.buffers.at.len(), bytes))
-    bytes = 0
     for s in vm.surfaces { bytes += s.pixels.cap() * 4 }
     parts.push(("canvases", vm.surfaces.len(), bytes))
-    bytes = vm.maps.cap() * std.mem.size_of<MapData>()
-    for m in vm.maps { bytes += (m.keys.cap() + m.values.cap()) * 16 }
-    parts.push(("maps", vm.maps.len(), bytes))
-    parts.push(("promises", vm.promises.len(), vm.promises.cap() * std.mem.size_of<PromiseData>()))
-    parts.push(("stack", vm.stack.at.len(), vm.stack.at.cap() * 16))
-    bytes = 0
-    for i in vm.wasm.store.modules { bytes += i.weight() }
-    parts.push(("wasm modules", vm.wasm.store.modules.len(), bytes))
-    if vm.made is .Some(m) {
-        bytes = m.exits.cap() * std.mem.size_of<Exit>() + m.asks.cap() * std.mem.size_of<Ask>()
-        bytes += m.saved.cap() * std.mem.size_of<Saved>() + m.words.cap() * 4
-        parts.push(("exits of machine code", m.exits.len(), bytes))
-        bytes = 0
-        let n: u64 = 0
-        for list in m.versions.values_view() {
-            bytes += list.cap() * std.mem.size_of<Version>()
-            n += list.len()
-        }
-        parts.push(("versions of machine code", n, bytes))
-        parts.push(("machine code", m.space.used, m.space.used * 4))
-    }
     bytes = vm.document.nodes.cap() * std.mem.size_of<cyclops.dom.Node>()
     for n in vm.document.nodes {
         bytes += n.text.len() + n.name.len() + n.attrs.cap() * std.mem.size_of<cyclops.dom.Attr>()
@@ -155,5 +93,3 @@ pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
     parts.push(("layout", 0, vm.layout.weight()))
     parts
 }
-
-fn Text.room(t: Text) -> u64 { match t { .Narrow(b) => b.cap(), .Wide(w) => w.cap() * 2 } }

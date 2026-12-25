@@ -1,0 +1,87 @@
+/// V8, as far as the browser knows it.
+///
+/// The engine is a C++ library, and Blood is a safe language: nothing in it can call a library
+/// unless somebody hands it the right to. That is the service `Engine`. `main` gives it out, and
+/// whoever may run scripts says `needs { Engine }`. So a function without that never runs one.
+///
+/// The functions here are in `src/v8/`, in C. A page is a number for them. Those that can run a
+/// script answer with a `Step`: V8 may be done, or it may want something from the browser first,
+/// see `Vm.follow`.
+namespace cyclops.js
+
+pub shareable extern service Engine {
+    fn start(flags: std.ffi.CStr) = "cyv8_start"
+    fn time() -> u64 = "cyv8_time"
+
+    fn open(most_memory: u64) -> u64 = "cyv8_open"
+    fn close(page: u64) = "cyv8_close"
+    fn global(page: u64) -> u32 = "cyv8_global"
+    fn host(page: u64) -> u32 = "cyv8_host"
+    fn install(page: u64, host: Value, name: [u8], native: u32) = "cyv8_install"
+    fn memory(page: u64, mut out: [u64]) = "cyv8_memory"
+
+    // Running
+    fn call(page: u64, function: Value, this_: Value, args: [Value], mut note: Note) -> u32 = "cyv8_call"
+    fn load(page: u64, text: [u8], name: [u8], mut note: Note) -> u32 = "cyv8_load"
+    fn convert(page: u64, value: Value, to_text: bool, mut note: Note) -> u32 = "cyv8_convert"
+    fn get(page: u64, value: Value, name: [u8], mut note: Note) -> u32 = "cyv8_get"
+    fn jobs(page: u64, mut note: Note) -> u32 = "cyv8_jobs"
+    fn answer(page: u64, value: Value, threw: bool, mut note: Note) -> u32 = "cyv8_answer"
+    fn args(page: u64, mut out: [Value]) = "cyv8_args"
+    fn unhandled(page: u64, mut out: [Value]) -> bool = "cyv8_unhandled"
+
+    // Stopping
+    fn limit(page: u64, ms: u64) = "cyv8_limit"
+    fn why_stopped(page: u64) -> u32 = "cyv8_why_stopped"
+    fn was_stopped(page: u64) -> bool = "cyv8_was_stopped"
+    fn leashes() -> u64 = "cyv8_leashes"
+    fn tie(page: u64, words: u64, name: u64) = "cyv8_tie"
+    fn pull(words: u64, name: u64) = "cyv8_pull"
+
+    // Values
+    fn keep(page: u64, value: Value) -> Value = "cyv8_keep"
+    fn drop(page: u64, value: Value) = "cyv8_drop"
+    fn fresh(page: u64, mut needed: [Value]) = "cyv8_fresh"
+    fn text(page: u64, text: [u8]) -> u32 = "cyv8_text"
+    fn latin(page: u64, text: [u8]) -> u32 = "cyv8_latin"
+    fn utf8(page: u64, value: Value, mut out: [u8]) -> u64 = "cyv8_utf8"
+    fn latin_of(page: u64, value: Value, mut out: [u8]) -> i64 = "cyv8_latin_of"
+    fn array(page: u64, items: [Value]) -> u32 = "cyv8_array"
+    fn plain(page: u64) -> u32 = "cyv8_plain"
+    fn put(page: u64, object: Value, name: [u8], value: Value) = "cyv8_put"
+    fn items(page: u64, list: Value, mut out: [Value]) -> u32 = "cyv8_items"
+    fn numbers(page: u64, list: Value, mut out: [f64]) -> u32 = "cyv8_numbers"
+    fn bytes(page: u64, value: Value, mut out: [u8]) -> i64 = "cyv8_bytes"
+    fn buffer(page: u64, bytes: [u8]) -> u32 = "cyv8_buffer"
+    fn kind(page: u64, value: Value) -> u32 = "cyv8_kind"
+    fn error(page: u64, kind: u32, text: [u8]) -> u32 = "cyv8_error"
+
+    // Watching
+    fn profile(page: u64) = "cyv8_profile"
+    fn profile_end(page: u64) -> u64 = "cyv8_profile_end"
+    fn profile_text(page: u64, mut out: [u8]) = "cyv8_profile_text"
+
+    // Nodes and surfaces
+    fn has_thing(page: u64, value: Value) -> bool = "cyv8_has_thing"
+    fn new_thing(page: u64, value: Value, proto: Value) = "cyv8_new_thing"
+    /// Tells V8 what its garbage costs elsewhere, so that it looks for it in time.
+    fn weigh(page: u64, bytes: i64) = "cyv8_weigh"
+    fn tidy(page: u64, trees: [u32]) = "cyv8_tidy"
+    fn dead(page: u64, mut out: [u32]) -> u32 = "cyv8_dead"
+}
+
+/// What V8 says when it hands the turn back: the value it came to, or which function of the browser
+/// it wants to call and with how many arguments.
+@repr(C)
+@derive(Copy)
+pub struct Note { native: u32 = 0, count: u32 = 0, value: Value = .Undefined }
+
+const DONE: u32 = 0
+const THREW: u32 = 1
+const NATIVE: u32 = 2
+/// The script wants to stand still, see `park.blood`.
+const WAITS: u32 = 3
+
+/// Has to be called once, before the first page. Unrolling loops goes together with leaving out the
+/// place where a loop finds out that it should stop, and V8 also does that where the loop has no end.
+pub fn start_engine() needs { Engine } { Engine.start(c"--no-harmony-temporal --no-turboshaft-loop-unrolling") }

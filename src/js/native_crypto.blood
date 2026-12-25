@@ -49,19 +49,19 @@ fn stretched(name: str, password: [u8], salt: [u8], times: u32, length: u64) -> 
 }
 
 /// The bytes of a buffer among the arguments, or none if it is missing.
-fn Vm.given_bytes(mut vm: Vm, args: Args, i: u64) -> Vec<u8> fails { Throw } {
+fn Vm.given_bytes(mut vm: Vm, args: Args, i: u64) -> Vec<u8> needs { Engine } fails { Throw } {
     let value = vm.arg(args, i)
     if value is .Undefined { return [] }
-    vm.buffers.at[vm.this_buffer(value)?].clone()
+    vm.need_bytes(value)?
 }
 
-fn Vm.answer_bytes(mut vm: Vm, move bytes: Option<Vec<u8>>) -> Value {
-    match move bytes { .Some(b) => .Object(vm.new_buffer(move b)), .None => .Undefined }
+fn Vm.answer_bytes(mut vm: Vm, move bytes: Option<Vec<u8>>) -> Value needs { Engine } {
+    match move bytes { .Some(b) => .Object(vm.new_buffer(b)), .None => .Undefined }
 }
 
 /// `host.cipher(what, key, data, iv, more, number)`. Answers `undefined` if the key does not fit or
 /// the data was changed.
-fn Vm.cipher(mut vm: Vm, args: Args) -> Value needs { Cpu } fails { Throw } {
+fn Vm.cipher(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
     let what = vm.to_utf8(vm.arg(args, 0))?
     let key = vm.given_bytes(args, 1)?
     let data = vm.given_bytes(args, 2)?
@@ -85,7 +85,7 @@ fn Vm.cipher(mut vm: Vm, args: Args) -> Value needs { Cpu } fails { Throw } {
 }
 
 /// `host.derive(hash, key, data)` is a keyed hash, and `host.derive(hash, password, salt, times, length)` PBKDF2.
-fn Vm.derive(mut vm: Vm, args: Args) -> Value needs { Cpu } fails { Throw } {
+fn Vm.derive(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
     let name = vm.to_utf8(vm.arg(args, 0))?
     let key = vm.given_bytes(args, 1)?
     let data = vm.given_bytes(args, 2)?

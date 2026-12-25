@@ -47,7 +47,7 @@ priv fn Browser.context(b: Browser, params: std.json.Cursor) -> u64 fails { Refu
 
 /// Answers a command, or `None` if the answer comes later.
 pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.json.Cursor) -> Option<str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     if method.starts_with("Target.") || method.starts_with("Browser.") || method.starts_with("Storage.") { return .Some(b.run_browser(s, method, params)?) }
     if b.sessions[s].kind != Kind.Page {
@@ -78,7 +78,7 @@ priv const DONE: str = "{}"
 priv const LARGEST_PIECE: u64 = 4_000_000
 
 priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.json.Cursor) -> str
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Browser.getVersion" => "{\"protocolVersion\":\"1.3\",\"product\":\"Chrome/${cyclops.CHROME_VERSION} Cyclops/${cyclops.VERSION}\",\"revision\":\"\",\"userAgent\":${q(cyclops.USER_AGENT)},\"jsVersion\":\"\"}",
@@ -234,14 +234,14 @@ pub fn address_of(text: str) -> str {
 }
 
 priv fn Browser.go_to(mut b: Browser, s: u64, i: u64, id: i64, move visit: cyclops.page.Visit) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let number = b.targets[i].tab.visit(mut b.shared, visit)
     b.await_page(s, id, number)
     .Later
 }
 
 priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     let tab = b.targets[i].tab.id
     match method {
@@ -350,7 +350,7 @@ priv fn Browser.add_world(mut b: Browser, i: u64, name: str) -> u64 {
 }
 
 priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Runtime.enable" => {
@@ -375,11 +375,10 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             b.targets[i].tab.bindings.retain { x => x != name }
         },
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
-        "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
+        "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory()},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
         "HeapProfiler.collectGarbage" => {
             if b.targets[i].tab.vm.is_idle() {
-                b.targets[i].tab.tidy(b.shared.net.cache)
-                let _ = b.targets[i].tab.store_buffers(b.shared.net.cache)
+                b.targets[i].tab.vm.tidy()
             }
             let _ = std.mem.trim_heap()
         },
@@ -390,19 +389,8 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             if b.inquire(s, i, id, "memory", page.clone(), "", []) { return .Later }
             return .Yes(findings("memory", page, "", []))
         },
-        // Our own: where the time goes, see `js/times.blood`. It begins again with every page.
-        "Cyclops.startTimes" => {
-            b.targets[i].tab.is_timed = true
-            b.targets[i].tab.vm.start_times()
-        },
-        "Cyclops.getTimes" => {
-            let list: Vec<str> = []
-            for t in b.targets[i].tab.vm.times_so_far() { list.push("{\"name\":${q(t.0)},\"count\":${t.1},\"ms\":${(t.2.to_f64() / 1.0e6).to_u64()}}") }
-            // Of what is outside of scripts, for the whole house and since it was built.
-            return .Yes("{\"parts\":[${std.text.join(list, ",")}],\"slept\":${b.shared.net.slept / 1_000_000},\"network\":${b.shared.net.worked / 1_000_000}}")
-        },
-        // Our own: what became machine code, and where it stops. A line for each, see `hot.blood`.
-        "Cyclops.getMachine" => return .Yes("{\"report\":${q(b.targets[i].tab.vm.machine_report())}}"),
+        // Our own: how long this thread slept and how long it was busy with the network, in milliseconds.
+        "Cyclops.getTimes" => return .Yes("{\"slept\":${b.shared.net.slept / 1_000_000},\"network\":${b.shared.net.worked / 1_000_000}}"),
         "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
         "Runtime.evaluate" | "Runtime.callFunctionOn" => {
             let world = cyclops.page.number(params, if method == "Runtime.evaluate" { "contextId" } else { "executionContextId" })
@@ -415,8 +403,8 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Log.disable" => b.sessions[s].has_log = false,
         "DOM.setFileInputFiles" => {
             let json = b.targets[i].tab.vm.str_(json_of(params))
-            let found: Result<cyclops.js.Value, cyclops.js.Throw> = try b.targets[i].tab.vm.call_hook("fileInput", .Undefined, [json])
-            let node = match found { .Ok(.Object(o)) => cyclops.js.Value.Object(o), _ => fail Refused { code: SERVER, message: "Node is not a file input element" } }
+            let found: Result<cyclops.js.Value, cyclops.js.Throw> = try b.targets[i].tab.vm.call_hook("fileInput", [json])
+            let node = match found { .Ok(.Node(n)) => cyclops.js.Value.Node(n), _ => fail Refused { code: SERVER, message: "Node is not a file input element" } }
             let parts: Vec<str> = []
             for path in cyclops.page.strings(params, "files") {
                 let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
@@ -455,7 +443,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Performance.getMetrics" => {
             let vm: view cyclops.js.Vm = b.targets[i].tab.vm
             let nodes = vm.document.nodes.len()
-            return .Yes("{\"metrics\":[{\"name\":\"Timestamp\",\"value\":${seconds()}},{\"name\":\"Documents\",\"value\":1},{\"name\":\"Frames\",\"value\":1},{\"name\":\"Nodes\",\"value\":${nodes}},{\"name\":\"JSHeapUsedSize\",\"value\":${vm.memory}},{\"name\":\"JSHeapTotalSize\",\"value\":${vm.memory}}]}")
+            return .Yes("{\"metrics\":[{\"name\":\"Timestamp\",\"value\":${seconds()}},{\"name\":\"Documents\",\"value\":1},{\"name\":\"Frames\",\"value\":1},{\"name\":\"Nodes\",\"value\":${nodes}},{\"name\":\"JSHeapUsedSize\",\"value\":${vm.memory()}},{\"name\":\"JSHeapTotalSize\",\"value\":${vm.memory()}}]}")
         },
         // Switches for things that send no events here, or that do not exist.
         "CSS.enable" | "CSS.disable" | "Accessibility.enable" | "Accessibility.disable" | "Performance.enable" | "Performance.disable" | "Security.enable" | "Security.disable"
@@ -470,7 +458,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
 // Network
 
 priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     let context = b.targets[i].tab.context
     match method {
@@ -615,7 +603,7 @@ priv fn Browser.put_cookie(mut b: Browser, context: u64, page: str, c: std.json.
 
 /// The pages keep copies of their cookies. Any page, and any other house, may have changed the jar
 /// since: before pages run, those with an old copy get a new one.
-pub fn Browser.refresh_cookies(mut b: Browser) needs { std.sys.Clock, cyclops.js.Cpu } {
+pub fn Browser.refresh_cookies(mut b: Browser) needs { std.sys.Clock, cyclops.js.Engine } {
     let changes: Vec<u64> = b.shared.net.commons.with_mutex { mut c => [j.changes for j in c.jars] }
     for i in 0..b.targets.len() { if b.targets[i].tab.cookies_seen != changes[b.targets[i].tab.context] { b.targets[i].tab.show_cookies(b.shared) } }
 }
@@ -623,7 +611,7 @@ pub fn Browser.refresh_cookies(mut b: Browser) needs { std.sys.Clock, cyclops.js
 // Fetch: a debugger between the page and the network
 
 priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu }
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Fetch.enable" => {
@@ -702,7 +690,7 @@ priv fn error_name(reason: str) -> str {
 
 // Emulation
 
-priv fn Browser.set_agent(mut b: Browser, i: u64, params: std.json.Cursor) needs { cyclops.js.Cpu } {
+priv fn Browser.set_agent(mut b: Browser, i: u64, params: std.json.Cursor) needs { cyclops.js.Engine } {
     let agent = cyclops.page.text(params, "userAgent")
     let languages = cyclops.page.text(params, "acceptLanguage")
     let platform = cyclops.page.text(params, "platform")
@@ -721,7 +709,7 @@ priv fn Browser.set_agent(mut b: Browser, i: u64, params: std.json.Cursor) needs
 }
 
 /// Changes how the window looks, now and for the pages to come.
-priv fn Browser.set_view(mut b: Browser, i: u64, parts: Vec<(str, str)>) needs { cyclops.js.Cpu } {
+priv fn Browser.set_view(mut b: Browser, i: u64, parts: Vec<(str, str)>) needs { cyclops.js.Engine } {
     let old = std.bytes.of_str(b.targets[i].tab.view)
     let all: Vec<(str, str)> = []
     let c = std.json.Cursor.new(old)
@@ -738,7 +726,7 @@ priv fn Browser.set_view(mut b: Browser, i: u64, parts: Vec<(str, str)>) needs {
     b.targets[i].tab.hook("view", [view_])
 }
 
-priv fn Browser.run_emulation(mut b: Browser, i: u64, method: str, params: std.json.Cursor) -> Answer needs { cyclops.js.Cpu } fails { Refused } {
+priv fn Browser.run_emulation(mut b: Browser, i: u64, method: str, params: std.json.Cursor) -> Answer needs { cyclops.js.Engine } fails { Refused } {
     match method {
         "Emulation.setDeviceMetricsOverride" => {
             let parts: Vec<(str, str)> = []

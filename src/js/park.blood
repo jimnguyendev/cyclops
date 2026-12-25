@@ -1,119 +1,52 @@
 /// Scripts that wait in the middle.
 ///
 /// `importScripts` of a worker answers only when the file is there, however deep in the script it is
-/// called. The machine cannot stop for that: its thread has other tabs to run. But frames, stack and
-/// handlers are lists. So they are laid aside as they are, the machine is empty and can take the
-/// answer from the network, and then they are put back and the call returns.
+/// called. The browser cannot stop for that: its thread has other things to do. But a script has a
+/// stack of its own, which can simply be left alone for a while. The browser goes on, takes the
+/// answer from the network, and then the script gets its turn again and the call returns.
 ///
 /// It works only while no native function is in between, because part of that call would lie on the
 /// stack of Blood. A parked machine runs nothing else: what comes for it is held in its order.
 namespace cyclops.js
 
-pub struct Parked {
-    /// The request that is waited for.
-    id: f64
-    stack: Vec<Value>
-    frames: Vec<Frame>
-    handlers: Vec<Handler>
-    pc: u64
-    base: u64
-    /// The promise that gets what the script returns, or `NONE`.
-    target: u32
-    answer: Option<Value>
-}
+/// `id` is the request that is waited for. The answer is kept.
+struct Parked { id: f64, answer: Option<Value> }
 
-/// A task that came while the machine was parked.
-pub struct Held { function: Value, this_: Value, args: Vec<Value> }
-
-/// Has the script wait for request `id`. `at` is where on the stack the call began, and where its
-/// answer goes. Answers `false` if the script cannot wait here.
-fn Vm.park(mut vm: Vm, id: f64, at: u64) -> Value fails { Throw } {
-    if vm.nested != 1 || vm.parked is .Some(_) || vm.frames.is_empty() { return .Bool(false) }
-    let owner = vm.frames[0].owner
-    if owner != NONE { if vm.objects[owner.to_u64()].class is .Generator(co) && vm.is_async_generator(co) { return .Bool(false) } }
-    vm.parking = .Some((id, at))
-    // On its way out it is an error that nobody can catch, see `run_frames`.
-    fail Throw { value: .Undefined }
-}
-
-/// Lays the running script aside.
-fn Vm.lay_aside(mut vm: Vm) {
-    let (id, at) = vm.parking ?? return
-    vm.hot.rest = .None
-    let stack = vm.stack.slice(0, at)
-    vm.stack.truncate(0)
-    vm.parked = .Some(Parked { id, stack: move stack, frames: std.mem.take(mut vm.frames), handlers: std.mem.take(mut vm.handlers), pc: vm.pc, base: vm.base, target: NONE, answer: .None })
-}
-
-/// Whether the call that has just ended was in fact laid aside. `target` is to hear how it ends.
-fn Vm.has_parked(mut vm: Vm, target: u32 = NONE) -> bool {
-    if vm.parking is .None { return false }
-    vm.parking = .None
-    let p = std.mem.take(mut vm.parked) ?? return true
-    p.target = target
-    vm.parked = .Some(move p)
-    true
-}
+/// A task that came while the machine was parked. Its values are kept.
+struct Held { function: Value, args: Vec<Value> }
 
 /// The answer that the script waits for. It goes on when the task that brings the answer is over.
-fn Vm.unpark(mut vm: Vm, answer: Value) {
+fn Vm.unpark(mut vm: Vm, answer: Value) needs { Engine } {
     let p = std.mem.take(mut vm.parked) ?? return
-    p.answer = .Some(answer)
-    vm.parked = .Some(move p)
+    vm.parked = .Some(Parked { id: p.id, answer: .Some(vm.keep(answer)) })
 }
 
 /// Whether a task has to wait because a script does. Only the answer to its request gets through.
-fn Vm.holds(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) -> bool {
+fn Vm.holds(mut vm: Vm, function: Value, args: Vec<Value>) -> bool needs { Engine } {
     let id = if vm.parked is .Some(p) { p.id } else { return false }
     if args.len() > 0 && args[0] is .Number(n) && n == id && function is .Object(f) && vm.hook("answer") is .Object(a) && f == a { return false }
-    vm.held.push(Held { function, this_, args: args.clone() })
+    let kept: Vec<Value> = []
+    for a in args { kept.push(vm.keep(a)) }
+    vm.held.push(Held { function: vm.keep(function), args: kept })
     true
 }
 
-/// Puts back what was laid aside if its answer is there, and then runs what was held meanwhile.
-fn Vm.go_on(mut vm: Vm) needs { Cpu } {
+/// Gives the script its answer if it is there, and then runs what was held meanwhile.
+fn Vm.go_on(mut vm: Vm) needs { Engine } {
     let answer = if vm.parked is .Some(p) { p.answer ?? return } else { return }
-    let p = std.mem.take(mut vm.parked) ?? return
-    vm.begin_task()
-    let height = vm.roots.len()
-    let target = p.target
-    if target != NONE { vm.roots.push(.Object(target)) }
-    vm.stack.append_copy(p.stack)
-    vm.stack.push(answer)
-    vm.pc = p.pc
-    vm.base = p.base
-    vm.frames = p.frames.clone()
-    vm.handlers = p.handlers.clone()
-    vm.nested += 1
-    let result: Result<Value, Throw> = try vm.run_frames(0)
-    vm.nested -= 1
-    vm.stack.truncate(0)
-    vm.pc = 0
-    vm.base = 0
-    if !vm.has_parked(target) {
-        if target != NONE {
-            match result { .Ok(v) => vm.resolve(target, v), .Err(e) => vm.reject(target, e.value) }
-        } else if result is .Err(e) { vm.report(e.value) }
+    vm.parked = .None
+    let step = Engine.answer(vm.page, answer, false, mut vm.note)
+    match vm.turns(step) {
+        .Came(_) => {},
+        .Threw(value) => vm.report(value),
+        .Waits(id) => vm.parked = .Some(Parked { id, answer: .None }),
     }
-    vm.roots.truncate(height)
-    vm.run_jobs()
-    vm.report_unhandled()
+    vm.drop(answer)
+    vm.end_task()
     while vm.parked is .None && !vm.held.is_empty() {
         let next = vm.held.try_remove(0) ?? return
-        vm.run_task(next.function, next.this_, next.args.clone())
-    }
-}
-
-fn Vm.mark_parked(vm: Vm, mut m: Marks) {
-    if vm.parked is .Some(p) {
-        m.add_all(p.stack)
-        for frame in p.frames { m.add_frame(frame) }
-        if p.target != NONE { m.add_object(p.target) }
-        if p.answer is .Some(value) { m.add(value) }
-    }
-    for h in vm.held {
-        m.add(h.function)
-        m.add(h.this_)
-        m.add_all(h.args)
+        vm.run_task(next.function, next.args)
+        vm.drop(next.function)
+        for a in next.args { vm.drop(a) }
     }
 }

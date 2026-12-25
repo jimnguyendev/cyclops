@@ -21,11 +21,11 @@ fn Browser.window(b: Browser, i: u64, window: u64) -> Option<u64> {
 }
 
 /// The outer page counts a frame as loaded, whatever became of it.
-priv fn Browser.end_wait(mut b: Browser, i: u64, window: u64) needs { cyclops.js.Cpu } { b.targets[i].tab.vm.run_hook("frameLoaded", [.Number(window.to_f64())]) }
+priv fn Browser.end_wait(mut b: Browser, i: u64, window: u64) needs { cyclops.js.Engine } { b.targets[i].tab.vm.run_hook("frameLoaded", [.Number(window.to_f64())]) }
 
 /// Shows a page in a window of the page in tab `i`: in one that is there, or in a new frame.
 pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u64, u64), move visit: cyclops.page.Visit)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     // A page from the network must not read files of this machine.
     if visit.url.starts_with("file:") && !b.targets[i].tab.url.starts_with("file:") { return b.end_wait(i, window) }
     if b.window(i, window) is .Some(k) {
@@ -67,7 +67,7 @@ pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u6
 
 /// Closes the frames and workers of tab `id` that belong to a document it does not show any more.
 pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let old: Vec<u64> = []
     for t in b.targets { if t.tab.maker is .Some(m) && (m.is_frame || m.is_worker) && m.tab == id && m.document != document { old.push(t.tab.id) } }
     for frame in old { b.shut(frame) }
@@ -75,7 +75,7 @@ pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
 }
 
 /// Tells the page around a frame that the page in it has loaded, once for each page.
-pub fn Browser.tell_loaded(mut b: Browser, i: u64) needs { cyclops.js.Cpu } {
+pub fn Browser.tell_loaded(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
     let .Some(m) = b.targets[i].tab.maker else { return }
     if !m.is_frame || !(b.targets[i].awaits_load || b.targets[i].told_load != b.targets[i].tab.number) { return }
     if !b.targets[i].tab.is_loaded || b.targets[i].tab.is_travelling() || b.targets[i].first_visit.is_some() { return }
@@ -97,7 +97,7 @@ priv fn Browser.may_talk(b: Browser, i: u64, k: u64) -> bool {
 }
 
 /// Brings a message to its page.
-pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Clock, cyclops.js.Cpu } {
+pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Clock, cyclops.js.Engine } {
     let Letter { from: sender, document, window, tab, target, json, body } = move letter
     let .Some(i) = b.target(sender) else { return }
     if b.targets[i].tab.number != document { return }
@@ -120,7 +120,7 @@ pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Cloc
 }
 
 /// Does over the page in a frame what a debugger did over the frame.
-pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, params: str) needs { std.sys.Clock, std.sys.Random, cyclops.js.Cpu } {
+pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, params: str) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     let .Some(k) = b.window(i, window) else { return }
     b.watch(b.targets[k].tab.id)
     let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(method), b.targets[k].tab.vm.str_(params), .Number(0.0)]
@@ -128,7 +128,7 @@ pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, para
 }
 
 /// Something inside a frame has the focus.
-pub fn Browser.pass_focus(mut b: Browser, i: u64) needs { cyclops.js.Cpu } {
+pub fn Browser.pass_focus(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
     let .Some(m) = b.targets[i].tab.maker else { return }
     if m.is_frame && b.target(m.tab) is .Some(outer) && b.targets[outer].tab.number == m.document { b.targets[outer].tab.vm.run_hook("frameFocused", [.Number(m.window.to_f64())]) }
 }

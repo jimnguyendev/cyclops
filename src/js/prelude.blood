@@ -2,25 +2,23 @@
 namespace cyclops.js
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 23] = [
-    ("00_core.js", r##"// Arrays, iterators, Object, Function, Symbol, errors and promises: the parts of the language
-// that are easier to write in JavaScript than in Blood.
+const PRELUDE: [(str, str); 20] = [
+    ("00_core.js", r##"// Before anything of the web: small helpers for the other parts, and the few things of the language
+// that a browser has to see to itself. The rest of the language is V8.
 //
-// `length` of a function counts the parameters before the first default. That is why optional ones
-// are written `self = undefined` here.
+// Pages can change every object they get hold of. So what the prelude needs of the language later
+// on it takes now, while nobody else has been here.
 (function (host, window) {
 "use strict";
-const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, setPrototypeOf, is } = Object;
+const { defineProperty, getOwnPropertyDescriptor, setPrototypeOf, create, freeze } = Object;
 const { ownKeys, construct } = Reflect;
-const isArray = Array.isArray, call = host.call, create = host.create;
-const max = Math.max, min = Math.min, floor = Math.floor;
-const NativeArray = Array, NativePromise = Promise;
-const LAST = Number.MAX_SAFE_INTEGER = 9007199254740991;
+const getter = (o, name) => getOwnPropertyDescriptor(o, name).get;
 
-// Loops over arrays work from here on: the engine recognizes this very function and steps itself.
-const values = { values() { return new ArrayIterator(toObject(this), 0); } }.values;
-defineProperty(NativeArray.prototype, Symbol.iterator, { value: values, writable: true, enumerable: false, configurable: true });
-host.setHook("arrayValues", values);
+/** `call(f, self, ...args)`, whatever a page has done to `f.call`. */
+const call = host.call = Function.prototype.call.bind(Function.prototype.call);
+host.create = create;
+
+// Defining things
 
 /** Puts the methods of `source` on `target` the way built-in ones are: not enumerable. */
 const def = host.def = (target, source) => {
@@ -31,7 +29,7 @@ const def = host.def = (target, source) => {
   }
   return target;
 };
-const constant = host.constant = (target, values) => {
+host.constant = (target, values) => {
   for (const key of ownKeys(values)) defineProperty(target, key, { value: values[key], writable: false, enumerable: false, configurable: false });
 };
 const tag = host.tag = (proto, name) => defineProperty(proto, Symbol.toStringTag, { value: name, writable: false, enumerable: false, configurable: true });
@@ -39,1523 +37,101 @@ const tag = host.tag = (proto, name) => defineProperty(proto, Symbol.toStringTag
 const expose = host.expose = (values) => {
   for (const name of ownKeys(values)) defineProperty(window, name, { value: values[name], writable: true, enumerable: false, configurable: true });
 };
-const alias = host.alias = (target, to, from) => defineProperty(target, to, { value: target[from], writable: true, enumerable: false, configurable: true });
-
-const isObject = host.isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
-const isCallable = (f) => typeof f === "function";
-const need = host.needFunction = (f) => { if (typeof f !== "function") throw new TypeError(`${show(f)} is not a function`); return f; };
-const show = (v) => {
-  if (typeof v === "string") return JSON.stringify(v);
-  if (isArray(v)) return "[object Array]";
-  if (typeof v === "object" && v !== null) return "#<Object>";
-  return String(v);
+host.alias = (target, to, from) => defineProperty(target, to, { value: target[from], writable: true, enumerable: false, configurable: true });
+/** The members of a class of the web are enumerable, those of the language are not. */
+host.show = (proto) => {
+  for (const key of ownKeys(proto)) if (key !== "constructor") { const d = getOwnPropertyDescriptor(proto, key); if (d.configurable) { d.enumerable = true; defineProperty(proto, key, d); } }
+  return proto;
 };
-const toObject = host.toObject = (v) => { if (v === undefined || v === null) throw new TypeError("Cannot convert undefined or null to object"); return Object(v); };
-const toInteger = host.toInteger = (v) => { v = +v; return v !== v ? 0 : v < 0 ? -floor(-v) : floor(v); };
-const toLength = (v) => { v = toInteger(v); return v <= 0 ? 0 : min(v, LAST); };
-const place = (v, length, other) => { if (v === undefined) return other; v = toInteger(v); return v < 0 ? max(0, length + v) : min(v, length); };
-const isConstructor = (f) => { if (typeof f !== "function") return false; try { construct(Object, [], f); return true; } catch { return false; } };
+host.pair = (o, key, get, set) => defineProperty(o, key, { get, set, enumerable: true, configurable: true });
 
-// Symbols
+// Asking about values
 
-for (const name of ["match", "matchAll", "replace", "search", "split", "isConcatSpreadable", "dispose", "asyncDispose"])
-  defineProperty(Symbol, name, { value: host.symbol("Symbol." + name), writable: false, enumerable: false, configurable: false });
-defineProperty(Symbol.prototype, Symbol.toPrimitive, { value: { [Symbol.toPrimitive](hint) { return this.valueOf(); } }[Symbol.toPrimitive], writable: false, enumerable: false, configurable: true });
-tag(Symbol.prototype, "Symbol");
-const { iterator: ITERATOR, asyncIterator: ASYNC_ITERATOR, species: SPECIES } = Symbol;
-const speciesGetter = host.species = (C) => defineProperty(C, SPECIES, { get: getOwnPropertyDescriptor({ get [SPECIES]() { return this; } }, SPECIES).get, enumerable: false, configurable: true });
-const speciesOf = host.speciesOf = (o, other) => {
-  const C = o.constructor;
-  if (C === undefined) return other;
-  if (!isObject(C)) throw new TypeError("object.constructor is not an object");
-  const S = C[SPECIES];
-  if (S === undefined || S === null) return other;
-  if (!isConstructor(S)) throw new TypeError("object.constructor[Symbol.species] is not a constructor");
-  return S;
+host.isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
+const show = (v) => typeof v === "string" ? JSON.stringify(v) : Array.isArray(v) ? "[object Array]" : typeof v === "object" && v !== null ? "#<Object>" : String(v);
+host.needFunction = (f) => { if (typeof f !== "function") throw new TypeError(`${show(f)} is not a function`); return f; };
+host.toObject = (v) => { if (v === undefined || v === null) throw new TypeError("Cannot convert undefined or null to object"); return Object(v); };
+host.toInteger = (v) => { v = Math.trunc(+v); return v !== v ? 0 : v + 0; };
+
+const { isClass } = host, { isView } = ArrayBuffer, typedProto = Object.getPrototypeOf(Uint8Array.prototype);
+const kindOf = getter(typedProto, Symbol.toStringTag), lengthOf = getter(typedProto, "length"), bufferOf = getter(typedProto, "buffer"), startOf = getter(typedProto, "byteOffset");
+/** The buffer of a typed array, where in it, how many elements, how large they are, and its class. */
+host.typedInfo = (v) => {
+  const kind = isView(v) ? call(kindOf, v) : undefined;
+  return kind === undefined ? undefined : [call(bufferOf, v), call(startOf, v), call(lengthOf, v), v.BYTES_PER_ELEMENT, kind];
+};
+const { prototype: viewProto } = DataView;
+/** The same for a `DataView` as well. */
+host.viewInfo = (v) => host.typedInfo(v) ?? (isView(v) ? [call(getter(viewProto, "buffer"), v), call(getter(viewProto, "byteOffset"), v), call(getter(viewProto, "byteLength"), v), 1, "DataView"] : undefined);
+
+const NativeDate = Date, timeOf = Date.prototype.getTime, sourceOf = getter(RegExp.prototype, "source"), flagsOf = getter(RegExp.prototype, "flags");
+/** The time in a `Date`, or `undefined` for anything else. */
+host.dateValue = (v) => isClass(v, "Date") ? call(timeOf, v) : undefined;
+host.regexSource = (v) => call(sourceOf, v);
+host.regexFlags = (v) => call(flagsOf, v);
+
+const isDetached = getter(ArrayBuffer.prototype, "detached"), { transfer } = ArrayBuffer.prototype;
+/** Whether the bytes of a buffer went to somebody else. */
+host.isGone = (v) => isClass(v, "ArrayBuffer") && call(isDetached, v);
+/** Moves the bytes of a buffer, into another of the same size or a new one. The old one is empty from then on. */
+host.moveBuffer = (b, to = undefined) => {
+  if (to === undefined) return call(transfer, b);
+  new Uint8Array(to).set(new Uint8Array(b));
+  call(transfer, b, 0);
+  return to;
 };
 
-// Iterators
-
-const iteratorProto = host.setProto("iterator");
-def(iteratorProto, { [ITERATOR]() { return this; } });
-/** Turns a class with a `next` method into the prototype of a kind of iterator. */
-const iteratorClass = host.iteratorClass = (C, name) => {
+/** Makes the prototype of a kind of iterator out of a class with a `next` method. */
+host.iteratorClass = (C, name) => {
   delete C.prototype.constructor;
-  setPrototypeOf(C.prototype, iteratorProto);
+  setPrototypeOf(C.prototype, Iterator.prototype);
   tag(C.prototype, name);
   return C;
 };
-const ArrayIterator = iteratorClass(class {
-  #list; #at = 0; #kind;
-  constructor(list, kind) { this.#list = list; this.#kind = kind; }
-  next() {
-    const list = this.#list;
-    if (list === undefined) return { value: undefined, done: true };
-    const i = this.#at, info = host.typedInfo(list);
-    if (info !== undefined && info[5] === true) throw new TypeError("Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer");
-    if (i >= (info === undefined ? toLength(list.length) : info[2])) { this.#list = undefined; return { value: undefined, done: true }; }
-    this.#at = i + 1;
-    return { value: this.#kind === 0 ? list[i] : this.#kind === 1 ? i : [i, list[i]], done: false };
-  }
-}, "Array Iterator");
-host.ArrayIterator = ArrayIterator;
-const StringIterator = iteratorClass(class {
-  #text; #at = 0;
-  constructor(text) { this.#text = text; }
-  next() {
-    const c = host.charFrom(this.#text, this.#at);
-    if (c === undefined) return { value: undefined, done: true };
-    this.#at += c.length;
-    return { value: c, done: false };
-  }
-}, "String Iterator");
-def(String.prototype, { [ITERATOR]() { if (this === undefined || this === null) throw new TypeError("String.prototype[Symbol.iterator] called on null or undefined"); return new StringIterator(String(this)); } });
-tag(host.setProto("mapIterator"), "Map Iterator");
-tag(host.setProto("setIterator"), "Set Iterator");
 
-const closeQuietly = (iterator) => { try { const f = iterator.return; if (f !== undefined && f !== null) call(f, iterator); } catch {} };
-const close = (iterator) => { const f = iterator.return; if (f !== undefined && f !== null) { const r = call(f, iterator); if (!isObject(r)) throw new TypeError("iterator result is not an object"); } };
+// Notes on objects that only the browser can read. It is what a `WeakMap` is for, but one lookup
+// there takes as long as five of these, and they are asked for with nearly everything a page does.
+//
+// A class can put a private field on any object: on what the constructor of its base class returns.
 
-// Iterator helpers
-
-const direct = (o) => { if (!isObject(o)) throw new TypeError("Iterator helper called on non-object"); return { iterator: o, next: o.next }; };
-const step = (d) => { const r = call(d.next, d.iterator); if (!isObject(r)) throw new TypeError(`Iterator result ${show(r)} is not an object`); return r; };
-const HelperProto = create(iteratorProto);
-const helper = (d, body) => {
-  const generator = body(d);
-  const made = create(HelperProto);
-  helperState.set(made, { generator, d, started: false, done: false });
-  return made;
+const NOTHING = freeze({}), given = function (o) { return o; };
+host.weakKey = () => class Note extends given {
+  #note = NOTHING;
+  static has(o) { return #note in o && o.#note !== NOTHING; }
+  static get(o) { if (!(#note in o)) return undefined; const v = o.#note; return v === NOTHING ? undefined : v; }
+  static set(o, v) { if (!(#note in o)) new Note(o); o.#note = v; }
 };
-let helperState;
-def(HelperProto, {
-  next() { const s = helperState.get(this); if (!s) throw new TypeError("not an iterator helper"); s.started = true; return s.generator.next(); },
-  return() { const s = helperState.get(this); if (!s) throw new TypeError("not an iterator helper"); if (!s.started && !s.done) { s.done = true; s.generator.return(); close(s.d.iterator); return { value: undefined, done: true }; } s.done = true; return s.generator.return(); },
-});
-tag(HelperProto, "Iterator Helper");
-const guarded = (d, f, ...args) => { try { return f(...args); } catch (e) { closeQuietly(d.iterator); throw e; } };
-const countOf = (d, n) => {
-  let count;
-  try { count = +n; } catch (e) { closeQuietly(d.iterator); throw e; }
-  if (count !== count) { closeQuietly(d.iterator); throw new RangeError(`${n} must be positive`); }
-  count = toInteger(count);
-  if (count < 0) { closeQuietly(d.iterator); throw new RangeError(`${n} must be positive`); }
-  return count;
+const canHold = host.isObject;
+host.weakHas = (o, key) => canHold(o) && key.has(o);
+host.weakGet = (o, key) => canHold(o) ? key.get(o) : undefined;
+host.weakSet = (o, key, v) => { key.set(o, v); };
+host.weakDelete = (o, key) => { if (canHold(o) && key.has(o)) key.set(o, NOTHING); };
+
+// The language as a page sees it
+
+const toText = Function.prototype.toString, { sourceName } = host;
+const isOurs = (f) => { const name = sourceName(f); return name !== undefined && name.startsWith("cyclops:"); };
+/** Functions of the browser do not show how they are made. */
+def(Function.prototype, { toString() { return typeof this === "function" && isOurs(this) ? `function ${this.name}() { [native code] }` : call(toText, this); } });
+host.isClassItself = (f) => /^class\b/.test(call(toText, f));
+
+// Without somebody who uses the page its time stands still while scripts run, see `Vm.clock`.
+const { now, parse, UTC } = NativeDate;
+const StillDate = function Date(...args) {
+  if (new.target === undefined) return new NativeDate(host.wallTime()).toString();
+  return construct(NativeDate, args.length === 0 ? [host.wallTime()] : args, new.target === StillDate ? NativeDate : new.target);
 };
-const checked = (o, f) => { if (!isObject(o)) throw new TypeError("Iterator helper called on non-object"); if (typeof f !== "function") { closeQuietly(o); throw new TypeError(`${show(f)} is not a function`); } return direct(o); };
-/** Runs a loop that closes the inner iterator when it is left early. */
-function* each(d, body) {
-  let finished = false;
-  try {
-    for (let i = 0; ; i++) {
-      let r;
-      try { r = step(d); if (r.done) { finished = true; return; } r = r.value; } catch (e) { finished = true; throw e; }
-      const more = yield* body(r, i);
-      if (more === false) return;
-    }
-  } finally { if (!finished) close(d.iterator); }
-}
-def(iteratorProto, {
-  map(f) { return helper(checked(this, f), (d) => each(d, function* (v, i) { yield f(v, i); })); },
-  filter(f) { return helper(checked(this, f), (d) => each(d, function* (v, i) { if (f(v, i)) yield v; })); },
-  take(n) {
-    const d = isObject(this) ? { iterator: this } : direct(this), count = countOf(d, n);
-    d.next = this.next;
-    return helper(d, function* (d) {
-      let left = count, finished = false;
-      try {
-        while (left-- > 0) { let r; try { r = step(d); if (r.done) { finished = true; return; } r = r.value; } catch (e) { finished = true; throw e; } yield r; }
-      } finally { if (!finished) close(d.iterator); }
-    });
-  },
-  drop(n) {
-    const d = isObject(this) ? { iterator: this } : direct(this), count = countOf(d, n);
-    d.next = this.next;
-    return helper(d, (d) => { let left = count; return each(d, function* (v) { if (left > 0) left--; else yield v; }); });
-  },
-  flatMap(f) {
-    return helper(checked(this, f), (d) => each(d, function* (v, i) {
-      const inner = f(v, i);
-      if (!isObject(inner)) throw new TypeError(`${show(inner)} is not an object`);
-      const method = inner[ITERATOR];
-      yield* { [ITERATOR]: () => method === undefined || method === null ? inner : call(method, inner) };
-    }));
-  },
-  reduce(f, first = undefined) {
-    const d = checked(this, f);
-    let value = first, i = 0;
-    if (arguments.length < 2) { const r = step(d); if (r.done) throw new TypeError("Reduce of a done iterator with no initial value"); value = r.value; i = 1; }
-    for (;; i++) { const r = step(d); if (r.done) return value; value = guarded(d, f, value, r.value, i); }
-  },
-  toArray() { const d = direct(this), out = []; for (;;) { const r = step(d); if (r.done) return out; out.push(r.value); } },
-  forEach(f) { const d = checked(this, f); for (let i = 0; ; i++) { const r = step(d); if (r.done) return; guarded(d, f, r.value, i); } },
-  some(f) { const d = checked(this, f); for (let i = 0; ; i++) { const r = step(d); if (r.done) return false; if (guarded(d, f, r.value, i)) { close(d.iterator); return true; } } },
-  every(f) { const d = checked(this, f); for (let i = 0; ; i++) { const r = step(d); if (r.done) return true; if (!guarded(d, f, r.value, i)) { close(d.iterator); return false; } } },
-  find(f) { const d = checked(this, f); for (let i = 0; ; i++) { const r = step(d); if (r.done) return undefined; if (guarded(d, f, r.value, i)) { const v = r.value; close(d.iterator); return v; } } },
-});
-// Where an argument is refused, the iterator is closed before anything is asked of it.
-const refuse = (o, error) => { closeQuietly(o); throw error; };
-const object = (o) => { if (!isObject(o)) throw new TypeError("Iterator helper called on non-object"); };
-const sizeOf = (o, n) => {
-  if (typeof n !== "number" || n % 1 !== 0) refuse(o, new TypeError(`${show(n)} is not a whole number`));
-  if (n < 1 || n > 4294967295) refuse(o, new RangeError(`${n} is out of range`));
-  return n;
-};
-def(iteratorProto, {
-  includes(wanted, skipped = undefined) {
-    object(this);
-    const count = skipped === undefined ? 0 : skipped;
-    if (typeof count !== "number" || (count % 1 !== 0 && count !== Infinity && count !== -Infinity)) refuse(this, new TypeError(`${show(count)} is not a whole number`));
-    if (count < 0 || (count !== Infinity && count > 9007199254740991)) refuse(this, new RangeError(`${count} is out of range`));
-    const d = direct(this);
-    for (let i = 0; ; i++) {
-      const r = step(d);
-      if (r.done) return false;
-      const v = r.value;
-      // NaN is found as well, and the two zeros are one.
-      if (i >= count && (v === wanted || (v !== v && wanted !== wanted))) { close(d.iterator); return true; }
-    }
-  },
-  join(separator) {
-    object(this);
-    let between = ",";
-    try { if (separator !== undefined) between = `${separator}`; } catch (e) { refuse(this, e); }
-    const d = direct(this);
-    let out = "";
-    for (let i = 0; ; i++) {
-      const r = step(d);
-      if (r.done) return out;
-      const v = r.value;
-      if (i > 0) out += between;
-      if (v !== undefined && v !== null) out += guarded(d, () => `${v}`);
-    }
-  },
-  chunks(size) {
-    object(this);
-    const n = sizeOf(this, size);
-    return helper(direct(this), (d) => (function* () {
-      let chunk = [];
-      yield* each(d, function* (v) { chunk.push(v); if (chunk.length === n) { const full = chunk; chunk = []; yield full; } });
-      if (chunk.length > 0) yield chunk;
-    })());
-  },
-  windows(size, undersized = undefined) {
-    object(this);
-    const n = sizeOf(this, size);
-    if (undersized !== undefined && undersized !== "only-full" && undersized !== "allow-partial") refuse(this, new TypeError(`${show(undersized)} is not "only-full" or "allow-partial"`));
-    return helper(direct(this), (d) => (function* () {
-      const window = [];
-      let is_full = false;
-      yield* each(d, function* (v) { if (window.length === n) window.shift(); window.push(v); if (window.length === n) { is_full = true; yield window.slice(); } });
-      if (!is_full && window.length > 0 && undersized === "allow-partial") yield window;
-    })());
-  },
-});
-function Iterator() { if (new.target === undefined || new.target === Iterator) throw new TypeError("Abstract class Iterator not directly constructable"); return create(new.target.prototype); }
-defineProperty(Iterator, "prototype", { value: iteratorProto, writable: false, enumerable: false, configurable: false });
-const WrapProto = create(iteratorProto);
-let wrapped;
-def(WrapProto, {
-  next() { const d = wrapped.get(this); return call(d.next, d.iterator); },
-  return() { const { iterator } = wrapped.get(this); const f = iterator.return; return f === undefined ? { value: undefined, done: true } : call(f, iterator); },
-});
-def(Iterator, {
-  from(o) {
-    if (!isObject(o) && typeof o !== "string") throw new TypeError(`${show(o)} is not an object`);
-    const method = o[ITERATOR];
-    const it = method === undefined || method === null ? o : call(method, o);
-    const d = direct(it);
-    if (iteratorProto.isPrototypeOf(it)) return it;
-    const w = create(WrapProto);
-    wrapped.set(w, d);
-    return w;
-  },
-});
-// Assigning to `it.constructor` on an iterator must not change the prototype, by the standard.
-const weird = (key, value) => defineProperty(iteratorProto, key, {
-  get() { return value; },
-  set(v) { if (!isObject(this)) throw new TypeError("not an object"); if (this === iteratorProto) throw new TypeError("Cannot assign to this property"); if (Object.hasOwn(this, key)) this[key] = v; else defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true }); },
-  enumerable: false, configurable: true,
-});
-weird("constructor", Iterator);
-weird(Symbol.toStringTag, "Iterator");
-expose({ Iterator });
+defineProperty(StillDate, "length", { value: 7, configurable: true });
+defineProperty(StillDate, "prototype", { value: NativeDate.prototype, writable: false });
+def(StillDate, { now() { return host.wallTime(); }, parse, UTC });
+const useDate = (C) => { expose({ Date: C }); def(NativeDate.prototype, { constructor: C }); };
+useDate(StillDate);
+host.setHook("realTime", () => useDate(NativeDate));
 
-// Generators
-
-const generatorProto = host.setProto("generator"), asyncGeneratorProto = host.setProto("asyncGenerator");
-def(generatorProto, { return(value) { return host.generatorReturn(this, value); }, throw(error) { return host.generatorThrow(this, error); } });
-tag(generatorProto, "Generator");
-const asyncIteratorProto = def(create(Object.prototype), { [ASYNC_ITERATOR]() { return this; } });
-setPrototypeOf(asyncGeneratorProto, asyncIteratorProto);
-def(asyncGeneratorProto, { return(value) { return host.generatorReturn(this, value); }, throw(error) { return host.generatorThrow(this, error); } });
-tag(asyncGeneratorProto, "AsyncGenerator");
-
-const AsyncFromSync = class {
-  #iterator; #next;
-  constructor(iterator) { this.#iterator = iterator; this.#next = iterator.next; }
-  #pass(r, isOpen) {
-    if (!isObject(r)) throw new TypeError(`Iterator result ${show(r)} is not an object`);
-    const done = !!r.done;
-    return NativePromise.resolve(r.value).then((value) => ({ value, done }), (e) => { if (!done && isOpen) closeQuietly(this.#iterator); throw e; });
-  }
-  async next(...v) { return this.#pass(call(this.#next, this.#iterator, ...v), true); }
-  async return(...v) { const f = this.#iterator.return; if (f === undefined || f === null) return { value: v[0], done: true }; return this.#pass(call(f, this.#iterator, ...v), false); }
-  async throw(...v) { const f = this.#iterator.throw; if (f === undefined || f === null) { closeQuietly(this.#iterator); throw new TypeError("The iterator does not provide a 'throw' method"); } return this.#pass(call(f, this.#iterator, ...v), true); }
-};
-host.setHook("asyncFromSync", (value) => {
-  const method = value === undefined || value === null ? undefined : value[ITERATOR];
-  if (typeof method !== "function") throw new TypeError(`${show(value)} is not async iterable`);
-  const iterator = call(method, value);
-  if (!isObject(iterator)) throw new TypeError("Result of the Symbol.iterator method is not an object");
-  return new AsyncFromSync(iterator);
-});
-
-// Array
-
-const newArray = (n) => { if (n > 4294967295) throw new RangeError("Invalid array length"); return new NativeArray(n); };
-const arrayLike = (o, n) => {
-  if (!isArray(o)) return newArray(n);
-  let C = o.constructor;
-  if (C === NativeArray) return newArray(n);
-  if (isObject(C)) { C = C[SPECIES]; if (C === null) C = undefined; }
-  if (C === undefined) return newArray(n);
-  if (!isConstructor(C)) throw new TypeError("object.constructor[Symbol.species] is not a constructor");
-  return new C(n);
-};
-/** An array nobody has seen yet: its elements can simply be set. Asked once, not for each element. */
-const isFresh = (o) => isArray(o) && getPrototypeOf(o) === NativeArray.prototype;
-const put = (o, i, value) => {
-  if (isFresh(o)) { o[i] = value; return; }
-  defineProperty(o, i, { value, writable: true, enumerable: true, configurable: true });
-};
-const drop = (o, i) => { if (!Reflect.deleteProperty(o, i)) throw new TypeError(`Cannot delete property '${String(i)}' of ${show(o)}`); };
-
-/** Sorts in place, equal ones stay in order. */
-const mergeSort = host.mergeSort = (list, order) => {
-  const n = list.length, starts = [];
-  // Most lists are partly in order already. Find the runs that are, and make short ones longer.
-  for (let from = 0; from < n; ) {
-    let to = from + 1;
-    if (to < n && order(list[from], list[to]) > 0) {
-      do to++; while (to < n && order(list[to - 1], list[to]) > 0);
-      for (let i = from, j = to - 1; i < j; i++, j--) { const v = list[i]; list[i] = list[j]; list[j] = v; }
-    } else while (to < n && !(order(list[to - 1], list[to]) > 0)) to++;
-    for (const end = min(from + 8, n); to < end; to++) {
-      const v = list[to];
-      let j = to - 1;
-      while (j >= from && order(list[j], v) > 0) { list[j + 1] = list[j]; j--; }
-      list[j + 1] = v;
-    }
-    starts.push(from);
-    from = to;
-  }
-  let a = list, b = starts.length > 1 ? list.slice() : list;
-  // Then merge neighbours until one is left.
-  for (let count = starts.length; count > 1; count = (count + 1) >> 1) {
-    for (let r = 0; r < count; r += 2) {
-      const from = starts[r], mid = r + 1 < count ? starts[r + 1] : n, to = r + 2 < count ? starts[r + 2] : n;
-      let i = from, j = mid, k = from;
-      while (i < mid && j < to) b[k++] = order(a[i], a[j]) > 0 ? a[j++] : a[i++];
-      while (i < mid) b[k++] = a[i++];
-      while (j < to) b[k++] = a[j++];
-      starts[r >> 1] = from;
-    }
-    const t = a; a = b; b = t;
-  }
-  if (a !== list) for (let i = 0; i < n; i++) list[i] = a[i];
-  return list;
-};
-const sortValues = (values, order) => {
-  const some = [];
-  let missing = 0;
-  for (let i = 0; i < values.length; i++) if (values[i] === undefined) missing++; else some.push(values[i]);
-  const sorted = order === undefined ? host.sortTexts(some) : mergeSort(some, order);
-  while (missing-- > 0) sorted.push(undefined);
-  return sorted;
-};
-const checkOrder = (order) => { if (order !== undefined && typeof order !== "function") throw new TypeError("The comparison function must be either a function or undefined"); };
-
-const flattenInto = (out, at, o, length, depth) => {
-  for (let i = 0; i < length; i++) {
-    if (!(i in o)) continue;
-    const v = o[i];
-    if (depth > 0 && isArray(v)) at = flattenInto(out, at, v, toLength(v.length), depth - 1);
-    else put(out, at++, v);
-  }
-  return at;
-};
-
-const proto = NativeArray.prototype;
-def(proto, {
-  at(i) { const o = toObject(this), n = toLength(o.length); i = toInteger(i); return o[i < 0 ? n + i : i]; },
-  forEach(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = 0; i < n; i++) if (i in o) call(f, self, o[i], i, o); },
-  map(f, self = undefined) {
-    const o = toObject(this), n = toLength(o.length); need(f);
-    const out = arrayLike(o, n), fresh = isFresh(out);
-    for (let i = 0; i < n; i++) if (i in o) { const v = call(f, self, o[i], i, o); if (fresh) out[i] = v; else put(out, i, v); }
-    return out;
-  },
-  filter(f, self = undefined) {
-    const o = toObject(this), n = toLength(o.length); need(f);
-    const out = arrayLike(o, 0), fresh = isFresh(out);
-    let k = 0;
-    for (let i = 0; i < n; i++) if (i in o) { const v = o[i]; if (call(f, self, v, i, o)) { if (fresh) out[k++] = v; else put(out, k++, v); } }
-    return out;
-  },
-  some(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = 0; i < n; i++) if (i in o && call(f, self, o[i], i, o)) return true; return false; },
-  every(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = 0; i < n; i++) if (i in o && !call(f, self, o[i], i, o)) return false; return true; },
-  find(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = 0; i < n; i++) { const v = o[i]; if (call(f, self, v, i, o)) return v; } },
-  findIndex(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = 0; i < n; i++) if (call(f, self, o[i], i, o)) return i; return -1; },
-  findLast(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = n - 1; i >= 0; i--) { const v = o[i]; if (call(f, self, v, i, o)) return v; } },
-  findLastIndex(f, self = undefined) { const o = toObject(this), n = toLength(o.length); need(f); for (let i = n - 1; i >= 0; i--) if (call(f, self, o[i], i, o)) return i; return -1; },
-  reduce(f, first = undefined) {
-    const o = toObject(this), n = toLength(o.length); need(f);
-    let i = 0, value = first;
-    if (arguments.length < 2) { while (i < n && !(i in o)) i++; if (i >= n) throw new TypeError("Reduce of empty array with no initial value"); value = o[i++]; }
-    for (; i < n; i++) if (i in o) value = f(value, o[i], i, o);
-    return value;
-  },
-  reduceRight(f, first = undefined) {
-    const o = toObject(this), n = toLength(o.length); need(f);
-    let i = n - 1, value = first;
-    if (arguments.length < 2) { while (i >= 0 && !(i in o)) i--; if (i < 0) throw new TypeError("Reduce of empty array with no initial value"); value = o[i--]; }
-    for (; i >= 0; i--) if (i in o) value = f(value, o[i], i, o);
-    return value;
-  },
-  sort(order) {
-    checkOrder(order);
-    const o = toObject(this), n = toLength(o.length), values = [];
-    for (let i = 0; i < n; i++) if (i in o) values.push(o[i]);
-    const sorted = sortValues(values, order), count = sorted.length;
-    for (let i = 0; i < count; i++) o[i] = sorted[i];
-    for (let i = count; i < n; i++) if (i in o) drop(o, i);
-    return o;
-  },
-  flat() { const o = toObject(this), n = toLength(o.length), depth = arguments[0] === undefined ? 1 : toInteger(arguments[0]); const out = arrayLike(o, 0); flattenInto(out, 0, o, n, depth); return out; },
-  flatMap(f, self = undefined) {
-    const o = toObject(this), n = toLength(o.length); need(f);
-    const out = arrayLike(o, 0);
-    let at = 0;
-    for (let i = 0; i < n; i++) if (i in o) { const v = call(f, self, o[i], i, o); if (isArray(v)) at = flattenInto(out, at, v, toLength(v.length), 0); else put(out, at++, v); }
-    return out;
-  },
-  copyWithin(target, start) {
-    const o = toObject(this), n = toLength(o.length);
-    let to = place(target, n, 0), from = place(start, n, 0);
-    const last = place(arguments[2], n, n);
-    let count = min(last - from, n - to), step = 1;
-    if (from < to && to < from + count) { step = -1; from += count - 1; to += count - 1; }
-    for (; count > 0; count--, from += step, to += step) if (from in o) o[to] = o[from]; else drop(o, to);
-    return o;
-  },
-  toReversed() { const o = toObject(this), n = toLength(o.length), out = newArray(n); for (let i = 0; i < n; i++) out[i] = o[n - 1 - i]; return out; },
-  toSorted(order) { checkOrder(order); const o = toObject(this), n = toLength(o.length), out = newArray(n); for (let i = 0; i < n; i++) out[i] = o[i]; return sortValues(out, order); },
-  toSpliced(start, count, ...items) {
-    const o = toObject(this), n = toLength(o.length), from = place(start, n, 0);
-    const skip = arguments.length === 0 ? 0 : arguments.length === 1 ? n - from : min(max(toInteger(count), 0), n - from);
-    if (n + items.length - skip > LAST) throw new TypeError("Invalid array length");
-    const out = newArray(n + items.length - skip);
-    let k = 0;
-    for (let i = 0; i < from; i++) out[k++] = o[i];
-    for (let i = 0; i < items.length; i++) out[k++] = items[i];
-    for (let i = from + skip; i < n; i++) out[k++] = o[i];
-    return out;
-  },
-  with(index, value) {
-    const o = toObject(this), n = toLength(o.length), i = toInteger(index), at = i < 0 ? n + i : i;
-    if (at < 0 || at >= n) throw new RangeError("Invalid index : " + index);
-    const out = newArray(n);
-    for (let k = 0; k < n; k++) out[k] = k === at ? value : o[k];
-    return out;
-  },
-  keys() { return new ArrayIterator(toObject(this), 1); },
-  entries() { return new ArrayIterator(toObject(this), 2); },
-  values,
-  toLocaleString() { const o = toObject(this), n = toLength(o.length), out = []; for (let i = 0; i < n; i++) out.push(o[i] === undefined || o[i] === null ? "" : String(o[i].toLocaleString())); return out.join(","); },
-  toString() { const o = toObject(this), f = o.join; return typeof f === "function" ? call(f, o) : call(Object.prototype.toString, o); },
-});
-defineProperty(proto, Symbol.unscopables, { value: Object.assign(create(null), { at: true, copyWithin: true, entries: true, fill: true, find: true, findIndex: true, findLast: true, findLastIndex: true, flat: true, flatMap: true, includes: true, keys: true, toReversed: true, toSorted: true, toSpliced: true, values: true }), writable: false, enumerable: false, configurable: true });
-speciesGetter(NativeArray);
-
-def(NativeArray, {
-  of(...items) { const C = isConstructor(this) ? this : NativeArray; const out = new C(items.length); for (let i = 0; i < items.length; i++) put(out, i, items[i]); out.length = items.length; return out; },
-  from(source, f = undefined, self = undefined) {
-    const C = isConstructor(this) ? this : NativeArray;
-    if (f !== undefined) need(f);
-    const method = source[ITERATOR];
-    if (method !== undefined && method !== null) {
-      need(method);
-      const out = new C(), fresh = C === NativeArray;
-      let i = 0;
-      for (const v of { [ITERATOR]: () => call(method, source) }) { const w = f === undefined ? v : call(f, self, v, i); if (fresh) out[i] = w; else put(out, i, w); i++; }
-      out.length = i;
-      return out;
-    }
-    const o = toObject(source), n = toLength(o.length), fresh = C === NativeArray, out = fresh ? newArray(n) : new C(n);
-    for (let i = 0; i < n; i++) { const v = f === undefined ? o[i] : call(f, self, o[i], i); if (fresh) out[i] = v; else put(out, i, v); }
-    out.length = n;
-    return out;
-  },
-  async fromAsync(source, f = undefined, self = undefined) {
-    const C = isConstructor(this) ? this : NativeArray;
-    if (f !== undefined) need(f);
-    let i = 0;
-    if (source[ASYNC_ITERATOR] !== undefined || source[ITERATOR] !== undefined) {
-      const out = new C();
-      for await (const v of source) { put(out, i, f === undefined ? v : await call(f, self, v, i)); i++; }
-      out.length = i;
-      return out;
-    }
-    const o = toObject(source), n = toLength(o.length), out = new C(n);
-    for (; i < n; i++) { const v = await o[i]; put(out, i, f === undefined ? v : await call(f, self, v, i)); }
-    out.length = n;
-    return out;
-  },
-});
-
-// What the native methods hand over because `this` is not an ordinary array.
-const hook = (name, f) => host.setHook("array." + name, f);
-hook("push", function (...items) { const o = toObject(this); let n = toLength(o.length); if (n + items.length > LAST) throw new TypeError("Pushing elements past the maximum array length"); for (const v of items) o[n++] = v; o.length = n; return n; });
-hook("pop", function () { const o = toObject(this), n = toLength(o.length); if (n === 0) { o.length = 0; return undefined; } const v = o[n - 1]; drop(o, n - 1); o.length = n - 1; return v; });
-hook("shift", function () {
-  const o = toObject(this), n = toLength(o.length);
-  if (n === 0) { o.length = 0; return undefined; }
-  const first = o[0];
-  for (let i = 1; i < n; i++) if (i in o) o[i - 1] = o[i]; else drop(o, i - 1);
-  drop(o, n - 1); o.length = n - 1;
-  return first;
-});
-hook("unshift", function (...items) {
-  const o = toObject(this), n = toLength(o.length), k = items.length;
-  if (k > 0) {
-    if (n + k > LAST) throw new TypeError("Invalid array length");
-    for (let i = n - 1; i >= 0; i--) if (i in o) o[i + k] = o[i]; else drop(o, i + k);
-    for (let i = 0; i < k; i++) o[i] = items[i];
-  }
-  o.length = n + k;
-  return n + k;
-});
-hook("slice", function (start, end) {
-  const o = toObject(this), n = toLength(o.length), from = place(start, n, 0), to = place(end, n, n);
-  const out = arrayLike(o, max(to - from, 0));
-  let k = 0;
-  for (let i = from; i < to; i++, k++) if (i in o) put(out, k, o[i]);
-  out.length = k;
-  return out;
-});
-hook("splice", function (start, count, ...items) {
-  const o = toObject(this), n = toLength(o.length), from = place(start, n, 0), k = items.length;
-  const skip = arguments.length === 0 ? 0 : arguments.length === 1 ? n - from : min(max(toInteger(count), 0), n - from);
-  if (n + k - skip > LAST) throw new TypeError("Invalid array length");
-  const out = arrayLike(o, skip);
-  for (let i = 0; i < skip; i++) if (from + i in o) put(out, i, o[from + i]);
-  out.length = skip;
-  if (k < skip) { for (let i = from; i < n - skip; i++) if (i + skip in o) o[i + k] = o[i + skip]; else drop(o, i + k); for (let i = n; i > n - skip + k; i--) drop(o, i - 1); }
-  else if (k > skip) for (let i = n - skip; i > from; i--) if (i + skip - 1 in o) o[i + k - 1] = o[i + skip - 1]; else drop(o, i + k - 1);
-  for (let i = 0; i < k; i++) o[from + i] = items[i];
-  o.length = n - skip + k;
-  return out;
-});
-hook("concat", function (...items) {
-  const o = toObject(this), out = arrayLike(o, 0);
-  let k = 0;
-  for (const v of [o, ...items]) {
-    const wish = isObject(v) ? v[Symbol.isConcatSpreadable] : false;
-    if (isObject(v) && (wish === undefined ? isArray(v) : wish)) { const n = toLength(v.length); if (k + n > LAST) throw new TypeError("Invalid array length"); for (let i = 0; i < n; i++, k++) if (i in v) put(out, k, v[i]); }
-    else put(out, k++, v);
-  }
-  out.length = k;
-  return out;
-});
-const joining = new Set();
-hook("join", function (by) {
-  const o = toObject(this), n = toLength(o.length);
-  by = by === undefined ? "," : `${by}`;
-  if (joining.has(o)) return "";
-  joining.add(o);
-  try { let out = ""; for (let i = 0; i < n; i++) { if (i > 0) out += by; const v = o[i]; if (v !== undefined && v !== null) out += `${v}`; } return out; } finally { joining.delete(o); }
-});
-hook("reverse", function () {
-  const o = toObject(this), n = toLength(o.length);
-  for (let i = 0, j = n - 1; i < j; i++, j--) { const a = i in o, x = a ? o[i] : undefined, b = j in o, y = b ? o[j] : undefined; if (b) o[i] = y; else if (a) drop(o, i); if (a) o[j] = x; else if (b) drop(o, j); }
-  return o;
-});
-hook("indexOf", function (v, start) { const o = toObject(this), n = toLength(o.length); if (n === 0) return -1; for (let i = place(start, n, 0); i < n; i++) if (i in o && o[i] === v) return i; return -1; });
-hook("lastIndexOf", function (v, start) { const o = toObject(this), n = toLength(o.length); if (n === 0) return -1; let i = arguments.length > 1 ? toInteger(start) : n - 1; i = i < 0 ? n + i : min(i, n - 1); for (; i >= 0; i--) if (i in o && o[i] === v) return i; return -1; });
-hook("includes", function (v, start) { const o = toObject(this), n = toLength(o.length); if (n === 0) return false; for (let i = place(start, n, 0); i < n; i++) { const x = o[i]; if (x === v || (x !== x && v !== v)) return true; } return false; });
-hook("fill", function (v, start, end) { const o = toObject(this), n = toLength(o.length), from = place(start, n, 0), to = place(end, n, n); for (let i = from; i < to; i++) o[i] = v; return o; });
-
-// Object and Function
-
-const defineAll = (o, properties) => {
-  properties = toObject(properties);
-  const list = [];
-  for (const key of ownKeys(properties)) { const d = getOwnPropertyDescriptor(properties, key); if (d !== undefined && d.enumerable) list.push([key, properties[key]]); }
-  for (const [key, d] of list) defineProperty(o, key, d);
-  return o;
-};
-def(Object, {
-  create(proto, properties) { const o = create(proto); return properties === undefined ? o : defineAll(o, properties); },
-  defineProperties(o, properties) { if (!isObject(o)) throw new TypeError("Object.defineProperties called on non-object"); return defineAll(o, properties); },
-  getOwnPropertyDescriptors(o) { o = toObject(o); const out = {}; for (const key of ownKeys(o)) { const d = getOwnPropertyDescriptor(o, key); if (d !== undefined) defineProperty(out, key, { value: d, writable: true, enumerable: true, configurable: true }); } return out; },
-  fromEntries(entries) {
-    if (entries === undefined || entries === null) throw new TypeError(`${entries} is not iterable`);
-    const out = {};
-    for (const e of entries) { if (!isObject(e)) throw new TypeError(`Iterator value ${show(e)} is not an entry object`); const k = e[0], v = e[1]; defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true }); }
-    return out;
-  },
-  groupBy(items, f) {
-    if (items === undefined || items === null) throw new TypeError(`${items} is not iterable`);
-    need(f);
-    const out = create(null);
-    let i = 0;
-    for (const v of items) { const k = f(v, i++), key = typeof k === "symbol" ? k : `${k}`; if (key in out) out[key].push(v); else out[key] = [v]; }
-    return out;
-  },
-});
-const own = (o, key) => { do { const d = getOwnPropertyDescriptor(o, key); if (d) return d; o = getPrototypeOf(o); } while (o); };
-def(Object.prototype, {
-  toLocaleString() { return this.toString(); },
-  __defineGetter__(key, get) { defineProperty(toObject(this), key, { get: need(get), enumerable: true, configurable: true }); },
-  __defineSetter__(key, set) { defineProperty(toObject(this), key, { set: need(set), enumerable: true, configurable: true }); },
-  __lookupGetter__(key) { return own(toObject(this), key)?.get; },
-  __lookupSetter__(key) { return own(toObject(this), key)?.set; },
-  get __proto__() { return getPrototypeOf(this); },
-  set __proto__(proto) { if (this === undefined || this === null) throw new TypeError("Object.prototype.__proto__ called on null or undefined"); if (isObject(this) && (isObject(proto) || proto === null)) setPrototypeOf(this, proto); },
-});
-host.setHook("setProto", getOwnPropertyDescriptor(Object.prototype, "__proto__").set); // machine code knows what it does
-def(Reflect, { getPrototypeOf(o) { if (!isObject(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object"); return getPrototypeOf(o); }, isExtensible(o) { if (!isObject(o)) throw new TypeError("Reflect.isExtensible called on non-object"); return Object.isExtensible(o); }, getOwnPropertyDescriptor(o, key) { if (!isObject(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object"); return getOwnPropertyDescriptor(o, key); } });
-tag(Reflect, "Reflect"); tag(Math, "Math"); tag(JSON, "JSON");
-
-const poison = { get() { throw new TypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions"); } }.get;
-for (const key of ["caller", "arguments"]) defineProperty(Function.prototype, key, { get: poison, set: poison, enumerable: false, configurable: true });
-// The constructors of the other kinds of functions, reachable only through their functions.
-const kinds = [[function* () {}, "GeneratorFunction", "function*", generatorProto], [async function () {}, "AsyncFunction", "async function", null], [async function* () {}, "AsyncGeneratorFunction", "async function*", asyncGeneratorProto]];
-for (const [sample, name, words, instances] of kinds) {
-  const proto = getPrototypeOf(sample);
-  const C = { [name]: function (...args) { const body = args.length ? args.pop() : ""; return (0, eval)(`(${words} anonymous(${args.join(",")}\n) {\n${body}\n})`); } }[name];
-  setPrototypeOf(C, Function);
-  defineProperty(C, "prototype", { value: proto, writable: false, enumerable: false, configurable: false });
-  defineProperty(C, "length", { value: 1, writable: false, enumerable: false, configurable: true });
-  defineProperty(proto, "constructor", { value: C, writable: false, enumerable: false, configurable: true });
-  tag(proto, name);
-  if (instances !== null) { defineProperty(proto, "prototype", { value: instances, writable: false, enumerable: false, configurable: true }); defineProperty(instances, "constructor", { value: proto, writable: false, enumerable: false, configurable: true }); }
-}
-
-// Numbers
-
-constant(Number, { MAX_SAFE_INTEGER: LAST, MIN_SAFE_INTEGER: -LAST, MAX_VALUE: 1.7976931348623157e308, MIN_VALUE: 5e-324, EPSILON: 2 ** -52, POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, NaN });
-constant(Math, { E: 2.718281828459045, LN10: 2.302585092994046, LN2: 0.6931471805599453, LOG10E: 0.4342944819032518, LOG2E: 1.4426950408889634, PI: 3.141592653589793, SQRT1_2: 0.7071067811865476, SQRT2: 1.4142135623730951 });
-def(Number, {
-  isFinite(n) { return typeof n === "number" && n - n === 0; }, isNaN(n) { return typeof n === "number" && n !== n; },
-  isInteger(n) { return typeof n === "number" && n - n === 0 && floor(n) === n; },
-  isSafeInteger(n) { return typeof n === "number" && n - n === 0 && floor(n) === n && Math.abs(n) <= LAST; },
-  parseInt, parseFloat,
-});
-
-// Errors
-
-const errorProto = Error.prototype;
-for (const E of [Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError]) {
-  const name = E.name;
-  defineProperty(E.prototype, "name", { value: name, writable: true, enumerable: false, configurable: true });
-  defineProperty(E.prototype, "message", { value: "", writable: true, enumerable: false, configurable: true });
-  if (E !== Error) setPrototypeOf(E, Error);
-}
-def(errorProto, { toString() {
-  if (!isObject(this)) throw new TypeError("Error.prototype.toString requires that 'this' be a JSReceiver");
-  const name = this.name === undefined ? "Error" : String(this.name), message = this.message === undefined ? "" : String(this.message);
-  return name === "" ? message : message === "" ? name : `${name}: ${message}`;
-} });
-def(Error, { captureStackTrace(o) { const at = new Error().stack; let head; try { head = `${call(errorProto.toString, o)}`; } catch { head = "Error"; } defineProperty(o, "stack", { value: head + at.slice(at.indexOf("\n") < 0 ? at.length : at.indexOf("\n")), writable: true, enumerable: false, configurable: true }); }, isError(e) { return host.isClass(e, "Error"); } });
-Error.stackTraceLimit = 10;
-function AggregateError(errors, message) {
-  const made = message === undefined ? new Error() : new Error(message, arguments[2]);
-  setPrototypeOf(made, new.target === undefined ? AggregateError.prototype : new.target.prototype ?? AggregateError.prototype);
-  defineProperty(made, "errors", { value: [...errors], writable: true, enumerable: false, configurable: true });
-  return made;
-}
-setPrototypeOf(AggregateError, Error);
-defineProperty(AggregateError, "prototype", { value: create(errorProto), writable: false });
-def(AggregateError.prototype, { constructor: AggregateError, name: "AggregateError", message: "" });
-expose({ AggregateError });
-
-// Promises
-
-const isPromise = (p) => host.isClass(p, "Promise");
-/** A promise of class `C` and the functions that settle it. */
-const capability = (C) => {
-  if (C === NativePromise) { let resolve, reject; const promise = new NativePromise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
-  if (!isConstructor(C)) throw new TypeError(`${show(C)} is not a constructor`);
-  let resolve, reject;
-  const promise = new C((a, b) => { if (resolve !== undefined || reject !== undefined) throw new TypeError("Promise executor has already been invoked with non-undefined arguments"); resolve = a; reject = b; });
-  need(resolve); need(reject);
-  return { promise, resolve, reject };
-};
-const resolveWith = (C, value) => {
-  if (C === NativePromise) return host.promiseResolve(value);
-  if (isPromise(value) && value.constructor === C) return value;
-  const c = capability(C);
-  c.resolve(value);
-  return c.promise;
-};
-def(NativePromise.prototype, {
-  then(done, failed) {
-    if (!isPromise(this)) throw new TypeError(`Method Promise.prototype.then called on incompatible receiver ${show(this)}`);
-    const C = this.constructor === NativePromise ? NativePromise : speciesOf(this, NativePromise);
-    if (C === NativePromise) return host.promiseThen(this, done, failed);
-    const c = capability(C);
-    const run = (f, other) => typeof f === "function" ? (v) => { let r; try { r = f(v); } catch (e) { c.reject(e); return; } c.resolve(r); } : other;
-    host.promiseThen(this, run(done, c.resolve), run(failed, c.reject));
-    return c.promise;
-  },
-  catch(failed) { return this.then(undefined, failed); },
-  finally(f) {
-    if (!isObject(this)) throw new TypeError("Promise.prototype.finally called on a non-object");
-    const C = speciesOf(this, NativePromise);
-    if (typeof f !== "function") return this.then(f, f);
-    return this.then((v) => resolveWith(C, f()).then(() => v), (e) => resolveWith(C, f()).then(() => { throw e; }));
-  },
-});
-tag(NativePromise.prototype, "Promise");
-speciesGetter(NativePromise);
-/** What `all`, `any` and `allSettled` share: wait for each, collect, finish when none is left. */
-const gather = (C, items, body) => {
-  const c = capability(C);
-  try {
-    const resolve = need(C.resolve), values = [];
-    let left = 1, i = 0;
-    const finish = () => { if (--left === 0) body.end(c, values); };
-    for (const item of items) {
-      const at = i++;
-      values.push(undefined);
-      left++;
-      const once = (g) => { let used = false; return (v) => { if (used) return; used = true; values[at] = g(v); finish(); }; };
-      const [done, failed] = body.each(c, once);
-      call(resolve, C, item).then(done, failed);
-    }
-    finish();
-  } catch (e) { c.reject(e); }
-  return c.promise;
-};
-def(NativePromise, {
-  resolve(value) { if (!isObject(this)) throw new TypeError("PromiseResolve called on non-object"); return resolveWith(this, value); },
-  reject(error) { if (this === NativePromise) return host.promiseReject(error); const c = capability(this); c.reject(error); return c.promise; },
-  all(items) { return gather(this, items, { each: (c, once) => [once((v) => v), c.reject], end: (c, values) => c.resolve(values) }); },
-  allSettled(items) { return gather(this, items, { each: (c, once) => { let used = false; const f = once((x) => x); const g = (make) => (v) => { if (used) return; used = true; f(make(v)); }; return [g((value) => ({ status: "fulfilled", value })), g((reason) => ({ status: "rejected", reason }))]; }, end: (c, values) => c.resolve(values) }); },
-  any(items) { return gather(this, items, { each: (c, once) => [c.resolve, once((e) => e)], end: (c, errors) => c.reject(new AggregateError(errors, "All promises were rejected")) }); },
-  race(items) { const c = capability(this); try { const resolve = need(this.resolve); for (const item of items) call(resolve, this, item).then(c.resolve, c.reject); } catch (e) { c.reject(e); } return c.promise; },
-  withResolvers() { const c = capability(this); return { promise: c.promise, resolve: c.resolve, reject: c.reject }; },
-  try(f, ...args) { const c = capability(this); try { c.resolve(f(...args)); } catch (e) { c.reject(e); } return c.promise; },
-});
-
-// Weak collections keep the value on the key, under a name only they know.
-
-const weakClass = (name, methods) => {
-  const C = class {
-    #key = host.weakKey();
-    constructor(items = undefined) {
-      if (items === undefined || items === null) return;
-      const add = need(name === "WeakMap" ? this.set : this.add);
-      for (const item of items) if (name === "WeakMap") { if (!isObject(item)) throw new TypeError(`Iterator value ${show(item)} is not an entry object`); call(add, this, item[0], item[1]); } else call(add, this, item);
-    }
-    static key(o) { return o.#key; }
-  };
-  const key = C.key;
-  delete C.key;
-  defineProperty(C, "name", { value: name, configurable: true });
-  defineProperty(C, "length", { value: 0, configurable: true });
-  def(C.prototype, methods(key));
-  tag(C.prototype, name);
-  return C;
-};
-const canBeWeak = (k, what) => { if (!isObject(k)) throw new TypeError(`Invalid value used ${what}`); };
-const WeakMap = weakClass("WeakMap", (key) => ({
-  get(k) { return host.weakGet(k, key(this)); }, has(k) { return host.weakHas(k, key(this)); }, delete(k) { return host.weakDelete(k, key(this)); },
-  set(k, v) { const id = key(this); canBeWeak(k, "as weak map key"); host.weakSet(k, id, v); return this; },
-}));
-const WeakSet = weakClass("WeakSet", (key) => ({
-  has(k) { return host.weakHas(k, key(this)); }, delete(k) { return host.weakDelete(k, key(this)); },
-  add(k) { const id = key(this); canBeWeak(k, "in weak set"); host.weakSet(k, id, true); return this; },
-}));
-// These hold their target for good: a script cannot tell, it only costs memory.
-class WeakRef { #target; constructor(target) { canBeWeak(target, "as WeakRef target"); this.#target = target; } deref() { return this.#target; } }
-tag(WeakRef.prototype, "WeakRef");
-class FinalizationRegistry { constructor(f) { need(f); } register(target) { canBeWeak(target, "for FinalizationRegistry"); } unregister() { return false; } }
-tag(FinalizationRegistry.prototype, "FinalizationRegistry");
-expose({ WeakMap, WeakSet, WeakRef, FinalizationRegistry });
-helperState = new WeakMap(); wrapped = new WeakMap();
-
-// JSON.parse with a second argument
-
-const parseJson = JSON.parse;
-
-/** Whether `value` is still what was read from the text `written`. */
-const isAsWritten = (value, written) => typeof value === "string" && value.length + 2 === written.length ? `"${value}"` === written : typeof value === "number" ? value === value && is(+written, value) : is(parseJson(written), value);
-
-/** `written` comes from `JsonReader`: a text, or a list of an object and the same for what is in it. */
-const revive = (holder, key, f, written) => {
-  const value = holder[key];
-  if (isObject(value)) {
-    // Nothing is known about an object that a function put here, or about what it added.
-    const inside = typeof written === "object" && written[0] === value ? written[1] : undefined, known = inside === undefined ? 0 : isArray(inside) ? inside.length : Infinity;
-    const set = (k, i) => { const v = revive(value, k, f, i < known ? inside[k] : undefined); if (v === undefined) Reflect.deleteProperty(value, k); else Reflect.defineProperty(value, k, { value: v, writable: true, enumerable: true, configurable: true }); };
-    if (isArray(value)) { const n = toLength(value.length); for (let i = 0; i < n; i++) set(String(i), i); } else for (const k of Object.keys(value)) set(k, 0);
-    return call(f, holder, key, value, {});
-  }
-  return call(f, holder, key, value, typeof written === "string" && isAsWritten(value, written) ? { source: written } : {});
-};
-host.setHook("json.revive", (value, f, written) => revive({ "": value }, "", f, written));
-
-defineProperty(window, "globalThis", { value: window, writable: true, enumerable: false, configurable: true });
+// Memory that threads share is only for pages that nobody else has a part in, and we have none of those.
+delete window.SharedArrayBuffer;
 })
 "##),
-    ("10_text.js", r#"// What strings and regular expressions do together.
-//
-// The standard lets a page replace almost every step: `exec`, `flags`, `Symbol.replace`. As long as
-// nobody did, the work is done in Blood in one go.
-(function (host, window) {
-"use strict";
-const { def, constant, toObject, toInteger, isObject, call, speciesOf, iteratorClass } = host;
-const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
-const { match: MATCH, matchAll: MATCH_ALL, replace: REPLACE, search: SEARCH, split: SPLIT } = Symbol;
-const NativeRegExp = RegExp, proto = RegExp.prototype, nativeExec = proto.exec;
-const max = Math.max, min = Math.min;
-
-const FLAGS = [["hasIndices", "d"], ["global", "g"], ["ignoreCase", "i"], ["multiline", "m"], ["dotAll", "s"], ["unicode", "u"], ["unicodeSets", "v"], ["sticky", "y"]];
-for (const [name, letter] of FLAGS) {
-  const get = getOwnPropertyDescriptor({ get [name]() { const flags = host.regexFlags(this); if (flags === undefined) { if (this === proto) return undefined; throw new TypeError(`RegExp.prototype.${name} getter called on non-RegExp object`); } return flags.includes(letter); } }, name).get;
-  defineProperty(proto, name, { get, enumerable: false, configurable: true });
-}
-const flagsGetter = getOwnPropertyDescriptor({ get flags() { if (!isObject(this)) throw new TypeError("RegExp.prototype.flags getter called on non-object"); let out = ""; for (const [name, letter] of FLAGS) if (this[name]) out += letter; return out; } }, "flags").get;
-defineProperty(proto, "flags", { get: flagsGetter, enumerable: false, configurable: true });
-const shown = (text) => {
-  let out = "", inClass = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\\") { out += c + (text[++i] ?? ""); if (text[i] === "\n") out = out.slice(0, -1) + "n"; continue; }
-    if (c === "[") inClass = true; else if (c === "]") inClass = false;
-    out += c === "/" && !inClass ? "\\/" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\u2028" ? "\\u2028" : c === "\u2029" ? "\\u2029" : c;
-  }
-  return out;
-};
-const untouched = { exec: nativeExec, flags: flagsGetter, global: getOwnPropertyDescriptor(proto, "global").get };
-/** Whether `r` behaves the way it was built, so that the native code may do it all. */
-const isPlain = (r) => host.regexFlags(r) !== undefined && getPrototypeOf(r) === proto && r.exec === nativeExec && !Object.hasOwn(r, "flags") && !Object.hasOwn(r, "global")
-  && getOwnPropertyDescriptor(proto, "flags")?.get === untouched.flags && getOwnPropertyDescriptor(proto, "global")?.get === untouched.global;
-const exec = (r, text) => {
-  const f = r.exec;
-  if (typeof f === "function" && f !== nativeExec) { const m = call(f, r, text); if (m !== null && !isObject(m)) throw new TypeError("object null is not a function"); return m; }
-  return call(nativeExec, r, text);
-};
-const stepOn = (text, i, unicode) => { if (!unicode || i + 1 >= text.length) return i + 1; const c = text.charCodeAt(i), d = text.charCodeAt(i + 1); return c >= 0xd800 && c < 0xdc00 && d >= 0xdc00 && d < 0xe000 ? i + 2 : i + 1; };
-const toLength = (v) => { v = toInteger(v); return v <= 0 ? 0 : min(v, 9007199254740991); };
-const needObject = (r, name) => { if (!isObject(r)) throw new TypeError(`RegExp.prototype.${name} called on incompatible receiver`); };
-
-/** Fills in `$1`, `$&`, `$<name>` and so on. */
-const fillIn = (template, text, at, matched, groups, named) => {
-  let out = "";
-  for (let i = 0; i < template.length; i++) {
-    const c = template[i], n = template[i + 1];
-    if (c !== "$" || n === undefined) { out += c; continue; }
-    if (n === "$") { out += "$"; i++; } else if (n === "&") { out += matched; i++; }
-    else if (n === "`") { out += text.slice(0, at); i++; } else if (n === "'") { out += text.slice(min(at + matched.length, text.length)); i++; }
-    else if (n >= "0" && n <= "9") {
-      let size = 1, k = +n;
-      const second = template[i + 2];
-      if (second >= "0" && second <= "9" && second !== undefined && k * 10 + +second <= groups.length && k * 10 + +second > 0) { k = k * 10 + +second; size = 2; }
-      if (k === 0 || k > groups.length) { out += "$"; continue; }
-      out += groups[k - 1] ?? ""; i += size;
-    } else if (n === "<" && named !== undefined) {
-      const end = template.indexOf(">", i);
-      if (end < 0) { out += "$"; continue; }
-      const v = named[template.slice(i + 2, end)];
-      out += v === undefined ? "" : String(v); i = end;
-    } else out += "$";
-  }
-  return out;
-};
-
-class RegExpStringIterator {
-  #r; #text; #global; #unicode; #done = false;
-  constructor(r, text, global, unicode) { this.#r = r; this.#text = text; this.#global = global; this.#unicode = unicode; }
-  next() {
-    if (this.#done) return { value: undefined, done: true };
-    const m = exec(this.#r, this.#text);
-    if (m === null) { this.#done = true; return { value: undefined, done: true }; }
-    if (!this.#global) this.#done = true;
-    else if (String(m[0]) === "") this.#r.lastIndex = stepOn(this.#text, toLength(this.#r.lastIndex), this.#unicode);
-    return { value: m, done: false };
-  }
-}
-iteratorClass(RegExpStringIterator, "RegExp String Iterator");
-
-def(proto, {
-  get source() { const s = host.regexSource(this); if (s === undefined) { if (this === proto) return "(?:)"; throw new TypeError("RegExp.prototype.source getter called on non-RegExp object"); } return s === "" ? "(?:)" : shown(s); },
-  test(text) { needObject(this, "test"); return exec(this, String(text)) !== null; },
-  toString() { needObject(this, "toString"); return `/${this.source}/${this.flags}`; },
-  compile() { return this; },
-  [MATCH](text) {
-    needObject(this, "@@match"); text = String(text);
-    const flags = String(this.flags);
-    if (!flags.includes("g")) return exec(this, text);
-    const unicode = flags.includes("u") || flags.includes("v"), out = [];
-    this.lastIndex = 0;
-    for (;;) {
-      const m = exec(this, text);
-      if (m === null) return out.length === 0 ? null : out;
-      const whole = String(m[0]);
-      out.push(whole);
-      if (whole === "") this.lastIndex = stepOn(text, toLength(this.lastIndex), unicode);
-    }
-  },
-  [MATCH_ALL](text) {
-    needObject(this, "@@matchAll"); text = String(text);
-    const C = speciesOf(this, NativeRegExp), flags = String(this.flags), r = new C(this, flags);
-    r.lastIndex = toLength(this.lastIndex);
-    return new RegExpStringIterator(r, text, flags.includes("g"), flags.includes("u") || flags.includes("v"));
-  },
-  [SEARCH](text) {
-    needObject(this, "@@search"); text = String(text);
-    const before = this.lastIndex;
-    if (!Object.is(before, 0)) this.lastIndex = 0;
-    const m = exec(this, text);
-    if (!Object.is(this.lastIndex, before)) this.lastIndex = before;
-    return m === null ? -1 : m.index;
-  },
-  [REPLACE](text, by) {
-    needObject(this, "@@replace");
-    if (isPlain(this)) return host.regexReplace(this, String(text), by);
-    text = String(text);
-    const isCall = typeof by === "function";
-    if (!isCall) by = String(by);
-    const flags = String(this.flags), global = flags.includes("g"), unicode = flags.includes("u") || flags.includes("v");
-    if (global) this.lastIndex = 0;
-    const found = [];
-    for (;;) {
-      const m = exec(this, text);
-      if (m === null) break;
-      found.push(m);
-      if (!global) break;
-      if (String(m[0]) === "") this.lastIndex = stepOn(text, toLength(this.lastIndex), unicode);
-    }
-    let out = "", from = 0;
-    for (const m of found) {
-      const matched = String(m[0]), at = max(min(toInteger(m.index), text.length), 0), groups = [], n = toLength(m.length);
-      for (let i = 1; i < n; i++) groups.push(m[i] === undefined ? undefined : String(m[i]));
-      let named = m.groups, put;
-      if (isCall) { const args = [matched, ...groups, at, text]; if (named !== undefined) args.push(named); put = String(by(...args)); }
-      else { if (named !== undefined) named = toObject(named); put = fillIn(by, text, at, matched, groups, named); }
-      if (at >= from) { out += text.slice(from, at) + put; from = at + matched.length; }
-    }
-    return from >= text.length ? out : out + text.slice(from);
-  },
-  [SPLIT](text, limit) {
-    needObject(this, "@@split");
-    if (isPlain(this) && this.constructor === NativeRegExp) return host.regexSplit(this, String(text), limit);
-    text = String(text);
-    const C = speciesOf(this, NativeRegExp), flags = String(this.flags), unicode = flags.includes("u") || flags.includes("v");
-    const r = new C(this, flags.includes("y") ? flags : flags + "y"), out = [], most = limit === undefined ? 4294967295 : limit >>> 0;
-    if (most === 0) return out;
-    if (text.length === 0) { if (exec(r, text) === null) out.push(text); return out; }
-    let from = 0, at = 0;
-    while (at < text.length) {
-      r.lastIndex = at;
-      const m = exec(r, text);
-      let end;
-      if (m === null || (end = min(toLength(r.lastIndex), text.length)) === from) { at = stepOn(text, at, unicode); continue; }
-      out.push(text.slice(from, at));
-      if (out.length === most) return out;
-      from = end;
-      for (let i = 1; i < toLength(m.length); i++) { out.push(m[i]); if (out.length === most) return out; }
-      at = from;
-    }
-    out.push(text.slice(from));
-    return out;
-  },
-});
-host.species(NativeRegExp);
-def(NativeRegExp, { escape(text) {
-  if (typeof text !== "string") throw new TypeError("Regular expression source must be a string");
-  let out = "", isFirst = true;
-  for (const c of text) {
-    const code = c.codePointAt(0);
-    if (isFirst && /[0-9A-Za-z]/.test(c)) out += "\\x" + code.toString(16).padStart(2, "0");
-    else if ("^$\\.*+?()[]{}|/".includes(c)) out += "\\" + c;
-    else if ("\t\n\v\f\r".includes(c)) out += "\\" + "tnvfr"["\t\n\v\f\r".indexOf(c)];
-    else if (",-=<>#&!%:;@~'`\"".includes(c) || /\s/.test(c) || (code >= 0xd800 && code < 0xe000)) out += code < 256 ? "\\x" + code.toString(16).padStart(2, "0") : "\\u" + code.toString(16).padStart(4, "0");
-    else out += c;
-    isFirst = false;
-  }
-  return out;
-} });
-
-const isRegex = (v) => { if (!isObject(v)) return false; const m = v[MATCH]; return m !== undefined ? !!m : host.regexFlags(v) !== undefined; };
-const need = (self, name) => { if (self === undefined || self === null) throw new TypeError(`String.prototype.${name} called on null or undefined`); };
-/** Lets the argument do the work if it knows how. */
-const delegate = (value, symbol) => { if (!isObject(value)) return undefined; const f = value[symbol]; return f === undefined || f === null ? undefined : host.needFunction(f); };
-def(String.prototype, {
-  match(r) { need(this, "match"); const f = delegate(r, MATCH); return f ? call(f, r, this) : new NativeRegExp(r)[MATCH](String(this)); },
-  matchAll(r) {
-    need(this, "matchAll");
-    if (isRegex(r)) { const flags = r.flags; if (flags === undefined || flags === null || !String(flags).includes("g")) throw new TypeError("String.prototype.matchAll called with a non-global RegExp argument"); }
-    const f = delegate(r, MATCH_ALL);
-    return f ? call(f, r, this) : new NativeRegExp(r, "g")[MATCH_ALL](String(this));
-  },
-  search(r) { need(this, "search"); const f = delegate(r, SEARCH); return f ? call(f, r, this) : new NativeRegExp(r)[SEARCH](String(this)); },
-  replace(what, by) { need(this, "replace"); const f = delegate(what, REPLACE); return f ? call(f, what, this, by) : host.replaceText(String(this), String(what), by, false); },
-  replaceAll(what, by) {
-    need(this, "replaceAll");
-    if (isRegex(what)) { const flags = what.flags; if (flags === undefined || flags === null || !String(flags).includes("g")) throw new TypeError("replaceAll must be called with a global RegExp"); }
-    const f = delegate(what, REPLACE);
-    return f ? call(f, what, this, by) : host.replaceText(String(this), String(what), by, true);
-  },
-  split(by, limit) { need(this, "split"); const f = delegate(by, SPLIT); return f ? call(f, by, this, limit) : host.splitText(String(this), by, limit); },
-  isWellFormed() { need(this, "isWellFormed"); return host.badUnit(String(this)) < 0; },
-  toWellFormed() { need(this, "toWellFormed"); let s = String(this), i; while ((i = host.badUnit(s)) >= 0) s = s.slice(0, i) + "\ufffd" + s.slice(i + 1); return s; },
-});
-const html = (name, attr) => { const f = { [name](v) { need(this, name); return attr ? `<${html.tags[name]} ${attr}="${String(v).replaceAll('"', "&quot;")}">${this}</${html.tags[name]}>` : `<${html.tags[name]}>${this}</${html.tags[name]}>`; } }; if (!attr) defineProperty(f[name], "length", { value: 0, configurable: true }); def(String.prototype, f); };
-html.tags = { anchor: "a", big: "big", blink: "blink", bold: "b", fixed: "tt", fontcolor: "font", fontsize: "font", italics: "i", link: "a", small: "small", strike: "strike", sub: "sub", sup: "sup" };
-for (const name of Object.keys(html.tags)) html(name, { anchor: "name", fontcolor: "color", fontsize: "size", link: "href" }[name]);
-host.alias(String.prototype, "trimLeft", "trimStart"); host.alias(String.prototype, "trimRight", "trimEnd");
-def(String, { raw(strings, ...values) { const raw = toObject(toObject(strings).raw), n = toLength(raw.length); let out = ""; for (let i = 0; i < n; i++) { out += String(raw[i]); if (i + 1 < n && i < values.length) out += String(values[i]); } return out; } });
-def(window, {
-  escape(text) { text = String(text); let out = ""; for (let i = 0; i < text.length; i++) { const c = text[i], n = text.charCodeAt(i); out += /[A-Za-z0-9@*_+\-./]/.test(c) ? c : n < 256 ? "%" + n.toString(16).toUpperCase().padStart(2, "0") : "%u" + n.toString(16).toUpperCase().padStart(4, "0"); } return out; },
-  unescape(text) { return String(text).replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, (_, a, b) => String.fromCharCode(parseInt(a ?? b, 16))); },
-});
-})
-"#),
-    ("19_zones.js", r#"// Made by tools/zones.mjs from the time zone database, which is in the public domain.
-(function (host) {
-/** Each line is a rule as POSIX writes it for `TZ`, and the zones that follow it. The past is not in here. */
-host.zoneRules = `<+00>0 Africa/Casablanca Africa/El_Aaiun
-<+00>0<+02>-2,M3.5.0/1,M10.5.0/3 Antarctica/Troll
-<+01>-1 Etc/GMT-1
-<+02>-2 Etc/GMT-2
-<+0330>-3:30 Asia/Tehran Iran
-<+03>-3 Antarctica/Syowa Asia/Aden Asia/Amman Asia/Baghdad Asia/Bahrain Asia/Damascus Asia/Istanbul Asia/Kuwait Asia/Qatar Asia/Riyadh Etc/GMT-3 Europe/Istanbul Europe/Minsk Turkey
-<+0430>-4:30 Asia/Kabul
-<+04>-4 Asia/Baku Asia/Dubai Asia/Muscat Asia/Tbilisi Asia/Yerevan Etc/GMT-4 Europe/Astrakhan Europe/Samara Europe/Saratov Europe/Ulyanovsk Indian/Mahe Indian/Mauritius Indian/Reunion
-<+0530>-5:30 Asia/Colombo
-<+0545>-5:45 Asia/Kathmandu Asia/Katmandu
-<+05>-5 Antarctica/Mawson Antarctica/Vostok Asia/Almaty Asia/Aqtau Asia/Aqtobe Asia/Ashgabat Asia/Ashkhabad Asia/Atyrau Asia/Dushanbe Asia/Oral Asia/Qostanay Asia/Qyzylorda Asia/Samarkand Asia/Tashkent Asia/Yekaterinburg Etc/GMT-5 Indian/Kerguelen Indian/Maldives
-<+0630>-6:30 Asia/Rangoon Asia/Yangon Indian/Cocos
-<+06>-6 Asia/Bishkek Asia/Dacca Asia/Dhaka Asia/Kashgar Asia/Omsk Asia/Thimbu Asia/Thimphu Asia/Urumqi Etc/GMT-6 Indian/Chagos
-<+07>-7 Antarctica/Davis Asia/Bangkok Asia/Barnaul Asia/Ho_Chi_Minh Asia/Hovd Asia/Krasnoyarsk Asia/Novokuznetsk Asia/Novosibirsk Asia/Phnom_Penh Asia/Saigon Asia/Tomsk Asia/Vientiane Etc/GMT-7 Indian/Christmas
-<+0845>-8:45 Australia/Eucla
-<+08>-8 Antarctica/Casey Asia/Brunei Asia/Choibalsan Asia/Irkutsk Asia/Kuala_Lumpur Asia/Kuching Asia/Singapore Asia/Ulaanbaatar Asia/Ulan_Bator Etc/GMT-8 Singapore
-<+09>-9 Asia/Chita Asia/Dili Asia/Khandyga Asia/Yakutsk Etc/GMT-9 Pacific/Palau
-<+1030>-10:30<+11>-11,M10.1.0,M4.1.0 Australia/LHI Australia/Lord_Howe
-<+10>-10 Antarctica/DumontDUrville Asia/Ust-Nera Asia/Vladivostok Etc/GMT-10 Pacific/Chuuk Pacific/Port_Moresby Pacific/Truk Pacific/Yap
-<+11>-11 Asia/Magadan Asia/Sakhalin Asia/Srednekolymsk Etc/GMT-11 Pacific/Bougainville Pacific/Efate Pacific/Guadalcanal Pacific/Kosrae Pacific/Noumea Pacific/Pohnpei Pacific/Ponape
-<+11>-11<+12>,M10.1.0,M4.1.0/3 Pacific/Norfolk
-<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45 NZ-CHAT Pacific/Chatham
-<+12>-12 Asia/Anadyr Asia/Kamchatka Etc/GMT-12 Kwajalein Pacific/Fiji Pacific/Funafuti Pacific/Kwajalein Pacific/Majuro Pacific/Nauru Pacific/Tarawa Pacific/Wake Pacific/Wallis
-<+13>-13 Etc/GMT-13 Pacific/Apia Pacific/Enderbury Pacific/Fakaofo Pacific/Kanton Pacific/Tongatapu
-<+14>-14 Etc/GMT-14 Pacific/Kiritimati
-<-00>0 Factory
-<-01>1 Atlantic/Cape_Verde Etc/GMT+1
-<-01>1<+00>,M3.5.0/0,M10.5.0/1 Atlantic/Azores
-<-02>2 America/Noronha Atlantic/South_Georgia Brazil/DeNoronha Etc/GMT+2
-<-02>2<-01>,M3.5.0/-1,M10.5.0/0 America/Godthab America/Nuuk America/Scoresbysund
-<-03>3 America/Araguaina America/Argentina/Buenos_Aires America/Argentina/Catamarca America/Argentina/ComodRivadavia America/Argentina/Cordoba America/Argentina/Jujuy America/Argentina/La_Rioja America/Argentina/Mendoza America/Argentina/Rio_Gallegos America/Argentina/Salta America/Argentina/San_Juan America/Argentina/San_Luis America/Argentina/Tucuman America/Argentina/Ushuaia America/Asuncion America/Bahia America/Belem America/Buenos_Aires America/Catamarca America/Cayenne America/Cordoba America/Coyhaique America/Fortaleza America/Jujuy America/Maceio America/Mendoza America/Montevideo America/Paramaribo America/Punta_Arenas America/Recife America/Rosario America/Santarem America/Sao_Paulo Antarctica/Palmer Antarctica/Rothera Atlantic/Stanley Brazil/East Etc/GMT+3
-<-03>3<-02>,M3.2.0,M11.1.0 America/Miquelon
-<-04>4 America/Boa_Vista America/Campo_Grande America/Caracas America/Cuiaba America/Guyana America/La_Paz America/Manaus America/Porto_Velho Brazil/West Etc/GMT+4
-<-04>4<-03>,M9.1.6/24,M4.1.6/24 America/Santiago Chile/Continental
-<-05>5 America/Bogota America/Eirunepe America/Guayaquil America/Lima America/Porto_Acre America/Rio_Branco Brazil/Acre Etc/GMT+5
-<-06>6 Etc/GMT+6 Pacific/Galapagos
-<-06>6<-05>,M9.1.6/22,M4.1.6/22 Chile/EasterIsland Pacific/Easter
-<-07>7 Etc/GMT+7
-<-08>8 Etc/GMT+8 Pacific/Pitcairn
-<-0930>9:30 Pacific/Marquesas
-<-09>9 Etc/GMT+9 Pacific/Gambier
-<-10>10 Etc/GMT+10 Pacific/Rarotonga Pacific/Tahiti
-<-11>11 Etc/GMT+11 Pacific/Niue
-<-12>12 Etc/GMT+12
-ACST-9:30 Australia/Darwin Australia/North
-ACST-9:30ACDT,M10.1.0,M4.1.0/3 Australia/Adelaide Australia/Broken_Hill Australia/South Australia/Yancowinna
-AEST-10 Australia/Brisbane Australia/Lindeman Australia/Queensland
-AEST-10AEDT,M10.1.0,M4.1.0/3 Antarctica/Macquarie Australia/ACT Australia/Canberra Australia/Currie Australia/Hobart Australia/Melbourne Australia/NSW Australia/Sydney Australia/Tasmania Australia/Victoria
-AKST9AKDT,M3.2.0,M11.1.0 America/Anchorage America/Juneau America/Metlakatla America/Nome America/Sitka America/Yakutat US/Alaska
-AST4 America/Anguilla America/Antigua America/Aruba America/Barbados America/Blanc-Sablon America/Curacao America/Dominica America/Grenada America/Guadeloupe America/Kralendijk America/Lower_Princes America/Marigot America/Martinique America/Montserrat America/Port_of_Spain America/Puerto_Rico America/Santo_Domingo America/St_Barthelemy America/St_Kitts America/St_Lucia America/St_Thomas America/St_Vincent America/Tortola America/Virgin
-AST4ADT,M3.2.0,M11.1.0 America/Glace_Bay America/Goose_Bay America/Halifax America/Moncton America/Thule Atlantic/Bermuda Canada/Atlantic
-AWST-8 Australia/Perth Australia/West
-CAT-2 Africa/Blantyre Africa/Bujumbura Africa/Gaborone Africa/Harare Africa/Juba Africa/Khartoum Africa/Kigali Africa/Lubumbashi Africa/Lusaka Africa/Maputo Africa/Windhoek
-CET-1 Africa/Algiers Africa/Tunis
-CET-1CEST,M3.5.0,M10.5.0/3 Africa/Ceuta Arctic/Longyearbyen Atlantic/Jan_Mayen CET Europe/Amsterdam Europe/Andorra Europe/Belgrade Europe/Berlin Europe/Bratislava Europe/Brussels Europe/Budapest Europe/Busingen Europe/Copenhagen Europe/Gibraltar Europe/Ljubljana Europe/Luxembourg Europe/Madrid Europe/Malta Europe/Monaco Europe/Oslo Europe/Paris Europe/Podgorica Europe/Prague Europe/Rome Europe/San_Marino Europe/Sarajevo Europe/Skopje Europe/Stockholm Europe/Tirane Europe/Vaduz Europe/Vatican Europe/Vienna Europe/Warsaw Europe/Zagreb Europe/Zurich MET Poland
-CST-8 Asia/Chongqing Asia/Chungking Asia/Harbin Asia/Macao Asia/Macau Asia/Shanghai Asia/Taipei PRC ROC
-CST5CDT,M3.2.0/0,M11.1.0/1 America/Havana Cuba
-CST6 America/Bahia_Banderas America/Belize America/Chihuahua America/Costa_Rica America/Edmonton America/El_Salvador America/Guatemala America/Inuvik America/Managua America/Merida America/Mexico_City America/Monterrey America/Regina America/Swift_Current America/Tegucigalpa America/Yellowknife Canada/Mountain Canada/Saskatchewan Mexico/General
-CST6CDT,M3.2.0,M11.1.0 America/Chicago America/Indiana/Knox America/Indiana/Tell_City America/Knox_IN America/Matamoros America/Menominee America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Ojinaga America/Rankin_Inlet America/Resolute CST6CDT US/Central US/Indiana-Starke
-ChST-10 Pacific/Guam Pacific/Saipan
-EAT-3 Africa/Addis_Ababa Africa/Asmara Africa/Asmera Africa/Dar_es_Salaam Africa/Djibouti Africa/Kampala Africa/Mogadishu Africa/Nairobi Indian/Antananarivo Indian/Comoro Indian/Mayotte
-EET-2 Africa/Tripoli Europe/Kaliningrad Libya
-EET-2EEST,M3.4.4/50,M10.4.4/50 Asia/Gaza Asia/Hebron
-EET-2EEST,M3.5.0/0,M10.5.0/0 Asia/Beirut
-EET-2EEST,M3.5.0/3,M10.5.0/4 Asia/Famagusta Asia/Nicosia EET Europe/Athens Europe/Bucharest Europe/Chisinau Europe/Helsinki Europe/Kiev Europe/Kyiv Europe/Mariehamn Europe/Nicosia Europe/Riga Europe/Sofia Europe/Tallinn Europe/Tiraspol Europe/Uzhgorod Europe/Vilnius Europe/Zaporozhye
-EET-2EEST,M4.5.5/0,M10.5.4/24 Africa/Cairo Egypt
-EST5 America/Atikokan America/Cancun America/Cayman America/Coral_Harbour America/Jamaica America/Panama America/Rainy_River America/Winnipeg Canada/Central EST Jamaica
-EST5EDT,M3.2.0,M11.1.0 America/Detroit America/Fort_Wayne America/Grand_Turk America/Indiana/Indianapolis America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Vevay America/Indiana/Vincennes America/Indiana/Winamac America/Indianapolis America/Iqaluit America/Kentucky/Louisville America/Kentucky/Monticello America/Louisville America/Montreal America/Nassau America/New_York America/Nipigon America/Pangnirtung America/Port-au-Prince America/Thunder_Bay America/Toronto Canada/Eastern EST5EDT US/East-Indiana US/Eastern US/Michigan
-GMT0 Africa/Abidjan Africa/Accra Africa/Bamako Africa/Banjul Africa/Bissau Africa/Conakry Africa/Dakar Africa/Freetown Africa/Lome Africa/Monrovia Africa/Nouakchott Africa/Ouagadougou Africa/Sao_Tome Africa/Timbuktu America/Danmarkshavn Atlantic/Reykjavik Atlantic/St_Helena Etc/GMT Etc/GMT+0 Etc/GMT-0 Etc/GMT0 Etc/Greenwich GMT GMT+0 GMT-0 GMT0 Greenwich Iceland
-GMT0BST,M3.5.0/1,M10.5.0 Europe/Belfast Europe/Guernsey Europe/Isle_of_Man Europe/Jersey Europe/London GB GB-Eire
-GMT0IST,M3.5.0/1,M10.5.0 Eire Europe/Dublin
-HKT-8 Asia/Hong_Kong Hongkong
-HST10 HST Pacific/Honolulu Pacific/Johnston US/Hawaii
-HST10HDT,M3.2.0,M11.1.0 America/Adak America/Atka US/Aleutian
-IST-2IDT,M3.4.4/26,M10.5.0 Asia/Jerusalem Asia/Tel_Aviv Israel
-IST-5:30 Asia/Calcutta Asia/Kolkata
-JST-9 Asia/Tokyo Japan
-KST-9 Asia/Pyongyang Asia/Seoul ROK
-MSK-3 Europe/Kirov Europe/Moscow Europe/Simferopol Europe/Volgograd W-SU
-MST7 America/Creston America/Dawson America/Dawson_Creek America/Fort_Nelson America/Hermosillo America/Mazatlan America/Phoenix America/Vancouver America/Whitehorse Canada/Pacific Canada/Yukon MST Mexico/BajaSur US/Arizona
-MST7MDT,M3.2.0,M11.1.0 America/Boise America/Cambridge_Bay America/Ciudad_Juarez America/Denver America/Shiprock MST7MDT Navajo US/Mountain
-NST3:30NDT,M3.2.0,M11.1.0 America/St_Johns Canada/Newfoundland
-NZST-12NZDT,M9.5.0,M4.1.0/3 Antarctica/McMurdo Antarctica/South_Pole NZ Pacific/Auckland
-PKT-5 Asia/Karachi
-PST-8 Asia/Manila
-PST8PDT,M3.2.0,M11.1.0 America/Ensenada America/Los_Angeles America/Santa_Isabel America/Tijuana Mexico/BajaNorte PST8PDT US/Pacific
-SAST-2 Africa/Johannesburg Africa/Maseru Africa/Mbabane
-SST11 Pacific/Midway Pacific/Pago_Pago Pacific/Samoa US/Samoa
-UTC0 Etc/UCT Etc/UTC Etc/Universal Etc/Zulu UCT UTC Universal Zulu
-WAT-1 Africa/Bangui Africa/Brazzaville Africa/Douala Africa/Kinshasa Africa/Lagos Africa/Libreville Africa/Luanda Africa/Malabo Africa/Ndjamena Africa/Niamey Africa/Porto-Novo
-WET0WEST,M3.5.0/1,M10.5.0 Atlantic/Canary Atlantic/Faeroe Atlantic/Faroe Atlantic/Madeira Europe/Lisbon Portugal WET
-WIB-7 Asia/Jakarta Asia/Pontianak
-WIT-9 Asia/Jayapura
-WITA-8 Asia/Makassar Asia/Ujung_Pandang`;
-})
-"#),
-    ("20_data.js", r#"// Map and Set extras, typed arrays, DataView, Date and a small Intl.
-(function (host, window) {
-"use strict";
-const { def, constant, tag, expose, alias, toObject, toInteger, isObject, call, species, speciesOf, ArrayIterator, mergeSort, needFunction: need } = host;
-const { defineProperty, getPrototypeOf, setPrototypeOf } = Object;
-const max = Math.max, min = Math.min, floor = Math.floor;
-const toLength = (v) => { v = toInteger(v); return v <= 0 ? 0 : min(v, 9007199254740991); };
-const toIndex = (v) => { v = toInteger(v); if (v < 0 || v > 9007199254740991) throw new RangeError("Invalid index"); return v; };
-const place = (v, length, other) => { if (v === undefined) return other; v = toInteger(v); return v < 0 ? max(0, length + v) : min(v, length); };
-
-// Map and Set
-
-const mapProto = Map.prototype, setProto = Set.prototype;
-def(mapProto, { forEach(f, self = undefined) { const items = mapProto.entries.call(this); need(f); for (const [k, v] of items) call(f, self, v, k, this); } });
-def(setProto, { forEach(f, self = undefined) { const items = setProto.values.call(this); need(f); for (const v of items) call(f, self, v, v, this); } });
-alias(mapProto, Symbol.iterator, "entries"); alias(setProto, "keys", "values"); alias(setProto, Symbol.iterator, "values");
-tag(mapProto, "Map"); tag(setProto, "Set"); species(Map); species(Set);
-def(Map, { groupBy(items, f) { need(f); const out = new Map(); let i = 0; for (const v of items) { const k = f(v, i++), list = out.get(k); if (list) list.push(v); else out.set(k, [v]); } return out; } });
-host.setHook("fillMap", (map, items) => { const add = need(map.set); for (const item of items) { if (!isObject(item)) throw new TypeError(`Iterator value ${String(item)} is not an entry object`); call(add, map, item[0], item[1]); } });
-host.setHook("fillSet", (set, items) => { const add = need(set.add); for (const item of items) call(add, set, item); });
-/** Anything with `size`, `has` and `keys` counts as a set. */
-const record = (o) => {
-  if (!isObject(o)) throw new TypeError("The other value is not an object");
-  const size = +o.size;
-  if (size !== size) throw new TypeError("The 'size' property is not a number");
-  const n = toInteger(size);
-  if (n < 0) throw new RangeError(`'${n}' is an invalid size`);
-  const has = need(o.has), keys = need(o.keys);
-  return { size: n, has: (v) => !!call(has, o, v), keys: () => { const it = call(keys, o); if (!isObject(it)) throw new TypeError("keys() did not return an object"); const next = it.next; return { [Symbol.iterator]: () => ({ next: () => call(next, it), return: () => { const f = it.return; return f === undefined ? {} : call(f, it) ?? {}; } }) }; } };
-};
-const own = (s) => setProto.values.call(s);
-def(setProto, {
-  union(o) { own(this); const r = record(o), keys = r.keys(), out = new Set(own(this)); for (const v of keys) out.add(v); return out; },
-  intersection(o) { own(this); const r = record(o), out = new Set(); if (this.size <= r.size) { for (const v of own(this)) if (r.has(v)) out.add(v); } else for (const v of r.keys()) if (setProto.has.call(this, v)) out.add(v); return out; },
-  difference(o) { own(this); const r = record(o), out = new Set(own(this)); if (this.size <= r.size) { for (const v of own(this)) if (r.has(v)) out.delete(v); } else for (const v of r.keys()) out.delete(v); return out; },
-  symmetricDifference(o) { own(this); const r = record(o), keys = r.keys(), out = new Set(own(this)); for (const v of keys) if (setProto.has.call(this, v)) out.delete(v); else out.add(v); return out; },
-  isSubsetOf(o) { own(this); const r = record(o); if (this.size > r.size) return false; for (const v of own(this)) if (!r.has(v)) return false; return true; },
-  isSupersetOf(o) { own(this); const r = record(o); if (this.size < r.size) return false; for (const v of r.keys()) if (!setProto.has.call(this, v)) return false; return true; },
-  isDisjointFrom(o) { own(this); const r = record(o); if (this.size <= r.size) { for (const v of own(this)) if (r.has(v)) return false; } else for (const v of r.keys()) if (setProto.has.call(this, v)) return false; return true; },
-});
-
-def(Proxy, { revocable(target, handler) { const proxy = new Proxy(target, handler); let f = { "": () => { if (f) { f = null; host.proxyParts(proxy, true); } } }[""]; return { proxy, revoke: f }; } });
-
-// Buffers
-
-const NativeBuffer = ArrayBuffer;
-species(NativeBuffer); tag(NativeBuffer.prototype, "ArrayBuffer");
-const sizeOf = Object.getOwnPropertyDescriptor(NativeBuffer.prototype, "byteLength").get;
-const infoOf = host.typedInfo;
-const Uint8 = Uint8Array;
-/** Buffers whose bytes went to somebody else. */
-const GONE = new WeakSet(); host.isGone = (b) => GONE.has(b);
-/** Moves the bytes of a buffer, into another of the same size or a new one. The old one is empty from then on. */
-host.moveBuffer = (b, to = undefined) => { const made = host.moveBytes(b, to); if (made === false) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a non-detachable ArrayBuffer"); GONE.add(b); return made; };
-const moveTo = (b, size) => {
-  const had = call(sizeOf, b), n = size === undefined ? had : Math.trunc(+size) || 0;
-  if (n < 0 || n > Number.MAX_SAFE_INTEGER) throw new RangeError("Invalid array buffer length");
-  if (GONE.has(b)) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
-  const all = host.moveBuffer(b); if (n === had) return all;
-  const out = new NativeBuffer(n); new Uint8(out).set(new Uint8(all, 0, Math.min(n, had))); return out;
-};
-def(NativeBuffer, { isView(v) { return infoOf(v) !== undefined || views.has(v); } });
-def(NativeBuffer.prototype, {
-  get maxByteLength() { return call(sizeOf, this); }, get resizable() { call(sizeOf, this); return false; }, get detached() { call(sizeOf, this); return GONE.has(this); },
-  transfer(size = undefined) { return moveTo(this, size); }, transferToFixedLength(size = undefined) { return moveTo(this, size); },
-});
-
-const TypedArray = function TypedArray() { throw new TypeError("Abstract class TypedArray not directly constructable"); };
-const KINDS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
-const typedProto = getPrototypeOf(Uint8.prototype);
-defineProperty(TypedArray, "prototype", { value: typedProto, writable: false, enumerable: false, configurable: false });
-defineProperty(TypedArray, "length", { value: 0, configurable: true });
-def(typedProto, { constructor: TypedArray });
-for (const name of Object.keys(KINDS)) {
-  const C = KINDS[name], size = infoOf(new C(0))[3];
-  setPrototypeOf(C, TypedArray);
-  constant(C, { BYTES_PER_ELEMENT: size }); constant(C.prototype, { BYTES_PER_ELEMENT: size });
-}
-species(TypedArray);
-/** The length, after making sure that `this` is a typed array. */
-const len = (a) => call(host.typedLength, a);
-const sameKind = (a, ...args) => {
-  const D = KINDS[infoOf(a)[4]], C = speciesOf(a, D), out = new C(...args), n = len(out);
-  if (args.length === 1 && typeof args[0] === "number" && n < args[0]) throw new TypeError("Derived TypedArray constructor created an array which was too small");
-  return out;
-};
-/** What the array takes: a number, or a BigInt. */
-const item = (a, v) => infoOf(a)[4].startsWith("Big") ? BigInt.asIntN(64, v) : +v;
-const fresh = (a, n) => new KINDS[infoOf(a)[4]](n);
-const order = (f) => f === undefined ? (a, b) => a < b ? -1 : a > b ? 1 : a !== a ? (b !== b ? 0 : 1) : b !== b ? -1 : a === 0 && b === 0 ? (Object.is(a, -0) ? (Object.is(b, -0) ? 0 : -1) : Object.is(b, -0) ? 1 : 0) : 0 : (a, b) => { const r = +f(a, b); return r !== r ? 0 : r; };
-/** Where `v` is in a typed array of `n` elements from place `i` on, or -1. */
-const findIn = (list, v, i, n) => { if (typeof v === "number") return host.typedFind(list, v, i); for (; i < n; i++) if (list[i] === v) return i; return -1; };
-// The interpreter knows this getter and does not call it.
-defineProperty(host.typedLength, "name", { value: "get length", configurable: true });
-defineProperty(typedProto, "length", { get: host.typedLength, configurable: true });
-def(typedProto, {
-  get buffer() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[0]; },
-  get byteOffset() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[1]; },
-  get byteLength() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[2] * i[3]; },
-  get [Symbol.toStringTag]() { return infoOf(this)?.[4]; },
-  at(i) { const n = len(this); i = toInteger(i); return this[i < 0 ? n + i : i]; },
-  set(source, to = undefined) { len(this); const at = toInteger(to); if (at < 0) throw new RangeError("offset is out of bounds"); host.typedSet(this, source, at); },
-  subarray(from, to) { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); const a = place(from, i[2], 0), b = place(to, i[2], i[2]); return new (speciesOf(this, KINDS[i[4]]))(i[0], i[1] + a * i[3], max(b - a, 0)); },
-  slice(from, to) { const n = len(this), a = place(from, n, 0), b = place(to, n, n), out = sameKind(this, max(b - a, 0)); if (b > a) { if (infoOf(out)[4] === infoOf(this)[4]) host.typedSet(out, this.subarray === typedProto.subarray ? new KINDS[infoOf(this)[4]](this.buffer, this.byteOffset + a * infoOf(this)[3], b - a) : this.subarray(a, b), 0); else for (let i = a; i < b; i++) out[i - a] = this[i]; } return out; },
-  fill(v, from = undefined, to = undefined) { const n = len(this); v = item(this, v); const a = place(from, n, 0), b = place(to, n, n); host.typedFill(this, v, a, b); return this; },
-  forEach(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) call(f, self, this[i], i, this); },
-  map(f, self = undefined) { const n = len(this); need(f); const out = sameKind(this, n); for (let i = 0; i < n; i++) out[i] = call(f, self, this[i], i, this); return out; },
-  filter(f, self = undefined) { const n = len(this); need(f); const kept = []; for (let i = 0; i < n; i++) { const v = this[i]; if (call(f, self, v, i, this)) kept.push(v); } const out = sameKind(this, kept.length); for (let i = 0; i < kept.length; i++) out[i] = kept[i]; return out; },
-  some(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) if (call(f, self, this[i], i, this)) return true; return false; },
-  every(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) if (!call(f, self, this[i], i, this)) return false; return true; },
-  find(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) { const v = this[i]; if (call(f, self, v, i, this)) return v; } },
-  findIndex(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) if (call(f, self, this[i], i, this)) return i; return -1; },
-  findLast(f, self = undefined) { const n = len(this); need(f); for (let i = n - 1; i >= 0; i--) { const v = this[i]; if (call(f, self, v, i, this)) return v; } },
-  findLastIndex(f, self = undefined) { const n = len(this); need(f); for (let i = n - 1; i >= 0; i--) if (call(f, self, this[i], i, this)) return i; return -1; },
-  reduce(f, first = undefined) { const n = len(this); need(f); let i = 0, v = first; if (arguments.length < 2) { if (n === 0) throw new TypeError("Reduce of empty array with no initial value"); v = this[i++]; } for (; i < n; i++) v = f(v, this[i], i, this); return v; },
-  reduceRight(f, first = undefined) { const n = len(this); need(f); let i = n - 1, v = first; if (arguments.length < 2) { if (n === 0) throw new TypeError("Reduce of empty array with no initial value"); v = this[i--]; } for (; i >= 0; i--) v = f(v, this[i], i, this); return v; },
-  indexOf(v, from = undefined) { const n = len(this); return findIn(this, v, place(from, n, 0), n); },
-  lastIndexOf(v) { const n = len(this); let i = arguments.length > 1 ? toInteger(arguments[1]) : n - 1; i = i < 0 ? n + i : min(i, n - 1); for (; i >= 0; i--) if (this[i] === v) return i; return -1; },
-  includes(v, from = undefined) { const n = len(this); let i = place(from, n, 0); if (v === v) return findIn(this, v, i, n) >= 0; for (; i < n; i++) { const x = this[i]; if (x !== x) return true; } return false; },
-  join(by) { const n = len(this), sep = by === undefined ? "," : String(by), parts = []; for (let i = 0; i < n; i++) parts.push(this[i]); return parts.join(sep); },
-  reverse() { const n = len(this); for (let i = 0, j = n - 1; i < j; i++, j--) { const x = this[i]; this[i] = this[j]; this[j] = x; } return this; },
-  sort(f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); const n = len(this), list = []; for (let i = 0; i < n; i++) list.push(this[i]); mergeSort(list, order(f)); for (let i = 0; i < n; i++) this[i] = list[i]; return this; },
-  copyWithin(target, start) { const n = len(this), to = place(target, n, 0), from = place(start, n, 0), end = place(arguments[2], n, n), count = min(end - from, n - to); if (count > 0) { const i = infoOf(this); host.typedSet(this, new KINDS[i[4]](i[0], i[1] + from * i[3], count), to); } return this; },
-  toReversed() { const n = len(this), out = fresh(this, n); for (let i = 0; i < n; i++) out[i] = this[n - 1 - i]; return out; },
-  toSorted(f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); const n = len(this), out = fresh(this, n); for (let i = 0; i < n; i++) out[i] = this[i]; return typedProto.sort.call(out, f); },
-  with(index, v) { const n = len(this), i = toInteger(index), at = i < 0 ? n + i : i; v = item(this, v); if (at < 0 || at >= len(this)) throw new RangeError("Invalid typed array index"); const out = fresh(this, n); for (let k = 0; k < n; k++) out[k] = k === at ? v : this[k]; return out; },
-  keys() { len(this); return new ArrayIterator(this, 1); }, entries() { len(this); return new ArrayIterator(this, 2); }, values() { len(this); return new ArrayIterator(this, 0); },
-  toLocaleString() { const n = len(this), out = []; for (let i = 0; i < n; i++) out.push(String(this[i].toLocaleString())); return out.join(","); },
-});
-alias(typedProto, Symbol.iterator, "values");
-defineProperty(typedProto, "toString", { value: Array.prototype.toString, writable: true, enumerable: false, configurable: true });
-const makeTyped = (C, n) => { if (typeof C !== "function") throw new TypeError(`${String(C)} is not a constructor`); const out = new C(n); if (len(out) < n) throw new TypeError("Derived TypedArray constructor created an array which was too small"); return out; };
-def(TypedArray, {
-  from(source, f = undefined, self = undefined) {
-    if (f !== undefined) need(f);
-    if (typeof this !== "function") throw new TypeError(`${String(this)} is not a constructor`);
-    const list = source[Symbol.iterator] !== undefined && source[Symbol.iterator] !== null ? [...source] : toObject(source), n = toLength(list.length), out = makeTyped(this, n);
-    for (let i = 0; i < n; i++) out[i] = f === undefined ? list[i] : call(f, self, list[i], i);
-    return out;
-  },
-  of(...items) { const out = makeTyped(this, items.length); for (let i = 0; i < items.length; i++) out[i] = items[i]; return out; },
-});
-
-// Base64 and hex on Uint8Array
-
-const toBase64 = (bytes) => { const [buffer, at, n] = host.typedInfo(bytes); return host.base64Of(buffer, at, n); };
-/** The bytes of a base64 text, or `undefined` if it is not one. */
-const fromBase64 = (text) => { const buffer = host.bytesOfBase64(text); return buffer === undefined ? undefined : new Uint8(buffer); };
-def(Uint8.prototype, {
-  toHex() { let out = ""; for (let i = 0; i < len(this); i++) out += (this[i] < 16 ? "0" : "") + this[i].toString(16); return out; },
-  toBase64(options = undefined) { let text = toBase64(this); if (options?.alphabet === "base64url") text = text.replace(/\+/g, "-").replace(/\//g, "_"); return options?.omitPadding ? text.replace(/=+$/, "") : text; },
-});
-def(Uint8, {
-  fromBase64(text, options = undefined) { if (typeof text !== "string") throw new TypeError("expected a string"); if (options?.alphabet === "base64url") text = text.replace(/-/g, "+").replace(/_/g, "/"); const out = fromBase64(text); if (out === undefined) throw new SyntaxError("The string to be decoded is not correctly encoded"); return out; },
-  fromHex(text) { if (typeof text !== "string") throw new TypeError("expected a string"); if (text.length % 2 || /[^0-9a-fA-F]/.test(text)) throw new SyntaxError("Input string must contain hex characters in even length"); const out = new Uint8(text.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16); return out; },
-});
-
-// DataView
-
-const views = new WeakMap();
-const view = (v) => { const d = views.get(v); if (d === undefined) throw new TypeError("Receiver is not a DataView"); return d; };
-class DataView {
-  constructor(buffer) {
-    if (!host.isClass(buffer, "ArrayBuffer")) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
-    const from = toIndex(arguments[1]), size = call(sizeOf, buffer);
-    if (from > size) throw new RangeError(`Start offset ${from} is outside the bounds of the buffer`);
-    const length = arguments[2] === undefined ? size - from : toIndex(arguments[2]);
-    if (from + length > size) throw new RangeError(`Invalid DataView length ${length}`);
-    views.set(this, { buffer, from, length });
-  }
-  get buffer() { return view(this).buffer; }
-  get byteOffset() { return view(this).from; }
-  get byteLength() { return view(this).length; }
-}
-tag(DataView.prototype, "DataView"); tag(BigInt.prototype, "BigInt"); def(BigInt.prototype, { toLocaleString() { return this.toString().replace(/\B(?=(\d{3})+$)/g, ","); } });
-for (const [name, size] of [["Int8", 1], ["Uint8", 1], ["Int16", 2], ["Uint16", 2], ["Int32", 4], ["Uint32", 4], ["Float32", 4], ["Float64", 8], ["BigInt64", 8], ["BigUint64", 8]]) {
-  const check = (d, at) => { if (at + size > d.length) throw new RangeError("Offset is outside the bounds of the DataView"); return d.from + at; };
-  def(DataView.prototype, {
-    ["get" + name](at, little = undefined) { const d = view(this); at = toIndex(at); return host.readBytes(d.buffer, name, check(d, at), !!little); },
-    ["set" + name](at, v, little = undefined) { const d = view(this); at = toIndex(at); v = name.startsWith("Big") ? BigInt.asIntN(64, v) : +v; host.writeBytes(d.buffer, name, check(d, at), !!little, v); },
-  });
-}
-expose({ DataView });
-
-// Date. A time is a number of milliseconds since 1970 in UTC; the zone of the page is UTC too,
-// which keeps results the same on every computer.
-
-const DAY = 86400000;
-const daysTo = (y, m) => { // days from 1970 to the first of month `m` in year `y`
-  y += floor(m / 12); m = ((m % 12) + 12) % 12;
-  const a = m < 2 ? y - 1 : y, era = floor(a / 400), yoe = a - era * 400, mp = (m + 10) % 12, doy = floor((153 * mp + 2) / 5);
-  return era * 146097 + yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy - 719468;
-};
-const makeTime = (y, m = 0, d = 1, h = 0, min = 0, s = 0, ms = 0) => {
-  for (const v of [y, m, d, h, min, s, ms]) if (v - v !== 0) return NaN;
-  y = toInteger(y); m = toInteger(m);
-  if (Math.abs(y) > 400000 || Math.abs(m) > 5000000) return NaN;
-  return (daysTo(y, m) + toInteger(d) - 1) * DAY + toInteger(h) * 3600000 + toInteger(min) * 60000 + toInteger(s) * 1000 + toInteger(ms);
-};
-const clip = (t) => t - t !== 0 || Math.abs(t) > 8.64e15 ? NaN : toInteger(t) + 0;
-const split = (t) => {
-  const day = floor(t / DAY), rest = t - day * DAY, z = day + 719468, era = floor(z / 146097), doe = z - era * 146097;
-  const yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365), doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100)), mp = floor((5 * doy + 2) / 153);
-  const m = mp < 10 ? mp + 2 : mp - 10;
-  return [yoe + era * 400 + (m < 2 ? 1 : 0), m, doy - floor((153 * mp + 2) / 5) + 1, floor(rest / 3600000), floor(rest / 60000) % 60, floor(rest / 1000) % 60, rest % 1000, ((day + 4) % 7 + 7) % 7];
-};
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const p2 = (n) => n < 10 ? "0" + n : "" + n, p3 = (n) => n < 10 ? "00" + n : n < 100 ? "0" + n : "" + n;
-const yearText = (y) => y < 0 ? "-" + String(-y).padStart(6, "0") : String(y).padStart(4, "0");
-const ISO = /^([+-]\d{6}|\d{4})(?:-(\d\d)(?:-(\d\d))?)?(?:T(\d\d):(\d\d)(?::(\d\d)(?:[.,](\d{1,9}))?)?(Z|[+-]\d\d:?\d\d)?)?$/;
-const parseDate = (text) => {
-  let m = ISO.exec(text);
-  if (m) {
-    if (m[1] === "-000000") return NaN;
-    const mo = m[2] === undefined ? 1 : +m[2], d = m[3] === undefined ? 1 : +m[3], h = +(m[4] ?? 0), mi = +(m[5] ?? 0), s = +(m[6] ?? 0), ms = m[7] === undefined ? 0 : floor(+("0." + m[7]) * 1000);
-    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59 || s > 59 || (h === 24 && (mi || s || ms))) return NaN;
-    return clip(makeTime(+m[1], mo - 1, d, h, mi, s, ms) - zone(m[8]));
-  }
-  // The loose forms: "Tue Mar 01 2022 10:00:00 GMT+0700", "1 March 2022 10:00", "3/1/2022".
-  let y, mo, d, h = 0, mi = 0, s = 0, ms = 0, shift = 0, rest = text.replace(/\([^)]*\)/g, " ");
-  rest = rest.replace(/(\d{1,2}):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?\s*(am|pm)?/i, (_, a, b, c, e, half) => { h = +a; mi = +b; s = +(c ?? 0); ms = e === undefined ? 0 : +e.padEnd(3, "0"); if (half) { if (h > 12) h = NaN; else h = h % 12 + (/pm/i.test(half) ? 12 : 0); } return " "; });
-  rest = rest.replace(/(?:GMT|UTC|Z)?\s*([+-]\d\d:?\d\d)\b|\b(?:GMT|UTC|Z)\b/i, (_, z) => { shift = zone(z); return " "; });
-  if ((m = /(\d{1,4})[/-](\d{1,2})[/-](\d{1,4})/.exec(rest))) { if (m[1].length > 2) { y = +m[1]; mo = +m[2] - 1; d = +m[3]; } else { mo = +m[1] - 1; d = +m[2]; y = +m[3]; } }
-  else {
-    const word = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*/i.exec(rest);
-    if (!word) return NaN;
-    mo = MONTHS.findIndex((n) => n.toLowerCase() === word[1].toLowerCase());
-    const numbers = rest.match(/-?\d+/g) ?? [];
-    if (numbers.length < 2) { if (numbers.length === 0) return NaN; numbers.push("2001"); }
-    if (+numbers[0] > 31) { y = +numbers[0]; d = +numbers[1]; } else { d = +numbers[0]; y = +numbers[1]; }
-  }
-  if (y >= 0 && y < 50) y += 2000; else if (y >= 50 && y < 100) y += 1900;
-  if (mo < 0 || mo > 11 || d < 1 || d > 31 || h > 24 || mi > 59 || s > 59) return NaN;
-  return clip(makeTime(y, mo, d, h, mi, s, ms) - shift);
-};
-const zone = (z) => { if (z === undefined || z === "Z") return 0; const t = z.replace(":", ""); return (t[0] === "-" ? -1 : 1) * (+t.slice(1, 3) * 60 + +t.slice(3, 5)) * 60000; };
-
-const dateProto = Object.create(Object.prototype);
-host.setProto("date", dateProto);
-const time = (d) => { const t = host.dateValue(d); if (t === undefined) throw new TypeError("this is not a Date object."); return t; };
-const Date = function Date(y, m, d, h, min, s, ms) {
-  if (new.target === undefined) return dateProto.toString.call(host.makeDate(host.wallTime()));
-  const n = arguments.length;
-  let t;
-  if (n === 0) t = host.wallTime();
-  else if (n === 1) { const known = host.dateValue(y); if (known !== undefined) t = known; else { const v = isObject(y) ? toPrimitive(y) : y; t = typeof v === "string" ? parseDate(v.trim()) : clip(+v); } }
-  else { const a = []; for (let i = 0; i < min7(n); i++) a.push(+arguments[i]); t = clip(makeTime(fullYear(a[0]), ...a.slice(1))); }
-  return host.makeDate(t, new.target);
-};
-const min7 = (n) => n > 7 ? 7 : n;
-const fullYear = (y) => { const i = toInteger(y); return y === y && i >= 0 && i <= 99 ? 1900 + i : y; };
-const toPrimitive = (o) => { const f = o[Symbol.toPrimitive]; if (f !== undefined && f !== null) { const v = call(f, o, "default"); if (isObject(v)) throw new TypeError("Cannot convert object to primitive value"); return v; } for (const name of ["valueOf", "toString"]) { const g = o[name]; if (typeof g === "function") { const v = call(g, o); if (!isObject(v)) return v; } } throw new TypeError("Cannot convert object to primitive value"); };
-defineProperty(Date, "prototype", { value: dateProto, writable: false, enumerable: false, configurable: false });
-def(Date, { now() { return host.wallTime(); }, parse(text) { return parseDate(String(text).trim()); }, UTC(y) { const a = []; for (let i = 0; i < min7(arguments.length); i++) a.push(+arguments[i]); if (a.length === 0) return NaN; return clip(makeTime(fullYear(a[0]), ...a.slice(1))); } });
-defineProperty(Date.UTC, "length", { value: 7, configurable: true });
-def(dateProto, { constructor: Date });
-["FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds", "Day"].forEach((name, i) => {
-  for (const utc of ["", "UTC"]) {
-    def(dateProto, { [`get${utc}${name}`]() { const t = time(this); return t !== t ? NaN : split(t)[i]; } });
-    if (name === "Day") continue;
-    const f = { [`set${utc}${name}`](...v) {
-      const t = time(this), a = v.map((x) => +x);
-      if (a.length === 0) return host.setDate(this, NaN);
-      if (t !== t && i !== 0) return NaN;
-      const now = split(t !== t ? 0 : t), last = i < 3 ? 3 : 7;
-      for (let k = 0; k < a.length && i + k < last; k++) now[i + k] = a[k];
-      return host.setDate(this, clip(makeTime(...now.slice(0, 7))));
-    } };
-    defineProperty(f[`set${utc}${name}`], "length", { value: [3, 2, 1, 4, 3, 2, 1][i], configurable: true });
-    def(dateProto, f);
-  }
-});
-const valid = (d) => { const t = time(d); return t !== t ? undefined : split(t); };
-const dateText = (a) => `${DAYS[a[7]]} ${MONTHS[a[1]]} ${p2(a[2])} ${yearText(a[0])}`, timeText = (a) => `${p2(a[3])}:${p2(a[4])}:${p2(a[5])} GMT+0000 (Coordinated Universal Time)`;
-def(dateProto, {
-  getTime() { return time(this); }, valueOf() { return time(this); }, setTime(t) { time(this); return host.setDate(this, clip(+t)); }, getTimezoneOffset() { const t = time(this); return t !== t ? NaN : 0; },
-  getYear() { const a = valid(this); return a ? a[0] - 1900 : NaN; }, setYear(y) { time(this); y = +y; return y !== y ? host.setDate(this, NaN) : this.setFullYear(fullYear(y)); },
-  toISOString() { const a = valid(this); if (!a) throw new RangeError("Invalid time value"); return `${a[0] < 0 || a[0] > 9999 ? (a[0] < 0 ? "-" : "+") + String(Math.abs(a[0])).padStart(6, "0") : yearText(a[0])}-${p2(a[1] + 1)}-${p2(a[2])}T${p2(a[3])}:${p2(a[4])}:${p2(a[5])}.${p3(a[6])}Z`; },
-  toJSON(key) { const o = toObject(this), v = toNumberHint(o); return typeof v === "number" && v - v !== 0 ? null : o.toISOString(); },
-  toString() { const a = valid(this); return a ? `${dateText(a)} ${timeText(a)}` : "Invalid Date"; },
-  toDateString() { const a = valid(this); return a ? dateText(a) : "Invalid Date"; }, toTimeString() { const a = valid(this); return a ? timeText(a) : "Invalid Date"; },
-  toUTCString() { const a = valid(this); return a ? `${DAYS[a[7]]}, ${p2(a[2])} ${MONTHS[a[1]]} ${yearText(a[0])} ${p2(a[3])}:${p2(a[4])}:${p2(a[5])} GMT` : "Invalid Date"; },
-  toLocaleDateString(locale, options) { return time(this) !== time(this) ? "Invalid Date" : new DateTimeFormat(locale, options, "date").format(this); },
-  toLocaleTimeString(locale, options) { return time(this) !== time(this) ? "Invalid Date" : new DateTimeFormat(locale, options, "time").format(this); },
-  toLocaleString(locale, options) { return time(this) !== time(this) ? "Invalid Date" : new DateTimeFormat(locale, options, "both").format(this); },
-});
-const toNumberHint = (o) => { const f = o[Symbol.toPrimitive]; if (f !== undefined && f !== null) return call(f, o, "number"); for (const name of ["valueOf", "toString"]) { const g = o[name]; if (typeof g === "function") { const v = call(g, o); if (!isObject(v)) return v; } } throw new TypeError("Cannot convert object to primitive value"); };
-defineProperty(dateProto, Symbol.toPrimitive, { value: { [Symbol.toPrimitive](hint) {
-  if (!isObject(this)) throw new TypeError("Date.prototype[Symbol.toPrimitive] called on non-object");
-  if (hint !== "string" && hint !== "default" && hint !== "number") throw new TypeError(`Invalid hint: ${String(hint)}`);
-  for (const name of hint === "number" ? ["valueOf", "toString"] : ["toString", "valueOf"]) { const f = this[name]; if (typeof f === "function") { const v = call(f, this); if (!isObject(v)) return v; } }
-  throw new TypeError("Cannot convert object to primitive value");
-} }[Symbol.toPrimitive], writable: false, enumerable: false, configurable: true });
-alias(dateProto, "toGMTString", "toUTCString");
-expose({ Date });
-
-// Intl: English and Vietnamese patterns, no other languages, and time zones as they are today, also for the past.
-
-const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"], LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const localeOf = (l) => { const v = Array.isArray(l) ? l[0] : l; if (v === undefined) return "en-US"; const t = String(v); if (!/^[a-zA-Z]{2,8}([-_][a-zA-Z0-9]{1,8})*$/.test(t)) throw new RangeError(`Incorrect locale information provided`); return t; };
-/**
- * A time zone by its name in any case, or by a distance such as `+07:00`; `undefined` if there is none.
- * `at(t)` answers how many minutes it is ahead at that moment, and what it calls itself then.
- */
-const zones = new Map(), zoneOf = (wanted) => {
-  const key = String(wanted).toLowerCase(); if (zones.has(key)) return zones.get(key);
-  let name, rule; const far = /^([-+])([01]\d|2[0-3])(?::?([0-5]\d))?$/.exec(key);
-  if (far) { const m = (+far[2] * 60 + +(far[3] ?? 0)) * (far[1] === "-" ? -1 : 1); name = `${m < 0 ? "-" : "+"}${far[2]}:${far[3] ?? "00"}`; rule = `<>${-m / 60 | 0}:${p2(Math.abs(m) % 60)}`; if (m !== 0 && Math.abs(m) < 60) rule = `<>${m < 0 ? "" : "-"}0:${p2(Math.abs(m))}`; }
-  else if (/^[a-z][\w+/-]*$/.test(key)) for (const line of host.zoneRules.split("\n")) { const all = line.split(" "), at = all.findIndex((n, k) => k > 0 && n.toLowerCase() === key); if (at > 0) { name = /^(UTC|GMT|Etc\/(UTC|GMT|UCT|Zulu|Universal|Greenwich)|UCT|Zulu|Universal|Greenwich)$/.test(all[at]) ? "UTC" : all[at]; rule = all[0]; break; } }
-  if (rule === undefined) return undefined;
-  const zone = { name, at: clockOf(rule) }; zones.set(key, zone); return zone;
-};
-/** Reads a rule like `EST5EDT,M3.2.0,M11.1.0`: the names, how far behind, and when summer begins and ends. */
-const clockOf = (rule) => {
-  const minutes = (t) => { const [, sign, h, m = 0] = /^([-+]?)(\d+)(?::(\d+))?/.exec(t); return (+h * 60 + +m) * (sign === "-" ? -1 : 1); };
-  const [zone, ...edges] = rule.split(","), [, usual, behind, summer, less] = /^(<.*?>|[a-z]+)([-+]?[\d:]+)(?:(<.*?>|[a-z]+)([-+]?[\d:]+)?)?$/i.exec(zone);
-  const winter = [-minutes(behind), usual]; if (summer === undefined) return () => winter;
-  const hot = [less === undefined ? winter[0] + 60 : -minutes(less), summer];
-  // The `week`th such weekday of a month; the fifth is the last there is.
-  const edge = (text, year, shift) => { const [date, time = "2"] = text.split("/"), [month, week, day] = date.slice(1).split(".").map(Number), first = Date.UTC(year, month - 1, 1), last = new Date(Date.UTC(year, month, 0)).getUTCDate(); let n = 1 + (day - new Date(first).getUTCDay() + 7) % 7 + (week - 1) * 7; if (n > last) n -= 7; return first + (n - 1) * 864e5 + (minutes(time) - shift) * 6e4; };
-  return (t) => { const year = split(t + winter[0] * 6e4)[0], from = edge(edges[0], year, winter[0]), to = edge(edges[1], year, hot[0]); return (from < to ? t >= from && t < to : t >= from || t < to) ? hot : winter; };
-};
-class DateTimeFormat {
-  #o; #locale; #zone;
-  constructor(locale, options, usual = "date") {
-    this.#locale = localeOf(locale); const o = this.#o = { ...options };
-    this.#zone = zoneOf(o.timeZone ?? "UTC");
-    if (this.#zone === undefined) throw new RangeError(`Invalid time zone specified: ${o.timeZone}`);
-    o.timeZone = this.#zone.name;
-    const has = ["weekday", "year", "month", "day", "hour", "minute", "second", "dateStyle", "timeStyle", "fractionalSecondDigits", "dayPeriod"].some((k) => o[k] !== undefined);
-    if (o.dateStyle !== undefined) { const s = o.dateStyle; o.year = s === "short" ? "2-digit" : "numeric"; o.month = s === "short" ? "numeric" : s === "medium" ? "short" : "long"; o.day = "numeric"; if (s === "full") o.weekday = "long"; }
-    if (o.timeStyle !== undefined) { o.hour = "numeric"; o.minute = "2-digit"; if (o.timeStyle !== "short") o.second = "2-digit"; }
-    if (!has) { if (usual !== "time") { o.year = o.month = o.day = "numeric"; } if (usual !== "date") { o.hour = "numeric"; o.minute = o.second = "2-digit"; } }
-  }
-  formatToParts(d) {
-    const o = this.#o, t = d === undefined ? host.wallTime() : +d;
-    if (t !== t) throw new RangeError("Invalid time value");
-    const [shift, title] = this.#zone.at(t), a = split(t + shift * 60000), vi = this.#locale.startsWith("vi"), us = this.#locale.startsWith("en"), out = [];
-    const lit = (value) => out.push({ type: "literal", value }), put = (type, value) => out.push({ type, value: String(value) });
-    const year = o.year === "2-digit" ? p2(a[0] % 100) : a[0], day = o.day === "2-digit" ? p2(a[2]) : a[2];
-    const words = o.month === "long" || o.month === "short";
-    if (o.weekday) { put("weekday", vi ? (a[7] === 0 ? "Chủ Nhật" : "Thứ " + ["", "Hai", "Ba", "Tư", "Năm", "Sáu", "Bảy"][a[7]]) : o.weekday === "long" ? LONG_DAYS[a[7]] : DAYS[a[7]]); if (o.day || o.month || o.year) lit(", "); }
-    const month = words ? (vi ? "tháng " + (a[1] + 1) : o.month === "long" ? LONG_MONTHS[a[1]] : MONTHS[a[1]]) : o.month === "2-digit" ? p2(a[1] + 1) : a[1] + 1;
-    const fields = us ? [["month", o.month, month], ["day", o.day, day], ["year", o.year, year]] : [["day", o.day, day], ["month", o.month, month], ["year", o.year, year]];
-    let isFirst = true;
-    for (const [name, wanted, value] of fields) { if (!wanted) continue; if (!isFirst) lit(words ? (us && name === "year" && o.day ? ", " : " ") : "/"); put(name, value); isFirst = false; }
-    if (o.hour || o.minute || o.second) {
-      if (out.length) lit(o.dateStyle === "long" || o.dateStyle === "full" ? " at " : vi ? " " : ", ");
-      const half = o.hour12 ?? (o.hourCycle ? /h1/.test(o.hourCycle) : us);
-      let isStart = true;
-      const h = half ? a[3] % 12 || 12 : a[3];
-      if (o.hour) { put("hour", o.hour === "2-digit" || !half ? p2(h) : h); isStart = false; }
-      if (o.minute) { if (!isStart) lit(":"); put("minute", p2(a[4])); isStart = false; }
-      if (o.second) { if (!isStart) lit(":"); put("second", p2(a[5])); }
-      if (o.fractionalSecondDigits) { lit("."); put("fractionalSecond", p3(a[6]).slice(0, o.fractionalSecondDigits)); }
-      if (half && o.hour) { lit(" "); put("dayPeriod", a[3] < 12 ? "AM" : "PM"); }
-    }
-    if (o.timeZoneName) { lit(" "); const m = Math.abs(shift); put("timeZoneName", this.#zone.name === "UTC" ? "UTC" : us && /^(E|C|M|P|AK|H)[SD]?T$/.test(title) && /^(America\/(?!Havana)|US\/|Pacific\/)/.test(this.#zone.name) ? title : m === 0 ? "GMT" : `GMT${shift < 0 ? "-" : "+"}${m / 60 | 0}${m % 60 ? ":" + p2(m % 60) : ""}`); }
-    return out;
-  }
-  get format() { return (d) => this.formatToParts(d).map((p) => p.value).join(""); }
-  formatRange(a, b) { return `${this.format(a)} – ${this.format(b)}`; }
-  resolvedOptions() { return { locale: this.#locale, calendar: "gregory", numberingSystem: "latn", ...this.#o }; }
-}
-const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", VND: "₫", CNY: "CN¥", KRW: "₩", INR: "₹" };
-class NumberFormat {
-  #o; #locale;
-  constructor(locale, options) { this.#locale = localeOf(locale); this.#o = { style: "decimal", ...options }; if (this.#o.style === "currency" && this.#o.currency === undefined) throw new TypeError("Currency code is required with currency style."); }
-  get format() { return (n) => this.formatToParts(n).map((p) => p.value).join(""); }
-  formatToParts(n) {
-    const o = this.#o, comma = /^(vi|de|es|it|id|pt|nl|tr)/.test(this.#locale), cents = o.style === "currency" ? (/^(VND|JPY|KRW)$/.test(o.currency) ? 0 : 2) : undefined;
-    n = +n;
-    if (n !== n) return [{ type: "nan", value: "NaN" }];
-    let least = o.minimumFractionDigits ?? cents ?? 0, most = o.maximumFractionDigits ?? max(least, cents ?? (o.style === "percent" ? 0 : 3)), suffix = "";
-    if (o.style === "percent") n *= 100;
-    if (o.notation === "compact") { for (const [size, name] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]) if (Math.abs(n) >= size) { n /= size; suffix = name; break; } if (o.maximumFractionDigits === undefined) most = Math.abs(n) < 100 && suffix ? 1 : 0; }
-    let text = Math.abs(n) === Infinity ? "∞" : o.maximumSignificantDigits !== undefined ? String(+Math.abs(n).toPrecision(o.maximumSignificantDigits)) : roundHalf(Math.abs(n), max(most, least));
-    let [whole, part = ""] = text.split(".");
-    while (part.length > least && part.endsWith("0")) part = part.slice(0, -1);
-    whole = whole.padStart(o.minimumIntegerDigits ?? 1, "0");
-    const out = [], groups = [];
-    if (o.useGrouping !== false && whole !== "∞") while (whole.length > 3) { groups.unshift(whole.slice(-3)); whole = whole.slice(0, -3); }
-    groups.unshift(whole);
-    const isMinus = n < 0 || Object.is(n, -0);
-    if (isMinus) out.push({ type: "minusSign", value: "-" }); else if (o.signDisplay === "always") out.push({ type: "plusSign", value: "+" });
-    const currency = o.style === "currency" ? { type: "currency", value: o.currencyDisplay === "code" ? o.currency : SYMBOLS[o.currency] ?? o.currency } : undefined;
-    if (currency && !comma) out.push(currency, ...(currency.value.length > 2 ? [{ type: "literal", value: "\u00a0" }] : []));
-    groups.forEach((g, i) => { if (i) out.push({ type: "group", value: comma ? "." : "," }); out.push({ type: "integer", value: g }); });
-    if (part) out.push({ type: "decimal", value: comma ? "," : "." }, { type: "fraction", value: part });
-    if (suffix) out.push({ type: "compact", value: suffix });
-    if (currency && comma) out.push({ type: "literal", value: "\u00a0" }, currency);
-    if (o.style === "percent") out.push({ type: "percentSign", value: "%" });
-    if (o.style === "unit") out.push({ type: "literal", value: " " }, { type: "unit", value: o.unit });
-    return out;
-  }
-  resolvedOptions() { return { locale: this.#locale, numberingSystem: "latn", ...this.#o }; }
-}
-/** Rounds the decimal digits a person sees, so 1.005 becomes 1.01. */
-const roundHalf = (n, places) => {
-  const text = String(n);
-  if (text.includes("e") || places > 15) return n.toFixed(min(places, 100));
-  const at = text.indexOf(".");
-  if (at < 0 || text.length - at - 1 <= places) return text;
-  const digits = [...(text.slice(0, at) + text.slice(at + 1, at + 1 + places))].map(Number);
-  if (text[at + 1 + places] >= "5") { let i = digits.length - 1; for (; i >= 0; i--) { if (digits[i] < 9) { digits[i]++; break; } digits[i] = 0; } if (i < 0) digits.unshift(1); }
-  const all = digits.join("");
-  return places === 0 ? all : all.slice(0, all.length - places) + "." + all.slice(all.length - places);
-};
-class Collator { #o; constructor(locale, options) { this.#o = { ...options }; } get compare() { const o = this.#o; return (a, b) => { a = String(a); b = String(b); if (o.sensitivity === "base" || o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); } if (o.numeric) { const x = a.split(/(\d+)/), y = b.split(/(\d+)/); for (let i = 0; i < min(x.length, y.length); i++) { const r = i % 2 ? Math.sign(x[i] - y[i]) : x[i].localeCompare(y[i]); if (r) return r; } return Math.sign(x.length - y.length); } return a.localeCompare(b); }; } resolvedOptions() { return { locale: "en-US", usage: "sort", sensitivity: "variant", numeric: false, ...this.#o }; } }
-class PluralRules { #o; constructor(locale, options) { this.#o = { type: "cardinal", ...options }; } select(n) { if (this.#o.type === "ordinal") { const t = n % 100; return t > 10 && t < 14 ? "other" : ["other", "one", "two", "few"][n % 10] ?? "other"; } return n === 1 ? "one" : "other"; } resolvedOptions() { return { locale: "en-US", ...this.#o }; } }
-class RelativeTimeFormat { #o; constructor(locale, options) { this.#o = { numeric: "always", ...options }; } format(n, unit) { unit = String(unit).replace(/s$/, ""); if (this.#o.numeric === "auto") { if (n === 0) return unit === "day" ? "today" : `this ${unit}`; if (unit === "day" && Math.abs(n) === 1) return n < 0 ? "yesterday" : "tomorrow"; if (/^(week|month|quarter|year)$/.test(unit) && Math.abs(n) === 1) return `${n < 0 ? "last" : "next"} ${unit}`; } const m = Math.abs(n), text = `${new NumberFormat().format(m)} ${unit}${m === 1 ? "" : "s"}`; return n < 0 || Object.is(n, -0) ? `${text} ago` : `in ${text}`; } }
-class ListFormat { #o; constructor(locale, options) { this.#o = { type: "conjunction", ...options }; } format(items) { const a = [...items], word = this.#o.type === "disjunction" ? "or" : "and"; return a.length < 2 ? a.join("") : a.length === 2 ? `${a[0]} ${word} ${a[1]}` : `${a.slice(0, -1).join(", ")}, ${word} ${a[a.length - 1]}`; } }
-class Segmenter { #by; constructor(locale, options) { this.#by = options?.granularity ?? "grapheme"; } segment(text) { text = String(text); const parts = text.match(this.#by === "word" ? /[\p{L}\p{N}\p{M}_']+|\s+|[^]/gu : this.#by === "sentence" ? /[^.!?]+[.!?]*\s*/g : /\P{M}(?:\p{M}|\u200d\P{M}|[\ufe00-\ufe0f]|[\u{1f3fb}-\u{1f3ff}])*/gu) ?? []; let index = 0; const list = parts.map((segment) => { const s = { segment, index, input: text }; if (this.#by === "word") s.isWordLike = /[\p{L}\p{N}]/u.test(segment); index += segment.length; return s; }); return { [Symbol.iterator]: () => list[Symbol.iterator](), containing: (i) => list.findLast((s) => s.index <= i) }; } }
-class DisplayNames { constructor() {} of(code) { return code; } }
-class Locale { #t; constructor(t) { this.#t = localeOf(t); } toString() { return this.#t; } get baseName() { return this.#t; } get language() { return this.#t.split("-")[0]; } get region() { return this.#t.split("-")[1]; } maximize() { return this; } minimize() { return this; } }
-const Intl = {};
-tag(Intl, "Intl");
-const parts = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, DisplayNames, Locale };
-for (const name of Object.keys(parts)) {
-  const C = parts[name], callable = name === "DateTimeFormat" || name === "NumberFormat" || name === "Collator";
-  if (name !== "Locale") def(C, { supportedLocalesOf(l) { return l === undefined ? [] : [l].flat().map(localeOf); } });
-  tag(C.prototype, "Intl." + name);
-  const F = callable ? { [name]: function (locale, options) { return new C(locale, options); } }[name] : C;
-  if (callable) { F.prototype = C.prototype; def(C.prototype, { constructor: F }); def(F, { supportedLocalesOf: C.supportedLocalesOf }); }
-  def(Intl, { [name]: F });
-}
-def(Intl, { getCanonicalLocales(l) { return l === undefined ? [] : [l].flat().map(localeOf); }, supportedValuesOf() { return []; } });
-expose({ Intl });
-def(Number.prototype, { toLocaleString(locale, options) { return new NumberFormat(locale, options).format(this); } });
-})
-"#),
     ("30_events.js", r#"// Events, timers, the console, text encoding, crypto and other things every script expects.
 (function (host, window) {
 "use strict";
@@ -1804,7 +380,7 @@ def(window, {
 const inspect = host.inspect = (value, depth = 2, seen = [], nested = false) => {
   if (typeof value === "string") return nested ? (value.includes("'") ? JSON.stringify(value) : `'${value.replace(/\n/g, "\\n")}'`) : value;
   if (value === null || typeof value !== "object" && typeof value !== "function") return Object.is(value, -0) ? "-0" : String(value);
-  if (typeof value === "function") { const isClass = host.isClass(value, "class"), name = value.name; const text = isClass ? `[class ${name || "(anonymous)"}]` : `[Function${name ? ": " + name : " (anonymous)"}]`; return text; }
+  if (typeof value === "function") { const isClass = host.isClassItself(value), name = value.name; const text = isClass ? `[class ${name || "(anonymous)"}]` : `[Function${name ? ": " + name : " (anonymous)"}]`; return text; }
   if (seen.includes(value)) return "[Circular *1]";
   if (host.isClass(value, "Error") || value instanceof DOMException) return nested ? `[${value.stack ?? String(value)}]` : value.stack ?? String(value);
   if (host.isClass(value, "RegExp")) return String(value);
@@ -1906,7 +482,7 @@ const clone = (value, seen) => {
   if (known !== undefined) return known;
   host.canClone(value);
   const keep = (v) => { seen.set(value, v); return v; };
-  const info = host.typedInfo(value);
+  const info = host.viewInfo(value);
   if (info !== undefined) return keep(new window[info[4]](clone(info[0], seen), info[1], info[2]));
   if (host.isClass(value, "Boxed")) return keep(Object(value.valueOf()));
   if (host.isClass(value, "Date")) return keep(new Date(host.dateValue(value)));
@@ -1939,7 +515,7 @@ host.giftsIn = (transfer) => {
   for (const v of (isObject(transfer) && !(Symbol.iterator in transfer) ? transfer.transfer : transfer) ?? []) {
     const isBuffer = host.isClass(v, "ArrayBuffer"), at = gifts.length; if (!isBuffer && !host.isBitmap?.(v)) continue;
     if (gifts.includes(v) || isBuffer && host.isGone(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is already detached.`);
-    if (isBuffer && !host.moveBytes(v, true)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
+    if (isBuffer && !host.canMove(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
     gifts.push(v);
   }
   return gifts;
@@ -2749,15 +1325,15 @@ const escapeCss = host.escapeCss = (text) => { text = String(text); let out = ""
 // Text
 
 const setData = host.setText = (node, v) => { const oldValue = host.data(node); host.setData(node, v); if (watchers.size) record("characterData", node, () => ({ oldValue })); const p = host.parent(node); if (p) host.onChildren?.(p); };
+const checkRange = function (at, count) { const d = host.data(this); at = at >>> 0; if (at > d.length) throw fault("IndexSizeError", `The offset ${at} is greater than the node's length (${d.length}).`); return [d, at, Math.min(at + (count >>> 0), d.length)]; };
 class CharacterData extends Node {
   get data() { return host.data(this); } set data(v) { setData(this, v === null ? "" : String(v)); }
   get length() { return host.data(this).length; }
-  #range(at, count) { const d = host.data(this); at = at >>> 0; if (at > d.length) throw fault("IndexSizeError", `The offset ${at} is greater than the node's length (${d.length}).`); return [d, at, Math.min(at + (count >>> 0), d.length)]; }
-  substringData(at, count) { const [d, a, b] = this.#range(at, count); return d.slice(a, b); }
+  substringData(at, count) { const [d, a, b] = call(checkRange, this, at, count); return d.slice(a, b); }
   appendData(v) { setData(this, host.data(this) + v); }
-  insertData(at, v) { const [d, a] = this.#range(at, 0); setData(this, d.slice(0, a) + v + d.slice(a)); }
-  deleteData(at, count) { const [d, a, b] = this.#range(at, count); setData(this, d.slice(0, a) + d.slice(b)); }
-  replaceData(at, count, v) { const [d, a, b] = this.#range(at, count); setData(this, d.slice(0, a) + v + d.slice(b)); }
+  insertData(at, v) { const [d, a] = call(checkRange, this, at, 0); setData(this, d.slice(0, a) + v + d.slice(a)); }
+  deleteData(at, count) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + d.slice(b)); }
+  replaceData(at, count, v) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + v + d.slice(b)); }
 }
 mix(CharacterData, Child); mix(CharacterData, Sibling); platform(CharacterData);
 class Text extends CharacterData {
@@ -2871,6 +1447,15 @@ const TOKENS = field();
 // Element
 
 const serialize = (e) => host.outer(e);
+const putBeside = function (where, make) {
+    where = String(where).toLowerCase();
+    const p = host.parent(this);
+    if (where === "afterbegin") return insert(this, make(this), host.first(this));
+    if (where === "beforeend") return insert(this, make(this), null);
+    if (where !== "beforebegin" && where !== "afterend") throw fault("SyntaxError", `The value provided ('${where}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.`);
+    if (p === null || host.kind(p) === DOCUMENT) { if (p === null) return null; throw fault("NoModificationAllowedError", "The element has no parent."); }
+    return insert(p, make(p), where === "beforebegin" ? this : host.next(this));
+  };
 class Element extends Node {
   get tagName() { const n = host.name(this); return host.space(this) === 0 && host.isHtmlDocument(ownerOf(this)) ? n.toUpperCase() : n; }
   get localName() { const n = host.name(this); return host.prefixes ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this), i = host.prefixes ? n.indexOf(":") : -1; return i < 0 ? null : n.slice(0, i); }
@@ -2897,18 +1482,9 @@ class Element extends Node {
   get outerHTML() { return serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
   getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
-  insertAdjacentHTML(where, html) { this.#adjacent(where, (p) => fragmentOf(String(html), p)); }
-  insertAdjacentElement(where, e) { return this.#adjacent(where, () => needNode(e, "insertAdjacentElement")); }
-  insertAdjacentText(where, text) { this.#adjacent(where, () => ownerOf(this).createTextNode(String(text))); }
-  #adjacent(where, make) {
-    where = String(where).toLowerCase();
-    const p = host.parent(this);
-    if (where === "afterbegin") return insert(this, make(this), host.first(this));
-    if (where === "beforeend") return insert(this, make(this), null);
-    if (where !== "beforebegin" && where !== "afterend") throw fault("SyntaxError", `The value provided ('${where}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.`);
-    if (p === null || host.kind(p) === DOCUMENT) { if (p === null) return null; throw fault("NoModificationAllowedError", "The element has no parent."); }
-    return insert(p, make(p), where === "beforebegin" ? this : host.next(this));
-  }
+  insertAdjacentHTML(where, html) { call(putBeside, this, where, (p) => fragmentOf(String(html), p)); }
+  insertAdjacentElement(where, e) { return call(putBeside, this, where, () => needNode(e, "insertAdjacentElement")); }
+  insertAdjacentText(where, text) { call(putBeside, this, where, () => ownerOf(this).createTextNode(String(text))); }
   matches(s) { return host.matches(this, String(s)); } webkitMatchesSelector(s) { return host.matches(this, String(s)); }
   closest(s) { s = String(s); for (let e = this; e !== null && host.kind(e) === ELEMENT; e = host.parent(e)) if (host.matches(e, s)) return e; return null; }
   getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTag(this, name); } getElementsByClassName(names) { return byClass(this, names); }
@@ -3305,10 +1881,10 @@ class HTMLTableRowElement extends HTMLElement { get cells() { return liveCells(t
 kind(HTMLTableRowElement, "tr", { text: "align bgColor vAlign ch:char chOff:charoff" });
 class HTMLTableSectionElement extends HTMLElement { get rows() { return livePartRows(this); } insertRow(i = -1) { return putAt(this, rowsIn(this), i, "tr", "insertRow"); } deleteRow(i) { dropAt(rowsIn(this), i, "deleteRow"); } }
 kind(HTMLTableSectionElement, "tbody thead tfoot", { text: "align vAlign ch:char chOff:charoff" });
+const partOf = function (name, get, put) { let e = this[get]; if (e === null) { e = host.ownerOf(this).createElement(name); this[get] = e; } return e; };
 class HTMLTableElement extends HTMLElement {
   get rows() { return liveRows(brand(this, "table")); } get tBodies() { return liveBodies(this); } get caption() { return partsOf(this, "caption")[0] ?? null; } set caption(v) { this.caption?.remove(); if (v) this.insertBefore(v, this.firstChild); } get tHead() { return partsOf(this, "thead")[0] ?? null; } set tHead(v) { this.tHead?.remove(); if (v) this.insertBefore(v, elementsIn(this).find((e) => !isHtml(e, "caption", "colgroup")) ?? null); } get tFoot() { return partsOf(this, "tfoot")[0] ?? null; } set tFoot(v) { this.tFoot?.remove(); if (v) this.appendChild(v); }
-  #part(name, get, put) { let e = this[get]; if (e === null) { e = host.ownerOf(this).createElement(name); this[get] = e; } return e; }
-  createCaption() { return this.#part("caption", "caption"); } createTHead() { return this.#part("thead", "tHead"); } createTFoot() { return this.#part("tfoot", "tFoot"); } createTBody() { const b = host.ownerOf(this).createElement("tbody"), last = partsOf(this, "tbody").pop(); this.insertBefore(b, last ? host.next(last) : null); return b; } deleteCaption() { this.caption?.remove(); } deleteTHead() { this.tHead?.remove(); } deleteTFoot() { this.tFoot?.remove(); }
+  createCaption() { return call(partOf, this, "caption", "caption"); } createTHead() { return call(partOf, this, "thead", "tHead"); } createTFoot() { return call(partOf, this, "tfoot", "tFoot"); } createTBody() { const b = host.ownerOf(this).createElement("tbody"), last = partsOf(this, "tbody").pop(); this.insertBefore(b, last ? host.next(last) : null); return b; } deleteCaption() { this.caption?.remove(); } deleteTHead() { this.tHead?.remove(); } deleteTFoot() { this.tFoot?.remove(); }
   insertRow(i = -1) { const rows = rowsOf(this); i = i | 0; if (i < -1 || i > rows.length) throw fault("IndexSizeError", `Failed to execute 'insertRow' on 'HTMLTableElement': The index provided (${i}) is outside the range [-1, ${rows.length}].`); const row = host.ownerOf(this).createElement("tr"); if (rows.length === 0) { (partsOf(this, "tbody").pop() ?? this.appendChild(host.ownerOf(this).createElement("tbody"))).appendChild(row); return row; } if (i === -1 || i === rows.length) host.parent(rows[rows.length - 1]).appendChild(row); else host.parent(rows[i]).insertBefore(row, rows[i]); return row; }
   deleteRow(i) { dropAt(rowsOf(this), i, "deleteRow"); }
 }
@@ -3366,6 +1942,7 @@ const caret = (C, works) => host.mix(C, {
   setRangeText(text, a = this.selectionStart, b = this.selectionEnd, mode = "preserve") { const v = this.value; if (a > b) throw fault("IndexSizeError", "The provided start value is larger than the end value."); VALUE.set(this, v.slice(0, a) + text + v.slice(b)); const end = a + String(text).length; CARET.set(this, mode === "select" ? [a, end, "none"] : mode === "start" ? [a, a, "none"] : [end, end, "none"]); },
 });
 host.caret = CARET;
+const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }
   get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return VALUE.has(this) ? clean(t, VALUE.get(this)) : clean(t, attr(this, "value") ?? ""); }
@@ -3375,8 +1952,7 @@ class HTMLInputElement extends HTMLElement {
   get files() { return this.type === "file" ? FILES.get(this) ?? FILES.set(this, host.fileList([])) : null; } set files(v) { if (this.type === "file" && v) FILES.set(this, v); }
   get valueAsNumber() { return numberOf(this.type, this.value) ?? NaN; } set valueAsNumber(v) { this.value = /^(number|range)$/.test(this.type) ? String(v) : new Date(v).toISOString().slice(0, 10); } get valueAsDate() { const n = /^(date|month|week|time)$/.test(this.type) ? numberOf(this.type, this.value) : null; return n === null ? null : new Date(n); } set valueAsDate(v) { this.value = v === null ? "" : v.toISOString().slice(0, 10); }
   get width() { return integer(attr(this, "width")) ?? 0; } set width(v) { setAttr(this, "width", String(v)); } get height() { return integer(attr(this, "height")) ?? 0; } set height(v) { setAttr(this, "height", String(v)); } get list() { const id = attr(this, "list"); return id === null ? null : host.byId(host.rootOf(this), id); }
-  #step(n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); }
-  stepUp(n = 1) { this.#step(n, 1); } stepDown(n = 1) { this.#step(n, -1); } showPicker() {}
+  stepUp(n = 1) { call(stepBy, this, n, 1); } stepDown(n = 1) { call(stepBy, this, n, -1); } showPicker() {}
 }
 const check = (e, v) => { if (v && e.type === "radio") for (const r of groupOf(e)) if (r !== e) CHECKED.set(r, false); CHECKED.set(e, v); };
 const TEXTUAL = /^(text|search|tel|url|password)$/;
@@ -5144,206 +3720,49 @@ host.loadFonts = (then, round = 0) => {
 host.wantFont = (font, text) => { if (byNumber.size === 0) return; try { for (const f of facesFor(font, text, false)) fetchFace(f); } catch { /* No font at all. */ } };
 })
 "#),
-    ("58_wasm.js", r#"// WebAssembly. Modules, instances and the rest are numbers to the engine (`host.wasm...`, see
-// ../native_wasm.blood). It hands out an object for each, the "hold", and what is held is kept in
-// memory. This makes the objects scripts see out of them.
+    ("58_wasm.js", r#"// WebAssembly is a part of V8. What V8 leaves to the browser is to take the bytes from the network.
+//
+// V8 can also compile on other threads and tell us when it is done. We do not wait for that: at
+// first it makes simple code, and only for functions that are called, which takes no time.
 (function (host, window) {
 "use strict";
-const { field, isObject } = host;
-const { defineProperty, freeze } = Object;
-
-class CompileError extends Error { constructor(...a) { super(...a); } }
-class LinkError extends Error { constructor(...a) { super(...a); } }
-class RuntimeError extends Error { constructor(...a) { super(...a); } }
-for (const C of [CompileError, LinkError, RuntimeError]) defineProperty(C.prototype, "name", { value: C.name, writable: true, enumerable: false, configurable: true });
-host.setHook("wasmError", (text) => new RuntimeError(text));
-
-const MODULE = field(), MEMORY = field(), TABLE = field(), GLOBAL = field();
-/** From a hold back to its object: there is one, however often a script gets to see it. */
-const SEEN = field();
-const pair = (o, store, hold) => { store.set(o, hold); SEEN.set(hold, o); };
-const wrap = (C, store, hold) => { if (!SEEN.has(hold)) pair(host.create(C.prototype), store, hold); return SEEN.get(hold); };
-const numberOf = (store, o, C, what) => { if (!store.has(o)) throw new TypeError(`WebAssembly.${C}.${what}: Receiver is not a WebAssembly.${C}`); return store.get(o); };
-
-const bytesOf = (source, who) => {
-  if (ArrayBuffer.isView(source)) return source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
-  if (source instanceof ArrayBuffer) return source;
-  throw new TypeError(`${who}: Argument 0 must be a buffer source`);
+const { def, isObject } = host;
+// These run code on a stack of their own, and V8 already runs on one of ours.
+for (const name of ["promising", "Suspending", "SuspendError"]) delete WebAssembly[name];
+const { Module, CompileError } = WebAssembly;
+// V8 does not count these memories among what may be garbage, and would wait far too long to look.
+const SIZES = new WeakMap(), gone = new FinalizationRegistry((size) => host.weigh(-size.bytes));
+const count = (memory) => {
+  let size = SIZES.get(memory);
+  if (size === undefined) { SIZES.set(memory, size = { bytes: 0 }); gone.register(memory, size); }
+  const bytes = memory.buffer.byteLength;
+  if (bytes !== size.bytes) { host.weigh(bytes - size.bytes); size.bytes = bytes; }
 };
-const compile = (source, who) => {
-  const bytes = bytesOf(source, who);
-  if (bytes.byteLength === 0) throw new CompileError(`${who}: BufferSource argument is empty`);
-  const read = host.wasmRead(bytes, true);
-  if (typeof read === "string") throw new CompileError(`${who}: ${read}`);
-  return read;
+const counted = (name, look) => {
+  const real = WebAssembly[name], mine = new Proxy(real, { construct(f, args, of) { const made = Reflect.construct(f, args, of === mine ? f : of); look(made); return made; } });
+  def(real.prototype, { constructor: mine }); def(WebAssembly, { [name]: mine });
+  return mine;
 };
-const makeModule = (number) => { const m = host.create(Module.prototype); MODULE.set(m, number); return m; };
-/** Whole numbers the way Web IDL checks them. */
-const count = (v, who, name, most = 0xffffffff) => {
-  const n = Number(v);
-  if (!Number.isFinite(n)) throw new TypeError(`${who}: Property '${name}': value ${String(v)} is ${Number.isNaN(n) ? "not a number" : "not finite"}`);
-  const i = Math.trunc(n);
-  if (i < 0) throw new TypeError(`${who}: Property '${name}': value ${String(v)} is below the lower bound`);
-  if (i > most) throw new TypeError(`${who}: Property '${name}': value ${String(v)} is above the upper bound`);
-  return i;
-};
-const limits = (about, who, most) => {
-  let min = about.initial, max = about.maximum;
-  if (min === undefined) min = about.minimum;
-  if (min === undefined) throw new TypeError(`${who}: Property 'initial' is required`);
-  min = count(min, who, "initial", most);
-  if (max !== undefined) { max = count(max, who, "maximum"); if (max < min) throw new RangeError(`${who}: Property 'maximum': value ${max} is below the lower bound ${min}`); }
-  return [min, max];
-};
-const needObject = (about, who, what) => { if (!isObject(about)) throw new TypeError(`${who}: Argument 0 must be a ${what} descriptor`); };
-
-class Module {
-  constructor(source) { MODULE.set(this, compile(source, "WebAssembly.Module()")); }
-  static exports(module) { return host.wasmAbout(numberOf(MODULE, module, "Module", "exports()"), true).map(([name, kind]) => ({ name, kind })); }
-  static imports(module) { return host.wasmAbout(numberOf(MODULE, module, "Module", "imports()"), false).map(([module, name, kind]) => ({ module, name, kind })); }
-  static customSections(module, name) {
-    const number = numberOf(MODULE, module, "Module", "customSections()");
-    if (name === undefined) throw new TypeError("WebAssembly.Module.customSections(): Argument 1 is required");
-    return host.wasmCustom(number, String(name));
-  }
-}
-
-/** The number in the store of what is given for an import. */
-const given = (value, kind, about, who) => {
-  if (kind === "function") { if (typeof value !== "function") throw new LinkError(`${who}: function import requires a callable`); return host.wasmHostFunction(value, about); }
-  if (kind === "global") {
-    if (GLOBAL.has(value)) return GLOBAL.get(value);
-    // A plain value will do for a global that cannot change. `about` is its type then.
-    if (about === undefined) throw new LinkError(`${who}: imported mutable global must be a WebAssembly.Global object`);
-    if (about === "i64" ? typeof value !== "bigint" : about === "externref" ? false : about === "funcref" ? !(value === null || host.wasmIsFunction(value)) : typeof value !== "number") throw new LinkError(`${who}: global import must be a ${about === "i64" ? "BigInt" : about === "funcref" ? "function" : "number"}, valid Wasm reference, or WebAssembly.Global object`);
-    return host.wasmNewGlobal(about, false, value);
-  }
-  const store = kind === "memory" ? MEMORY : TABLE;
-  if (!store.has(value)) throw new LinkError(`${who}: ${kind} import must be a WebAssembly.${kind === "memory" ? "Memory" : "Table"} object`);
-  return store.get(value);
-};
-const link = (instance, module, imports, who) => {
-  const number = MODULE.get(module), wanted = host.wasmAbout(number, false);
-  if (imports !== undefined && !isObject(imports)) throw new TypeError(`${who}: Argument 1 must be an object`);
-  if (wanted.length > 0 && imports === undefined) throw new TypeError(`${who}: Imports argument must be present and must be an object`);
-  const numbers = wanted.map(([from, name, kind, about], i) => {
-    const holder = imports[from], here = `${who}: Import #${i} "${from}"`;
-    if (!isObject(holder)) throw new TypeError(`${here}: module is not an object or function`);
-    return given(holder[name], kind, about, `${here} "${name}"`);
-  });
-  const made = host.wasmLink(number, numbers);
-  if (typeof made === "string") throw new LinkError(`${who}: ${made}`);
-  const out = host.create(null);
-  for (const [name, kind, index] of host.wasmAbout(number, true)) {
-    const at = host.wasmExported(made[0], kind, index);
-    defineProperty(out, name, { value: kind === "function" ? at : kind === "memory" ? wrap(Memory, MEMORY, at) : kind === "table" ? wrap(Table, TABLE, at) : wrap(Global, GLOBAL, at), enumerable: true });
-  }
-  defineProperty(instance, "exports", { value: freeze(out), enumerable: true, configurable: true });
-  if (made[1] !== null) made[1]();
-  return instance;
-};
-class Instance {
-  constructor(module, imports) {
-    if (!MODULE.has(module)) throw new TypeError("WebAssembly.Instance(): Argument 0 must be a WebAssembly.Module");
-    link(this, module, imports, "WebAssembly.Instance()");
-  }
-}
-
-class Memory {
-  constructor(about) {
-    const who = "WebAssembly.Memory()"; needObject(about, who, "memory");
-    const [min, max] = limits(about, who, 65536);
-    if (about.shared) throw new TypeError(`${who}: shared memories are not supported`);
-    pair(this, MEMORY, host.wasmNewMemory(min, max));
-  }
-  get buffer() { return host.wasmBuffer(numberOf(MEMORY, this, "Memory", "buffer")); }
-  grow(by) {
-    const who = "WebAssembly.Memory.grow()", had = host.wasmGrowMemory(numberOf(MEMORY, this, "Memory", "grow()"), count(by, who, "delta"));
-    if (had === null) throw new RangeError(`${who}: Maximum memory size exceeded`);
-    return had;
-  }
-}
-
-const EMPTY = Symbol();
-/** What fills a table when nothing is said: no function, or `undefined`. */
-const filling = (number, v) => v === EMPTY ? (TABLE_KIND.has(number) && TABLE_KIND.get(number) === "externref" ? undefined : null) : v;
-const TABLE_KIND = field();
-class Table {
-  constructor(about, value = EMPTY) {
-    const who = "WebAssembly.Table()"; needObject(about, who, "table");
-    const kind = String(about.element);
-    if (!["anyfunc", "externref"].includes(kind)) throw new TypeError(`${who}: Descriptor property 'element' must be a WebAssembly reference type`);
-    const [min, max] = limits(about, who, 10000000);
-    const number = host.wasmNewTable(kind, min, max, value === EMPTY || value === undefined ? (kind === "externref" ? undefined : null) : value);
-    TABLE_KIND.set(number, kind); pair(this, TABLE, number);
-  }
-  get length() { return host.wasmTableSize(numberOf(TABLE, this, "Table", "length")); }
-  get(index) {
-    const who = "WebAssembly.Table.get()", number = numberOf(TABLE, this, "Table", "get()"), i = count(index, who, "index");
-    if (i >= host.wasmTableSize(number)) throw new RangeError(`${who}: invalid address ${i} in table of size ${host.wasmTableSize(number)}`);
-    return host.wasmTableGet(number, i);
-  }
-  set(index, value = EMPTY) {
-    const who = "WebAssembly.Table.set()", number = numberOf(TABLE, this, "Table", "set()"), i = count(index, who, "index");
-    if (i >= host.wasmTableSize(number)) throw new RangeError(`${who}: invalid address ${i} in table of size ${host.wasmTableSize(number)}`);
-    host.wasmTableSet(number, i, filling(number, value));
-  }
-  grow(by, value = EMPTY) {
-    const who = "WebAssembly.Table.grow()", number = numberOf(TABLE, this, "Table", "grow()"), had = host.wasmGrowTable(number, count(by, who, "delta"), filling(number, value));
-    if (had === null) throw new RangeError(`${who}: failed to grow table by ${by}`);
-    return had;
-  }
-}
-
-class Global {
-  constructor(about, value) {
-    const who = "WebAssembly.Global()"; needObject(about, who, "global");
-    const isMutable = !!about.mutable, kind = String(about.value);
-    if (!["i32", "i64", "f32", "f64", "externref", "anyfunc"].includes(kind)) throw new TypeError(`${who}: Descriptor property 'value' must be a WebAssembly type`);
-    if (value === undefined && kind !== "externref") value = kind === "i64" ? 0n : kind === "anyfunc" ? null : 0;
-    pair(this, GLOBAL, host.wasmNewGlobal(kind, isMutable, value));
-  }
-  get value() { return host.wasmGlobalGet(numberOf(GLOBAL, this, "Global", "value")); }
-  set value(v) {
-    const number = numberOf(GLOBAL, this, "Global", "value");
-    if (!host.wasmGlobalGet(number, true)) throw new TypeError("set WebAssembly.Global.value: Can't set the value of an immutable global.");
-    host.wasmGlobalSet(number, v);
-  }
-  valueOf() { return host.wasmGlobalGet(numberOf(GLOBAL, this, "Global", "valueOf()")); }
-}
-
-/** The bytes of a response that says it is WebAssembly. */
-const received = async (source, who) => {
+const Memory = counted("Memory", count), { grow } = Memory.prototype;
+const Instance = counted("Instance", (made) => { for (const name of Object.keys(made.exports)) { const e = made.exports[name]; if (typeof e === "object" && e instanceof Memory) count(e); } });
+def(Memory.prototype, { grow(pages) { const before = Reflect.apply(grow, this, [pages]); count(this); return before; } });
+const bytesOf = async (source, who) => {
   const response = await source;
-  if (!(response instanceof window.Response)) throw new TypeError(`${who}: Argument 0 must be a Response or a Promise resolving to a Response`);
-  if (!response.ok) throw new TypeError(`${who}: HTTP status code is not ok`);
-  const type = (response.headers.get("content-type") ?? "").trim().toLowerCase();
-  if (type !== "application/wasm") throw new TypeError(`${who}: Incorrect response MIME type. Expected 'application/wasm'.`);
+  if (!(response instanceof window.Response)) throw new TypeError(`WebAssembly.${who}(): Argument 0 must be a Response or a promise for one`);
+  if (!response.ok) throw new TypeError(`WebAssembly.${who}(): HTTP status code is not ok`);
+  const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/wasm") throw new TypeError(`WebAssembly.${who}(): Incorrect response MIME type. Expected 'application/wasm'.`);
   return response.arrayBuffer();
 };
-const both = (bytes, imports, who) => { const module = makeModule(compile(bytes, who)); return { module, instance: link(host.create(Instance.prototype), module, imports, who) }; };
-const functions = {
-  validate(source) { const bytes = bytesOf(source, "WebAssembly.validate()"); return typeof host.wasmRead(bytes, false) === "number"; },
-  async compile(source) { return makeModule(compile(source, "WebAssembly.compile()")); },
-  async instantiate(source, imports) {
-    const who = "WebAssembly.instantiate()";
-    if (!isObject(source)) throw new TypeError(`${who}: Argument 0 must be a buffer source or a WebAssembly object`);
-    if (MODULE.has(source)) { await null; return link(host.create(Instance.prototype), source, imports, who); }
-    const bytes = bytesOf(source, who).slice(0); await null; return both(bytes, imports, who);
-  },
-  async compileStreaming(source) { const who = "WebAssembly.compileStreaming()"; return makeModule(compile(await received(source, who), who)); },
-  async instantiateStreaming(source, imports) { const who = "WebAssembly.instantiateStreaming()"; return both(await received(source, who), imports, who); },
-};
-
-const WebAssembly = {};
-for (const [name, f] of Object.entries(functions)) defineProperty(WebAssembly, name, { value: f, writable: true, enumerable: true, configurable: true });
-for (const C of [Module, Instance, Memory, Table, Global]) {
-  defineProperty(C.prototype, Symbol.toStringTag, { value: `WebAssembly.${C.name}`, configurable: true });
-  for (const o of [C, C.prototype]) for (const k of Object.getOwnPropertyNames(o)) if (!["constructor", "prototype", "name", "length"].includes(k) || (o === Table.prototype && k === "length")) defineProperty(o, k, { enumerable: true });
-}
-for (const C of [Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError]) defineProperty(WebAssembly, C.name, { value: C, writable: true, enumerable: false, configurable: true });
-defineProperty(WebAssembly, Symbol.toStringTag, { value: "WebAssembly", configurable: true });
-defineProperty(window, "WebAssembly", { value: WebAssembly, writable: true, enumerable: false, configurable: true });
+const named = (e, who) => { if (e instanceof CompileError) e.message = e.message.replace("WebAssembly.Module()", `WebAssembly.${who}()`); return e; };
+const compile = (bytes, who) => { try { return new Module(bytes); } catch (e) { throw named(e, who); } };
+const both = (bytes, imports, who) => { const module = compile(bytes, who); return { module, instance: new Instance(module, imports) }; };
+def(WebAssembly, {
+  async compile(bytes) { return compile(bytes, "compile"); },
+  async instantiate(source, imports = undefined) { if (source instanceof Module) { await null; return new Instance(source, imports); } return both(source, imports, "instantiate"); },
+  async compileStreaming(source) { return compile(await bytesOf(source, "compileStreaming"), "compileStreaming"); },
+  async instantiateStreaming(source, imports = undefined) { return both(await bytesOf(source, "instantiateStreaming"), imports, "instantiateStreaming"); },
+});
 })
 "#),
     ("59_packing.js", r#"// Values that leave the machine: to another page, or to a database.
@@ -5372,7 +3791,7 @@ const freeze = host.freeze = (value, ports = []) => {
   };
   const describe = (v) => {
     if (ports.includes(v)) return ["port", ports.indexOf(v)];
-    const typed = host.typedInfo(v); if (typed !== undefined) return ["view", typed[4], put(typed[0]), typed[1], typed[2]];
+    const typed = host.viewInfo(v); if (typed !== undefined) return ["view", typed[4], put(typed[0]), typed[1], typed[2]];
     if (host.isBlob(v)) return ["blob", v.type, ...store(host.blobBytes(v)), v instanceof window.File ? v.name : null, v.lastModified ?? 0];
     host.canClone(v);
     if (host.isClass(v, "ArrayBuffer")) return ["buffer", ...store(new Uint8Array(v))];
@@ -5736,12 +4155,11 @@ host.setHook("storage", (key, old, value) => { if (key === null) localArea.map.c
 Object.assign(host, { encode, decode, base64, binary, originOf2: originOf, sameOrigin, PAIRS, multipart });
 })
 "##),
-    ("65_modules.js", r#"// Modules: finding them, tying them together and running them in order. What `import` and
-// `export` mean inside one of them is in ../modules.blood.
+    ("65_modules.js", r#"// Modules: finding them and reading them. What they need of each other, and in which order they
+// run, is up to V8, which knows each of them by a number.
 (function (host, window) {
 "use strict";
 const { document, TypeError, SyntaxError } = window;
-const { defineProperty } = Object;
 
 // Addresses
 
@@ -5773,22 +4191,22 @@ const load = (url) => new Promise((yes, no) => {
   const here = host.localAnswer(url); if (here !== null) { if (here.error) bad(here.error); else yes({ text: host.decode(here.bytes), type: here.type }); return; }
   host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (head.status >= 400) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); });
 });
-const made = (url) => ({ url, space: Object.create(null), readers: new Map(), asks: [], wanted: [], passed: [], stars: [], state: "new", run: null, waits: false, result: undefined, error: undefined });
-const parse = (m, text, base) => {
-  let parts; try { parts = host.loadModule(text, m.url); } catch (e) { throw new Failure(e, false); }
-  const [body, names, types, wanted, passed, stars, waits] = parts;
-  Object.assign(m, { wanted, passed, stars, waits }); m.asks = names.map((n, i) => [n, types[i]]); m.body = body; m.base = base;
-  return m;
+/** What V8 has read, by its number: where a module comes from, and what its addresses start from. */
+const numbered = [];
+const parse = (url, text, base) => {
+  let number, asked; try { [number, ...asked] = host.readModule(text, url); } catch (e) { throw new Failure(e, false); }
+  const asks = []; for (let i = 0; i < asked.length; i += 2) asks.push([asked[i], asked[i + 1]]);
+  return numbered[number] = { url, base, number, asks };
 };
 /** One value under the name `default`: what a JSON file or a style sheet is as a module. */
-const single = (m, value) => { m.readers.set("default", () => value); m.state = "done"; return m; };
+const single = (url, value) => { const number = host.valueModule(url, value); return numbered[number] = { url, base: url, number, asks: [] }; };
 const read = (url, type) => {
   const key = `${type} ${url}`; if (known.has(key)) return known.get(key);
-  const m = made(url), p = load(url).then((got) => {
-    if (type === "json") { let v; try { v = JSON.parse(got.text); } catch (e) { throw new Failure(e, false); } return single(m, v); }
-    if (type === "css") { const sheet = new window.CSSStyleSheet(); sheet.replaceSync(got.text); return single(m, sheet); }
+  const p = load(url).then((got) => {
+    if (type === "json") { let v; try { v = JSON.parse(got.text); } catch (e) { throw new Failure(e, false); } return single(url, v); }
+    if (type === "css") { const sheet = new window.CSSStyleSheet(); sheet.replaceSync(got.text); return single(url, sheet); }
     if (!/javascript|ecmascript/i.test(got.type)) throw new Failure(new TypeError(`Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of "${got.type}".`), true);
-    return parse(m, got.text, got.url ?? url);
+    return parse(url, got.text, got.url ?? url);
   });
   known.set(key, p); return p;
 };
@@ -5799,53 +4217,36 @@ const readAll = async (m, seen = new Set()) => {
   m.deps = await m.needs; await Promise.all(m.deps.map((d) => readAll(d, seen))); return m;
 };
 
-// Tying together
+// Running
 
-/** The function that reads export `name`: `null` if two stars disagree, `undefined` if there is none. */
-const find = (m, name, seen = []) => {
-  if (seen.some(([a, b]) => a === m && b === name)) return undefined; seen.push([m, name]);
-  const own = m.readers.get(name); if (own !== undefined) return own;
-  for (const [as, i, from] of m.passed) if (as === name) return from === null ? () => m.deps[i].space : find(m.deps[i], from, seen);
-  if (name === "default") return undefined;
-  let found; for (const i of m.stars) { const f = find(m.deps[i], name, seen); if (f === null) return null; if (f !== undefined) { if (found !== undefined && f !== found) return null; found = f; } }
-  return found;
-};
-const namesOf = (m, seen = new Set()) => { if (seen.has(m)) return []; seen.add(m); const out = new Set([...m.readers.keys(), ...m.passed.map((e) => e[0])]); for (const i of m.stars) for (const n of namesOf(m.deps[i], seen)) if (n !== "default") out.add(n); return [...out]; };
-const link = (root) => {
-  const fresh = [], visit = (m) => { if (m.isTied) return; m.isTied = true; fresh.push(m); m.deps ??= []; for (const d of m.deps) visit(d); }; visit(root);
-  for (const m of fresh) if (m.body !== undefined) {
-    const meta = Object.create(null); meta.url = m.url; meta.resolve = (name) => resolve(String(name), m.base);
-    const { body } = m; m.run = body(meta, (readers) => { for (const k of Object.keys(readers)) m.readers.set(k, readers[k]); }, ...m.deps.map((d) => d.space)); m.first = m.run.next();
-  }
-  for (const m of fresh) { for (const name of namesOf(m).sort()) { const get = find(m, name); if (get) defineProperty(m.space, name, { get, enumerable: true, configurable: false }); } defineProperty(m.space, Symbol.toStringTag, { value: "Module" }); Object.preventExtensions(m.space); }
-  for (const m of fresh) for (const [i, name] of m.wanted) { const got = find(m.deps[i], name); if (!got) throw new SyntaxError(got === null ? `The requested module '${m.asks[i][0]}' contains conflicting star exports for name '${name}'` : `The requested module '${m.asks[i][0]}' does not provide an export named '${name}'`); }
-};
-
-// Running: what a module needs comes first. Answers a promise only if something has to be waited for.
-
-const run = (m) => {
-  if (m.state === "failed") throw m.error; if (m.state !== "new") return m.result;
-  m.state = "running"; const waits = [];
-  const fail = (e) => { m.state = "failed"; m.error = e; throw e; };
-  try { for (const d of m.deps) { const w = run(d); if (w !== undefined) waits.push(w); } } catch (e) { fail(e); }
-  if (waits.length === 0 && !m.waits) { try { m.run.next(); } catch (e) { fail(e); } m.state = "done"; return undefined; }
-  m.result = (async () => { try { for (const w of waits) await w; await m.run.next(); } catch (e) { fail(e); } m.state = "done"; m.result = undefined; })();
-  m.result.catch(() => {}); return m.result;
-};
+const tie = (m) => { if (m.isTied) return; m.isTied = true; for (const d of m.deps) tie(d); host.tieModule(m.number, m.deps.map((d) => d.number)); };
 /** `begun` is called when the first part has run: scripts after this one do not wait for its `await`s. */
-const start = async (m, begun) => { await readAll(m); if (m.broken) throw m.broken; try { link(m); } catch (e) { throw m.broken = new Failure(e, false); } try { const rest = run(m); begun?.(); await rest; } catch (e) { throw new Failure(e, false); } return m.space; };
+const start = async (m, begun) => {
+  await readAll(m);
+  try {
+    tie(m); host.linkModule(m.number);
+    const done = host.runModule(m.number), [state, reason] = host.promiseState(done);
+    if (state === "rejected") { done.catch(() => {}); throw reason; }
+    begun?.(); await done;
+  } catch (e) { throw new Failure(e, false); }
+  return host.moduleSpace(m.number);
+};
 
-const early = new WeakMap(); let count = 0;
+const early = new WeakMap();
 /** Starts to read a module script that has to wait for its turn. */
 host.prepareModule = (s) => { if (s.src) { const p = read(s.src, "").then((m) => readAll(m)); p.catch(() => {}); early.set(s, p); } };
 /** Runs a module script. `then(error)` comes once it has run up to its first `await`, or has failed; `late(error)` if it fails after that. */
 host.runModuleScript = (s, text, then, late) => {
-  const base = document.baseURI, first = text === null ? read(s.src, "") : new Promise((yes) => yes(parse(made(document.URL), text, base)));
+  const base = document.baseURI, first = text === null ? read(s.src, "") : new Promise((yes) => yes(parse(document.URL, text, base)));
   let hasBegun = false;
   first.then((m) => start(m, () => { hasBegun = true; then(undefined); })).catch((e) => (hasBegun ? late : then)(e instanceof Failure ? e : new Failure(e, false)));
 };
-/** `import("./x.js")` from the script at `base`. */
-host.setHook("import", (name, base) => (async () => { const url = resolve(String(name), /^[a-z][a-z0-9+.-]*:/i.test(base) ? base : document.baseURI); try { return await start(await read(url, "")); } catch (e) { throw e instanceof Failure ? e.reason : e; } })());
+/** `import("./x.js")` from the script at `from`, and what is in `import.meta`. */
+const bring = async (name, from, type) => {
+  const base = from === document.URL || !/^[a-z][a-z0-9+.-]*:/i.test(from) ? document.baseURI : from;
+  try { return await start(await read(resolve(String(name), base), type)); } catch (e) { throw e instanceof Failure ? e.reason : e; }
+};
+host.onModules(bring, (meta, number) => { const m = numbered[number]; meta.url = m.url; meta.resolve = (name) => resolve(String(name), m.base); });
 })
 "#),
     ("66_indexeddb.js", r#"// IndexedDB. The page keeps the databases that it uses in its own memory, and the browser keeps a
@@ -6684,11 +5085,11 @@ getter({ origin: () => location.origin, isSecureContext: () => /^(blob:)?((https
 const entries = [{ state: null, url: info.url }]; let at = 0;
 const push = (state, url) => { entries.splice(++at); entries.push({ state, url }); };
 const scrolling = { mode: "auto" };
+const changeState = function (state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !host.sameOrigin(host.writeUrl(u), info.url) && !/^file:/.test(info.url)) throw fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${location.origin}' and URL '${info.url}'.`); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); };
 class History {
   constructor() { throw new TypeError("Illegal constructor"); }
   get length() { return entries.length; } get state() { return entries[at].state; } get scrollRestoration() { return scrolling.mode; } set scrollRestoration(v) { if (v === "auto" || v === "manual") scrolling.mode = v; }
-  #change(state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !host.sameOrigin(host.writeUrl(u), info.url) && !/^file:/.test(info.url)) throw fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${location.origin}' and URL '${info.url}'.`); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); }
-  pushState(state, _, url = undefined) { this.#change(state, url, "push"); } replaceState(state, _, url = undefined) { this.#change(state, url, "replace"); }
+  pushState(state, _, url = undefined) { call(changeState, this, state, url, "push"); } replaceState(state, _, url = undefined) { call(changeState, this, state, url, "replace"); }
   go(n = 0) { n = n | 0; if (n === 0) { location.reload(); return; } const to = at + n; if (to < 0 || to >= entries.length) { ask("history", { by: n }); return; } host.setTimer(() => { const from = info.url; at = to; const e = entries[at]; moveTo(e.url, "go", n); host.fire(window, "popstate", { state: e.state }, window.PopStateEvent); if (e.url !== from && e.url.split("#")[0] === from.split("#")[0]) host.fire(window, "hashchange", { oldURL: from, newURL: e.url }, window.HashChangeEvent); }, 0, false); } back() { this.go(-1); } forward() { this.go(1); }
 }
 platform(History); own({ history: host.create(History.prototype) });
@@ -7017,7 +5418,7 @@ host.leaveTo = (target, url, options = {}) => { if (!around.isFrame || !/^_(top|
 // worker starts again from nothing in a new machine, with the scripts at hand.
 (function (host, window) {
 "use strict";
-const { platform, fault, ask, windows } = host;
+const { call, platform, fault, ask, windows } = host;
 const { EventTarget, document, MessagePort } = window;
 const { defineProperty, setPrototypeOf } = Object;
 const info = host.infoOf(document), later = (f) => host.setTimer(f, 0, false);
@@ -7108,8 +5509,8 @@ host.beWorker = (owner) => {
   host.onError = ({ message, filename, lineno, colno }) => note("error", [message, filename, lineno, colno]);
   host.onLetter = (m, data, ports) => { if (m.note === "blobs") keepBlobs(data, sent); else host.fire(window, "message", { data, ports }, window.MessageEvent); };
   const ready = () => {
-    // `function onmessage() {}` takes the place of the handler, and means to be it.
-    for (const k of ["onmessage", "onerror"]) { const d = Object.getOwnPropertyDescriptor(window, k); if (d !== undefined && typeof d.value === "function") { host.handlers(window, [k]); window[k] = d.value; } }
+    // `function onmessage() {}` takes the place of the handler for good, and means to be it.
+    for (const k of ["onmessage", "onerror"]) if (Object.getOwnPropertyDescriptor(window, k)?.configurable === false) window.addEventListener(k.slice(2), (e) => { const f = window[k]; if (typeof f === "function") call(f, window, e); });
     note("ready");
   };
   host.setHook("work", (buffer) => {
@@ -7550,7 +5951,7 @@ const kindOf = (v) => {
   if (Array.isArray(v)) return "array";
   if (host.isNode(v)) return "node";
   for (const [name, subtype] of SPECIAL) if (host.isClass(v, name)) return subtype;
-  if (host.typedInfo(v) !== undefined) return ArrayBuffer.isView(v) && v instanceof window.DataView ? "dataview" : "typedarray";
+  if (host.viewInfo(v) !== undefined) return ArrayBuffer.isView(v) && v instanceof window.DataView ? "dataview" : "typedarray";
   if (v instanceof window.DOMException) return "error";
   if (v instanceof window.NodeList || v instanceof window.HTMLCollection) return "array";
   return v instanceof window.WeakMap ? "weakmap" : v instanceof window.WeakSet ? "weakset" : undefined;
@@ -7916,6 +6317,3 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 })
 "##),
 ]
-
-/// Names the sources that a compiled prelude must come from.
-const STAMP: str = "e2a99c2d2cc093c1"

@@ -39,7 +39,7 @@ const kindOf = (v) => {
   if (Array.isArray(v)) return "array";
   if (host.isNode(v)) return "node";
   for (const [name, subtype] of SPECIAL) if (host.isClass(v, name)) return subtype;
-  if (host.typedInfo(v) !== undefined) return ArrayBuffer.isView(v) && v instanceof window.DataView ? "dataview" : "typedarray";
+  if (host.viewInfo(v) !== undefined) return ArrayBuffer.isView(v) && v instanceof window.DataView ? "dataview" : "typedarray";
   if (v instanceof window.DOMException) return "error";
   if (v instanceof window.NodeList || v instanceof window.HTMLCollection) return "array";
   return v instanceof window.WeakMap ? "weakmap" : v instanceof window.WeakSet ? "weakset" : undefined;

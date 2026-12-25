@@ -53,11 +53,11 @@ pub linear struct Kernel {
 }
 
 /// `bell` wakes the thread that sleeps on `poller`.
-pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Cpu } {
+pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Engine } {
     Kernel { desk: Browser.new(0, move poller, cyclops.net.new_commons(setup)), houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, leashes: cyclops.js.new_leashes() }
 }
 
-pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu, std.sys.Fs } {
+pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine, std.sys.Fs } {
     let Kernel { desk, houses, leases, up, bell, .. } = move k
     std.Vec.drain_with(move houses) { move h => vacate(move h) }
     leases.release()
@@ -67,7 +67,7 @@ pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.j
 }
 
 /// Tells a house to stop, and its scripts too if they do not come to an end.
-priv fn vacate(move h: House) needs { cyclops.js.Cpu } {
+priv fn vacate(move h: House) needs { cyclops.js.Engine } {
     let House { inbox, bell, leash, .. } = move h
     leash.pull()
     let _ = inbox.send(.Stop)
@@ -87,7 +87,7 @@ pub fn tear_up(move lease: Lease) needs { std.sys.Net, std.sys.Poll } {
 }
 
 /// Tells all houses to stop.
-pub fn Kernel.stop(mut k: Kernel) needs { cyclops.js.Cpu } { while k.houses.try_pop() is .Some(h) { vacate(move h) } }
+pub fn Kernel.stop(mut k: Kernel) needs { cyclops.js.Engine } { while k.houses.try_pop() is .Some(h) { vacate(move h) } }
 
 // Houses
 
@@ -150,7 +150,7 @@ priv fn Kernel.fresh(mut k: Kernel) -> u64 {
 }
 
 /// Gives up houses that have been empty for no reason.
-priv fn Kernel.thin_out(mut k: Kernel) needs { cyclops.js.Cpu } {
+priv fn Kernel.thin_out(mut k: Kernel) needs { cyclops.js.Engine } {
     let spare: u64 = 0
     let i: u64 = 0
     while i < k.houses.len() {
@@ -165,7 +165,7 @@ priv fn Kernel.thin_out(mut k: Kernel) needs { cyclops.js.Cpu } {
 // Workers
 
 /// Carries an errand between a page and its worker.
-priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu } {
+priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine } {
     if !is_for_worker {
         if k.at(maker.tab / cyclops.page.HOUSE_SIZE) is .Some(i) { k.pass(i, .Work { maker, is_for_worker, errand }) }
         return
@@ -202,7 +202,7 @@ priv fn Kernel.workshop(mut k: Kernel) -> Option<u64> needs { std.sys.Net, std.s
 }
 
 /// A worker is gone. Its workshop goes too, unless others work there.
-priv fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs { cyclops.js.Cpu } {
+priv fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs { cyclops.js.Engine } {
     k.houses[i].jobs.retain { m => !is_same_job(m, maker) }
     if k.houses[i].jobs.is_empty() && k.houses.try_remove(i) is .Some(h) { vacate(move h) }
 }
@@ -210,7 +210,7 @@ priv fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs {
 // Clients
 
 /// A client has connected: to the browser, or to one tab. Answers whether there is such a tab.
-pub fn Kernel.welcome(mut k: Kernel, client: u64, tab: u64) -> bool needs { std.sys.Clock, std.sys.Random, cyclops.js.Cpu } {
+pub fn Kernel.welcome(mut k: Kernel, client: u64, tab: u64) -> bool needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     if tab == 0 {
         k.desk.welcome(client, 0)
         k.spread_last_session()
@@ -267,7 +267,7 @@ priv fn house_of(name: str) -> u64 {
 
 /// Handles one message of a client.
 pub fn Kernel.command(mut k: Kernel, client: u64, message: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let bytes = std.bytes.of_str(message)
     let root = std.json.Cursor.new(bytes)
     let method = cyclops.page.text(root, "method")
@@ -363,7 +363,7 @@ pub fn Kernel.wait_ns(k: Kernel, now: u64) -> u64 {
 
 /// Takes in what the houses have to say.
 pub fn Kernel.turn(mut k: Kernel)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     while k.up.try_recv() is .Ok(message) {
         match message {
             .Say(lines) => k.desk.outbox.append_move(move lines),

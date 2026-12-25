@@ -1,0 +1,188 @@
+/// Values of scripts, as the browser sees them.
+///
+/// Strings and objects belong to V8, which moves them around and throws them away when it likes.
+/// What Blood gets is a number for each, good until the task is over. `Vm.keep` makes one that
+/// stays good until it is dropped, for a timer say.
+namespace cyclops.js
+
+/// `src/v8/page.h` has the same in C.
+@repr(C, u32)
+@derive(Copy)
+pub enum Value {
+    Undefined, Null, Bool(bool), Number(f64), String(u32), Symbol(u32), Object(u32), Big(u32),
+    /// The script's view of a DOM node, by the number of the node.
+    Node(u32),
+    /// The pixels of a canvas. Only the prelude sees these.
+    Surface(u32),
+}
+
+/// A JavaScript exception on its way to a `catch`.
+@derive(Copy)
+pub struct Throw { pub value: Value }
+
+@derive(Copy, Eq)
+pub enum ErrorKind { Error, TypeError, RangeError, SyntaxError }
+
+pub fn Vm.error(mut vm: Vm, kind: ErrorKind, message: str) -> Throw needs { Engine } {
+    Throw { value: .Object(Engine.error(vm.page, match kind { .Error => 0, .TypeError => 1, .RangeError => 2, .SyntaxError => 3 }, message)) }
+}
+
+fn Vm.type_error(mut vm: Vm, message: str) -> Throw needs { Engine } { vm.error(.TypeError, message) }
+
+pub fn Vm.keep(mut vm: Vm, value: Value) -> Value needs { Engine } { Engine.keep(vm.page, value) }
+pub fn Vm.drop(mut vm: Vm, value: Value) needs { Engine } { Engine.drop(vm.page, value) }
+
+// Into the script
+
+pub fn Vm.str_(mut vm: Vm, text: str) -> Value needs { Engine } { if vm.page == 0 { .Undefined } else { .String(Engine.text(vm.page, text)) } }
+
+/// A text with a character for each byte.
+fn Vm.latin(mut vm: Vm, bytes: [u8]) -> Value needs { Engine } { .String(Engine.latin(vm.page, bytes)) }
+
+pub fn Vm.array(mut vm: Vm, items: Vec<Value>) -> Value needs { Engine } { .Object(Engine.array(vm.page, items[..])) }
+
+fn Vm.plain(mut vm: Vm) -> u32 needs { Engine } { Engine.plain(vm.page) }
+
+fn Vm.put(mut vm: Vm, object: u32, name: str, value: Value) needs { Engine } { Engine.put(vm.page, .Object(object), name, value) }
+
+/// An `ArrayBuffer`.
+pub fn Vm.new_buffer(mut vm: Vm, bytes: Vec<u8>) -> u32 needs { Engine } { if vm.page == 0 { 0 } else { Engine.buffer(vm.page, bytes[..]) } }
+
+// Out of the script
+
+pub fn Vm.truthy(vm: Vm, value: Value) -> bool needs { Engine } {
+    match value {
+        .Undefined | .Null => false,
+        .Bool(is) => is,
+        .Number(n) => n == n && n != 0.0,
+        .String(_) => {
+            let none: Vec<u8> = []
+            Engine.utf8(vm.page, value, mut none[..]) > 0
+        },
+        _ => true,
+    }
+}
+
+pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 needs { Engine } fails { Throw } {
+    match value {
+        .Number(n) => n,
+        .Undefined => std.f64.NAN,
+        .Null => 0.0,
+        .Bool(is) => if is { 1.0 } else { 0.0 },
+        _ => {
+            let step = Engine.convert(vm.page, value, false, mut vm.note)
+            if vm.follow(step)? is .Number(n) { n } else { std.f64.NAN }
+        },
+    }
+}
+
+/// Without what comes after the point; 0 for what is no number.
+fn Vm.to_integer(mut vm: Vm, value: Value) -> f64 needs { Engine } fails { Throw } {
+    let n = vm.to_number(value)?
+    if n == n { std.f64.trunc(n) } else { 0.0 }
+}
+
+/// Most texts are short, and one call is enough for those.
+priv const SHORT: u64 = 256
+
+pub fn Vm.to_utf8(mut vm: Vm, value: Value) -> str needs { Engine } fails { Throw } {
+    match value {
+        .String(_) => vm.text(value),
+        .Undefined => "undefined",
+        .Null => "null",
+        .Bool(is) => if is { "true" } else { "false" },
+        _ => {
+            let step = Engine.convert(vm.page, value, true, mut vm.note)
+            let made = vm.follow(step)?
+            vm.text(made)
+        },
+    }
+}
+
+/// A string. Half an emoji becomes U+FFFD, because UTF-8 has no room for it.
+fn Vm.text(vm: Vm, value: Value) -> str needs { Engine } {
+    let out: Vec<u8> = Vec.filled(SHORT, 0)
+    let len = Engine.utf8(vm.page, value, mut out[..])
+    if len > SHORT {
+        out = Vec.filled(len, 0)
+        len = Engine.utf8(vm.page, value, mut out[..])
+    }
+    out.truncate(len)
+    std.text.from_utf8(out) ?? ""
+}
+
+/// The characters of a string as bytes, if each fits into one.
+fn Vm.latin_bytes(vm: Vm, value: Value) -> Option<Vec<u8>> needs { Engine } {
+    let out: Vec<u8> = Vec.filled(SHORT, 0)
+    let len = Engine.latin_of(vm.page, value, mut out[..])
+    if len > SHORT.to_i64() {
+        out = Vec.filled(len.to_u64(), 0)
+        len = Engine.latin_of(vm.page, value, mut out[..])
+    }
+    if len < 0 { return .None }
+    out.truncate(len.to_u64())
+    .Some(out)
+}
+
+/// A copy of the bytes of a buffer, or of those that a view of one shows.
+fn Vm.bytes_of(vm: Vm, value: Value) -> Option<Vec<u8>> needs { Engine } {
+    let none: Vec<u8> = []
+    let len = Engine.bytes(vm.page, value, mut none[..])
+    if len < 0 { return .None }
+    let out: Vec<u8> = Vec.filled(len.to_u64(), 0)
+    let _ = Engine.bytes(vm.page, value, mut out[..])
+    .Some(out)
+}
+
+fn Vm.need_bytes(mut vm: Vm, value: Value) -> Vec<u8> needs { Engine } fails { Throw } { vm.bytes_of(value) ?? fail vm.type_error("this is not an ArrayBuffer") }
+
+/// The elements of an array, or none for anything else.
+fn Vm.list_of(vm: Vm, list: Value) -> Vec<Value> needs { Engine } {
+    let out: Vec<Value> = Vec.filled(16u64, .Undefined)
+    let len = Engine.items(vm.page, list, mut out[..]).to_u64()
+    if len > out.len() {
+        out = Vec.filled(len, .Undefined)
+        let _ = Engine.items(vm.page, list, mut out[..])
+    }
+    out.truncate(len)
+    out
+}
+
+/// An array of numbers. Whatever is none counts as 0.
+fn Vm.numbers_of(vm: Vm, list: Value) -> Vec<f64> needs { Engine } {
+    let out: Vec<f64> = Vec.filled(16u64, 0.0)
+    let len = Engine.numbers(vm.page, list, mut out[..]).to_u64()
+    if len > out.len() {
+        out = Vec.filled(len, 0.0)
+        let _ = Engine.numbers(vm.page, list, mut out[..])
+    }
+    out.truncate(len)
+    out
+}
+
+/// A text as JSON.
+pub fn quote(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = Vec.with_capacity<u8>(bytes.len + 2)
+    let digits: [u8] = "0123456789abcdef"
+    out.push('"')
+    for b in bytes {
+        match b {
+            '"' | '\\' => {
+                out.push('\\')
+                out.push(b)
+            },
+            10 => out.push_bytes("\\n"),
+            13 => out.push_bytes("\\r"),
+            9 => out.push_bytes("\\t"),
+            _ if b < 32 => {
+                out.push_bytes("\\u00")
+                out.push(digits[(b >> 4).to_u64()])
+                out.push(digits[(b & 15).to_u64()])
+            },
+            _ => out.push(b),
+        }
+    }
+    out.push('"')
+    std.text.from_utf8(out) ?? ""
+}

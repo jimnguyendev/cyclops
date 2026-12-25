@@ -21,8 +21,8 @@ if (save) writeFileSync(save, JSON.stringify(said.profile));
 const place = (f) => f.functionName === "(root)" ? "(root)" : `${f.functionName || "(no name)"}  ${f.url.replace(/^.*\/(?=[^/]+$)/, "").slice(0, 50)}:${f.lineNumber + 1}:${f.columnNumber + 1}`;
 function show(title, { nodes, samples }) {
   const by = new Map(nodes.map((n) => [n.id, n])), parent = new Map(), sum = new Map(), own = new Map(), all = new Map(), ways = new Map();
-  for (const n of nodes) for (const k of n.children) parent.set(k, n.id);
-  for (let i = nodes.length - 1; i >= 0; i--) { const n = nodes[i]; sum.set(n.id, n.hitCount + n.children.reduce((s, k) => s + sum.get(k), 0)); }
+  for (const n of nodes) for (const k of n.children ?? []) parent.set(k, n.id);
+  for (let i = nodes.length - 1; i >= 0; i--) { const n = nodes[i]; sum.set(n.id, n.hitCount + (n.children ?? []).reduce((s, k) => s + sum.get(k), 0)); }
   const add = (map, key, n) => map.set(key, (map.get(key) ?? 0) + n), share = (n) => `${(100 * n / samples.length).toFixed(1)}%`.padStart(6);
   for (const n of nodes) {
     const name = place(n.callFrame), above = []; add(own, name, n.hitCount);

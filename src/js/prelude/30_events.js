@@ -246,7 +246,7 @@ def(window, {
 const inspect = host.inspect = (value, depth = 2, seen = [], nested = false) => {
   if (typeof value === "string") return nested ? (value.includes("'") ? JSON.stringify(value) : `'${value.replace(/\n/g, "\\n")}'`) : value;
   if (value === null || typeof value !== "object" && typeof value !== "function") return Object.is(value, -0) ? "-0" : String(value);
-  if (typeof value === "function") { const isClass = host.isClass(value, "class"), name = value.name; const text = isClass ? `[class ${name || "(anonymous)"}]` : `[Function${name ? ": " + name : " (anonymous)"}]`; return text; }
+  if (typeof value === "function") { const isClass = host.isClassItself(value), name = value.name; const text = isClass ? `[class ${name || "(anonymous)"}]` : `[Function${name ? ": " + name : " (anonymous)"}]`; return text; }
   if (seen.includes(value)) return "[Circular *1]";
   if (host.isClass(value, "Error") || value instanceof DOMException) return nested ? `[${value.stack ?? String(value)}]` : value.stack ?? String(value);
   if (host.isClass(value, "RegExp")) return String(value);
@@ -348,7 +348,7 @@ const clone = (value, seen) => {
   if (known !== undefined) return known;
   host.canClone(value);
   const keep = (v) => { seen.set(value, v); return v; };
-  const info = host.typedInfo(value);
+  const info = host.viewInfo(value);
   if (info !== undefined) return keep(new window[info[4]](clone(info[0], seen), info[1], info[2]));
   if (host.isClass(value, "Boxed")) return keep(Object(value.valueOf()));
   if (host.isClass(value, "Date")) return keep(new Date(host.dateValue(value)));
@@ -381,7 +381,7 @@ host.giftsIn = (transfer) => {
   for (const v of (isObject(transfer) && !(Symbol.iterator in transfer) ? transfer.transfer : transfer) ?? []) {
     const isBuffer = host.isClass(v, "ArrayBuffer"), at = gifts.length; if (!isBuffer && !host.isBitmap?.(v)) continue;
     if (gifts.includes(v) || isBuffer && host.isGone(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is already detached.`);
-    if (isBuffer && !host.moveBytes(v, true)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
+    if (isBuffer && !host.canMove(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
     gifts.push(v);
   }
   return gifts;

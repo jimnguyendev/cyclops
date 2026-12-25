@@ -34,7 +34,7 @@ priv const MAX_LETTERS: u64 = 500
 
 /// Turns the notices of all tabs into events, until none is left.
 pub fn Browser.collect(mut b: Browser)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let letters: u64 = 0
     for _ in 0..50 {
         let has_any = false
@@ -139,7 +139,7 @@ priv fn frame_data(is_text: bool, data: Vec<u8>, is_masked: bool) -> str {
 }
 
 priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notice)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let .Some(i) = b.target(tab) else { return }
     let frame = q(page_name(tab))
     let world = if b.targets[i].worlds.is_empty() { 0 } else { b.targets[i].worlds[0].0 }
@@ -267,14 +267,14 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
 }
 
 /// Other tabs of the same origin hear what a page has stored.
-priv fn Browser.share(mut b: Browser, i: u64, origin: str, move what: Change) needs { cyclops.js.Cpu } {
+priv fn Browser.share(mut b: Browser, i: u64, origin: str, move what: Change) needs { cyclops.js.Engine } {
     let news = Stored { context: b.targets[i].tab.context, origin: origin.clone(), what }
     b.pass_storage(b.targets[i].tab.id, news)
     if b.house != 0 { b.abroad.push(.News { house: b.house, what: news }) }
 }
 
 /// Tells every tab of the origin but `tab`.
-pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) needs { cyclops.js.Cpu } {
+pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) needs { cyclops.js.Engine } {
     for k in 0..b.targets.len() {
         if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != news.context || b.targets[k].tab.origin() != news.origin { continue }
         // To tell somebody who does not listen would wake a worker for nothing, see `js/attic.blood`.

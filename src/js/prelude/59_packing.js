@@ -24,7 +24,7 @@ const freeze = host.freeze = (value, ports = []) => {
   };
   const describe = (v) => {
     if (ports.includes(v)) return ["port", ports.indexOf(v)];
-    const typed = host.typedInfo(v); if (typed !== undefined) return ["view", typed[4], put(typed[0]), typed[1], typed[2]];
+    const typed = host.viewInfo(v); if (typed !== undefined) return ["view", typed[4], put(typed[0]), typed[1], typed[2]];
     if (host.isBlob(v)) return ["blob", v.type, ...store(host.blobBytes(v)), v instanceof window.File ? v.name : null, v.lastModified ?? 0];
     host.canClone(v);
     if (host.isClass(v, "ArrayBuffer")) return ["buffer", ...store(new Uint8Array(v))];
