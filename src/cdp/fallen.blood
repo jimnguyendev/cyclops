@@ -1,0 +1,83 @@
+/// When a tab runs into a mistake of ours, only its house comes down.
+///
+/// `fallen.c` keeps the process alive and says which house it was. The kernel, which always has time,
+/// then does what the house cannot do any more: it tells the clients that the tab has crashed and is
+/// gone, the pages that their workers are, and the workers that nobody needs them.
+namespace cyclops.cdp
+
+/// Clears away the houses that have fallen.
+fn Kernel.bury(mut k: Kernel) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, cyclops.js.Engine } {
+    loop {
+        let number = cyclops.js.Engine.fallen()
+        if number == 0 { return }
+        k.has_fallen = true
+        k.look_for_lock()
+        for r in 0..k.rounds.len() { k.rounds[r].waits_for.retain { h => h != number } }
+        // One that was told to stop had no tabs any more.
+        let .Some(i) = k.at(number) else { continue }
+        let .Some(h) = k.houses.try_remove(i) else { continue }
+        std.sys.Stdio.eprintln("cyclops: ${if h.is_workshop { "a worker" } else { "a tab" }} has crashed, the others go on")
+        k.desk.mourn(h.tabs, h.sessions)
+        for maker in h.jobs { if k.at(maker.tab / cyclops.page.HOUSE_SIZE) is .Some(home) { k.pass(home, .Work { maker, is_for_worker: false, errand: .Fallen }) } }
+        k.dismiss_all(number)
+        vacate(move h)
+    }
+}
+
+/// Nobody can go on if the house has taken the lock of the commons with it. The others need it for a
+/// moment only.
+priv fn Kernel.look_for_lock(k: Kernel) needs { std.sys.Stdio, cyclops.js.Engine } {
+    for _ in 0..2000 {
+        if k.desk.shared.net.commons.try_with_mutex({ mut _ => true }) is .Some(_) { return }
+        cyclops.js.Engine.rest()
+    }
+    std.sys.Stdio.eprintln("cyclops: it held what all tabs share, so this is the end")
+    cyclops.js.Engine.leave(101)
+}
+
+/// Ends the workers of all pages in a house.
+priv fn Kernel.dismiss_all(mut k: Kernel, number: u64) needs { cyclops.js.Engine } {
+    let over: Vec<cyclops.page.Maker> = []
+    for h in k.houses { for m in h.jobs { if m.tab / cyclops.page.HOUSE_SIZE == number { over.push(m) } } }
+    for m in over {
+        for i in 0..k.houses.len() {
+            if !k.houses[i].jobs.any({ j => is_same_job(j, m) }) { continue }
+            k.pass(i, .Work { maker: m, is_for_worker: true, errand: .Dismiss })
+            k.end_job(i, m)
+            break
+        }
+    }
+}
+
+/// Tells clients of the end of tabs, as Chrome does when the process of a page is gone.
+priv fn Browser.mourn(mut b: Browser, tabs: Vec<Listed>, sessions: Vec<Session>) {
+    for s in sessions { if s.kind == Kind.Page { b.send(s.client, s.id, "\"method\":\"Inspector.targetCrashed\",\"params\":{}") } }
+    let names: Vec<(str, str)> = []
+    for t in tabs { for info in t.infos { names.push((info.0.clone(), if info.0 == "tab" { tab_name(t.tab) } else { page_name(t.tab) })) } }
+    b.spread_word("Target.targetCrashed", names, ",\"status\":\"crashed\",\"errorCode\":101")
+    // Those that were opened last hang on others.
+    for n in 0..sessions.len() {
+        let s: view Session = sessions[sessions.len() - 1 - n]
+        if s.id.is_empty() { b.send(s.client, "", "\"method\":\"Inspector.detached\",\"params\":{\"reason\":\"Render process gone.\"}") } else {
+            b.send(s.client, s.parent, "\"method\":\"Target.detachedFromTarget\",\"params\":{\"sessionId\":${q(s.id)},\"targetId\":${q(if s.kind == Kind.Tab { tab_name(s.tab) } else { page_name(s.tab) })}}")
+        }
+    }
+    b.spread_word("Target.targetDestroyed", names, "")
+}
+
+/// An event about targets, each with its type and its name, for whoever watches.
+priv fn Browser.spread_word(mut b: Browser, method: str, names: Vec<(str, str)>, more: str) {
+    for s in 0..b.sessions.len() { for n in names { if wants(b.sessions[s].discovers, n.0) { b.event(s, method, "{\"targetId\":${q(n.1)}${more}}") } } }
+}
+
+/// The end of a browser in which something has fallen. Its threads never come home, so nobody waits for
+/// them, but the others may finish what they are at.
+pub fn Kernel.go(k: Kernel) needs { std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    if !k.has_fallen { return }
+    for _ in 0..3000 {
+        if cyclops.js.Engine.living() == 0 { break }
+        cyclops.js.Engine.rest()
+    }
+    k.save()
+    cyclops.js.Engine.leave(0)
+}

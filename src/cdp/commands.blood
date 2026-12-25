@@ -324,6 +324,8 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             return .Yes("{\"executionContextId\":${b.add_world(i, name)}}")
         },
         "Page.close" => b.shut(tab),
+        // As if we had made a mistake: the house does not get past this. For our tests the workers alone can do so too.
+        "Page.crash" => if cyclops.page.flag(params, "workers") { for m in b.hired.clone() { if m.tab == tab { b.run_errand(m, true, .Ask { number: 0, what: "crash" }) } } } else { assert tab == 0 },
         "Page.handleJavaScriptDialog" => {
             // Pages do not stop for a dialog here, so this answers the next one.
             let text = b.targets[i].tab.vm.str_(cyclops.page.text(params, "promptText"))
@@ -419,7 +421,10 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let parts: Vec<str> = []
             for path in cyclops.page.strings(params, "files") {
                 let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
-                let .Ok(bytes) = read else { fail Refused { code: SERVER, message: "Cannot read ${path}" } }
+                let bytes = match move read {
+                    .Ok(all) => all,
+                    .Err(e) => fail Refused { code: SERVER, message: if e.kind is .Denied { "The sandbox does not let us read ${path}, see --files" } else { "Cannot read ${path}" } },
+                }
                 let slash = path.rfind("/") ?? path.len()
                 let name = if slash < path.len() { path[slash + 1..path.len()].clone() } else { path.clone() }
                 parts.push("{\"name\":${q(name)},\"type\":${q(cyclops.page.type_of(name))},\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}")

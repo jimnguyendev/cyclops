@@ -19,8 +19,15 @@ pub struct Request {
     pub jar: u64 = 0
     /// The host of the page that asks; empty when the user does.
     pub site: str = ""
-    /// The origin that needs the server's permission to read the answer (CORS).
-    pub cors: str = ""
+    /// Who will see the answer, and for a script the origin of its page.
+    pub mode: Mode = .Browser
+    pub asker: str = ""
+    /// Cookies are only for the page's own site.
+    pub cookies_stay_home: bool = false
+    /// The origin that needs the server's permission to read the answer (CORS), see `Request.cross`.
+    cors: str = ""
+    /// It went to another site, and no script may see what came of it.
+    pub is_opaque: bool = false
     pub needs_preflight: bool = false
     /// Hand over the body as it comes instead of all at once.
     pub is_stream: bool = false
@@ -37,7 +44,7 @@ pub enum Redirect { Follow, Manual, Error }
 pub struct Event { pub owner: u64, pub id: u64, pub kind: EventKind }
 
 pub enum EventKind {
-    Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool, is_kept: bool },
+    Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool, is_kept: bool, is_opaque: bool },
     /// The answer was to ask elsewhere, and that is done now.
     Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: cyclops.url.Url, method: str },
     Data(Vec<u8>),
@@ -105,6 +112,10 @@ priv struct Conn {
     trouble: str = ""
     /// The headers of an answer to keep once its body is there.
     keep: Option<Vec<(str, str)>> = .None
+    /// The server is asked for TLS 1.2 because it did not understand the first greeting.
+    is_older: bool = false
+    /// The other side has said that this was all, in a way that nobody else can say it.
+    ended_well: bool = false
     /// Redirects followed so far.
     hops: u64 = 0
 }
@@ -122,8 +133,8 @@ pub struct Network {
     priv wires: Vec<Wire>
     priv queue: Vec<(Request, u64)>
     priv events: Vec<Event>
-    /// `origin url` that allowed a method and headers before.
-    priv allowed: Set<str>
+    /// What a server has allowed, see `Request.wish`, and until when that holds.
+    priv allowed: Map<str, u64>
     priv next: u64
     /// Nanoseconds spent asleep, and with what came over the wires.
     pub slept: u64
@@ -135,7 +146,7 @@ pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: s
     Network {
         cache, files
         poller: move poller, commons: move commons, user_agent: user_agent.clone()
-        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Set.new(), next: FIRST_TOKEN, slept: 0, worked: 0
+        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Map.new(), next: FIRST_TOKEN, slept: 0, worked: 0
     }
 }
 
@@ -254,8 +265,11 @@ priv fn Network.dial(mut n: Network, move r: Request, hops: u64)
     let addresses = n.lookup(r.url)
     if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_NAME_NOT_RESOLVED")) }
     let is_walled = n.commons.with_mutex { mut c => c.is_walled }
+    let own_port = n.commons.with_mutex { mut c => c.own_port }
+    if own_port != 0 && r.url.port == own_port && addresses.any({ a => is_loopback(a) }) { return n.tell(r, .Fail("net::ERR_UNSAFE_PORT")) }
     if is_walled {
-        addresses.retain { a => is_open(a) }
+        let own = n.commons.with_mutex { mut c => c.own.clone() }
+        addresses.retain { a => is_open(a, own) }
         if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS")) }
     }
     let conn = Conn { token: n.next, origin: origin_of(r.url), deadline: std.sys.Clock.now() + TIMEOUT_NS, addresses, hops }
@@ -302,16 +316,9 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
     n.conns[i].sent = 0
     n.conns[i].body = []
     n.conns[i].is_closing = false
-    let path: view str = r.url.path[0..r.url.path.find("?") ?? r.url.path.len()]
-    let key = "${r.cors} ${r.method} ${origin_of(r.url)}${path}"
     let text = ""
-    if r.needs_preflight && !r.cors.is_empty() && !n.allowed.contains(key) {
-        let names = ""
-        for h in r.headers {
-            let name = cyclops.html.lower(h.0)
-            if name is "accept" | "origin" | "referer" { continue }
-            names.push(if names.is_empty() { name } else { ",${name}" })
-        }
+    if r.needs_preflight && !r.cors.is_empty() && (n.allowed.get(r.wish()) ?? 0) <= std.sys.Clock.now() {
+        let names = r.unusual()
         text = "OPTIONS ${r.url.path} HTTP/1.1\r\nHost: ${r.url.authority()}\r\nUser-Agent: ${n.user_agent}\r\nAccept: */*\r\nOrigin: ${r.cors}\r\nAccess-Control-Request-Method: ${r.method}\r\n"
         if !names.is_empty() { text.push("Access-Control-Request-Headers: ${names}\r\n") }
         text.push("\r\n")
@@ -566,7 +573,7 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
                 return .Progress
             }
             let is_old = n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
-            if is_old { return n.greet_older(i, move fd) }
+            if is_old || n.conns[i].is_older { return n.greet_older(i, move fd) }
             match n.start_tls(i, move fd) {
                 .Some(hs) => {
                     n.set_wire(i, .Shaking(move hs))
@@ -581,8 +588,7 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
                 .Err(error) => {
                     n.conns[i].fd = -1
                     if knows_only_older(error) && n.conns[i].address is .Some(address) {
-                        let origin = n.conns[i].origin.clone()
-                        n.commons.with_mutex { mut c => c.old_servers.insert(origin) }
+                        n.conns[i].is_older = true
                         let addresses: Vec<std.sys.SocketAddr> = [address]
                         for a in n.conns[i].addresses { addresses.push(a) }
                         n.conns[i].addresses = addresses
@@ -610,7 +616,11 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
         .Secure(stream) => n.move_secure(i, move stream),
         .Older { fd, talk } => {
             let t = talk
+            let was_open = t.is_open()
             let moved = n.move_older(i, fd, mut t)
+            // Only who has proved to be the server is believed to know nothing newer.
+            if t.is_open() && !was_open { n.commons.with_mutex { mut c => c.old_servers.insert(n.conns[i].origin.clone()) } }
+            if !t.is_open() && moved is .Broken | .Ended { n.commons.with_mutex { mut c => { let _ = c.old_servers.remove(n.conns[i].origin) } } }
             n.set_wire(i, .Older { fd: move fd, talk: t })
             moved
         },
@@ -640,7 +650,11 @@ priv fn Network.move_plain(mut n: Network, i: u64, fd: std.os.Fd) -> Moved needs
     let bytes = std.bytes.Bytes.new()
     let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut bytes, 65536)
     match got {
-        .Ok(0) => .Ended,
+        .Ok(0) => {
+            // Here everybody can say it, and there is nothing better to go by.
+            n.conns[i].ended_well = true
+            .Ended
+        },
         .Ok(_) => {
             n.conns[i].input.push_bytes(bytes.view_of())
             .Progress
@@ -676,7 +690,16 @@ priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) 
             .Progress
         },
         .Blocked => if sent && !n.conns[i].out.is_empty() { .Progress } else { .Blocked },
-        .Ended | .Failed { .. } => .Ended,
+        .Ended => {
+            n.conns[i].ended_well = true
+            .Ended
+        },
+        // Many servers hang up without a word. What was changed on the way is another matter.
+        .Failed { error: .Truncated { .. } } => .Ended,
+        .Failed { error } => {
+            n.conns[i].trouble = reason(error)
+            .Broken
+        },
     }
     n.set_wire(i, .Secure(move s))
     moved
@@ -710,6 +733,7 @@ priv fn Network.move_older(mut n: Network, i: u64, fd: std.os.Fd, mut talk: Tls1
                 n.conns[i].trouble = e.why.clone()
                 return .Broken
             }
+            n.conns[i].ended_well = talk.is_over
             if talk.is_over { .Ended } else { .Progress }
         },
         .Err(e) => if !would_block(e) { .Broken } else if sent && (!talk.out.is_empty() || n.conns[i].sent < n.conns[i].out.len()) { .Progress } else { .Blocked },
@@ -761,9 +785,19 @@ priv fn knows_only_older(error: tls.Error) -> bool {
     }
 }
 
+/// Chrome's name for what is wrong with a certificate.
+fn distrust(fault: tls.CertError) -> str {
+    match fault {
+        .Expired | .NotYetValid => "net::ERR_CERT_DATE_INVALID",
+        .NameMismatch => "net::ERR_CERT_COMMON_NAME_INVALID",
+        .UnknownIssuer | .BadSignature => "net::ERR_CERT_AUTHORITY_INVALID",
+        _ => "net::ERR_CERT_INVALID",
+    }
+}
+
 priv fn reason(error: tls.Error) -> str {
     match error {
-        .Cert { .. } => "net::ERR_CERT_AUTHORITY_INVALID",
+        .Cert { fault, .. } => distrust(fault),
         .Alert { .. } | .Protocol { .. } => "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
         .Truncated { .. } | .Io { .. } => "net::ERR_CONNECTION_CLOSED",
     }
@@ -821,8 +855,10 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
             n.hang_up(i)
             return false
         }
-        let path: view str = r.url.path[0..r.url.path.find("?") ?? r.url.path.len()]
-        n.allowed.insert("${r.cors} ${r.method} ${origin_of(r.url)}${path}")
+        let now = std.sys.Clock.now()
+        if n.allowed.len() > 1000 { n.allowed.clear() }
+        // The request that has asked goes out now, whatever the server says about later ones.
+        n.allowed.insert(r.wish(), now + 1_000_000_000 * std.num.max(1, holds_for(headers)))
         // The body of the preflight is of no interest, and mostly there is none.
         let is_empty = match n.conns[i].framing { .Nothing => true, .Length(size) => size == 0, _ => false }
         if is_empty && n.conns[i].keeps { n.begin(i, move r) } else {
@@ -839,7 +875,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     if status == 101 && r.is_socket {
         n.conns[i].phase = .Socket
         n.conns[i].deadline = 0
-        n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: false, is_kept: false })
+        n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: false, is_kept: false, is_opaque: r.is_opaque })
         n.conns[i].request = .Some(move r)
         return true
     }
@@ -873,7 +909,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
             n.start_hop(move r, hops)
             return false
         }
-        n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true })
+        n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true, is_opaque: r.is_opaque })
         n.conns[i].body = kept.body.bytes
         n.conns[i].packing = kept.body.how
         n.conns[i].request = .Some(move r)
@@ -886,7 +922,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
         return false
     }
     let hops = n.conns[i].hops
-    n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: false })
+    n.tell(r, .Head { status, reason: words, headers: headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: false, is_opaque: r.is_opaque })
     if r.may_keep && status == 200 { n.conns[i].keep = .Some(headers.clone()) }
     n.conns[i].request = .Some(move r)
     n.conns[i].phase = .Body
@@ -899,33 +935,6 @@ fn latin1(bytes: [u8]) -> str {
     let out = ""
     for b in bytes { out.push(cyclops.html.char_str(b.to_u32())) }
     out
-}
-
-/// Whether the page that asked may see the answer.
-priv fn may_read(r: Request, headers: Vec<(str, str)>) -> bool {
-    if r.cors.is_empty() { return true }
-    let allowed = header(headers, "access-control-allow-origin") ?? ""
-    if allowed == "*" { return !r.has_cookies }
-    allowed == r.cors && (!r.has_cookies || (header(headers, "access-control-allow-credentials") ?? "") == "true")
-}
-
-/// Whether a preflight permits the method and the headers.
-priv fn allows(r: Request, headers: Vec<(str, str)>) -> bool {
-    let methods = header(headers, "access-control-allow-methods") ?? ""
-    let is_star = methods == "*" && !r.has_cookies
-    let has_method = r.method is "GET" | "HEAD" | "POST" || is_star
-    for m in methods.split(",") { if m.trim() == r.method { has_method = true } }
-    if !has_method { return false }
-    let names = cyclops.html.lower(header(headers, "access-control-allow-headers") ?? "")
-    if names == "*" && !r.has_cookies { return true }
-    let known: Vec<str> = [name.trim().clone() for name in names.split(",")]
-    for h in r.headers {
-        let name = cyclops.html.lower(h.0)
-        if name is "accept" | "accept-language" | "content-language" | "origin" | "referer" { continue }
-        if name == "content-type" && (h.1.starts_with("text/plain") || h.1.starts_with("application/x-www-form-urlencoded") || h.1.starts_with("multipart/form-data")) { continue }
-        if !known.contains(name) { return false }
-    }
-    true
 }
 
 priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, words: str, location: str, headers: Vec<(str, str)>)
@@ -945,12 +954,14 @@ priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, wor
         r.method = "GET"
         r.body = []
         r.headers.retain { h => !(cyclops.html.lower(h.0) is "content-type" | "origin") }
-        r.needs_preflight = false
+        r.needs_preflight = !r.headers.all({ h => is_simple(h) })
     }
     // A password for one server is none of another's business.
     if origin_of(url) != origin_of(r.url) { r.headers.retain { h => cyclops.html.lower(h.0) != "authorization" } }
     n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.clone(), method: r.method.clone() })
+    let sender = origin_of(r.url)
     r.url = url
+    if !r.cross(sender) { return n.tell(r, .Fail("net::ERR_FAILED (sent on to another site)")) }
     r.forget_check()
     n.start_hop(move r, hops)
 }
@@ -988,6 +999,8 @@ priv fn Network.read_body(mut n: Network, i: u64, is_over: bool)
             n.conns[i].body.push_bytes(input)
             is_done = is_over
             n.conns[i].keeps = false
+            // It may have been cut short, and nothing tells.
+            if is_over && !n.conns[i].ended_well { n.conns[i].keep = .None }
         },
     }
     if n.conns[i].body.len() > MAX_BYTES { return n.lose(i, "net::ERR_INSUFFICIENT_RESOURCES") }

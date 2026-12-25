@@ -218,15 +218,17 @@ class StyleSheet { constructor() { throw new TypeError("Illegal constructor"); }
 class CSSStyleSheet {
   constructor(options = undefined) { SHEET.set(this, { text: "", owner: null, media: options?.media ?? "", disabled: !!options?.disabled }); }
   get type() { return "text/css"; } get href() { return SHEET.get(this).href ?? null; } get ownerNode() { return SHEET.get(this).owner; } get parentStyleSheet() { return null; } get ownerRule() { return null; } get title() { return null; } get media() { const t = SHEET.get(this).media; return { mediaText: t, length: t ? 1 : 0, item: () => t || null }; } get disabled() { return SHEET.get(this).disabled; } set disabled(v) { SHEET.get(this).disabled = !!v; sheetChanges++; }
-  get cssRules() { return ruleList(sheetRules(this)); } get rules() { return this.cssRules; } insertRule(t, i = 0) { return addRule(sheetRules(this), t, i, this, null); } deleteRule(i) { const r = sheetRules(this); if (i >= r.length) throw fault("IndexSizeError", `Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${r.length - 1}).`); r.splice(i, 1); sheetChanges++; }
-  addRule(s, b, i = undefined) { this.insertRule(`${s} { ${b} }`, i ?? sheetRules(this).length); return -1; } removeRule(i = 0) { this.deleteRule(i); } replaceSync(t) { const s = SHEET.get(this); s.text = String(t); s.rules = undefined; sheetChanges++; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
+  #open(how) { if (SHEET.get(this).isClosed) throw fault("SecurityError", `Failed to ${how} 'CSSStyleSheet': Cannot access rules`); return sheetRules(this); }
+  get cssRules() { return ruleList(this.#open("read the 'cssRules' property from")); } get rules() { return this.cssRules; } insertRule(t, i = 0) { return addRule(this.#open("execute 'insertRule' on"), t, i, this, null); } deleteRule(i) { const r = this.#open("execute 'deleteRule' on"); if (i >= r.length) throw fault("IndexSizeError", `Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${r.length - 1}).`); r.splice(i, 1); sheetChanges++; }
+  addRule(s, b, i = undefined) { this.insertRule(`${s} { ${b} }`, i ?? this.#open("execute 'addRule' on").length); return -1; } removeRule(i = 0) { this.deleteRule(i); } replaceSync(t) { const s = SHEET.get(this); s.text = String(t); s.rules = undefined; sheetChanges++; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
 }
 Object.setPrototypeOf(CSSStyleSheet.prototype, StyleSheet.prototype); platform(CSSStyleSheet);
 const sheetRules = (sheet) => { const s = SHEET.get(sheet); return s.rules ??= readRules(s.text, sheet); };
 const newSheet = (text, owner, href) => { const s = new CSSStyleSheet(); Object.assign(SHEET.get(s), { text, owner, href, media: attr(owner, "media") ?? "" }); sheetChanges++; return s; };
 const OWN_SHEET = field();
 /** What a loaded `<link rel=stylesheet>` holds; called when the file has come. */
-host.setSheet = (link, text, href) => { OWN_SHEET.set(link, { text: null, sheet: newSheet(text, link, href) }); };
+/** `isClosed`: it is from another site, so the page may use it but not read it. */
+host.setSheet = (link, text, href, isClosed = false) => { const sheet = newSheet(text, link, href); SHEET.get(sheet).isClosed = isClosed; OWN_SHEET.set(link, { text: null, sheet }); };
 host.sheetOf = (e) => { const known = OWN_SHEET.get(e); if (host.isHtml(e, "style")) { if (!host.isConnected(e)) return null; const text = host.text(e); if (known === undefined || known.text !== text) return OWN_SHEET.set(e, { text, sheet: newSheet(text, e, null) }).sheet; } return known?.sheet ?? null; };
 host.styleSheets = (doc) => { const found = host.query(doc, "style, link", true).map(host.sheetOf).filter((s) => s !== null); const l = host.create(StyleSheetList.prototype); found.forEach((s, i) => { l[i] = s; }); defineProperty(l, "length", { value: found.length }); return l; };
 class StyleSheetList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } } platform(StyleSheetList);

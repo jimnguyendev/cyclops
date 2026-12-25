@@ -1,0 +1,63 @@
+/// Whom the system trusts, learned from a helper that stands outside the fence, see `src/net/trust.c`.
+///
+/// To everybody else this is the usual service: `Witness` answers for `std.sys.TlsRoots`.
+namespace cyclops
+
+pub layer Witness: std.sys.TlsRoots needs { std.sys.TlsRoots, cyclops.js.Engine } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let nothing: Vec<u8> = []
+        let size = cyclops.js.Engine.trust_heard(mut nothing[..])
+        // There was no helper, so this program may ask itself.
+        if size == 0 { return std.sys.TlsRoots.system_roots()? }
+        let all = std.Vec.filled(size, 0u8)
+        let _ = cyclops.js.Engine.trust_heard(mut all[..])
+        read_down(all)
+    }
+}
+
+/// One byte says whether these are only to be believed as authorities. Then come the certificates:
+/// `+` or `-` for whether it is trusted, four bytes for its length, and itself.
+priv fn write_down(certs: Vec<Vec<u8>>, denied: Vec<Vec<u8>>, ca_only: bool) -> Vec<u8> {
+    let out: Vec<u8> = [if ca_only { 1 } else { 0 }]
+    // If the helper dies in the middle, too few are trusted and not too many.
+    for der in denied { add_entry(mut out, '-', der) }
+    for der in certs { add_entry(mut out, '+', der) }
+    out
+}
+
+priv fn add_entry(mut out: Vec<u8>, mark: u8, der: Vec<u8>) {
+    out.push(mark)
+    for shift in [24u32, 16, 8, 0] { out.push(((der.len() >> shift) & 255).to_u8()) }
+    out.push_bytes(der.view_of())
+}
+
+priv fn read_down(all: Vec<u8>) -> std.sys.RootSource {
+    let certs: Vec<Vec<u8>> = []
+    let denied: Vec<Vec<u8>> = []
+    let at: u64 = 1
+    while at + 5 <= all.len() {
+        let len = (all[at + 1].to_u64() << 24) | (all[at + 2].to_u64() << 16) | (all[at + 3].to_u64() << 8) | all[at + 4].to_u64()
+        if len > all.len() - at - 5 { break }
+        let der = all.slice(at + 5, at + 5 + len)
+        if all[at] == '+' { certs.push(der) } else { denied.push(der) }
+        at += 5 + len
+    }
+    .Der { certs, ca_only: all[0] == 1, denied }
+}
+
+/// `cyclops trust`: the helper.
+fn tell_trust() -> u8 needs { std.sys.TlsRoots, cyclops.js.Engine } {
+    let found: Result<std.sys.RootSource, std.sys.IoError> = try std.sys.TlsRoots.system_roots()
+    if move found is .Ok(.Der { certs, ca_only, denied }) {
+        let bytes = write_down(certs, denied, ca_only)
+        cyclops.js.Engine.trust_say(bytes[..])
+        return 0
+    }
+    1
+}
+
+test "certificates survive the way from the helper" {
+    let certs: Vec<Vec<u8>> = [[1, 2, 3], [], std.Vec.filled(70_000, 9u8)]
+    let there = read_down(write_down(certs, [[7]], true))
+    assert there == std.sys.RootSource.Der { certs, ca_only: true, denied: [[7]] }
+}

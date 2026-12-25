@@ -21,6 +21,8 @@ linear struct House {
     inbox: std.sync.Sink<Down>
     bell: std.sys.Waker
     tabs: Vec<Listed>
+    /// Who talks to them.
+    sessions: Vec<Session>
     /// How many tabs were asked for, and how many of these the house has opened.
     asked: u64
     opened: u64
@@ -48,15 +50,19 @@ pub linear struct Kernel {
     priv next: u64
     /// Houses that have a lease but no thread yet.
     pub unmanned: u64
+    /// Whether a house has come down, see `fallen.blood`.
+    priv has_fallen: bool
+    /// When to ask for the addresses of this machine again.
+    priv looks_at: u64
     /// Memory for the leashes of all houses.
     priv leashes: u64
 }
 
 /// `bell` wakes the thread that sleeps on `poller`.
 pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Engine } {
-    let desk = Browser.new(0, move poller, cyclops.net.new_commons(setup))
+    let desk = Browser.new(0, move poller, commons_of(setup))
     cyclops.js.keep_texts_in(desk.shared.net.files)
-    Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, leashes: cyclops.js.new_leashes() }
+    Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, has_fallen: false, looks_at: 0, leashes: cyclops.js.new_leashes() }
 }
 
 pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine, std.sys.Fs } {
@@ -69,7 +75,7 @@ pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.j
 }
 
 /// Tells a house to stop, and its scripts too if they do not come to an end.
-priv fn vacate(move h: House) needs { cyclops.js.Engine } {
+fn vacate(move h: House) needs { cyclops.js.Engine } {
     let House { inbox, bell, leash, .. } = move h
     leash.pull()
     let _ = inbox.send(.Stop)
@@ -93,12 +99,12 @@ pub fn Kernel.stop(mut k: Kernel) needs { cyclops.js.Engine } { while k.houses.t
 
 // Houses
 
-priv fn Kernel.at(k: Kernel, number: u64) -> Option<u64> {
+fn Kernel.at(k: Kernel, number: u64) -> Option<u64> {
     for i in 0..k.houses.len() { if k.houses[i].number == number { return .Some(i) } }
     .None
 }
 
-priv fn Kernel.pass(k: Kernel, i: u64, move message: Down) {
+fn Kernel.pass(k: Kernel, i: u64, move message: Down) {
     let _ = k.houses[i].inbox.send(move message)
     k.houses[i].bell.wake()
 }
@@ -134,7 +140,7 @@ priv fn Kernel.build(mut k: Kernel, is_workshop: bool) needs { std.sys.Net, std.
     let inbox: std.sync.Channel<Down> = std.sync.Channel.new(0)
     let number = k.fresh()
     let leash = cyclops.js.leash_of(k.leashes, number)
-    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], asked: 0, opened: 0, is_workshop, jobs: [], leash })
+    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], sessions: [], asked: 0, opened: 0, is_workshop, jobs: [], leash })
     // It answers to everybody who talks to the browser.
     let sessions: Vec<Session> = [s.clone() for s in k.desk.sessions if s.kind == Kind.Browser && !is_workshop]
     let lease = Lease { house: number, poller: move poller, inbox: move inbox, up: k.up.sink(), bell: k.bell.share(), commons: k.desk.shared.net.commons.share(), sessions, leash }
@@ -204,7 +210,7 @@ priv fn Kernel.workshop(mut k: Kernel) -> Option<u64> needs { std.sys.Net, std.s
 }
 
 /// A worker is gone. Its workshop goes too, unless others work there.
-priv fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs { cyclops.js.Engine } {
+fn Kernel.end_job(mut k: Kernel, i: u64, maker: cyclops.page.Maker) needs { cyclops.js.Engine } {
     k.houses[i].jobs.retain { m => !is_same_job(m, maker) }
     if k.houses[i].jobs.is_empty() && k.houses.try_remove(i) is .Some(h) { vacate(move h) }
 }
@@ -369,8 +375,9 @@ pub fn Kernel.turn(mut k: Kernel)
     while k.up.try_recv() is .Ok(message) {
         match message {
             .Say(lines) => k.desk.outbox.append_move(move lines),
-            .Tabs { house, tabs, opened } => if k.at(house) is .Some(i) {
+            .Tabs { house, tabs, sessions, opened } => if k.at(house) is .Some(i) {
                 k.houses[i].tabs = tabs
+                k.houses[i].sessions = sessions
                 k.houses[i].opened = std.num.max(k.houses[i].opened, opened)
             },
             .Done { ticket, house } => for r in 0..k.rounds.len() { if k.rounds[r].number == ticket { k.rounds[r].waits_for.retain { h => h != house } } },
@@ -379,6 +386,7 @@ pub fn Kernel.turn(mut k: Kernel)
             .Work { maker, is_for_worker, errand } => k.carry(maker, is_for_worker, move errand),
         }
     }
+    k.bury()
     let now = std.sys.Clock.now()
     let open: Vec<Round> = []
     for r in move std.mem.take(mut k.rounds) {
@@ -391,7 +399,16 @@ pub fn Kernel.turn(mut k: Kernel)
     k.rounds = open
     k.thin_out()
     k.desk.shared.net.sweep()
+    k.look_around(now)
     k.save()
+}
+
+/// A laptop goes from one network to the next, and the wall has to know which one it stands in.
+priv fn Kernel.look_around(mut k: Kernel, now: u64) needs { cyclops.js.Engine } {
+    if now < k.looks_at { return }
+    k.looks_at = now + 10_000_000_000
+    let own = own_addresses()
+    k.desk.shared.net.commons.with_mutex { mut c => if c.is_walled { c.own = own.clone() } }
 }
 
 /// Writes down what the profile does not have yet. The loop comes by at least once a second.

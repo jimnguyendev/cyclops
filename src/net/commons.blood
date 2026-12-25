@@ -20,8 +20,6 @@ pub struct Setup {
     pub is_walled: bool
     /// Certificates to trust beside those of the system.
     pub trusted: Vec<Vec<u8>> = []
-    /// Whom to believe, if that had to be read early.
-    pub roots: Option<tls.TrustStore> = .None
 }
 
 pub linear struct Commons {
@@ -34,6 +32,10 @@ pub linear struct Commons {
     pub profile: Profile
     /// Pages may only reach the open internet, see `addresses.blood`.
     pub is_walled: bool
+    /// The addresses of this machine, see `interfaces.c`.
+    pub own: Vec<u8>
+    /// Where clients of the protocol come in. No page has any business there.
+    pub own_port: u16
     priv parked: Vec<Parked>
     /// Addresses, and until when they count.
     priv names: Map<str, (u64, Vec<std.sys.SocketAddr>)>
@@ -44,9 +46,9 @@ pub linear struct Commons {
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
-    let Setup { profile, is_walled, trusted, roots } = setup
+    let Setup { profile, is_walled, trusted } = setup
     let jar = profile.jar(wall_ms())
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots, trusted, old_servers: Set.new() })
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
 }
 
 /// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.
@@ -55,7 +57,7 @@ fn Commons.trust(mut c: Commons) -> Option<tls.TrustStore> needs { std.sys.TlsRo
     c.roots.clone()
 }
 /// What the system trusts, and these certificates.
-pub fn read_trust(more: Vec<Vec<u8>>) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
+priv fn read_trust(more: Vec<Vec<u8>>) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
     let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
     let .Ok(store) = read else { return .None }
     let all = store

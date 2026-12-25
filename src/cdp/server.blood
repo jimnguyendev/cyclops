@@ -21,8 +21,31 @@ priv struct Client {
     is_gone: bool
 }
 
-/// Serves until a client sends `Browser.close`. Listens on this machine only.
-pub fn serve(port: u16, first: str, move setup: cyclops.net.Setup)
+struct Door { port: u16, key: str }
+
+fn Door.address(d: Door) -> str { "ws://127.0.0.1:${d.port}${if d.key.is_empty() { "" } else { "/" }}${d.key}/devtools" }
+
+/// What `path` asks for once the key is taken off, or none if that is not the key.
+fn Door.let_in(d: Door, path: str) -> Option<str> {
+    if d.key.is_empty() { return .Some(path.clone()) }
+    let end = d.key.len() + 1
+    if path.len() < end || (path.len() > end && path.byte(end) != '/') { return .None }
+    // All of it is looked at, so that the time it takes says nothing about where they differ.
+    let differs: u8 = 0
+    for i in 0..d.key.len() { differs |= path.byte(i + 1) ^ d.key.byte(i) }
+    if differs != 0 { return .None }
+    .Some(path[end..path.len()].clone())
+}
+
+/// A key that nobody can guess: 128 bits, as letters and digits.
+pub fn new_key() -> Option<str> needs { std.sys.Random } {
+    let made: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(16)
+    if made is .Ok(bytes) { .Some(std.enc.hex_str(bytes)) } else { .None }
+}
+
+/// Serves until a client sends `Browser.close`. Listens on this machine only. With a `key`, every
+/// address begins with it.
+pub fn serve(port: u16, first: str, key: str, move setup: cyclops.net.Setup)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, cyclops.js.Engine }
     fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
@@ -38,7 +61,9 @@ pub fn serve(port: u16, first: str, move setup: cyclops.net.Setup)
     defer kernel.close()
     std.sys.Poll.register_fd(mut kernel.desk.shared.net.poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     kernel.open(first, 0)
-    std.sys.Stdio.eprintln("DevTools listening on ws://127.0.0.1:${actual}/devtools/browser")
+    kernel.desk.shared.net.commons.with_mutex { mut c => c.own_port = actual }
+    let door = Door { port: actual, key: key.clone() }
+    std.sys.Stdio.eprintln("DevTools listening on ${door.address()}/browser")
     let clients: Vec<Client> = std.Vec.new_linear()
     defer std.Vec.drain_with(move clients) { move c => leave(move c) }
     let next: u64 = WAKER
@@ -64,10 +89,10 @@ pub fn serve(port: u16, first: str, move setup: cyclops.net.Setup)
                     }
                     continue
                 }
-                for i in 0..clients.len() { if clients[i].token == token { read_client(mut clients[i], mut kernel, actual) } }
+                for i in 0..clients.len() { if clients[i].token == token { read_client(mut clients[i], mut kernel, door) } }
             }
             kernel.turn()
-            for o in kernel.orders.clone() { if o.2 != 0 { for i in 0..clients.len() { if clients[i].token == o.1 { hand_over(mut clients[i], kernel, o.2, actual) } } } }
+            for o in kernel.orders.clone() { if o.2 != 0 { for i in 0..clients.len() { if clients[i].token == o.1 { hand_over(mut clients[i], kernel, o.2, door) } } } }
             kernel.orders.retain { o => o.2 == 0 }
             for (token, text) in move std.mem.take(mut kernel.desk.outbox) {
                 for i in 0..clients.len() { if clients[i].token == token { clients[i].out.push_bytes(cyclops.net.frame(.Text, std.bytes.of_str(text), .None).view_of()) } }
@@ -90,6 +115,7 @@ pub fn serve(port: u16, first: str, move setup: cyclops.net.Setup)
         // Clients need not wait for the scripts that still run.
         while clients.try_pop() is .Some(c) { leave(move c) }
         kernel.stop()
+        kernel.go()
         std.Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
     }
 }
@@ -107,7 +133,7 @@ priv fn leave(move c: Client) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-priv fn read_client(mut c: Client, mut kernel: Kernel, port: u16)
+priv fn read_client(mut c: Client, mut kernel: Kernel, door: Door)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     loop {
         let bytes = std.bytes.Bytes.new()
@@ -126,7 +152,7 @@ priv fn read_client(mut c: Client, mut kernel: Kernel, port: u16)
         if c.input.len() > cyclops.net.MAX_MESSAGE + 1024 { break }
     }
     if c.is_gone || c.is_leaving { return }
-    if !c.is_socket { greet(mut c, mut kernel, port) }
+    if !c.is_socket { greet(mut c, mut kernel, door) }
     if !c.is_socket { return }
     loop {
         let taken: Result<Option<cyclops.net.Frame>, cyclops.net.BadFrame> = try cyclops.net.take_frame(mut c.input, true)
@@ -189,7 +215,7 @@ priv fn respond(mut c: Client, status: str, body: str) {
 }
 
 /// Reads the first request of a client: a question over HTTP, or the start of a WebSocket.
-priv fn greet(mut c: Client, mut kernel: Kernel, port: u16)
+priv fn greet(mut c: Client, mut kernel: Kernel, door: Door)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let end = cyclops.net.head_end(c.input) ?? {
         if c.input.len() > MAX_HEAD { respond(mut c, "431 Request Header Fields Too Large", "{}") }
@@ -198,16 +224,19 @@ priv fn greet(mut c: Client, mut kernel: Kernel, port: u16)
     let head = std.text.from_utf8_lossy(c.input.view_of()[0..end])
     c.input.consume(end)
     let headers = cyclops.net.parse_headers(head)
-    // The port has no password. A web page open in the user's own browser can reach 127.0.0.1
-    // too, but it cannot hide its `Origin`, nor the host name it used.
+    // A web page open in the user's own browser can reach 127.0.0.1 too, but it cannot hide its
+    // `Origin`, nor the host name it used. Other programs on this machine can: for them there is a key.
+    let port = door.port
     let host = cyclops.net.header(headers, "host") ?? ""
     let is_ours = host is "127.0.0.1" | "localhost" || host == "127.0.0.1:${port}" || host == "localhost:${port}"
-    if cyclops.net.header(headers, "origin").is_some() || !is_ours { return respond(mut c, "403 Forbidden", "{}") }
+    // An image or a form says neither, but newer browsers tell that a page is behind it.
+    let is_from_page = cyclops.net.header(headers, "origin").is_some() || (cyclops.net.header(headers, "sec-fetch-site") ?? "none") != "none" || cyclops.net.header(headers, "referer").is_some()
+    if is_from_page || !is_ours { return respond(mut c, "403 Forbidden", "{}") }
     let stop = head.find("\r\n") ?? head.len()
     let first = head[0..stop].clone()
     let line = first.split(" ")
     if line.len() < 2 { return respond(mut c, "400 Bad Request", "{}") }
-    let path = line[1].clone()
+    let path = door.let_in(line[1]) ?? return respond(mut c, "403 Forbidden", "{}")
     if cyclops.net.header(headers, "sec-websocket-key") is .Some(key) {
         let tab: u64 = 0
         if path.starts_with("/devtools/page/") {
@@ -218,7 +247,7 @@ priv fn greet(mut c: Client, mut kernel: Kernel, port: u16)
         let _ = kernel.welcome(c.token, tab)
         return
     }
-    let base = "ws://127.0.0.1:${port}/devtools"
+    let base = door.address()
     let plain = path[0..path.find("?") ?? path.len()].clone()
     if plain.ends_with("/") && plain.len() > 1 { plain = plain[0..plain.len() - 1].clone() }
     if plain == "/json/version" {
@@ -229,6 +258,8 @@ priv fn greet(mut c: Client, mut kernel: Kernel, port: u16)
         return respond(mut c, "200 OK", "[${std.text.join(list, ",")}]")
     }
     if plain == "/json/new" {
+        // An image can only ask with GET. Chrome wants the same.
+        if line[0] != "PUT" { return respond(mut c, "405 Method Not Allowed", "{\"error\":\"/json/new wants PUT\"}") }
         let cut = path.find("?") ?? path.len()
         let url = if cut < path.len() { std.text.from_utf8_lossy(cyclops.page.unescape(path[cut + 1..path.len()].clone())) } else { "about:blank" }
         // The answer follows when the tab is there, see `hand_over`.
@@ -250,7 +281,7 @@ priv fn listing(t: Listed, base: str) -> str {
 }
 
 /// Answers `/json/new`.
-priv fn hand_over(mut c: Client, kernel: Kernel, tab: u64, port: u16) {
-    for t in kernel.tabs() { if t.tab == tab { return respond(mut c, "200 OK", listing(t, "ws://127.0.0.1:${port}/devtools")) } }
+priv fn hand_over(mut c: Client, kernel: Kernel, tab: u64, door: Door) {
+    for t in kernel.tabs() { if t.tab == tab { return respond(mut c, "200 OK", listing(t, door.address())) } }
     respond(mut c, "404 Not Found", "{}")
 }

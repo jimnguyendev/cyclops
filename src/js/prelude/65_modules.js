@@ -32,7 +32,7 @@ class Failure { constructor(reason, isLoad) { this.reason = reason; this.isLoad 
 const load = (url) => new Promise((yes, no) => {
   const bad = (why) => no(new Failure(new TypeError(`Failed to fetch dynamically imported module: ${url}${why ? ` (${why})` : ""}`), true));
   const here = host.localAnswer(url); if (here !== null) { if (here.error) bad(here.error); else yes({ text: host.decode(here.bytes), type: here.type }); return; }
-  host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (head.status >= 400) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); });
+  host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (head.status >= 400) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); }, { mode: "cors", credentials: "same-origin" });
 });
 /** What V8 has read, by its number: where a module comes from, and what its addresses start from. */
 const numbered = [];

@@ -7,20 +7,17 @@ namespace cyclops
 /// Both kinds of fence are up.
 priv const WHOLE: u32 = 3
 
-/// Whether the command line leaves it to pages and clients to name any file.
-priv fn may_read_all(args: Vec<str>) -> bool {
+/// Whether pages and clients may name any file but those that hold secrets.
+priv fn may_read_most(args: Vec<str>) -> bool {
     if args.contains("--files") { return false }
     // Nobody can hand a file to a page of `fetch`, unless the page is a file itself.
     args[0] != "fetch" || (args.len() > 1 && cyclops.cdp.address_of(args[1]).starts_with("file:"))
 }
 
-/// Reading whom to trust takes 0.2 s. A page from this machine hardly ever needs it, and if it does,
-/// what the system trusts can still be read later.
-priv fn will_ask_servers(args: Vec<str>) -> bool {
-    if args[0] != "fetch" { return true }
-    let url = cyclops.cdp.address_of(args[1])
-    for near in ["data:", "about:", "http://localhost", "http://127.", "http://[::1]"] { if url.starts_with(near) { return false } }
-    true
+priv fn file_of(address: str) -> Option<str> {
+    if !address.starts_with("file://") { return .None }
+    let path = address[7..address.find("?") ?? address.find("#") ?? address.len()].clone()
+    .Some(std.text.from_utf8_lossy(cyclops.page.unescape(path)))
 }
 
 priv fn own_folder() -> str needs { cyclops.js.Engine } {
@@ -30,19 +27,26 @@ priv fn own_folder() -> str needs { cyclops.js.Engine } {
 }
 
 /// Answers false if a folder that was asked for is not there.
-fn fence_in(args: Vec<str>, mut setup: cyclops.net.Setup) -> bool needs { std.sys.Stdio, std.sys.TlsRoots, cyclops.js.Engine } {
+fn fence_in(args: Vec<str>, mut setup: cyclops.net.Setup) -> bool needs { std.sys.Stdio, cyclops.js.Engine } {
     if setup.profile.files.is_empty() { setup.profile.files = own_folder() }
     if args.contains("--no-sandbox") { return true }
     if option(args, "--profile-dir") is .Some(dir) { let _ = cyclops.js.Engine.gate(dir, true) }
     if !setup.profile.files.is_empty() { let _ = cyclops.js.Engine.gate(setup.profile.files, true) }
-    if option(args, "--files") is .Some(dir) && !cyclops.js.Engine.gate(dir, false) {
-        std.sys.Stdio.eprintln("cyclops: there is no ${dir}")
+    for i in 1..args.len() {
+        if args[i - 1] != "--files" || cyclops.js.Engine.gate(args[i], false) { continue }
+        std.sys.Stdio.eprintln("cyclops: there is no ${args[i]}")
         return false
     }
-    let may_read = may_read_all(args)
-    // On macOS it lies among the passwords whom the user trusts, so that is read before.
-    if !may_read && std.os.target_os() == 1 && will_ask_servers(args) { setup.roots = cyclops.net.read_trust(setup.trusted) }
+    let may_read = may_read_most(args)
+    // Whoever starts us in a folder, or names a file as the page, means what is there.
+    if may_read {
+        cyclops.js.Engine.gate_near(".")
+        for i in 1..args.len() { if file_of(cyclops.cdp.address_of(args[i])) is .Some(path) { cyclops.js.Engine.gate_near(path) } }
+    }
+    // On macOS it lies among the passwords whom the user trusts, so somebody outside looks that up.
+    let has_helper = cyclops.js.Engine.trust_ask()
     let up = cyclops.js.Engine.fence(may_read)
+    if has_helper { cyclops.js.Engine.trust_listen() }
     if up != WHOLE {
         let open = if up == 0 { "the sandbox" } else if up == 1 { "the part of the sandbox that is about programs" } else { "the part of the sandbox that is about files" }
         std.sys.Stdio.eprintln("cyclops: this system does not let us have ${open}, going on without")

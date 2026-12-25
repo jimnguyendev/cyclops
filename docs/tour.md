@@ -28,6 +28,16 @@ Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `t
 
 Try: take the check for `DOWNGRD` out and run `node tools/tls.mjs`.
 
+### Who may see the answer
+
+`src/net/origins.blood`
+
+A page may send a request anywhere, but it may read only what comes from its own origin, unless the other server allows more. Nearly all of the web's security hangs on this rule, and it is easy to get almost right. The first version looked at the address that a script had asked for. A page could ask its own server, which sent the browser on to another one, and then read that answer. So `Request.cross` decides anew at every hop.
+
+The second trap is that not everything is refused. A picture of another site is shown, and its rules apply. The page just cannot look at them: `is_opaque` travels with the answer, a canvas that such a picture was drawn on cannot be read any more, and `cssRules` of such a sheet throws.
+
+Try: let `cross` answer `true` at its beginning and run `node tools/origins.mjs`.
+
 A page from the network must not be sent on to a `file:` address. Without that rule a website could read files on the machine.
 
 With `--block-private-networks` a page cannot reach the machine or its neighbours either. The check looks at the address of the connection and not at the name in the URL: `localhost`, `2130706433`, `[::ffff:127.0.0.1]` and any name whose owner points it at 127.0.0.1 are the same place. Every connection starts in `Network.dial`, so one check there covers pages, redirects and WebSockets.
@@ -42,7 +52,9 @@ On macOS that is a list of rules, handed to the system in one call. Linux takes 
 
 Two ways out are easy to forget. A socket file like Docker's leads to a program that starts others for whoever asks. And a process can type into its own terminal, which runs what was typed when the browser ends. Both are closed.
 
-One surprise came from macOS. Which certificates a user trusts lies in the folder with the user's passwords. Opening that folder to a page is out of the question, so the list is read first, and then the fence goes up.
+Reading is harder than writing. A client may upload any file, so `serve` cannot close everything. What it can close is where secrets lie: names in the home that begin with a dot, and what programs keep about the user. Seatbelt takes this as it is said, "all but these". Landlock knows no "but". `allow_around` walks from `/` to the home and names every neighbour of a closed place, one by one.
+
+One surprise came from macOS. Which certificates a user trusts is known to a service, and the same service hands out the user's passwords. So nobody behind the fence may talk to it. The program starts itself a second time before the fence goes up (`src/net/trust.c`). That one asks, writes the list down and is gone.
 
 Try: take `SYS_execve` out of the list in `fence.c`, or `(deny process-exec*)` on macOS, and run `node tools/sandbox.mjs`.
 
@@ -181,6 +193,8 @@ Now a tab lives in a house: a `Browser` of its own on its own thread, with the f
 | Memory of ten large pages | 158 MB | 173 MB |
 
 What all pages share is in `src/net/commons.blood` under one lock: cookies, `localStorage`, idle connections. A page keeps a copy of its cookies, and the jar has a counter. Before a page runs, its house compares the counter and fetches a new copy if it has moved. The first version sent messages about changed cookies instead, and one of the ways to change a cookie was forgotten.
+
+A house can also fall. Blood stops the program at a wrong index or a sum that does not fit, by calling `_exit`. That function is ours (`src/cdp/fallen.c`): if a house calls it, its thread stands still for good, and the kernel tells the clients that the tab has crashed (`fallen.blood`). It is safe to go on because the check came before the damage. Two things can still go wrong. The house may hold the lock of the commons, and then the browser ends after all. And its memory is never given back, since nobody knows what half of it means.
 
 Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fail.
 

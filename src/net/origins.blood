@@ -1,0 +1,128 @@
+/// What a script may see of another site's answers: the same-origin policy, and CORS, by which a
+/// server lets others in.
+///
+/// It is decided again for every hop. A page can ask its own server, and that server can send the
+/// browser on to a bank: what counts is who answers, not who was asked.
+namespace cyclops.net
+
+/// Who gets to see the answer.
+@derive(Copy, Eq)
+pub enum Mode {
+    /// The browser itself: a page to show, a script to run.
+    Browser
+    /// A script, if the server lets its origin in.
+    Cors
+    /// Nobody, if it comes from elsewhere. The request goes out all the same, and the browser may
+    /// paint what comes back.
+    NoCors
+    /// A script, and only of its own site.
+    SameOrigin
+}
+
+pub fn mode_of(name: str) -> Mode { match name { "" => .Browser, "no-cors" => .NoCors, "same-origin" => .SameOrigin, _ => .Cors } }
+
+/// An origin as scripts know it, written like those of `origin_of`. Empty for one that is like no other.
+priv fn home_of(asker: str) -> str {
+    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(asker)
+    match parsed { .Ok(url) => if url.scheme is "http" | "https" { origin_of(url) } else { "" }, .Err(_) => "" }
+}
+
+/// To be called when the address is known, and at every hop. `sender` is the origin that has sent the
+/// browser here, or empty. Answers false if the script must not ask there.
+pub fn Request.cross(mut r: Request, sender: str) -> bool {
+    if r.mode == Mode.Browser { return true }
+    let home = home_of(r.asker)
+    let target = origin_of(r.url)
+    // Once it was elsewhere, coming home does not help: who knows what it brings along.
+    if target == home && r.cors.is_empty() && !r.is_opaque { return true }
+    if r.mode == Mode.SameOrigin { return false }
+    if r.cookies_stay_home { r.has_cookies = false }
+    if r.mode == Mode.NoCors {
+        r.is_opaque = true
+        return true
+    }
+    // Sent on by a stranger, the request does not speak for the page any more.
+    let is_passed_on = !r.cors.is_empty() && sender != target && sender != home
+    r.cors = if is_passed_on || r.cors == "null" { "null" } else { r.asker.clone() }
+    r.headers.retain { h => cyclops.html.lower(h.0) != "origin" }
+    r.headers.push(("Origin", r.cors.clone()))
+    true
+}
+
+/// Whether the page that asked may see the answer.
+fn may_read(r: Request, headers: Vec<(str, str)>) -> bool {
+    if r.cors.is_empty() { return true }
+    let allowed = header(headers, "access-control-allow-origin") ?? ""
+    if allowed == "*" { return !r.has_cookies }
+    allowed == r.cors && (!r.has_cookies || (header(headers, "access-control-allow-credentials") ?? "") == "true")
+}
+
+/// Headers that a form could send as well, or that are the browser's own. For others a server is asked first.
+fn is_simple(h: (str, str)) -> bool {
+    let name = cyclops.html.lower(h.0)
+    let value = cyclops.html.lower(h.1.trim())
+    (name is "accept" | "accept-language" | "content-language" | "origin" | "referer") || (name == "content-type" && (value.starts_with("text/plain") || value.starts_with("application/x-www-form-urlencoded") || value.starts_with("multipart/form-data")))
+}
+
+/// The names of the headers that a server has to allow, in order.
+fn Request.unusual(r: Request) -> str {
+    let names: Vec<str> = [cyclops.html.lower(h.0) for h in r.headers if !is_simple(h)]
+    names.sort()
+    let out = ""
+    for name in names { out.push(if out.is_empty() { name } else { ",${name}" }) }
+    out
+}
+
+/// All that a server is asked for by a preflight. What it says about one wish says nothing about another.
+fn Request.wish(r: Request) -> str { "${r.cors} ${r.has_cookies} ${r.method} ${origin_of(r.url)}${r.url.path} ${r.unusual()}" }
+
+/// For how many seconds a server does not want to be asked again.
+fn holds_for(headers: Vec<(str, str)>) -> u64 {
+    std.num.min(7200, std.num.parse_u64((header(headers, "access-control-max-age") ?? "").trim().clone()) ?? 5)
+}
+
+/// Whether a preflight permits the method and the headers.
+fn allows(r: Request, headers: Vec<(str, str)>) -> bool {
+    let methods = header(headers, "access-control-allow-methods") ?? ""
+    let is_star = methods == "*" && !r.has_cookies
+    let has_method = r.method is "GET" | "HEAD" | "POST" || is_star
+    for m in methods.split(",") { if m.trim() == r.method { has_method = true } }
+    if !has_method { return false }
+    let names = cyclops.html.lower(header(headers, "access-control-allow-headers") ?? "")
+    let known: Vec<str> = [name.trim().clone() for name in names.split(",")]
+    for h in r.headers {
+        let name = cyclops.html.lower(h.0)
+        // `*` stands for all of them but a password.
+        if is_simple(h) || known.contains(name) || (names == "*" && !r.has_cookies && name != "authorization") { continue }
+        return false
+    }
+    true
+}
+
+priv fn asked(url: str, mode: Mode) -> Request fails { cyclops.url.BadUrl } { Request { url: cyclops.url.parse(url)?, owner: 0, id: 0, mode, asker: "http://a.example", cookies_stay_home: true } }
+
+test "what a server allowed is allowed, and nothing else" {
+    let r = asked("http://b.example/x?1", .Cors)?
+    let _ = r.cross("")
+    r.headers = [("X-B", "1"), ("Accept", "*/*"), ("X-A", "2")]
+    assert r.unusual() == "x-a,x-b"
+    let before = r.wish()
+    r.headers.push(("X-C", "3"))
+    assert r.wish() != before
+    assert holds_for([]) == 5 && holds_for([("access-control-max-age", "60")]) == 60 && holds_for([("access-control-max-age", "999999")]) == 7200
+}
+
+test "a request that crosses to another site" {
+    let r = asked("http://a.example/x", .Cors)?
+    assert r.cross("") && r.cors.is_empty() && r.has_cookies && !r.is_opaque
+    r.url = cyclops.url.parse("http://b.example/")?
+    assert r.cross("http://a.example:80") && r.cors == "http://a.example" && !r.has_cookies
+    r.url = cyclops.url.parse("http://c.example/")?
+    assert r.cross("http://b.example:80") && r.cors == "null"
+    r.url = cyclops.url.parse("http://a.example/")?
+    assert r.cross("http://c.example:80") && r.cors == "null" && r.headers.len() == 1
+    let blind = asked("https://a.example/x", .NoCors)?
+    assert blind.cross("") && blind.is_opaque && !blind.has_cookies
+    let own = asked("http://a.example:81/", .SameOrigin)?
+    assert !own.cross("")
+}

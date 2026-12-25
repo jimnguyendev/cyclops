@@ -12,6 +12,8 @@ pub enum Errand {
     Hire(Hired)
     /// Nobody needs it any more.
     Dismiss
+    /// The worker has crashed.
+    Fallen
     /// What the scripts of the two say to each other.
     Letter { origin: str, json: str, body: Vec<u8> }
     /// The page has new rules for requests, see `Browser.pass_rules`.
@@ -127,6 +129,10 @@ pub fn Browser.do_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worke
             if found is .Some(i) { b.shut(b.targets[i].tab.id) }
             for p in move std.mem.take(mut b.worker_profiles) { b.run_errand(maker, false, .Profile { top, text: p.1 }) }
         },
+        .Fallen => {
+            b.hired.retain { h => !is_same_job(h, maker) }
+            if found is .Some(i) { b.targets[i].tab.vm.run_hook("workerFell", [.Number(maker.window.to_f64())]) }
+        },
         .Letter { origin, json, body } => {
             let .Some(i) = found else { return }
             let at = if is_for_worker { "\"tab\":${maker.tab}" } else { "\"window\":${maker.window}" }
@@ -142,6 +148,10 @@ pub fn Browser.do_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worke
             let .Some(i) = found else { return }
             let text = match what {
                 "memory" => b.memory_json(i),
+                "crash" => {
+                    assert number > 0
+                    ""
+                },
                 "start profile" => {
                     b.targets[i].tab.is_profiled = true
                     b.targets[i].tab.vm.start_profile()

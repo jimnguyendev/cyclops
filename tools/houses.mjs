@@ -158,6 +158,11 @@ const cases = {
     await until(async () => (await c.send("Runtime.evaluate", { expression: "document.title" }, sessionId)).result.value === "/popup", "its page");
     await c.send("Runtime.evaluate", { expression: "opener.postMessage('hi', '*')" }, sessionId); await until(async () => (await p.run("got.length")) === 1, "its message");
   },
+  async "a blank window knows who has opened it"(b, c) {
+    const p = await c.page(site + "/"), all = async () => (await c.send("Target.getTargets")).targetInfos.filter((t) => t.type === "page").map((t) => t.targetId), before = await all(); await p.run("window.w = open('about:blank'); 0");
+    const targetId = await until(async () => (await all()).find((t) => !before.includes(t)), "the window"), { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true }), run = async (expression) => (await c.send("Runtime.evaluate", { expression }, sessionId)).result.value;
+    same(await run("!!opener && opener !== window"), true, "its opener"); await run("document.open(); document.write('<p>more'); document.close()"); same(await run("!!opener"), true, "its opener after document.open()");
+  },
   async "tabs over HTTP"(b) {
     const get = (path, method = "GET") => fetch(b.http + path, { method }), t = await (await get(`/json/new?${encodeURIComponent(site + "/new")}`, "PUT")).json(); check(t.webSocketDebuggerUrl, JSON.stringify(t));
     const d = await connect(t.webSocketDebuggerUrl); await until(async () => (await d.send("Runtime.evaluate", { expression: "document.title" })).result.value === "/new", "its page");
@@ -206,6 +211,49 @@ const cases = {
       await p.run(`new Promise((d) => { document.createElement("canvas").getContext("2d"); const i = new Image(), f = document.createElement("iframe"); let n = 0; i.onload = i.onerror = f.onload = f.onerror = () => { if (++n === 2) d(); }; setTimeout(d, 500); i.src = "${site}/x.png"; f.src = "${site}/frame"; document.body.append(f); })`);
       same(hits, 0, "requests that came through");
     } finally { inside.close(); c.raw("Browser.close"); await b.ended; }
+  },
+  async "a port with a key lets nobody in without it"() {
+    const [b, other] = await Promise.all([start("--with-key"), start("--with-key")]), key = /^ws:\/\/127\.0\.0\.1:\d+\/([0-9a-f]{32})\/devtools\/browser$/.exec(b.url)?.[1]; check(key, b.url); check(!other.url.includes(key), "twice the same key");
+    const door = `http://${new URL(b.url).host}`, wrong = key.replace(/.$/, (c) => (c === "0" ? "1" : "0"));
+    try {
+      for (const path of ["", "/", "/json", "/json/version", `/${wrong}/json/version`, `/${key.slice(1)}/json/version`, `/${key}x/json/version`, `/json/version?${key}`, `//${key}/json/version`]) { const r = await fetch(door + path); same([r.status, await r.text()], [403, "{}"], path); }
+      for (const path of ["/devtools/browser", `/${wrong}/devtools/browser`]) check(await connect(door.replace("http", "ws") + path).then(() => false, () => true), `${path} was let in`);
+      const about = await (await fetch(`${door}/${key}/json/version`)).json(); same(about.webSocketDebuggerUrl, b.url, "the address it tells");
+      const c = await connect(b.url), p = await c.page(site + "/"), tab = (await (await fetch(`${door}/${key}/json/list`)).json()).find((t) => t.id === p.targetId);
+      const d = await connect(tab.webSocketDebuggerUrl); same((await d.send("Runtime.evaluate", { expression: "1 + 1" })).result.value, 2, "a client of one tab"); d.close(); c.close();
+    } finally { for (const x of [b, other]) x.child.kill(); }
+  },
+  async "rules reach into shadow trees and out of them"(b, c) {
+    const p = await c.page(site + "/"); await p.run(`(() => {
+      document.head.innerHTML = '<style>x-a::part(label) { color: rgb(1, 0, 0) } .dark x-a::part(label) { color: rgb(2, 0, 0) } x-a::part(label big) { width: 7px } x-b::part(label) { color: rgb(9, 0, 0) } b { height: 3px } .label { color: rgb(9, 9, 9) }</style>';
+      document.body.innerHTML = '<x-a><b>one</b><b slot=side class=c>two</b><i>three</i></x-a><x-b></x-b>'; globalThis.a = document.querySelector("x-a"); globalThis.s = a.attachShadow({ mode: "open" });
+      s.innerHTML = '<style>.label { color: rgb(0, 1, 0); margin-top: 1px } :host { padding-top: 1px } :host([open]) { padding-top: 2px } :host([open]) .label { margin-top: 2px } :host([open]) > div p { padding-left: 5px } :host(.q) .label { margin-top: 9px } ::slotted(b) { margin-top: 3px; height: 9px } .way slot[name=side]::slotted(.c) { margin-top: 4px }</style><div class=way><p part="label big" class=label>x</p><p class=label>y</p><slot></slot><slot name=side></slot></div>';
+      globalThis.of = (e, n) => getComputedStyle(e)[n]; })()`);
+    const now = () => p.run(`(() => { const [m, n] = s.querySelectorAll("p"), [x, y, z] = a.children; return [of(m, "color"), of(m, "width"), of(n, "color"), of(m, "marginTop"), of(m, "paddingLeft"), of(a, "paddingTop"), of(x, "marginTop"), of(x, "height"), of(y, "marginTop"), of(z, "marginTop")].join(); })()`);
+    same(await now(), "rgb(1, 0, 0),7px,rgb(0, 1, 0),1px,0px,1px,3px,3px,4px,0px", "at first");
+    await p.run("a.setAttribute('open', '')"); same(await now(), "rgb(1, 0, 0),7px,rgb(0, 1, 0),2px,5px,2px,3px,3px,4px,0px", "open");
+    await p.run("document.body.className = 'dark'; s.querySelector('p').setAttribute('part', 'label')"); check((await now()).startsWith("rgb(2, 0, 0),") && !(await now()).includes(",7px"), await now());
+    await p.run("a.removeAttribute('open'); document.body.className = ''; s.querySelector('div').className = ''"); same((await now()).replace(/,[\d.]+px/, ""), "rgb(1, 0, 0),rgb(0, 1, 0),1px,0px,1px,3px,3px,3px,0px", "and back");
+  },
+  async "a tab that crashes takes nobody with it"() {
+    const b = await start(), c = await connect(b.url), heard = (method, targetId) => c.events.some((e) => e.method === method && (targetId === undefined || e.params.targetId === targetId));
+    try {
+      await c.send("Target.setDiscoverTargets", { discover: true }); const [p, q] = [await c.page(site + "/set"), await c.page(site + "/other")]; await until(() => q.run("document.title === '/other'"), "a page");
+      // The other one has a worker, and both share cookies and a storage.
+      await q.run(HIRE("let n = 0; onmessage = () => postMessage(++n)")); await q.run("localStorage.a = 1; workers[0].postMessage(0)"); await until(() => q.run("said.length === 1"), "the worker");
+      const { sessionId } = await c.send("Target.attachToTarget", { targetId: p.targetId, flatten: true });
+      for (let i = 0; i < 2; i++) { // twice, since the first time might break something for the next
+        const x = i === 0 ? p : await c.page(site + "/x"); x.raw("Page.crash"); await until(() => heard("Target.targetDestroyed", x.targetId), "word of its end");
+        check(heard("Target.targetCrashed", x.targetId) && c.events.some((e) => e.method === "Inspector.targetCrashed" && e.sessionId === x.sessionId), "nobody said that it crashed"); check(c.events.some((e) => e.method === "Target.detachedFromTarget" && e.params.sessionId === x.sessionId), "its session is open");
+        check(!(await c.send("Target.getTargets")).targetInfos.some((t) => t.targetId === x.targetId), "it is still listed"); check((await c.raw("Runtime.evaluate", { expression: "1" }, x.sessionId)).error, "it still answers");
+      }
+      check(c.events.some((e) => e.method === "Target.detachedFromTarget" && e.params.sessionId === sessionId), "the second session is open");
+      await q.run("workers[0].postMessage(0)"); await until(() => q.run("said.length === 2"), "the worker of the other tab"); same(await q.run("[localStorage.a, document.cookie, document.title].join()"), "1,from=server,/other", "the other tab");
+      await q.raw("Page.crash", { workers: true }); await until(() => q.run("said.at(-1) === 'error: The worker crashed'"), "word of the worker's end"); await q.run(HIRE("postMessage('new')")); await until(() => q.run("said.at(-1) === 'new'"), "another worker");
+      // What waits for every house does not wait for that one, and there is room for new ones.
+      const t = Date.now(); await c.send("Target.setDiscoverTargets", { discover: true }); check(Date.now() - t < 500, "a question to all took long"); same(await (await c.page(site + "/new")).run("6 * 7"), 42, "a new tab");
+      c.raw("Browser.close"); same(await Promise.race([b.ended, pause(6000)]), 0, "how it ended");
+    } finally { b.child.kill("SIGKILL"); }
   },
   async "a page that cannot be had says why"(b, c) {
     const p = await c.page(), go = async (url) => (await p.send("Page.navigate", { url })).errorText;

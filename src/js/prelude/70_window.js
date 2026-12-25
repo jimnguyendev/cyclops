@@ -136,7 +136,7 @@ const startScript = (s) => {
 };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
 const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, has(s, "src") ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (has(s, "src")) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
-const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), done = (text) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || head.status >= 400 ? null : host.decode(bytes))); };
+const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url, isClosed); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || head.status >= 400 ? null : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin" }); };
 /**
  * Pictures are not fetched, and pages that wait for one are told it is there. It is different where
  * scripts paint: they need the pixels of what they load, for the most part without showing it.
@@ -155,8 +155,8 @@ const loadImage = (e, src) => {
     if (what === "head") { head = about; return; }
     if (what !== "end" && what !== "fail") return;
     if (!isOver()) {
-      const size = what === "end" ? sizeOfImage(bytes) : null, isImage = head?.headers.some(([k, v]) => /^content-type$/i.test(k) && /^image\//i.test(v)), from = host.originOf(host.parseUrl(head?.url ?? url));
-      if (size === null && !(what === "end" && isImage)) broken(); else done({ ...guess(size), bytes: size === null ? undefined : bytes, tainted: cors === null && (from === "null" || from !== host.originOf(host.parseUrl(document.URL))) });
+      const size = what === "end" ? sizeOfImage(bytes) : null, isImage = head?.headers.some(([k, v]) => /^content-type$/i.test(k) && /^image\//i.test(v));
+      if (size === null && !(what === "end" && isImage)) broken(); else done({ ...guess(size), bytes: size === null ? undefined : bytes, tainted: !!head.opaque });
     }
     pendingLoad(-1);
   });

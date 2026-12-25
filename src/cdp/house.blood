@@ -30,7 +30,7 @@ pub enum Down {
 /// From a house to the kernel.
 pub enum Up {
     Say(Vec<(u64, str)>)
-    Tabs { house: u64, tabs: Vec<Listed>, opened: u64 }
+    Tabs { house: u64, tabs: Vec<Listed>, sessions: Vec<Session>, opened: u64 }
     Done { ticket: u64, house: u64 }
     Opened { ticket: u64, tab: u64 }
     News { house: u64, what: Stored }
@@ -56,9 +56,23 @@ pub linear struct Lease {
 
 /// A browser without a kernel, for the command line.
 pub fn alone(move setup: cyclops.net.Setup) -> Browser needs { std.sys.Poll, std.sys.Fs, std.sys.Clock, cyclops.js.Engine } fails { std.sys.IoError } {
-    let b = Browser.new(0, std.sys.Poll.open()?, cyclops.net.new_commons(setup))
+    let b = Browser.new(0, std.sys.Poll.open()?, commons_of(setup))
     cyclops.js.keep_texts_in(b.shared.net.files)
     b
+}
+
+/// The commons, with what the wall has to know about this machine.
+fn commons_of(move setup: cyclops.net.Setup) -> std.sync.Shared<std.sync.Mutex<cyclops.net.Commons>> needs { std.sys.Fs, std.sys.Clock, cyclops.js.Engine } {
+    let commons = cyclops.net.new_commons(setup)
+    let own = own_addresses()
+    commons.with_mutex { mut c => c.own = own.clone() }
+    commons
+}
+
+fn own_addresses() -> Vec<u8> needs { cyclops.js.Engine } {
+    let all = std.Vec.filled(4096, 0u8)
+    let size = cyclops.js.Engine.interfaces(mut all[..])
+    all.slice(0, size)
 }
 
 /// The thread of a house: waits for a lease and lives until it is told to stop.
@@ -74,6 +88,7 @@ pub fn move_in(leases: std.sync.Channel<Lease>)
 priv fn live(move lease: Lease)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let Lease { house, poller, inbox, up, bell, commons, sessions, leash } = move lease
+    cyclops.js.Engine.live_in(house)
     let b = Browser.new(house, move poller, move commons)
     b.sessions = sessions
     b.shared.leash = leash
@@ -99,6 +114,7 @@ priv fn live(move lease: Lease)
         known = now_known
     }
     b.close()
+    cyclops.js.Engine.live_in(0)
     bell.release()
     up.release()
     inbox.release()
@@ -116,8 +132,9 @@ priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, ope
         let tab: view cyclops.page.Tab = b.targets[i].tab
         tabs.push(Listed { tab: tab.id, url: tab.url.clone(), title: tab.title(), is_frame: tab.is_frame(), infos })
     }
+    for s in b.sessions { if s.tab != 0 { key.push(s.id) } }
     // The list goes first, so that whoever hears of a tab can ask for it.
-    if key != known { let _ = up.send(.Tabs { house: b.house, tabs, opened }) }
+    if key != known { let _ = up.send(.Tabs { house: b.house, tabs, sessions: [s.clone() for s in b.sessions if s.tab != 0], opened }) }
     if !b.outbox.is_empty() { let _ = up.send(.Say(std.mem.take(mut b.outbox))) }
     key
 }

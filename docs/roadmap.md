@@ -15,7 +15,7 @@ The browser is built like an operating system: first what isolates and schedules
 ## Later
 
 - HTTP/2 and HTTP/3.
-- A process for each site. The sandbox keeps a page away from the machine, but all tabs still share one process.
+- A process for each site. The sandbox keeps a page away from the machine, and a tab that runs into a mistake in the Blood part falls alone, but all tabs still share one process.
 - The `sandbox` attribute of iframes. Scripts of a frame of the same origin stop once the page around it reaches into the frame.
 - Some large sites render only in part, see the table in [benchmarks.md](benchmarks.md).
 - Transactions of IndexedDB lock a database within one page only. Two pages that write the same record at the same moment can each see their own value until one of them is loaded again.

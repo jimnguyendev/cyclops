@@ -155,6 +155,8 @@ host.join = (c) => {
   if (c.width) view.width = c.width; if (c.height) view.height = c.height;
   host.onFocus = () => ask("focused", {});
 };
+/** A blank window that somebody has opened. Pages with an address learn it at their start. */
+host.setHook("opened", (json) => host.join(JSON.parse(json)));
 /** A link or a form that wants to be shown in the page around this one. Answers whether there is one. */
 host.leaveTo = (target, url, options = {}) => { if (!around.isFrame || !/^_(top|parent)$/i.test(target)) return false; const { body, ...rest } = options; ask("visitAround", { isTop: /top/i.test(target), url, referrer: info.url.split("#")[0], ...rest }, body); return true; };
 })

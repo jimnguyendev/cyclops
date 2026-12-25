@@ -1,9 +1,10 @@
 // What a page must not get at even if it breaks out of V8, see src/v8/fence.c. `cyclops try` puts the
-// fence up and does what such a page would do: r reads, w writes, x starts a program, u talks to a socket file.
+// fence up and does what such a page would do: r reads, w writes, x starts a program, u talks to a socket
+// file. The other letters are explained at `cyv8_try`.
 //
 //   CYCLOPS=./cyclops node tools/sandbox.mjs
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as listen } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -29,10 +30,27 @@ const cases = {
   "nothing is written, started or talked to outside"() {
     same(could([], [`w:${at("new.txt")}`, `w:${at("secret.txt")}`, `w:${homedir()}/.cyclops-fence`, "w:/tmp/../tmp/x/../../etc/hosts", `x:${program}`, `x:${process.execPath}`, `u:${at("door")}`]), Array(7).fill(false), "outside");
     check(!existsSync(at("new.txt")), "a file was made");
+    // What is there is not emptied or marked, and other processes are out of reach, also those that were started with ours.
+    const steps = [`e:${at("secret.txt")}`, `t:${at("secret.txt")}`, `m:${at("secret.txt")}`, "f:-", `k:${process.pid}`, "s:/cyclops-fence"]; if (process.platform === "linux") steps.push(`p:${at("secret.txt")}`, `r:/proc/${process.pid}/cmdline`);
+    same(could([], steps), steps.map(() => false), "in other ways"); same(readFileSync(at("secret.txt"), "utf8"), "outside", "the file"); if (process.platform === "darwin") same(could([], ["p:org.cyclops.fence"]), [false], "a setting");
+    same(could(["--no-sandbox"], steps.slice(2)), steps.slice(2).map(() => true), "the same without");
     // A folder of this user's own in /tmp takes what does not fit into memory.
     same(could([], [`w:/tmp/cyclops-${process.getuid()}/x`, "w:/tmp/cyclops-fence"]), [true, false], "in /tmp"); rmSync(`/tmp/cyclops-${process.getuid()}/x`);
     // The profile is ours, whatever its name, and then nothing is needed in /tmp.
     for (const name of ["profile", 'quote"d', "./near"]) same(could(["--profile-dir", name], [`w:${at(name)}/x`, `w:${at("new.txt")}`, `w:/tmp/cyclops-${process.getuid()}/x`]), [true, false, false], name);
+  },
+  "hidden files and what other programs keep stay closed"() {
+    // A home of our own, since nobody knows what is in the real one.
+    const home = at("home"), put = (name) => { mkdirSync(join(home, name, ".."), { recursive: true }); writeFileSync(join(home, name), "x"); return `r:${join(home, name)}`; };
+    const closed = [".ssh/id", ".npmrc", ...(process.platform === "darwin" ? ["Library/Cookies/a", "Library/Application Support/Browser/Cookies"] : [])].map(put), open = ["words.txt", "work/deep/.env", "Library/Fonts/a.ttf"].map(put);
+    symlinkSync(join(home, ".ssh"), join(home, "way")); closed.push(`r:${join(home, "way/id")}`); mkdirSync(join(home, ".work")); writeFileSync(join(home, ".work/page.html"), "<p>beside");
+    const seen = (steps, cwd = dir, more = []) => { const r = spawnSync(BIN, ["try", ...more, ...steps], { encoding: "utf8", cwd, env: { ...process.env, HOME: home } }); same(r.stderr, "", "a complaint"); return r.stdout.trim().split("\n").map((l) => l.endsWith(" yes")); };
+    if (process.platform === "linux") closed.push("r:/etc/shadow", "r:/etc/ssh");
+    same(seen([...closed, ...open, `r:${at("secret.txt")}`, "r:/etc/hosts"]), [...closed.map(() => false), ...open.map(() => true), true, true], "from elsewhere");
+    // Who starts it in such a folder, or names it, means it. The home as a whole does not count.
+    same(seen(["r:page.html", closed[0]], join(home, ".work")), [true, false], "in a hidden folder"); same(seen(closed, home), closed.map(() => false), "in the home");
+    same(seen([closed[0], open[0]], dir, ["--files", join(home, ".ssh")]), [true, false], "a hidden folder that was given"); same(seen([closed[0], open[1], open[0]], dir, ["--files", join(home, ".ssh"), "--files", join(home, "work")]), [true, true, false], "two folders");
+    const r = spawnSync(BIN, ["fetch", `file://${join(home, ".work/page.html")}`, "--text"], { encoding: "utf8", cwd: dir, env: { ...process.env, HOME: home } }); same(r.stdout.trim(), "beside", "a page that lies there");
   },
   "reading ends at the folder that was given"() {
     same(could([], [`r:${at("secret.txt")}`]), [true], "without a folder");

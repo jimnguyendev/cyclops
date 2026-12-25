@@ -4,6 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
+import { createServer as secure } from "node:tls";
 import { connect as dial, createServer as listen } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,10 @@ const identity = (name, kind, host = "localhost", by = "ours") => {
   openssl("x509", "-req", "-sha256", "-in", at(`${name}.csr`), "-CA", at(`${by}.pem`), "-CAkey", at(`${by}.key`), "-CAcreateserial", "-days", "2", "-extfile", at(`${name}.ext`), "-out", at(`${name}.pem`)); return { key: readFileSync(at(`${name}.key`)), cert: readFileSync(at(`${name}.pem`)) };
 };
 authority("ours"); authority("theirs");
-const ec = identity("ec", EC), ec384 = identity("ec384", EC384), rsa = identity("rsa", RSA), stranger = identity("stranger", EC, "localhost", "theirs"), other = identity("other", EC, "other.example");
+const ec = identity("ec", EC), ec384 = identity("ec384", EC384), rsa = identity("rsa", RSA), stranger = identity("stranger", EC, "localhost", "theirs"), other = identity("other", EC, "other.example"), old = { ...ec };
+// One that ran out long ago takes the way of a real authority.
+writeFileSync(at("index"), ""); writeFileSync(at("ca2.cnf"), `[ca]\ndefault_ca=us\n[us]\ndatabase=${at("index")}\nnew_certs_dir=${dir}\nrand_serial=yes\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=optional\n`);
+openssl("ca", "-batch", "-notext", "-config", at("ca2.cnf"), "-in", at("ec.csr"), "-cert", at("ours.pem"), "-keyfile", at("ours.key"), "-startdate", "20200101000000Z", "-enddate", "20210101000000Z", "-extfile", at("ec.ext"), "-out", at("old.pem")); old.cert = readFileSync(at("old.pem"));
 
 const OLD = { minVersion: "TLSv1.2", maxVersion: "TLSv1.2" }, body = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * 7) & 255)), seen = [], servers = [];
 /** A server of that kind, and where it is. */
@@ -59,11 +63,27 @@ const cases = {
     } finally { c.raw("Browser.close"); await b.ended; }
   },
   async "what is not safe is refused"() {
-    await refused(await serve({ ...OLD, ...stranger }), "ERR_CERT_AUTHORITY_INVALID", "somebody else's certificate"); await refused(await serve({ ...OLD, ...other }), "ERR_CERT_AUTHORITY_INVALID", "a certificate for another name");
+    // In both versions of the protocol, and by the name that Chrome has for it.
+    await Promise.all([OLD, {}].flatMap((way) => [[stranger, "ERR_CERT_AUTHORITY_INVALID", "somebody else's certificate"], [other, "ERR_CERT_COMMON_NAME_INVALID", "a certificate for another name"], [old, "ERR_CERT_DATE_INVALID", "a certificate that has run out"]].map(async ([who, why, what]) => refused(await serve({ ...way, ...who }), why, what))));
     await refused(await serve({ ...OLD, ...rsa, ciphers: "AES128-GCM-SHA256" }), "ERR_SSL_VERSION_OR_CIPHER_MISMATCH", "no fresh keys"); await refused(await serve({ ...OLD, ...ec, ciphers: "ECDHE-ECDSA-AES128-SHA256" }), "ERR_SSL_VERSION_OR_CIPHER_MISMATCH", "CBC");
     // Somebody in between lets no greeting of TLS 1.3 through, so that a good server uses the older one.
     const is13 = (d) => d.includes(Buffer.from([0, 43, 0, 3, 2, 3, 4])) || d.includes(Buffer.from([0, 43, 0, 5, 4, 3, 4, 3, 3])), good = await serve(ec);
     await refused(await between(good, (d, isAnswer, n) => (!isAnswer && n === 0 && is13(d) ? null : d)), "ERR_SSL_VERSION_INTERFERENCE", "a server that was made to look old");
+  },
+  async "an end that nobody signed is not kept"() {
+    // Without a length only the end of the connection says that a script is whole, and in TLS a proper end is signed.
+    // `n` counts who asks: a page with a profile asks once for what it keeps.
+    for (const [way, isProper] of [[OLD, true], [OLD, false], [{}, true], [{}, false]]) {
+      let n = 0; const s = secure({ ...way, ...ec }, (a) => { a.on("error", () => {}); a.once("data", (d) => {
+        if (!String(d).startsWith("GET /a.js")) { a.end("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<title>a</title>".slice(0, -2)); return; }
+        a.write(`HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: max-age=600\r\nConnection: close\r\n\r\ngot = ${++n}`, () => { if (isProper) a.end(); else setTimeout(() => a.destroy(), 50); }); }); });
+      await new Promise((d) => s.listen(0, "127.0.0.1", d)); servers.push(s); const url = `https://localhost:${s.address().port}`, b = await start("--ca-file", at("ours.pem"), "--profile-dir", mkdtempSync(at("profile-"))), c = await connect(b.url);
+      try {
+        const p = await c.page(url + "/"); await until(() => p.run("location.protocol === 'https:' && document.readyState === 'complete'"), "the page");
+        for (let i = 0; i < 3; i++) await p.run(`new Promise((d) => { const s = document.createElement("script"); s.src = "/a.js"; s.onload = s.onerror = d; document.head.append(s); }).then(() => 0)`);
+        same(n, isProper ? 1 : 3, `${way === OLD ? "TLS 1.2" : "TLS 1.3"}, ${isProper ? "asked for what was whole" : "asked for what may not be"}`);
+      } finally { c.raw("Browser.close"); await b.ended; }
+    }
   },
   async "a changed byte ends the connection"() {
     const url = await serve({ ...OLD, ...ec }), flip = (d, i) => { const out = Buffer.from(d); out[i < 0 ? out.length + i : i] ^= 1; return out; };

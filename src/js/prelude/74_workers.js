@@ -36,7 +36,7 @@ class Worker extends EventTarget {
   }
   #load(url, then) {
     const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; }
-    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : bytes, head?.url ?? url); });
+    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : bytes, head?.url ?? url); }, { mode: "same-origin", credentials: "same-origin" });
   }
   #start(text) {
     const w = this.#link; if (windows.get(w.number) !== w) return;
@@ -64,6 +64,8 @@ class Worker extends EventTarget {
 }
 host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); platform(Worker);
 
+/** The thread of a worker is gone. */
+host.setHook("workerFell", (number) => { const link = windows.get(number); link?.take({ note: "error" }, ["The worker crashed", "", 0, 0]); link?.take({ note: "close" }); });
 /** What a worker writes to its console shows in that of its page. */
 host.setHook("workerSays", (kind, text) => { host.log(kind, text, [text]); });
 

@@ -13,13 +13,15 @@ cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
               [--ca-file FILE] [--no-sandbox]
     load a page, run its scripts, print it
 cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE]
-              [--files DIR] [--no-sandbox] [URL]
+              [--with-key] [--files DIR]... [--no-sandbox] [URL]
     open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
 
 --profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
 --block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
 --ca-file also trusts the certificates in FILE (PEM), beside those that the system trusts.
---files says that files for pages (uploads and file: addresses) come only from DIR.
+--with-key puts a secret into the address of the port, so that only who sees the address gets in.
+--files says that files for pages (uploads and file: addresses) come only from DIR. Without it they
+    come from everywhere but hidden files in your home, ~/Library and /run/secrets.
 --no-sandbox leaves out the sandbox, for systems where it gets in the way.
 cyclops js [--records] [--console] FILE...
     run scripts, each in a page of its own (A.js+B.js share one)
@@ -28,16 +30,17 @@ cyclops page --html=FILE STEPS
 """
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } { provide { cyclops.js.Engine, System } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } { provide { cyclops.js.Engine, System, Witness } {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
         if command is "fetch" | "serve" { start_again() }
         // These two start the engine themselves, behind the fence.
-        if !(command is "fetch" | "serve" | "try") { cyclops.js.start_engine() }
+        if !(command is "fetch" | "serve" | "try" | "trust") { cyclops.js.start_engine() }
         match command {
             "fetch" if args.len() > 1 => fetch(args),
             "serve" => serve(args),
             "try" => try_steps(args),
+            "trust" => tell_trust(),
             "js" => run_files(args),
             "write-image" => if cyclops.js.write_image() { 0 } else { 1 },
             "page" => run_steps(args),
@@ -181,9 +184,17 @@ priv fn serve(args: Vec<str>) -> u8
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     if !fence_in(args, mut setup) { return 1 }
+    let key = ""
+    if args.contains("--with-key") {
+        key = cyclops.cdp.new_key() ?? ""
+        if key.is_empty() {
+            std.sys.Stdio.eprintln("cyclops: there is nothing to make a key from")
+            return 1
+        }
+    }
     cyclops.js.start_engine()
     try {
-        cyclops.cdp.serve(port.to_u16(), first, setup)?
+        cyclops.cdp.serve(port.to_u16(), first, key, setup)?
         0
     } catch { std.sys.IoError { kind, .. } => {
         std.sys.Stdio.eprintln("cyclops: cannot serve: ${kind.message()}")

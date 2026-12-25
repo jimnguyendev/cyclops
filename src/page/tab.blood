@@ -231,6 +231,7 @@ pub fn Tab.wake(mut tab: Tab) needs { std.sys.Clock, std.sys.Random, cyclops.js.
     tab.started = std.sys.Clock.now()
     tab.is_bare = false
     tab.show_agent()
+    if tab.maker.is_some() { tab.hook("opened", ["{${tab.surroundings()}}"]) }
 }
 
 /// The browser's own name, and what a client put over it.
@@ -775,12 +776,12 @@ priv fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key:
     let url = text(about, "url")
     let kind = text(about, "type")
     if url.starts_with("file:") {
-        // Only a page that is a file itself may read others.
+        // Only a page that is a file itself may load others, and its scripts may not look inside.
         let path: Vec<u8> = try { unescape(cyclops.url.parse(url)?.path) } catch { _ => [] }
-        let read: Result<Vec<u8>, std.sys.IoError> = if tab.url.starts_with("file:") { try std.sys.Fs.read(std.text.from_utf8_lossy(path)) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
+        let read: Result<Vec<u8>, std.sys.IoError> = if tab.url.starts_with("file:") && !(kind is "Fetch" | "XHR" | "EventSource") { try std.sys.Fs.read(std.text.from_utf8_lossy(path)) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
         match move read {
             .Ok(content) => {
-                tab.answer(key, "head", head_json(200, "OK", url, [("content-type", type_of(url))], false), .None)
+                tab.answer(key, "head", head_json(200, "OK", url, [("content-type", type_of(url))], false, text(about, "mode") == "no-cors"), .None)
                 tab.answer(key, "end", "", .Some(content))
             },
             .Err(_) => tab.answer(key, "fail", "{\"error\":\"net::ERR_FILE_NOT_FOUND\"}", .None),
@@ -793,13 +794,15 @@ priv fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key:
     let referrer = text(about, "referrer")
     if !referrer.is_empty() { headers.push(("Referer", referrer)) } else if tab.url.starts_with("http") && kind is "Script" | "Stylesheet" | "Image" { headers.push(("Referer", tab.url[0..tab.url.find("#") ?? tab.url.len()].clone())) }
     let how = text(about, "redirect")
+    let cookies = text(about, "credentials")
     let request = cyclops.net.Request {
         owner: if kind == "Ping" { 0 } else { tab.id }, id: key, method: text(about, "method"), url: address, headers, body: body.clone()
         redirect: match how { "manual" => .Manual, "error" => .Error, _ => .Follow }
-        has_cookies: try { about.bool_or("credentials", true)? } catch { _ => true }
-        jar: tab.context, site: tab.site(), cors: text(about, "cors"), needs_preflight: !(try { about.bool_or("simple", true)? } catch { _ => true })
+        has_cookies: cookies != "omit", cookies_stay_home: cookies == "same-origin", mode: cyclops.net.mode_of(text(about, "mode")), asker: text(about, "origin")
+        jar: tab.context, site: tab.site(), needs_preflight: !(try { about.bool_or("simple", true)? } catch { _ => true })
         is_stream: flag(about, "stream"), may_keep: kind is "Script" | "Stylesheet" && !tab.is_cache_off && !tab.is_fresh
     }
+    if !request.cross("") { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }
     tab.send(mut shared, move request, kind)
 }
 
@@ -895,7 +898,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
             return true
         }
     }
-    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false, is_kept: false } })
+    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false, is_kept: false, is_opaque: held.request.is_opaque } })
     tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End { body: move body, packed: .None, place: "" } })
     true
 }
@@ -926,7 +929,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             }
             tab.tell(.Sent { id: name, number: key / 1_000_000, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
         },
-        .Head { status, reason, headers, url, is_redirected, is_kept } => {
+        .Head { status, reason, headers, url, is_redirected, is_kept, is_opaque } => {
             tab.tell(.Got { id: name, number: key / 1_000_000, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept })
             if is_page {
                 let a = tab.arrival.take()
@@ -947,7 +950,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 }
                 return
             }
-            tab.answer(key, "head", head_json(status, reason, url, headers, is_redirected), .None)
+            tab.answer(key, "head", head_json(status, reason, url, headers, is_redirected, is_opaque), .None)
             for h in headers { if h.0 == "set-cookie" { return tab.show_cookies(shared) } }
         },
         .Data(bytes) => {

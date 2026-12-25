@@ -40,6 +40,7 @@ cyclops serve --profile-dir ./me                          # keeps cookies and st
 cyclops serve --block-private-networks                    # pages reach the open internet only
 cyclops serve --ca-file company.pem                       # also trusts the certificates in this file
 cyclops serve --files ./uploads                           # files for pages come only from ./uploads
+cyclops serve --with-key                                  # only who knows the address can connect
 ```
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default). Dates are in the time zone of the system, or the one that `TZ` names.
@@ -125,11 +126,12 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 ## Security
 
 - Nobody has audited Blood's TLS package, nor the small client for TLS 1.2 here (`src/net/tls12.blood`). Do not use Cyclops for accounts you care about.
-- The DevTools port has no password. It listens on 127.0.0.1 and refuses web pages that try to connect, but any program on the same machine can use it.
-- `fetch` and `serve` run in a sandbox of the operating system: Seatbelt on macOS, Landlock and seccomp on Linux. A page that breaks out of V8 finds a process that can write only into the profile, or without one into a folder in `/tmp`. It cannot start programs, look into others, or talk to socket files such as Docker's.
-- What such a page can still do: use the network, and get at everything the browser itself holds, which is all tabs and the profile. With `serve` it can also read what your user can read, since a client may name any file for an upload. `--files DIR` ends that: then only DIR, the profile and files of the system can be read. `fetch` always runs that way, unless the page is a file itself.
-- On Linux the part about files needs kernel 5.13 or newer with Landlock. Cyclops says so when a part is missing, and goes on. `--no-sandbox` leaves all of it out.
-- All tabs share one process. Blood checks every array access, which turns many memory bugs into a clean stop, but that stop ends the whole browser and not only the tab. V8 and the C code around it (`src/v8`) are not checked in this way. A page can take 2 GB for its objects and 2 GB for its buffers.
+- Whoever reaches the DevTools port leads the browser. It listens on 127.0.0.1 and refuses web pages, but other programs on the same machine get in. With `--with-key` they do not: every address of the port then begins with a random key, `ws://127.0.0.1:9222/KEY/devtools/browser`. It is printed at the start and nowhere else.
+- Pages are kept apart as in other browsers: a script reads answers, pictures, style rules and frames of another origin only if that server allows it.
+- `fetch` and `serve` run in a sandbox of the operating system: Seatbelt on macOS, Landlock and seccomp on Linux. A page that breaks out of V8 finds a process that can write only into the profile, or without one into a folder in `/tmp`. It cannot start programs, look into others or stop them, or talk to socket files such as Docker's.
+- What such a page can still do: use the network, and get at everything the browser itself holds, which is all tabs and the profile. It can read files too, with `serve`, since a client may name any file for an upload. But names in your home that begin with a dot stay closed, and so do `~/Library` on macOS, and `/run/secrets`, `/etc/shadow` and their like on Linux. A client that needs such a file names its folder with `--files DIR`, once or more often. Then only these folders, the profile and files of the system can be read. `fetch` always runs that way, unless the page is a file itself.
+- On Linux the part about files needs kernel 5.13 or newer with Landlock. Cyclops says so when a part is missing, and goes on. What is made right in your home after the start cannot be read, since Landlock has to be told every name. `--no-sandbox` leaves all of it out.
+- All tabs share one process. Blood checks every array access, which turns many memory bugs into a clean stop. Such a stop ends the tab and not the browser, and clients hear of it as `Inspector.targetCrashed`. V8 and the C code around it (`src/v8`) are not checked in this way, and what goes wrong there ends the whole browser. A page can take 2 GB for its objects and 2 GB for its buffers.
 
 ## Reading the code
 
@@ -169,6 +171,8 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
 | `boxes.mjs`, `hits.mjs`, `pictures.mjs` | Where everything is, what a click hits and what it looks like, against Chrome |
 | `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
+| `origins.mjs` | What a page must not see of another site |
+| `tls.mjs` | Servers that speak TLS in all kinds of ways, and somebody in between |
 | `hostile.mjs` | Pages that try to crash the browser |
 | `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
 | `houses.mjs` | Tabs on threads that must look like one browser |
