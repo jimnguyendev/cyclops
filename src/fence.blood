@@ -44,14 +44,28 @@ fn fence_in(args: Vec<str>, mut setup: cyclops.net.Setup) -> bool needs { std.sy
         for i in 1..args.len() { if file_of(cyclops.cdp.address_of(args[i])) is .Some(path) { cyclops.js.Engine.gate_near(path) } }
     }
     // On macOS it lies among the passwords whom the user trusts, so somebody outside looks that up.
-    let has_helper = cyclops.js.Engine.trust_ask()
-    let up = cyclops.js.Engine.fence(may_read)
-    if has_helper { cyclops.js.Engine.trust_listen() }
+    // Linux has no use for it, and there the fence is up after the first line.
+    cyclops.js.Engine.fence(may_read)
+    cyclops.js.Engine.trust_ask()
+    true
+}
+
+/// Starts V8, and does not come back before the fence is up. On macOS both take a while and go on at
+/// the same time. A page may be made meanwhile, since nothing of a stranger is in it yet.
+fn start_behind_fence(args: Vec<str>, needs_page: bool) needs { std.sys.Stdio, cyclops.js.Engine } {
+    cyclops.js.start_engine()
+    if needs_page { cyclops.js.prepare_page() }
+    wait_for_fence(args)
+}
+
+priv fn wait_for_fence(args: Vec<str>) needs { std.sys.Stdio, cyclops.js.Engine } {
+    if args.contains("--no-sandbox") { return }
+    cyclops.js.Engine.trust_asked()
+    let up = cyclops.js.Engine.fence_up()
     if up != WHOLE {
         let open = if up == 0 { "the sandbox" } else if up == 1 { "the part of the sandbox that is about programs" } else { "the part of the sandbox that is about files" }
         std.sys.Stdio.eprintln("cyclops: this system does not let us have ${open}, going on without")
     }
-    true
 }
 
 /// For the tests: each step is a letter and a path, see `cyv8_try`. Says which of them were possible.
@@ -59,6 +73,7 @@ fn try_steps(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tl
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     if !fence_in(args, mut setup) { return 1 }
+    wait_for_fence(args)
     for step in args {
         if step.len() < 3 || step.byte(1) != 58 { continue }
         let could = cyclops.js.Engine.try_it(step.byte(0), step[2..step.len()])

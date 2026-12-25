@@ -19,14 +19,16 @@ static uint8_t *heard;
 static size_t size;
 static pthread_t listener;
 static bool is_listening;
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER, door = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t asked = PTHREAD_COND_INITIALIZER;
+static bool has_asked;
 
 #ifdef __APPLE__
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
 
-/* Answers false if there is no need for it, or no way. */
-bool cy_trust_ask(void) {
+/* Answers false if there is no way. */
+static bool ask(void) {
   char path[4096]; uint32_t room = sizeof path; int ends[2];
   if (_NSGetExecutablePath(path, &room) || pipe(ends)) return false;
   posix_spawn_file_actions_t actions; posix_spawn_file_actions_init(&actions);
@@ -41,11 +43,15 @@ bool cy_trust_ask(void) {
   return ok;
 }
 #else
-bool cy_trust_ask(void) { return false; } /* it is a file that anybody may read */
+static bool ask(void) { return false; }
 #endif
 
+/* To start a program takes 3 ms, so that is done here too. */
 static void *listen_to(void *unused) {
   (void)unused;
+  bool has_helper = ask();
+  pthread_mutex_lock(&door); has_asked = true; pthread_cond_signal(&asked); pthread_mutex_unlock(&door);
+  if (!has_helper) return 0;
   size_t room = 0; ssize_t n = 1;
   while (n > 0) {
     if (size == room) { uint8_t *more = realloc(heard, room += 262144); if (!more) break; heard = more; }
@@ -57,8 +63,19 @@ static void *listen_to(void *unused) {
   return 0;
 }
 
-/* To be called when there may be more than one thread. */
-void cy_trust_listen(void) { if (line >= 0) is_listening = !pthread_create(&listener, 0, listen_to, 0); }
+/* To be called when there may be more than one thread. On Linux it is a file that anybody may read. */
+void cy_trust_ask(void) {
+#ifdef __APPLE__
+  is_listening = !pthread_create(&listener, 0, listen_to, 0);
+#endif
+}
+/* Waits until the helper runs. After that no program has to be started any more. */
+void cy_trust_asked(void) {
+  if (!is_listening) return;
+  pthread_mutex_lock(&door);
+  while (!has_asked) pthread_cond_wait(&asked, &door);
+  pthread_mutex_unlock(&door);
+}
 
 /* Waits for the helper and answers how much it had to say; writes it to `out` if there is room. */
 size_t cy_trust_heard(uint8_t *out, size_t room) {

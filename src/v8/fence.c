@@ -9,13 +9,15 @@
  * macOS has Seatbelt for this, a list of rules as text. Linux has two things: Landlock is about files,
  * and seccomp is about calls into the kernel. The network stays open, because a browser needs it.
  *
- * All of it has to be done while there is one thread: on Linux only threads that come later inherit
- * what Landlock says. */
+ * On Linux all of it has to be done while there is one thread: only threads that come later inherit
+ * what Landlock says. On macOS it takes time to read the rules, but the last step holds for every
+ * thread. So there are two calls, `cyv8_fence` and once V8 has started `cyv8_fence_up`. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <dirent.h>
 #include <signal.h>
@@ -34,7 +36,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { FILES = 1, PROGRAMS = 2 }; /* what is kept in, the answer of `cyv8_fence` */
+enum { FILES = 1, PROGRAMS = 2 }; /* what is kept in, the answer of `cyv8_fence_up` */
 
 #define MOST 16
 static struct { char path[PATH_MAX]; bool is_written; } gates[MOST];
@@ -128,7 +130,11 @@ size_t cyv8_own_folder(char *out, size_t len) {
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 
+/* What `sandbox_init` consists of. Reading the rules takes 6 ms, however few there are, and a page is
+ * there after 14. So a thread reads them while V8 starts, and what is left is to put them into force. */
 int sandbox_init(const char *rules, uint64_t flags, char **error); /* old, and still what everybody uses */
+typedef void *Read(const char *rules, void *names, char **error);
+typedef int Apply(void *);
 
 static char rules[(MOST * 2 + MOST_HOMES * 8) * PATH_MAX + 8192];
 static size_t used;
@@ -157,9 +163,15 @@ static const char *const ALWAYS =
   "(deny mach-lookup)\n(allow mach-lookup (global-name-regex #\"^com\\.apple\\.(dnssd|system\\.(notification_center|logger)|SystemConfiguration|networkd|nehelper|diagnosticd|logd)\"))\n"
   "(deny network-outbound (remote unix-socket))\n(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
 
-uint32_t cyv8_fence(bool may_read) {
+static bool may_read;
+static pthread_t reader;
+static bool has_reader;
+static void *ready;
+static Apply *apply;
+
+static void *read_rules(void *unused) {
   char home[PATH_MAX], real[PATH_MAX];
-  rule(ALWAYS); find_homes();
+  (void)unused; rule(ALWAYS); find_homes();
   for (int h = 0; may_read && h < home_count; h++) {
     strcpy(home, homes[h]);
     if (!home[1]) continue;
@@ -188,7 +200,19 @@ uint32_t cyv8_fence(bool may_read) {
   for (int i = 0; i < count; i++)
     rule_at(gates[i].is_written ? "(allow file-read-data file-read* file-write*" : "(allow file-read-data file-read*", gates[i].path);
   char *error = 0;
-  return used < sizeof rules && !sandbox_init(rules, 0, &error) ? FILES | PROGRAMS : 0;
+  void *all = dlopen("/usr/lib/libsandbox.1.dylib", RTLD_LAZY);
+  Read *compile = all ? (Read *)dlsym(all, "sandbox_compile_string") : 0;
+  apply = all ? (Apply *)dlsym(all, "sandbox_apply") : 0;
+  if (used < sizeof rules && compile && apply) ready = compile(rules, 0, &error);
+  return 0;
+}
+
+void cyv8_fence(bool may) { may_read = may; has_reader = !pthread_create(&reader, 0, read_rules, 0); }
+uint32_t cyv8_fence_up(void) {
+  char *error = 0;
+  if (has_reader) pthread_join(reader, 0); else read_rules(0);
+  if (used >= sizeof rules) return 0;
+  return !(ready ? apply(ready) : sandbox_init(rules, 0, &error)) ? FILES | PROGRAMS : 0;
 }
 
 #else
@@ -395,12 +419,14 @@ static void drop_rights(void) {
   syscall(SYS_capset, &who, have);
 }
 
-uint32_t cyv8_fence(bool may_read) {
-  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return 0;
+static uint32_t kept;
+void cyv8_fence(bool may_read) {
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) return;
   drop_rights();
-  uint32_t kept = fence_files(may_read) ? FILES : 0; /* first: the filter would not mind, but the order is plain */
-  return kept | (fence_calls() ? PROGRAMS : 0);
+  kept = fence_files(may_read) ? FILES : 0; /* first: the filter would not mind, but the order is plain */
+  kept |= fence_calls() ? PROGRAMS : 0;
 }
+uint32_t cyv8_fence_up(void) { return kept; }
 #endif
 
 #ifdef __APPLE__

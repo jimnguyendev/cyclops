@@ -11,6 +11,7 @@
 #include <time.h>
 
 static X *platform;
+uint64_t cyv8_open(uint64_t most_memory, bool is_model);
 static __thread Page *inside; /* whose isolate this thread has entered */
 
 void cyv8_start(const char *flags) {
@@ -196,8 +197,13 @@ static size_t nearly_full(void *about, size_t now, size_t first) {
   v8__Isolate__TerminateExecution(p->isolate);
   return now + 256u * 1024 * 1024; /* for what happens until the script has ended */
 }
+/* A page that was made before anybody asked for one, for this thread. */
+static __thread uint64_t prepared, prepared_for;
+void cyv8_prepare(uint64_t most_memory) { if (!prepared) prepared = cyv8_open(prepared_for = most_memory, false); }
+
 /* `is_model` is for a page that will be written down, see image.c. */
 uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
+  if (prepared && !is_model && most_memory == prepared_for) { uint64_t page = prepared; prepared = 0; return page; }
   uint64_t params[20];
   if (v8__Isolate__CreateParams__SIZEOF() != sizeof params) return 0; /* a V8 that this file was not written for */
   Page *p = calloc(1, sizeof *p);

@@ -151,6 +151,12 @@ const cases = {
     await spawnFetch([site, "--profile-dir", dir, "--eval", write]);
     await session(dir, async (c) => { const p = await visit(c); same(await run(p, `const db = await open("three"); return [localStorage.x, document.cookie, await all(db, "s")]`), ["one", "two=2", ["in three"]], "the next time"); });
   },
+  // Each alone: a timer or a database in the same script would hide that nobody takes the others along.
+  async "a lone write of `--eval` is kept"(dir) {
+    for (const [what, write, read] of [["storage", `localStorage.x = "one"; 0`, "localStorage.x"], ["cookie", `document.cookie = "x=one; max-age=9999"; 0`, `document.cookie.slice(2)`], ["later", `Promise.resolve().then(() => { localStorage.x = "one"; }); 0`, "localStorage.x"]]) {
+      const own = ["--profile-dir", join(dir, what), "--eval"]; await spawnFetch([site, ...own, write]); same((await spawnFetch([site, ...own, read])).trim(), "one", what);
+    }
+  },
   async "`fetch` keeps a profile too"(dir) {
     const say = (path) => spawnFetch([site + path, "--text", "--wait", "50", "--profile-dir", join(dir, "new")]); await say("/set"); await pause(1100); same((await say("/")).trim(), "stays=1", "the cookie");
   },
