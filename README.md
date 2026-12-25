@@ -155,9 +155,9 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 - HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
-- In screenshots, emoji (their room stays empty), AVIF images, filters, `mix-blend-mode`, and the text in SVG files. In a PDF, headers, footers and `@page` rules.
+- In screenshots, AVIF images, the `filter` of a canvas, and the text in SVG files. In a PDF, headers, footers and `@page` rules.
 - `Temporal`, and WebAssembly that waits for a promise (JSPI).
-- Text needs the usual fonts on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
+- Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
 - Some large sites come out only in part.
 

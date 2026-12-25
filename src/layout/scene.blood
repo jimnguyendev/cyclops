@@ -40,11 +40,17 @@ pub fn Layout.load_fonts(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cy
         let own: Option<u32> = if l.look(doc, above).type.face is .Page(choice) { .Some(choice) } else { .None }
         if own is .Some(choice) { face = l.styles.fonts.fallback(choice) }
         fonts.load(face)
+        if has_emoji(doc.nodes[node].text) {
+            let letters: Vec<u32> = [c for c: u32 in doc.nodes[node].text.chars()]
+            fonts.ask_emoji(letters[..], l.look(doc, above).size)
+        }
         for c: u32 in doc.nodes[node].text.chars() {
+            if c >= 0x1f000 && c < 0x1fb00 { continue }
             if own is .Some(choice) && l.styles.fonts.has(choice, c) { continue }
             if c > 0x24f && rare.len() < 5000 && !(c >= 0xe000 && c < 0xf900) { rare.push((face, c)) }
         }
     }
+    fonts.load_emoji()
     // Fields and numbers of lists have no text of their own.
     for face in [0u64, 2, 4, 8] { fonts.load(face) }
     for (face, c) in rare {
@@ -245,14 +251,29 @@ fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     if opacity > 0.0 {
         let parts: Vec<(f64, u64, bool)> = []
         l.collect(doc, node, mut parts, 0)
+        let filters = l.filters_of(doc, mut s, node, "filter")
+        let how = cyclops.paint.blend_named(l.own_word(doc, node, "mix-blend-mode"))
+        // What mixes with others does so only with those that belong to the same whole.
+        let is_group = false
+        if l.styles.words.ids.get_view("mix-blend-mode").is_some() && doc.above(node) != NIL { for part in parts { if part.2 && !(l.own_word(doc, part.1, "mix-blend-mode") is "" | "normal") { is_group = true } } }
+        let behind = l.filters_of(doc, mut s, node, "backdrop-filter")
+        if !behind.is_empty() && l.placed[node].run == l.runs {
+            let r = l.placed[node].rect
+            let p = cyclops.paint.Path.new()
+            p.rect(given(r), l.corners_of(doc, node, r), false, 0.2)
+            s.canvas.filter_under(p.mapped(s.m), behind)
+        }
         // A clear thing needs a layer only as large as itself, if nothing hangs out of it.
-        let is_clear = opacity < 1.0
+        let is_clear = opacity < 1.0 || !filters.is_empty() || how != cyclops.paint.Blend.Over || is_group
         if is_clear {
             let r = l.placed[node].rect
-            let wide = Rect { x: r.x - 60.0, y: r.y - 60.0, width: r.width + 120.0, height: r.height + 120.0 }
+            let more = 60.0 + cyclops.paint.reach_of(filters)
+            let wide = Rect { x: r.x - more, y: r.y - more, width: r.width + more * 2.0, height: r.height + more * 2.0 }
             s.canvas.clip(if parts.is_empty() { given(wide) } else { given(Rect { x: -100000.0, y: -100000.0, width: 200000.0, height: 200000.0 }) }, SHARP, s.m)
             s.canvas.open_layer(opacity)
         }
+        // What is cut off is so after the filters.
+        if !filters.is_empty() { s.canvas.open_layer(1.0) }
         let is_cut = l.cut_shape(doc, mut s, node)
         let masks = l.masks(doc, node)
         if masks.is_some() {
@@ -272,13 +293,57 @@ fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             s.canvas.unclip()
         }
         if is_cut { s.canvas.unclip() }
-        if is_clear {
+        if !filters.is_empty() {
+            s.canvas.filter_layer(filters)
             s.canvas.close_layer()
+        }
+        if is_clear {
+            s.canvas.blend_layer(how)
             s.canvas.unclip()
         }
     }
     s.m = before
     s.deep -= 1
+}
+
+/// What an element itself says about a property that is seldom used.
+fn Layout.own_word(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -> str { if l.styles.words.ids.get_view(name).is_none() { "" } else { l.word(doc, node, name) } }
+
+/// The filters of `filter: blur(4px) sepia(50%)`, lengths in pixels of the canvas.
+fn Layout.filters_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: str) -> Vec<cyclops.paint.Filter> {
+    let out: Vec<cyclops.paint.Filter> = []
+    let text = l.own_word(doc, node, name)
+    if text is "" | "none" | "initial" { return out }
+    let em = l.look(doc, node).size
+    let size = s.m.size()
+    for one in cyclops.css.split(text, ' ') {
+        let open = one.find("(") ?? continue
+        if !one.ends_with(")") { continue }
+        let inner = one[open + 1..one.len() - 1].trim().clone()
+        match cyclops.html.lower(one[0..open]) {
+            "blur" => {
+                let by = either(l.styles.length_of(doc, inner, 0.0, em), 0.0) * size
+                if by > 0.0 { out.push(.Blur(by)) }
+            },
+            "drop-shadow" => {
+                let numbers: Vec<f64> = []
+                let color = l.color_of(doc, mut s, node, P_COLOR)
+                for part in cyclops.css.split(inner, ' ') {
+                    if cyclops.css.color(part) is .Some(given) { color = given } else {
+                        let n = l.styles.length_of(doc, part, UNKNOWN, em)
+                        if is_known(n) { numbers.push(n * size) }
+                    }
+                }
+                if numbers.len() >= 2 { out.push(.Drop(numbers[0], numbers[1], if numbers.len() > 2 { std.f64.max(0.0, numbers[2]) } else { 0.0 }, color)) }
+            },
+            "hue-rotate" => if cyclops.paint.color_filter("hue-rotate", cyclops.css.angle(inner) ?? 0.0) is .Some(f) { out.push(f) },
+            _ => {
+                let n = if inner.is_empty() { 1.0 } else if inner.ends_with("%") { (read_number(inner[0..inner.len() - 1].clone()) ?? 100.0) / 100.0 } else { read_number(inner) ?? 1.0 }
+                if cyclops.paint.color_filter(cyclops.html.lower(one[0..open]), n) is .Some(f) { out.push(f) }
+            },
+        }
+    }
+    out
 }
 
 /// The boxes from `root` down to `node` that cut it off, the outermost first.

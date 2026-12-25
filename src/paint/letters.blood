@@ -14,9 +14,13 @@ pub struct Fonts {
     wanted: std.Set<u64>
     shapes: Map<u64, u64>
     covers: Vec<Cover>
+    /// See `emoji.blood`: what is here, what was asked for with the size, and what is to be read.
+    emoji: Map<u64, Emoji>
+    asked_emoji: std.Set<u64>
+    missing: Vec<(Vec<u32>, f64)>
 }
 
-pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), wanted: std.Set.new(), shapes: Map.new(), covers: [] } }
+pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), wanted: std.Set.new(), shapes: Map.new(), covers: [], emoji: Map.new(), asked_emoji: std.Set.new(), missing: [] } }
 
 /// Where a face may be: on a Mac, then in the folders of Linux distributions.
 fn files_of(face: u64) -> Vec<str> {
@@ -65,6 +69,7 @@ pub fn Fonts.load(mut f: Fonts, face: u64) needs { std.sys.Fs } {
 
 /// Reads what a canvas has missed since the last time.
 pub fn Fonts.load_wanted(mut f: Fonts) needs { std.sys.Fs } {
+    f.load_emoji()
     if f.wanted.is_empty() { return }
     let faces: Vec<u64> = []
     f.wanted.for_each({ face => faces.push(face) })
@@ -76,6 +81,29 @@ pub fn Fonts.is_empty(f: Fonts) -> bool { f.faces.len() == 0 }
 
 /// Where the letters of a line stand: a face, the shape there and how wide it is.
 fn Fonts.placed(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, f64)> {
+    let has_pictures = false
+    for c in line.letters { if hints_at_emoji(c) { has_pictures = true } }
+    if !has_pictures { return f.placed_plain(mut own, line) }
+    f.ask_emoji(line.letters[..], line.size)
+    let out: Vec<(u64, u64, f64)> = []
+    let (from, i): (u64, u64) = (0, 0)
+    while i <= line.letters.len() {
+        let n = if i < line.letters.len() { emoji_at(line.letters[..], i) } else { 0 }
+        if (n > 0 || i == line.letters.len()) && from < i {
+            let part = line.clone()
+            part.letters = line.letters[from..i].to_vec()
+            out.append_move(f.placed_plain(mut own, part))
+        }
+        if n > 0 {
+            out.push((EMOJI, key_of(line.letters[i..i + n]), emoji_size(line.size).0 / line.size))
+            from = i + n
+        }
+        i += std.num.max(n, 1)
+    }
+    out
+}
+
+fn Fonts.placed_plain(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, f64)> {
     if line.face >= PAGE_FACES {
         let choice = ((line.face - PAGE_FACES) / PARTS).to_u32()
         let fallback = own.fallback(choice)
@@ -203,6 +231,10 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         let here = x
         x += advance * line.size + spread
         if glyph == 0 { continue }
+        if face == EMOJI {
+            c.stick(f, glyph, here, line.y, line.size, line.color.a, m)
+            continue
+        }
         if !is_upright || size > 160.0 {
             let p = Path.new()
             f.outline(own, face, glyph, m.after(moved(here, line.y)).after(scaled(line.size, line.size)), mut p)

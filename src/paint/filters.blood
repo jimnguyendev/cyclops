@@ -1,0 +1,231 @@
+/// What `filter` and `backdrop-filter` do to a picture: blur it, turn its colours, throw a shadow.
+namespace cyclops.paint
+
+pub enum Filter {
+    /// How far the bell curve reaches, in pixels.
+    Blur(f64),
+    /// What each of red, green and blue becomes: some of all three, and something on top.
+    Colors([f64; 12]),
+    Fade(f64),
+    /// Right, down, blur and colour.
+    Drop(f64, f64, f64, cyclops.css.Color),
+}
+
+/// Part of a picture that is being changed.
+struct Cutting { width: u64, height: u64, pixels: Vec<u32> }
+
+/// The filter of this name, `amount` as `1` for all of it, or degrees. `None` if there is none.
+pub fn color_filter(name: str, amount: f64) -> Option<Filter> {
+    let k = std.f64.max(0.0, amount)
+    let rest = 1.0 - std.f64.min(k, 1.0)
+    .Some(match name {
+        "brightness" => .Colors([k, 0.0, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 0.0, k, 0.0]),
+        "contrast" => {
+            let add = 0.5 - k * 0.5
+            .Colors([k, 0.0, 0.0, add, 0.0, k, 0.0, add, 0.0, 0.0, k, add])
+        },
+        "invert" => {
+            let (by, add) = (rest * 2.0 - 1.0, 1.0 - rest)
+            .Colors([by, 0.0, 0.0, add, 0.0, by, 0.0, add, 0.0, 0.0, by, add])
+        },
+        "opacity" => .Fade(1.0 - rest),
+        "grayscale" => saturated(rest),
+        "saturate" => saturated(k),
+        "sepia" => .Colors([
+            0.393 + 0.607 * rest, 0.769 - 0.769 * rest, 0.189 - 0.189 * rest, 0.0
+            0.349 - 0.349 * rest, 0.686 + 0.314 * rest, 0.168 - 0.168 * rest, 0.0
+            0.272 - 0.272 * rest, 0.534 - 0.534 * rest, 0.131 + 0.869 * rest, 0.0
+        ]),
+        "hue-rotate" => {
+            let turn = amount * std.f64.PI / 180.0
+            let (c, s) = (std.f64.cos(turn), std.f64.sin(turn))
+            .Colors([
+                0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0.0
+                0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.14, 0.072 - c * 0.072 - s * 0.283, 0.0
+                0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0.0
+            ])
+        },
+        _ => return .None,
+    })
+}
+
+fn saturated(k: f64) -> Filter {
+    .Colors([
+        0.213 + 0.787 * k, 0.715 - 0.715 * k, 0.072 - 0.072 * k, 0.0
+        0.213 - 0.213 * k, 0.715 + 0.285 * k, 0.072 - 0.072 * k, 0.0
+        0.213 - 0.213 * k, 0.715 - 0.715 * k, 0.072 + 0.928 * k, 0.0
+    ])
+}
+
+/// How far around a thing its filters may put paint.
+pub fn reach_of(filters: Vec<Filter>) -> f64 {
+    let out: f64 = 0.0
+    for one in filters { out += match one { .Blur(by) => by * 3.0, .Drop(x, y, blur, _) => std.f64.max(std.f64.abs(x), std.f64.abs(y)) + blur * 3.0, _ => 0.0 } }
+    out
+}
+
+/// Changes what was painted since the last `open_layer`.
+pub fn Canvas.filter_layer(mut c: Canvas, filters: Vec<Filter>) {
+    let area = c.area()
+    let s = c.cut_out(area)
+    for one in filters { s.change(one) }
+    c.put_back(area, s, .None)
+}
+
+/// Changes what is on the canvas under a shape already.
+pub fn Canvas.filter_under(mut c: Canvas, shape: Path, filters: Vec<Filter>) {
+    let cover = cover_of(shape, c.area(), false) ?? return
+    let around = Rect { x: cover.left.to_f64(), y: cover.top.to_f64(), width: cover.width.to_f64(), height: cover.height.to_f64() }
+    // What is outside must not flow in: there the inside is seen as in a mirror.
+    let more = std.f64.ceil(reach_of(filters)).to_u64()
+    let s = c.cut_out(around).mirrored(more)
+    for one in filters { s.change(one) }
+    c.put_back(around, s.mirrored_back(more), .Some(cover))
+}
+
+/// Which of `count` places is seen at `i` between two mirrors.
+fn mirrored_at(i: i64, count: u64) -> u64 {
+    let n = count.to_i64()
+    let k = i % (n * 2)
+    if k < 0 { k += n * 2 }
+    (if k < n { k } else { n * 2 - 1 - k }).to_u64()
+}
+
+fn Cutting.mirrored(s: Cutting, more: u64) -> Cutting {
+    let (width, height) = (s.width + more * 2, s.height + more * 2)
+    let pixels: Vec<u32> = Vec.with_capacity(width * height)
+    for y in 0..height {
+        let row = mirrored_at(y.to_i64() - more.to_i64(), s.height) * s.width
+        for x in 0..width { pixels.push(s.pixels[row + mirrored_at(x.to_i64() - more.to_i64(), s.width)]) }
+    }
+    Cutting { width, height, pixels }
+}
+
+fn Cutting.mirrored_back(s: Cutting, more: u64) -> Cutting {
+    let (width, height) = (s.width - more * 2, s.height - more * 2)
+    let pixels: Vec<u32> = Vec.with_capacity(width * height)
+    for y in 0..height { for x in 0..width { pixels.push(s.pixels[(y + more) * s.width + x + more]) } }
+    Cutting { width, height, pixels }
+}
+
+fn Canvas.cut_out(c: Canvas, area: Rect) -> Cutting {
+    let (left, top, width, height) = (area.x.to_u64(), area.y.to_u64(), area.width.to_u64(), area.height.to_u64())
+    let pixels: Vec<u32> = Vec.with_capacity(width * height)
+    for y in top..top + height { for x in left..left + width { pixels.push(c.pixels[y * c.width + x]) } }
+    Cutting { width, height, pixels }
+}
+
+fn Canvas.put_back(mut c: Canvas, area: Rect, s: Cutting, within: Option<Cover>) {
+    let (left, top) = (area.x.to_u64(), area.y.to_u64())
+    let last = c.clips.len() - 1
+    for y in 0..s.height { for x in 0..s.width {
+        let at = (y + top) * c.width + x + left
+        if within is .Some(cover) {
+            let k = cover.on((x + left).to_i64(), (y + top).to_i64())
+            if k > 0.0 && c.clips[last].shape is .Some(shape) { k *= shape.on((x + left).to_i64(), (y + top).to_i64()) }
+            if k > 0.002 { c.pixels[at] = blend(c.pixels[at], s.pixels[y * s.width + x], std.num.min((k * 256.0 + 0.5).to_u32(), 255)) }
+        } else { c.pixels[at] = s.pixels[y * s.width + x] }
+    } }
+}
+
+fn Cutting.change(mut s: Cutting, how: Filter) {
+    match how {
+        .Blur(by) => s.blur(by),
+        .Fade(k) => for i in 0..s.pixels.len() { s.pixels[i] = dimmed(s.pixels[i], (k * 256.0 + 0.5).to_u32()) },
+        .Colors(m) => {
+            // Neighbours are often the same.
+            let (old, new): (u32, u32) = (0, recoloured(0, m))
+            for i in 0..s.pixels.len() {
+                if s.pixels[i] != old {
+                    old = s.pixels[i]
+                    new = recoloured(old, m)
+                }
+                s.pixels[i] = new
+            }
+        },
+        .Drop(dx, dy, blur, color) => {
+            let ink = packed(color)
+            let under = Cutting { width: s.width, height: s.height, pixels: std.Vec.filled(s.pixels.len(), 0) }
+            let (right, down) = (whole(dx).to_i64(), whole(dy).to_i64())
+            for y in 0..s.height { for x in 0..s.width {
+                let p = s.pixels[y * s.width + x]
+                if p >> 24 == 0 { continue }
+                let (i, j) = (x.to_i64() + right, y.to_i64() + down)
+                if i < 0 || j < 0 || i >= s.width.to_i64() || j >= s.height.to_i64() { continue }
+                under.pixels[j.to_u64() * s.width + i.to_u64()] = dimmed(ink, solid(p))
+            } }
+            under.blur(blur)
+            for i in 0..s.pixels.len() { s.pixels[i] = laid(under.pixels[i], s.pixels[i]) }
+        },
+    }
+}
+
+fn recoloured(p: u32, m: [f64; 12]) -> u32 {
+    let alpha = (p >> 24).to_f64() / 255.0
+    if alpha == 0.0 { return 0 }
+    let (r, g, b) = parts_of(p, alpha)
+    let out = p >> 24 << 24
+    for i in 0..3u64 {
+        let v = std.f64.clamp(m[i * 4] * r + m[i * 4 + 1] * g + m[i * 4 + 2] * b + m[i * 4 + 3], 0.0, 1.0)
+        out |= byte(v * alpha) << (16 - i.to_u32() * 8)
+    }
+    out
+}
+
+/// Three averages in each direction, as shadows are made.
+fn Cutting.blur(mut s: Cutting, by: f64) {
+    let line: Vec<u32> = std.Vec.filled(std.num.max(s.width, s.height), 0)
+    for reach in ways_of(by * 2.0) {
+        if reach == 0 { break }
+        for y in 0..s.height { average_pixels(mut s.pixels, y * s.width, 1, s.width, reach, mut line) }
+        for x in 0..s.width { average_pixels(mut s.pixels, x, s.width, s.height, reach, mut line) }
+    }
+}
+
+fn average_pixels(mut v: Vec<u32>, from: u64, step: u64, count: u64, by: u64, mut line: Vec<u32>) {
+    let share = 1.0f32 / (by * 2 + 1).to_f32()
+    let (a, r, g, b): (u32, u32, u32, u32) = (0, 0, 0, 0)
+    for i in 0..count + by {
+        if i < count {
+            let p = v[from + i * step]
+            a += p >> 24
+            r += p >> 16 & 255
+            g += p >> 8 & 255
+            b += p & 255
+        }
+        if i < by { continue }
+        let at = i - by
+        if at < count { line[at] = (a.to_f32() * share + 0.5).to_u32() << 24 | (r.to_f32() * share + 0.5).to_u32() << 16 | (g.to_f32() * share + 0.5).to_u32() << 8 | (b.to_f32() * share + 0.5).to_u32() }
+        if at >= by && at - by < count {
+            let p = v[from + (at - by) * step]
+            a -= p >> 24
+            r -= p >> 16 & 255
+            g -= p >> 8 & 255
+            b -= p & 255
+        }
+    }
+    for i in 0..count { v[from + i * step] = line[i] }
+}
+
+test "filters of colours" {
+    let grey = color_filter("grayscale", 1.0) ?? return
+    let s = Cutting { width: 1, height: 1, pixels: [0xffff0000] }
+    s.change(grey)
+    assert s.pixels[0] == 0xff363636
+    s.change(color_filter("invert", 1.0) ?? return)
+    assert s.pixels[0] == 0xffc9c9c9
+    s.change(color_filter("opacity", 0.5) ?? return)
+    assert s.pixels[0] >> 24 == 127
+    assert color_filter("nothing", 1.0).is_none()
+}
+
+test "a blur keeps the paint and spreads it" {
+    let s = Cutting { width: 41, height: 41, pixels: std.Vec.filled(41 * 41, 0) }
+    for y in 15..26u64 { for x in 15..26u64 { s.pixels[y * 41 + x] = 0xffffffff } }
+    s.blur(2.0)
+    let sum: u32 = 0
+    for p in s.pixels { sum += p & 255 }
+    assert sum > 30000 && sum < 31700
+    let middle = 20 * 41u64
+    assert s.pixels[middle + 14] > 0 && s.pixels[middle + 20] >> 24 > 240 && s.pixels[middle + 2] == 0
+}

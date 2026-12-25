@@ -155,7 +155,10 @@ pub fn Canvas.close_mask(mut c: Canvas) {
     }
 }
 
-pub fn Canvas.close_layer(mut c: Canvas) {
+pub fn Canvas.close_layer(mut c: Canvas) { c.blend_layer(.Over) }
+
+/// Ends a layer and mixes it with what is below it.
+pub fn Canvas.blend_layer(mut c: Canvas, how: Blend) {
     let popped = c.layers.try_pop()
     let .Some(layer) = move popped else { return }
     let area = layer.area
@@ -164,7 +167,7 @@ pub fn Canvas.close_layer(mut c: Canvas) {
     let i: u64 = 0
     for y in area.y.to_u64()..(area.y + area.height).to_u64() {
         for x in y * c.width + left..y * c.width + right {
-            c.pixels[x] = laid(layer.pixels[i], dimmed(c.pixels[x], k))
+            c.pixels[x] = how.mix(layer.pixels[i], dimmed(c.pixels[x], k))
             i += 1
         }
     }

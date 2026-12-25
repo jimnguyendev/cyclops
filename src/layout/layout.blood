@@ -975,6 +975,10 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
     let at: u64 = 0
     let i: u64 = 0
     let is_loose = look.breaks == Breaks.All
+    // A line that may be as high as its letters gets higher by an emoji.
+    let may_be_high = false
+    for c in src { if c == 0xe2 || c >= 0xef { may_be_high = true } }
+    if may_be_high && l.styles.specified(doc, doc.above(node), P_LINE_HEIGHT) != V_NORMAL { may_be_high = false }
     while i < src.len {
         let from = i
         if keeps && src[from] == '\n' {
@@ -990,6 +994,7 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
             if !keeps && i > from + 1 && src[i - 1] == ' ' { i -= 1 }
         } else { i = next_break(src, from, is_loose) }
         let begins = src[from] == ' ' && !keeps
+        let is_high = may_be_high && has_emoji(text[from..i])
         let (width, units) = measure(mut l.styles.fonts, text[from..i], look.type)
         // Of two spaces one is shown, and none at the start of a line.
         let is_first = !f.has_line || f.used == f.left
@@ -1019,6 +1024,10 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
         }
         if is_loose && look.breaks == Breaks.Long && i < src.len && src[i] == ' ' { is_loose = false }
         f.open(up, down)
+        if is_high {
+            let (over, under) = cyclops.paint.emoji_reach(look.size)
+            f.open(over + f.raise, under - f.raise)
+        }
         let spot = Spot { x: f.x + f.used, y: f.top, width, height, at, len: units }
         at += units
         f.used += width

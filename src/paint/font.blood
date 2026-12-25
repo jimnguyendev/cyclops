@@ -49,6 +49,7 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
         postscript: .None, axes: [], avar: 0, gvar: 0, gsub: 0, gpos: 0, kern: 0, up: 0.0, down: 0.0, gap: 0.0
     }
     let (cmap, hhea, about): (u64, u64, u64) = (0, 0, 0)
+    let has_pictures = false
     for i in 0..half(data, start + 4) {
         let entry = start + 12 + i * 16
         let at = full(data, entry + 8)
@@ -65,6 +66,7 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
                 f.widths = half(data, at + 34)
             },
             0x4f532f32 => about = at,
+            0x43424454 => has_pictures = true,
             0x43464620 => f.postscript = read_postscript(data, at),
             0x66766172 => f.axes = read_axes(data, at),
             0x61766172 => f.avar = at,
@@ -77,7 +79,7 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
             _ => {},
         }
     }
-    if ((f.glyf == 0 || f.loca == 0) && f.postscript.is_none()) || cmap == 0 || f.widths == 0 { return .None }
+    if ((f.glyf == 0 || f.loca == 0) && f.postscript.is_none() && !has_pictures) || cmap == 0 || f.widths == 0 { return .None }
     // The font says itself which of its measures it means.
     let measures = if about != 0 && (half(data, about + 62) & 128 != 0 || (half(data, hhea + 4) == 0 && half(data, hhea + 6) == 0)) { about + 68 } else { hhea + 4 }
     f.up = signed(half(data, measures)).to_f64() / f.units

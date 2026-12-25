@@ -1,0 +1,352 @@
+/// Pictures among the letters.
+///
+/// An emoji is one character or several: a face and its colour of skin, two letters for a flag, three
+/// people held together by joiners. The font of a Mac has a picture for each, in nine sizes, and
+/// names that say what it is made of. It has 190 MB, so only the pictures that a page shows are read.
+/// The usual font of Linux has one size, and rules of the kind that make "fi" one shape.
+namespace cyclops.paint
+
+/// The face of the pictures among those of `Fonts`.
+const EMOJI: u64 = 48
+/// The most pictures that are kept, and that are read at once.
+const MOST_EMOJI: u64 = 400
+
+/// The pictures of one emoji, each with the size of text it was made for.
+struct Emoji { sizes: Vec<(f64, Picture)> }
+
+/// Characters that are pictures by themselves, below 0x10000, from and to.
+const COLOURED: [(u32, u32); 37] = [
+    (0x231a, 0x231b), (0x23e9, 0x23ec), (0x23f0, 0x23f0), (0x23f3, 0x23f3), (0x25fd, 0x25fe), (0x2614, 0x2615), (0x2648, 0x2653), (0x267f, 0x267f), (0x2693, 0x2693), (0x26a1, 0x26a1)
+    (0x26aa, 0x26ab), (0x26bd, 0x26be), (0x26c4, 0x26c5), (0x26ce, 0x26ce), (0x26d4, 0x26d4), (0x26ea, 0x26ea), (0x26f2, 0x26f3), (0x26f5, 0x26f5), (0x26fa, 0x26fa), (0x26fd, 0x26fd)
+    (0x2705, 0x2705), (0x270a, 0x270b), (0x2728, 0x2728), (0x274c, 0x274c), (0x274e, 0x274e), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797), (0x27b0, 0x27b0), (0x27bf, 0x27bf)
+    (0x2b1b, 0x2b1c), (0x2b50, 0x2b50), (0x2b55, 0x2b55), (0x1f004, 0x1f004), (0x1f0cf, 0x1f0cf), (0x1f18e, 0x1f18e), (0x1f191, 0x1f19a)
+]
+/// Characters above that which are signs in black and white unless a page asks for the picture.
+const PLAIN: [(u32, u32); 32] = [
+    (0x1f321, 0x1f32c), (0x1f336, 0x1f336), (0x1f37d, 0x1f37d), (0x1f394, 0x1f39f), (0x1f3cb, 0x1f3ce), (0x1f3d4, 0x1f3df), (0x1f3f1, 0x1f3f3), (0x1f3f5, 0x1f3f7), (0x1f43f, 0x1f43f), (0x1f441, 0x1f441)
+    (0x1f4fd, 0x1f4fe), (0x1f53e, 0x1f54a), (0x1f54f, 0x1f54f), (0x1f568, 0x1f579), (0x1f57b, 0x1f594), (0x1f597, 0x1f5a3), (0x1f5a5, 0x1f5fa), (0x1f650, 0x1f67f), (0x1f6c6, 0x1f6cb), (0x1f6cd, 0x1f6cf)
+    (0x1f6d3, 0x1f6d4), (0x1f6d8, 0x1f6db), (0x1f6e0, 0x1f6ea), (0x1f6ed, 0x1f6f3), (0x1f6fd, 0x1f7df), (0x1f7ec, 0x1f7ef), (0x1f7f1, 0x1f90b), (0x1f93b, 0x1f93b), (0x1f946, 0x1f946), (0x1fa00, 0x1fa6f)
+    (0x1fb00, 0x1ffff), (0x1f1ad, 0x1f1e5)
+]
+
+fn is_among(c: u32, list: [(u32, u32)]) -> bool {
+    for (from, to) in list { if c >= from && c <= to { return true } }
+    false
+}
+
+/// Whether text with this character may hold an emoji. Most text has none.
+@inline
+pub fn hints_at_emoji(c: u32) -> bool { c >= 0x20e3 && (c < 0x2e80 || c == 0xfe0f || c >= 0x1f000) }
+
+fn is_flag_letter(c: u32) -> bool { c >= 0x1f1e6 && c <= 0x1f1ff }
+fn is_skin(c: u32) -> bool { c >= 0x1f3fb && c <= 0x1f3ff }
+fn is_coloured(c: u32) -> bool { if c < 0x1f200 { is_among(c, COLOURED) } else { c < 0x20000 && !is_among(c, PLAIN) } }
+
+/// How many letters from `i` on are one emoji, 0 if none begins there.
+pub fn emoji_at(letters: [u32], i: u64) -> u64 {
+    let c = letters[i]
+    let next = if i + 1 < letters.len { letters[i + 1] } else { 0 }
+    if c < 0xa9 {
+        // A digit in a box.
+        if !(c >= 48 && c <= 57 || c == 35 || c == 42) { return 0 }
+        if next == 0x20e3 { return 2 }
+        return if next == 0xfe0f && i + 2 < letters.len && letters[i + 2] == 0x20e3 { 3 } else { 0 }
+    }
+    if is_flag_letter(c) { return if is_flag_letter(next) { 2 } else { 1 } }
+    if next == 0xfe0e { return 0 }
+    if !(is_coloured(c) || (next == 0xfe0f || is_skin(next)) && (c is 0xa9 | 0xae || (c >= 0x203c && c < 0x3300) || c >= 0x1f000)) { return 0 }
+    let at = i + 1
+    while at < letters.len {
+        let n = letters[at]
+        if n == 0xfe0f || is_skin(n) || (n >= 0xe0020 && n <= 0xe007f) {
+            at += 1
+            continue
+        }
+        // Held together with the one that follows.
+        if n != 0x200d || at + 1 >= letters.len || !(letters[at + 1] >= 0x2190) { break }
+        at += 2
+    }
+    at - i
+}
+
+/// How wide an emoji is in a text of this size, and how far it reaches below the line of the letters.
+pub fn emoji_size(size: f64) -> (f64, f64) {
+    if std.os.target_os() != 1 { return (size * 1.245, size * 0.24) }
+    // A Mac makes them larger in small text.
+    let more = std.f64.max(0.0, if size <= 16.0 { size / 4.0 } else { (24.0 - size) / 2.0 })
+    (std.f64.floor(size + more + 0.5), std.f64.ceil(size / 8.0 + more / 2.0 - 0.5))
+}
+
+/// How high a line of this size gets by an emoji if it may be as high as it likes: above and below its letters.
+pub fn emoji_reach(size: f64) -> (f64, f64) {
+    if std.os.target_os() != 1 { return (std.f64.floor(size * 0.95 + 0.5), std.f64.floor(size * 0.25 + 0.5)) }
+    let more = std.f64.max(0.0, if size <= 16.0 { size / 4.0 } else { (24.0 - size) / 2.0 })
+    (emoji_size(size).0, std.f64.floor((size + more) * 0.3125 + 0.5))
+}
+
+/// The number under which the pictures of an emoji are kept.
+fn key_of(letters: [u32]) -> u64 {
+    let hash: u64 = 14695981039346656037
+    for c in letters { if c != 0xfe0f { hash = stirred(hash, c) } }
+    hash
+}
+
+@overflow(wrap)
+fn stirred(hash: u64, c: u32) -> u64 { (hash ^ c.to_u64()) * 1099511628211 }
+
+/// Remembers which emoji of a text are not here yet. `load_emoji` reads them.
+pub fn Fonts.ask_emoji(mut f: Fonts, letters: [u32], size: f64) {
+    let i: u64 = 0
+    while i < letters.len {
+        let n = if hints_at_emoji(letters[i]) || i + 1 < letters.len && hints_at_emoji(letters[i + 1]) { emoji_at(letters, i) } else { 0 }
+        if n > 0 && f.missing.len() < MOST_EMOJI && f.picture_of(key_of(letters[i..i + n]), size).is_none() {
+            let asked = (key_of(letters[i..i + n]) ^ size.to_u64())
+            if !f.asked_emoji.contains(asked) {
+                f.asked_emoji.insert(asked)
+                f.missing.push((letters[i..i + n].to_vec(), size))
+            }
+        }
+        i += std.num.max(n, 1)
+    }
+}
+
+/// Where the best picture for a size is: the smallest that need not grow, else the largest.
+fn Fonts.picture_of(f: Fonts, key: u64, size: f64) -> Option<u64> {
+    let found = f.emoji.get_view(key) ?? return .None
+    let best: Option<u64> = .None
+    for i in 0..found.sizes.len() {
+        let own = found.sizes[i].0
+        if own >= size && (best is .None || own < found.sizes[best ?? 0].0) { best = .Some(i) }
+    }
+    best
+}
+
+/// Reads the pictures that were asked for.
+pub fn Fonts.load_emoji(mut f: Fonts) needs { std.sys.Fs } {
+    if f.missing.is_empty() { return }
+    let missing = std.mem.take(mut f.missing)
+    if f.emoji.len() > MOST_EMOJI {
+        f.emoji = Map.new()
+        f.asked_emoji = std.Set.new()
+    }
+    for path in ["/System/Library/Fonts/Apple Color Emoji.ttc", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/noto/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf", "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf"] {
+        let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open(path, .Read)
+        let .Ok(file) = move opened else { continue }
+        if path.ends_with(".ttc") { f.from_named(file, missing) } else {
+            let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+            if move read is .Ok(data) { f.from_rules(move data, missing) }
+        }
+        std.sys.Fs.close_quiet(file)
+        return
+    }
+}
+
+fn Fonts.keep(mut f: Fonts, letters: [u32], size: f64, bytes: Vec<u8>) {
+    let picture = read_png(bytes) ?? return
+    let key = key_of(letters)
+    let all = f.emoji.remove(key) ?? Emoji { sizes: [] }
+    all.sizes.push((size, picture))
+    f.emoji.insert(key, all)
+}
+
+fn piece_of(file: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if count > 4_000_000 { return [] }
+    let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read_exact_at(file, at, count)
+    match move read { .Ok(bytes) => bytes, .Err(_) => [] }
+}
+
+// The font of a Mac
+
+fn Fonts.from_named(mut f: Fonts, file: std.os.Fd, missing: Vec<(Vec<u32>, f64)>) needs { std.sys.Fs } {
+    let start = full(piece_of(file, 12, 4), 0)
+    let head = piece_of(file, start, 12 + 16 * 64)
+    let (names, pictures, most) = (entry_of(head, 0x706f7374), entry_of(head, 0x73626978), entry_of(head, 0x6d617870))
+    let count = half(piece_of(file, most.0 + 4, 2), 0)
+    let known = glyph_names(piece_of(file, names.0, names.1))
+    let strikes = piece_of(file, pictures.0, 8 + 4 * 32)
+    // Where the pictures of each size begin.
+    let sizes: Vec<(f64, u64)> = []
+    for i in 0..std.num.min(full(strikes, 4), 32) {
+        let at = pictures.0 + full(strikes, 8 + i * 4)
+        sizes.push((half(piece_of(file, at, 2), 0).to_f64(), at))
+    }
+    if sizes.is_empty() { return }
+    for (letters, size) in missing {
+        let glyph = named_glyph(known, letters) ?? continue
+        let best = sizes.len() - 1
+        for i in 0..sizes.len() { if sizes[i].0 >= emoji_size(size).0 && sizes[i].0 < sizes[best].0 { best = i } }
+        for _ in 0..3 {
+            if glyph >= count { break }
+            let place = piece_of(file, sizes[best].1 + 4 + glyph * 4, 8)
+            let (from, end) = (full(place, 0), full(place, 4))
+            if end <= from + 8 { break }
+            let data = piece_of(file, sizes[best].1 + from, end - from)
+            if full(data, 4) == 0x64757065 {
+                // The same as another.
+                glyph = half(data, 8)
+                continue
+            }
+            // The largest will do for every size above it.
+            if full(data, 4) == 0x706e6720 { f.keep(letters, if best == sizes.len() - 1 { std.f64.max(size, sizes[best].0) } else { size_for(sizes[best].0, size) }, data[8..data.len()].to_vec()) }
+            break
+        }
+    }
+}
+
+/// Up to which size of text a picture of `own` pixels is fine.
+fn size_for(own: f64, size: f64) -> f64 {
+    let most = size
+    while most < own && emoji_size(most + 1.0).0 <= own { most += 1.0 }
+    most
+}
+
+/// Where a table is, and how long.
+fn entry_of(head: Vec<u8>, tag: u64) -> (u64, u64) {
+    for i in 0..half(head, 4) { if full(head, 12 + i * 16) == tag { return (full(head, 20 + i * 16), full(head, 24 + i * 16)) } }
+    (0, 0)
+}
+
+/// The names of all shapes, from the table `post`.
+fn glyph_names(d: Vec<u8>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let count = half(d, 32)
+    let texts: Vec<(u64, u64)> = []
+    let at = 34 + count * 2
+    while at < d.len() {
+        texts.push((at + 1, d[at].to_u64()))
+        at += 1 + d[at].to_u64()
+    }
+    for glyph in 0..count {
+        let i = half(d, 34 + glyph * 2)
+        if i < 258 || i - 258 >= texts.len() { continue }
+        let (from, long) = texts[i - 258]
+        if from + long <= d.len() { out.insert(std.text.from_utf8_lossy(d[from..from + long].to_vec()), glyph) }
+    }
+    out
+}
+
+/// `u1F469_u1F4BB.3` is a woman at a computer with the third colour of skin, `u1F3C3.0.W` a woman who runs.
+fn named_glyph(known: Map<str, u64>, letters: Vec<u32>) -> Option<u64> {
+    let (base, skins, end) = ("", "", "")
+    let first = ""
+    for i in 0..letters.len() {
+        let c = letters[i]
+        if c is 0xfe0f | 0x200d { continue }
+        if is_skin(c) {
+            skins = "${skins}${c - 0x1f3fa}"
+            continue
+        }
+        if i > 0 && c == 0x2640 { end = "${end}.W" } else if i > 0 && c == 0x2642 { end = "${end}.M" } else {
+            let name = "u${hex_name(c)}"
+            if first.is_empty() { first = name.clone() }
+            base = if base.is_empty() { name } else { "${base}_${name}" }
+        }
+    }
+    // Couples and families of every kind share a picture.
+    let has = [false, false, false]
+    for c in letters { if c == 0x1f48b { has[0] = true } else if c == 0x2764 { has[1] = true } else if c == 0x1f466 || c == 0x1f467 { has[2] = true } }
+    if has[1] && has[0] { first = "u1F48F" } else if has[1] && first is "u1F468" | "u1F469" | "u1F9D1" { first = "u1F491" } else if has[2] && base.contains("_") { first = "u1F46A" }
+    let skin = if skins.is_empty() { "0" } else { skins }
+    for name in ["${base}.${skin}${end}", "${base}${end}", "${base}.${skin}", base, "${first}.${skin}", first] { if known.lookup(name) is .Some(glyph) { return .Some(glyph) } }
+    .None
+}
+
+/// At least four digits, as in `1F469`.
+fn hex_name(c: u32) -> str {
+    let out: Vec<u8> = []
+    let left = c
+    while left > 0 || out.len() < 4 {
+        let digit = (left % 16).to_u8()
+        out.push(if digit < 10 { '0' + digit } else { 'A' + digit - 10 })
+        left = left / 16
+    }
+    out.reverse()
+    std.text.from_utf8_lossy(out)
+}
+
+// The font of Linux
+
+fn Fonts.from_rules(mut f: Fonts, move data: Vec<u8>, missing: Vec<(Vec<u32>, f64)>) {
+    let (places, pictures) = (entry_of(data, 0x43424c43), entry_of(data, 0x43424454))
+    let font = Font.read(move data, 0) ?? return
+    let joins = font.joins()
+    for (letters, _) in missing {
+        let glyphs: Vec<u64> = []
+        for c in letters {
+            let glyph = font.glyph(c)
+            if glyph != 0 { glyphs.push(glyph) }
+        }
+        if glyphs.is_empty() { continue }
+        for lookup in 0..joins.ligatures.len() { if joins.ligature(font.data, lookup, glyphs, 0) is .Some((glyph, count)) { if count == glyphs.len() || glyphs.len() > 1 {
+            let rest = glyphs[count..glyphs.len()].to_vec()
+            glyphs = [glyph]
+            glyphs.append_move(rest)
+        } } }
+        if placed_png(font.data, places.0, pictures.0, glyphs[0]) is .Some(bytes) { f.keep(letters, 10000.0, bytes) }
+    }
+}
+
+/// The picture of a shape in the tables `CBLC`, which says where it is, and `CBDT`.
+fn placed_png(d: Vec<u8>, places: u64, pictures: u64, glyph: u64) -> Option<Vec<u8>> {
+    if places == 0 || full(d, places + 4) == 0 { return .None }
+    let list = places + full(d, places + 8)
+    for i in 0..std.num.min(full(d, places + 16), 1000) {
+        let one = list + i * 8
+        let (first, last) = (half(d, one), half(d, one + 2))
+        if glyph < first || glyph > last { continue }
+        let at = list + full(d, one + 4)
+        let (kind, format, base) = (half(d, at), half(d, at + 2), full(d, at + 4))
+        let k = glyph - first
+        let (from, end) = match kind {
+            1 => (full(d, at + 8 + k * 4), full(d, at + 12 + k * 4)),
+            3 => (half(d, at + 8 + k * 2), half(d, at + 10 + k * 2)),
+            _ => return .None,
+        }
+        // Before the picture there are its measures and its length.
+        let skip: u64 = match format { 17 => 5, 18 => 8, 19 => 0, _ => return .None }
+        let begins = pictures + base + from + skip
+        let long = full(d, begins)
+        if end <= from || begins + 4 + long > d.len() { return .None }
+        return .Some(d[begins + 4..begins + 4 + long].to_vec())
+    }
+    .None
+}
+
+/// Paints an emoji whose letters begin at `x` on the line `y`.
+fn Canvas.stick(mut c: Canvas, f: Fonts, key: u64, x: f64, y: f64, size: f64, strength: f64, m: Matrix) {
+    let i = f.picture_of(key, size * m.size()) ?? (f.picture_of(key, 0.0) ?? return)
+    let found = f.emoji.get_view(key) ?? return
+    let (wide, below) = emoji_size(size)
+    let own = found.sizes[i].1.width.to_f64()
+    let high = found.sizes[i].1.height.to_f64() * wide / own
+    let place = m.after(moved(x, y + below - high)).after(scaled(wide / own, wide / own))
+    // On whole pixels it is as sharp as it was made.
+    if m.is_upright() {
+        place.e = whole(place.e)
+        place.f = whole(place.f)
+    }
+    let ink = found.sizes[i].1.pattern(place, false, false) ?? return
+    let p = Path.new()
+    p.rect(Rect { x: 0.0, y: 0.0, width: own, height: found.sizes[i].1.height.to_f64() }, Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, false, 0.3)
+    if strength < 1.0 { c.open_layer(strength) }
+    c.fill(p.mapped(place), .Picture(ink), false)
+    if strength < 1.0 { c.close_layer() }
+}
+
+fn first_emoji(text: str) -> u64 {
+    let letters: Vec<u32> = [c for c: u32 in text.chars()]
+    emoji_at(letters[..], 0)
+}
+
+test "what one emoji is made of" {
+    assert first_emoji("😀😀") == 1
+    assert first_emoji("👍🏽!") == 2
+    assert first_emoji("👩🏽‍💻 x") == 4
+    assert first_emoji("🇻🇳🇫🇷") == 2
+    assert first_emoji("1️⃣") == 3
+    assert first_emoji("1st") == 0
+    assert first_emoji("❤️") == 2
+    assert first_emoji("❤") == 0
+    assert first_emoji("⭐") == 1
+    assert first_emoji("日") == 0
+}

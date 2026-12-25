@@ -11,7 +11,7 @@ RUN CYCLOPS_VERSION=$VERSION CYCLOPS_DIR=/out sh /install.sh
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.source=https://github.com/jimnguyendev/cyclops org.opencontainers.image.licenses=MIT
-RUN apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates fonts-dejavu-core fonts-liberation && rm -rf /var/lib/apt/lists/* && useradd --create-home cyclops
+RUN apt-get update -q && apt-get install -qy --no-install-recommends ca-certificates fonts-dejavu-core fonts-liberation fonts-noto-color-emoji && rm -rf /var/lib/apt/lists/* && useradd --create-home cyclops
 COPY --from=load /out/cyclops /usr/local/bin/cyclops
 USER cyclops
 WORKDIR /home/cyclops

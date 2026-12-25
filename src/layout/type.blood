@@ -166,15 +166,50 @@ fn measure(mut fonts: cyclops.paint.PageFonts, text: view str, t: Type) -> (f64,
     }
     let n: f64 = 0.0
     let letters: u64 = 0
+    let has_pictures = false
     for c in text.chars() {
+        if cyclops.paint.hints_at_emoji(c) { has_pictures = true }
         n += char_width(if t.is_upper { capital(c) } else { c }, t.face)
         letters += 1
         units += if c > 0xffff { 2 } else { 1 }
     }
+    if has_pictures { return (widths_of(mut fonts, [if t.is_upper { capital(c) } else { c } for c: u32 in text.chars()], t), units) }
     (n * t.size + letters.to_f64() * t.spacing, units)
 }
 
+/// Whether one of the letters is an emoji.
+fn has_emoji(text: view str) -> bool {
+    let letters: Vec<u32> = []
+    let may_be = false
+    for c: u32 in text.chars() {
+        letters.push(c)
+        if cyclops.paint.hints_at_emoji(c) { may_be = true }
+    }
+    if may_be { for i in 0..letters.len() { if cyclops.paint.emoji_at(letters[..], i) > 0 { return true } } }
+    false
+}
+
 fn widths_of(mut fonts: cyclops.paint.PageFonts, letters: Vec<u32>, t: Type) -> f64 {
+    let has_pictures = false
+    for c in letters { if cyclops.paint.hints_at_emoji(c) { has_pictures = true } }
+    if !has_pictures { return plain_widths(mut fonts, letters, t) }
+    // What is between the emoji, and those as one letter each.
+    let n: f64 = 0.0
+    let (from, i): (u64, u64) = (0, 0)
+    while i < letters.len() {
+        let long = cyclops.paint.emoji_at(letters[..], i)
+        if long > 0 {
+            if from < i { n += plain_widths(mut fonts, letters[from..i].to_vec(), t) }
+            n += cyclops.paint.emoji_size(t.size).0 + t.spacing
+            from = i + long
+        }
+        i += std.num.max(long, 1)
+    }
+    if from < letters.len() { n += plain_widths(mut fonts, letters[from..letters.len()].to_vec(), t) }
+    n
+}
+
+fn plain_widths(mut fonts: cyclops.paint.PageFonts, letters: Vec<u32>, t: Type) -> f64 {
     let n: f64 = 0.0
     if t.face is .Page(choice) {
         let other = face_numbered(fonts.fallback(choice))

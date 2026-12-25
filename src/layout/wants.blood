@@ -210,6 +210,15 @@ fn next_break(src: [u8], from: u64, anywhere: bool) -> u64 {
             continue
         }
         let (code, size) = code_at(src, i)
+        if cyclops.paint.hints_at_emoji(code) {
+            let long = emoji_bytes(src, i)
+            if long > 0 {
+                if i > start { break }
+                i += long
+                while i < src.len && src[i] is '!' | '?' | '.' | ',' | ':' | ';' | ')' | ']' | '}' | '"' { i += 1 }
+                break
+            }
+        }
         if code == 0x200b || anywhere {
             i += size
             break
@@ -228,6 +237,21 @@ fn next_break(src: [u8], from: u64, anywhere: bool) -> u64 {
         i += size
     }
     if i == from { from + 1 } else { i }
+}
+
+/// How many bytes the emoji at `i` has, 0 if there is none.
+fn emoji_bytes(src: [u8], i: u64) -> u64 {
+    let letters: Vec<u32> = []
+    let ends: Vec<u64> = []
+    let at = i
+    while at < src.len && letters.len() < 32 {
+        let (code, size) = code_at(src, at)
+        letters.push(code)
+        at += size
+        ends.push(at)
+    }
+    let n = cyclops.paint.emoji_at(letters[..], 0)
+    if n == 0 { 0 } else { ends[n - 1] - i }
 }
 
 fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80 }
