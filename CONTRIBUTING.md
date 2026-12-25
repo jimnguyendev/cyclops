@@ -20,19 +20,19 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | Module | What it does | Lines |
 | --- | --- | ---: |
 | `src/url` | Addresses | 145 |
-| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 4,799 |
+| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 5,255 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
 | `src/html` | Bytes to a tree | 2,098 |
-| `src/dom` | The tree | 655 |
-| `src/css` | Style sheets and selectors | 932 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,674 |
+| `src/dom` | The tree | 717 |
+| `src/css` | Style sheets and selectors | 1,919 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 8,464 |
 | `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,340 |
 | `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep | 2,988 |
 | `src/js` | A page's machine: what scripts can ask the browser for | 2,348 |
 | `src/js/prelude` | Web APIs, written in JavaScript | 5,692 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,782 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,263 |
+| `src/page` | Loading, history, timers | 1,910 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,267 |
 | `src/mcp` | The Model Context Protocol, for agents | 505 |
 
 The web APIs are in `src/js/prelude/*.js`. The build makes `src/js/prelude.blood` out of them, so do not edit that one.
@@ -68,6 +68,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `profiles.mjs` | What must still be there after a restart |
 | `code.mjs` | What V8 made of large scripts must be used the next time, and never what is damaged or somebody else's |
 | `files.mjs` | What lies in files to save memory must come back as it was |
+| `film/make.mjs` | A film about the browser. Every frame of it is a page that the browser drew |
 | `shots.mjs` | Pictures of pages with frames, and PDFs |
 | `leaks.mjs` | Memory that must come back |
 | `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
