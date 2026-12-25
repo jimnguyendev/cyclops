@@ -47,6 +47,9 @@ fn Vm.fetch_buffers(mut vm: Vm) needs { Cpu } {
     }
 }
 
+/// For `Cyclops.getMemory`: who wonders why a worker does not stay asleep finds the answer there.
+fn Vm.note_waking(mut vm: Vm, by: str) { if !vm.stored.is_empty() && vm.woken_by.len() < 50 { vm.woken_by.push(by.clone()) } }
+
 /// Forgets buffer `place`, which nobody can reach any more.
 fn Vm.drop_stored(mut vm: Vm, place: u32) needs { Cpu } {
     for s in vm.stored { if s.place == place { let _ = Cpu.unmap(s.at, s.len) } }

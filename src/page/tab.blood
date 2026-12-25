@@ -147,6 +147,9 @@ pub struct Tab {
     /// How many tasks there had been when it was last looked at, and since when it is that many.
     priv tasks_seen: u64 = 0
     priv asleep_since: u64 = 0
+    /// How long nothing must run before large buffers go into files, and when they last did.
+    priv nap: u64 = ASLEEP
+    priv stored_at: u64 = 0
 }
 
 pub enum Notice {
@@ -565,6 +568,8 @@ pub fn Tab.show_cookies(mut tab: Tab, shared: Shared) needs { std.sys.Clock, cyc
     let now_ms = cyclops.net.wall_ms()
     let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, true, true)) }
     tab.cookies_seen = changes
+    // Scripts in a worker cannot see cookies.
+    if tab.is_worker() { return }
     tab.hook("cookies", [text])
 }
 
@@ -994,10 +999,14 @@ pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { std.sys.Fs, cy
     if tab.tasks_seen != tab.vm.tasks {
         tab.tasks_seen = tab.vm.tasks
         tab.asleep_since = now
-    } else if now >= tab.asleep_since + ASLEEP {
+        // Who is woken all the time would have the same bytes written again and again.
+        if tab.stored_at != 0 { tab.nap = if now < tab.stored_at + SOUND { std.num.min(tab.nap * 2, LONGEST_NAP) } else { ASLEEP } }
+        tab.stored_at = 0
+    } else if now >= tab.asleep_since + tab.nap {
         // Not again before something has run.
-        tab.asleep_since = std.u64.MAX - ASLEEP
+        tab.asleep_since = std.u64.MAX - LONGEST_NAP
         if tab.store_buffers(dir) {
+            tab.stored_at = now
             tab.memory_seen = tab.vm.memory
             return true
         }
@@ -1062,6 +1071,9 @@ priv const STILL: u64 = 1_500_000_000
 priv const BETWEEN: u64 = 15_000_000_000
 /// How long no script must have run before large buffers go into files. Writing them takes a moment.
 priv const ASLEEP: u64 = 20_000_000_000
+/// It was worth it if they stayed there for so long.
+priv const SOUND: u64 = 600_000_000_000
+priv const LONGEST_NAP: u64 = 3_600_000_000_000
 /// A page on which looking is of no use is looked through less and less often.
 priv const LONGEST: u64 = 600_000_000_000
 

@@ -127,10 +127,35 @@ pub fn Store.grow_table(mut s: Store, table: u64, by: u64, value: u64) -> Option
 pub fn Store.grow_memory(mut s: Store, memory: u64, by: u64, most: u64) -> Option<u64> {
     let had = s.memories[memory].bytes.len() / PAGE
     if had + by > std.num.min(s.memories[memory].limits.max ?? MAX_PAGES, most) { return .None }
-    s.memories[memory].bytes.append_move(Vec.filled(by * PAGE, 0u8))
+    let more = by * PAGE
+    if more * FEW < had * PAGE { s.memories[memory].bytes.append_move(Vec.filled(more, 0u8)) } else {
+        let old = std.mem.take(mut s.memories[memory].bytes)
+        s.memories[memory].bytes = with_more(old, more)
+    }
     s.memories[memory].limits.min = had + by
     .Some(had)
 }
+
+/// A memory that grows by less than one part in so many is made longer where it is.
+priv const FEW: u64 = 16
+
+/// The same bytes with zeros behind them.
+///
+/// Programs ask for much more memory than they come to use. The system gives a page of memory only
+/// to who writes to it, and until then it reads as zeros. So nothing is written here that is zero.
+priv fn with_more(old: Vec<u8>, more: u64) -> Vec<u8> {
+    let new: Vec<u8> = Vec.filled(old.len() + more, 0)
+    let nothing: Vec<u8> = Vec.filled(STEP, 0)
+    let at: u64 = 0
+    while at < old.len() {
+        let end = std.num.min(at + STEP, old.len())
+        if old[at..end] != nothing[0..end - at] { let _ = std.slice.copy_from(mut new[at..end], old[at..end]) }
+        at = end
+    }
+    new
+}
+
+priv const STEP: u64 = 16384
 
 fn Limits.allows(wanted: Limits, there: Limits, size: u64) -> bool {
     if size < wanted.min { return false }

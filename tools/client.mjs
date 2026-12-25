@@ -1,14 +1,13 @@
 // A small client of the DevTools protocol for the tests that need a running browser.
 import { spawn } from "node:child_process";
 
-const BIN = process.env.CYCLOPS ?? "./cyclops";
 export const pause = (ms) => new Promise((d) => setTimeout(d, ms));
 export const check = (ok, what) => { if (!ok) throw new Error(what); };
 export const same = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
 
 /** Starts a browser with some more arguments. */
 export async function start(...more) {
-  const child = spawn(BIN, ["serve", "--port", "0", ...more], { stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.env.CYCLOPS ?? "./cyclops", ["serve", "--port", "0", ...more], { stdio: ["ignore", "ignore", "pipe"] });
   const ended = new Promise((d) => child.on("exit", (code, signal) => d(code ?? signal)));
   const url = await new Promise((d) => child.stderr.on("data", (x) => { const m = /ws:\S+/.exec(x); if (m) d(m[0]); }));
   return { child, ended, url, http: url.replace("ws:", "http:").replace(/\/devtools.*/, "") };

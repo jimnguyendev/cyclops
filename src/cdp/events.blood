@@ -277,6 +277,9 @@ priv fn Browser.share(mut b: Browser, i: u64, origin: str, move what: Change) ne
 pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) needs { cyclops.js.Cpu } {
     for k in 0..b.targets.len() {
         if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != news.context || b.targets[k].tab.origin() != news.origin { continue }
+        // To tell somebody who does not listen would wake a worker for nothing, see `js/attic.blood`.
+        let is_heard = match news.what { .Broadcast { .. } => b.targets[k].tab.vm.has_hook("broadcast"), .Pair { .. } => !b.targets[k].tab.is_worker(), .Database { .. } => b.targets[k].tab.vm.has_hook("database") }
+        if !is_heard { continue }
         let args: Vec<cyclops.js.Value> = []
         match news.what {
             .Broadcast { json, body } => {

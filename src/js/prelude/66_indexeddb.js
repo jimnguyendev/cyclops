@@ -251,16 +251,18 @@ const catchUp = (data) => {
     if (data.version !== old) for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion: old, newVersion: data.version }, IDBVersionChangeEvent);
   }
 };
-host.setHook("database", (name, count, buffer) => {
+/** Another page has changed a database. Nobody tells a page that has never opened one. */
+const hearOthers = (name, count, buffer) => {
   const data = databases.get(name);
   if (data === undefined || (buffer !== undefined && count <= data.first)) return;
   if (buffer !== undefined) { data.news.push(new Uint8Array(buffer)); return catchUp(data); }
   data.isGone = true;
   databases.delete(name);
   for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion: data.version, newVersion: null }, IDBVersionChangeEvent);
-});
+};
 /** Finds a database, in this page or in the browser: `then(data, error)`, without data if there is none. */
 const load = (name, then) => {
+  host.setHook("database", hearOthers);
   const found = databases.get(name);
   if (found !== undefined || !host.keeps) return then(found);
   host.ask("db.open", { name }, undefined, (what, about, log) => {
@@ -778,6 +780,5 @@ platform(IDBFactory);
 const factory = host.create(IDBFactory.prototype);
 defineProperty(window, "indexedDB", { get() { return factory; }, set: undefined, enumerable: true, configurable: true });
 };
-host.setHook("database", () => {}); // until this page has databases of its own
 host.lazy("indexedDB IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBDatabase IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue DOMStringList".split(" "), build);
 })

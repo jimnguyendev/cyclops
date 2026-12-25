@@ -200,5 +200,6 @@ fn findings(what: str, page: str, before: str, parts: Vec<str>) -> str {
 fn Browser.memory_json(b: Browser, k: u64) -> str {
     let parts = b.targets[k].tab.memory_parts()
     let list: Vec<str> = ["{\"name\":${q(p.0)},\"count\":${p.1},\"bytes\":${p.2}}" for p in parts]
-    "{\"worker\":${b.targets[k].tab.is_worker()},\"used\":${b.targets[k].tab.vm.memory},\"parts\":[${std.text.join(list, ",")}]}"
+    let woken: Vec<str> = [q(w) for w in b.targets[k].tab.vm.woken_by]
+    "{\"worker\":${b.targets[k].tab.is_worker()},\"used\":${b.targets[k].tab.vm.memory},\"wokenBy\":[${std.text.join(woken, ",")}],\"parts\":[${std.text.join(list, ",")}]}"
 }

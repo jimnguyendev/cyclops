@@ -179,7 +179,10 @@ fn Vm.report_unhandled(mut vm: Vm) needs { Cpu } {
 }
 
 /// Calls a function of the prelude by name.
-pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) needs { Cpu } { vm.run_task(vm.hook(name), .Undefined, args) }
+pub fn Vm.run_hook(mut vm: Vm, name: str, args: Vec<Value>) needs { Cpu } {
+    vm.note_waking(name)
+    vm.run_task(vm.hook(name), .Undefined, args)
+}
 
 /// Calls a function of the prelude and answers what it said, as text; `None` for `null`.
 pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { Cpu } {
@@ -283,6 +286,7 @@ pub fn Vm.next_timer_now(mut vm: Vm) -> bool needs { Cpu } {
 
 /// Runs timer number `at` and moves the clock to when it was due.
 pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Cpu } {
+    vm.note_waking("a timer")
     if vm.timers[at].due_ms > vm.now_ms && vm.real_from == 0 { vm.now_ms = vm.timers[at].due_ms }
     let handler = vm.timers[at].handler
     let args = vm.timers[at].args.clone()

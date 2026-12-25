@@ -109,6 +109,9 @@ fn Vm.args_from(vm: Vm, args: Args, first: u64) -> Vec<Value> {
 }
 
 /// A function of the prelude that the engine calls.
+/// Whether the prelude has set this one. Some it sets only when a script needs them.
+pub fn Vm.has_hook(vm: Vm, name: str) -> bool { vm.hooks.contains(name) }
+
 pub fn Vm.hook(vm: Vm, name: str) -> Value { if vm.hooks.get_view(name) is .Some(f) { f.to_owned() } else { .Undefined } }
 
 fn Vm.call_hook(mut vm: Vm, name: str, this_: Value, args: Vec<Value>) -> Value needs { Cpu } fails { Throw } { vm.call(vm.hook(name), this_, args)? }
