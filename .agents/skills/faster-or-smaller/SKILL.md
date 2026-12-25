@@ -42,6 +42,7 @@ Most rounds were lost because the number that counts was looked at last. So look
 | All tests pass | Machine code was off. It had not found where strings are, and the interpreter is right as well |
 | 600 MB of workers down to 16 | Only while the page was silent. A cookie woke them, and 540 MB went to the disk again, all day |
 | Garbage that comes too fast for the collector | One line that made a value of 16 bytes out of every byte of a picture, 250 MB for a moment. Without it a picture took a fifth of the time |
+| 60 MB more after a few quiet minutes | Nothing had grown. macOS does not count memory that was given back and used again, until it compresses it. `dirty` in `tools/blocks.py` counts it from the start |
 | Four times faster than another browser | Their number had a wait of ten seconds in it, ours did not |
 
 So: a scene needs the noise of a real page (timers, cookies, storage), a number from `ps` or `top`

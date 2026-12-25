@@ -2,7 +2,7 @@
 
 Cyclops against [obscura](https://github.com/h4ckf0r0day/obscura), [moli](https://github.com/lexmount/moli) and headless Chrome.
 
-Cyclops and Chrome were measured on 2026-12-25 (load average 1.6 at the start, 6.0 at the end, on 10 cores), obscura and moli on 2026-12-24 (3.8 and 5.0) with the same script on the same machine. Treat differences of a few milliseconds as noise.
+Cyclops, obscura and moli were measured on 2026-12-25 (load average 6.3 at the start, 4.0 at the end, on 10 cores), Chrome earlier that day with the same script on the same machine. Treat differences of a few milliseconds as noise.
 
 ## Running it
 
@@ -35,6 +35,7 @@ Each page ends with an answer that the script also works out in Node. A run with
 - `/usr/bin/time` reports the memory of the largest single process. Chrome uses several, so it also gets separate untimed runs in which the whole process tree is sampled about every 20 ms. Sampling can miss short peaks.
 - CDP figures use a plain WebSocket client. The serve time runs from starting the process until the small page returns its answer.
 - Memory with pages open is read 300 ms after the last page finishes, with `footprint` (physical footprint) and `ps` (resident size). A sum of resident sizes counts shared memory once per process, which inflates Chrome's figure. Use the footprint rows to compare.
+- macOS leaves memory out of the footprint that a program gave back and then used again without saying so, until the system compresses it. V8 does that at times. So the table was checked against the pages that are really in use (`dirty` in `tools/blocks.py`): 85 MB for Cyclops, 87 MB for moli and 117 MB for obscura with ten pages.
 - Memory rows and Chrome's sampled rows have 3 runs (7 with `--full`). Everything else has 7.
 
 ### Commands and waiting
@@ -54,7 +55,7 @@ So the outputs are not identical: moli has no text dump, and Chrome's command li
 
 Apple M1 Max, 10 cores, 32 GB, macOS 27.2.1 (arm64), Node 26.15.1.
 
-Cyclops 0.7.0, obscura 0.2.9, moli 1.1.35, Google Chrome 159.0.8154.113.
+Cyclops f2b49b5 (newer than 0.7.1), obscura 0.2.9, moli 1.1.36, Google Chrome 159.0.8154.113.
 
 ## Results
 
@@ -64,39 +65,39 @@ Median (minimum). Sizes in MB of 1,000,000 bytes. All four browsers answered eve
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| main binary | 49.5 | 73.3 | 108.0 | 540.4 |
-| whole install | 49.5 | 142.8 | 108.0 | 791.4 |
+| main binary | 48.9 | 73.3 | 106.3 | 540.4 |
+| whole install | 48.9 | 142.8 | 106.4 | 791.4 |
 
 #### Wall time (ms)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 17.8 (16.4) | 18.4 (16.3) | 31.0 (27.6) | 522 (500) |
-| small static page | 17.2 (15.8) | 39.2 (16.9) | 35.3 (28.6) | 518 (494) |
-| large page (5,000 elements, CSS) | 34.8 (32.1) | 40.4 (39.4) | 90.5 (87.3) | 609 (581) |
-| client-rendered app (2,000 rows) | 135 (131) | 2377 (2353) | 291 (272) | 604 (587) |
-| JavaScript compute loops | 35.1 (33.4) | 36.9 (33.9) | 45.2 (43.2) | 504 (502) |
-| `serve` to first page evaluated over CDP | 22.8 (22.1) | 20.2 (19.6) | 32.0 (30.7) | 414 (392) |
+| cold start to text of the small page | 18.1 (17.4) | 17.0 (16.6) | 26.6 (25.2) | 522 (500) |
+| small static page | 15.6 (14.9) | 17.2 (16.3) | 29.0 (28.2) | 518 (494) |
+| large page (5,000 elements, CSS) | 32.2 (31.4) | 41.3 (38.9) | 96.2 (85.7) | 609 (581) |
+| client-rendered app (2,000 rows) | 141 (129) | 2383 (2367) | 285 (271) | 604 (587) |
+| JavaScript compute loops | 33.7 (32.0) | 37.4 (34.5) | 44.4 (42.5) | 504 (502) |
+| `serve` to first page evaluated over CDP | 17.7 (15.7) | 20.7 (19.4) | 31.7 (28.8) | 414 (392) |
 
 #### CPU time, user + system (ms, 10 ms steps)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 0 (0) | 0 (0) | 20 (10) | 1340 (1270) |
-| small static page | 0 (0) | 20 (0) | 20 (20) | 1340 (1280) |
-| large page (5,000 elements, CSS) | 20 (20) | 40 (40) | 80 (70) | 1590 (1570) |
-| client-rendered app (2,000 rows) | 140 (130) | 2390 (2360) | 270 (250) | 1580 (1560) |
-| JavaScript compute loops | 20 (20) | 30 (20) | 40 (30) | 1380 (1350) |
+| cold start to text of the small page | 0 (0) | 0 (0) | 10 (0) | 1340 (1270) |
+| small static page | 0 (0) | 0 (0) | 20 (20) | 1340 (1280) |
+| large page (5,000 elements, CSS) | 20 (20) | 50 (40) | 80 (70) | 1590 (1570) |
+| client-rendered app (2,000 rows) | 150 (130) | 2390 (2370) | 260 (250) | 1580 (1560) |
+| JavaScript compute loops | 20 (20) | 30 (20) | 30 (30) | 1380 (1350) |
 
 #### Peak resident memory of the largest process (MB)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 21.7 (21.6) | 27.6 (27.5) | 37.2 (37.1) | 201.7 (198.8) |
-| small static page | 20.4 (20.3) | 27.6 (27.5) | 42.0 (41.9) | 200.5 (199.1) |
-| large page (5,000 elements, CSS) | 36.2 (36.1) | 48.7 (48.6) | 58.4 (58.3) | 207.5 (207.2) |
-| client-rendered app (2,000 rows) | 50.3 (50.2) | 51.2 (51.1) | 59.7 (59.4) | 205.8 (205.7) |
-| JavaScript compute loops | 42.1 (42.1) | 44.0 (43.6) | 58.2 (58.1) | 200.6 (200.0) |
+| cold start to text of the small page | 21.2 (21.2) | 27.4 (27.4) | 36.8 (36.7) | 201.7 (198.8) |
+| small static page | 19.9 (19.9) | 27.5 (27.4) | 41.8 (41.7) | 200.5 (199.1) |
+| large page (5,000 elements, CSS) | 35.3 (35.2) | 48.7 (48.3) | 58.3 (55.1) | 207.5 (207.2) |
+| client-rendered app (2,000 rows) | 50.9 (49.9) | 51.0 (50.9) | 59.9 (59.4) | 205.8 (205.7) |
+| JavaScript compute loops | 41.4 (41.4) | 43.6 (43.4) | 58.1 (58.0) | 200.6 (200.0) |
 
 #### Headless Chrome, all processes (sampled)
 
@@ -112,10 +113,10 @@ Median (minimum). Sizes in MB of 1,000,000 bytes. All four browsers answered eve
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| 1 page, physical footprint | 14.7 (14.7) | 28.9 (28.5) | 17.0 (16.9) | 278.9 (278.4) * |
-| 10 pages, physical footprint | 96.5 (96.5) | 129.1 (126.9) | 87.8 (87.7) | 674.0 (669.8) |
-| 1 page, sum of resident sizes | 37.7 (37.7) | 53.7 (53.5) | 65.3 (65.3) | 1025.5 (1024.5) |
-| 10 pages, sum of resident sizes | 128.1 (127.9) | 147.3 (145.2) | 135.6 (135.6) | 2197.5 (2191.1) |
+| 1 page, physical footprint | 13.6 (13.6) | 28.3 (28.3) | 16.8 (16.8) | 278.9 (278.4) * |
+| 10 pages, physical footprint | 83.9 (83.9) | 125.8 (125.8) | 89.1 (88.1) | 674.0 (669.8) |
+| 1 page, sum of resident sizes | 36.3 (36.3) | 53.3 (53.0) | 65.5 (65.0) | 1025.5 (1024.5) |
+| 10 pages, sum of resident sizes | 110.0 (109.9) | 144.3 (143.9) | 136.8 (136.4) | 2197.5 (2191.1) |
 | processes with 10 pages | 1 | 1 | 1 | 20 |
 
 \* From the day before; on 2026-12-25 this one measurement of Chrome failed.
@@ -124,12 +125,11 @@ All four fetched the style sheet, the script and the JSON. Chrome also asked for
 
 ## Where Cyclops loses
 
-1. **Memory with many pages.** Ten large pages take 97 MB against 88 MB for moli.
-2. **`serve` until the first page answers.** 23 ms against 20 ms for obscura.
+Nowhere by much in this table. obscura prints the small page 1 ms sooner after a cold start, and 1.6 ms later in the next row, which is the same page. That is noise.
 
 ## Where it wins
 
-The client-rendered app takes 135 ms, half the time of moli. The large page is a little ahead of obscura, with less memory. The program is less than half the size of the others.
+The client-rendered app takes 141 ms, half the time of moli. The large page is ahead of obscura, with less memory. Ten large pages take 84 MB against 89 MB for moli, and the first page of `serve` answers 3 ms before obscura's. The program is less than half the size of the others.
 
 ## Before and after V8
 

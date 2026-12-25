@@ -77,22 +77,22 @@ Every tab runs on a thread of its own, together with its frames and the windows 
 
 ## How fast it is
 
-Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0r0day/obscura) 0.2.9, [moli](https://github.com/lexmount/moli) 1.1.35 and headless Chrome 159. The best of each row is bold.
+Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0r0day/obscura) 0.2.9, [moli](https://github.com/lexmount/moli) 1.1.36 and headless Chrome 159. The best of each row is bold.
 
 | | Cyclops | obscura | moli | Chrome |
 | --- | ---: | ---: | ---: | ---: |
-| Install size | **49.5 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
-| Start and print a small page | **17.8 ms** | 18.4 ms | 31.0 ms | 522 ms |
-| Large page, 5,000 elements | **35 ms** | 40 ms | 91 ms | 609 ms |
-| App that renders 2,000 rows | **135 ms** | 2,377 ms | 291 ms | 604 ms |
-| JavaScript computation | **35 ms** | 37 ms | 45 ms | 504 ms |
-| `serve` until the first page answers | 23 ms | **20 ms** | 32 ms | 414 ms |
-| Peak memory, large page | **36 MB** | 49 MB | 58 MB | 208 MB * |
-| Memory with 10 large pages open | 97 MB | 129 MB | **88 MB** | 674 MB |
+| Install size | **48.9 MB** | 142.8 MB | 106.4 MB | 791.4 MB |
+| Start and print a small page | 18.1 ms | **17.0 ms** | 26.6 ms | 522 ms |
+| Large page, 5,000 elements | **32 ms** | 41 ms | 96 ms | 609 ms |
+| App that renders 2,000 rows | **141 ms** | 2,383 ms | 285 ms | 604 ms |
+| JavaScript computation | **34 ms** | 37 ms | 44 ms | 504 ms |
+| `serve` until the first page answers | **18 ms** | 21 ms | 32 ms | 414 ms |
+| Peak memory, large page | **35 MB** | 49 MB | 58 MB | 208 MB * |
+| Memory with 10 large pages open | **84 MB** | 126 MB | 89 MB | 674 MB |
 
 \* Chrome's largest process only. All its processes together take about 1,000 MB.
 
-Differences of a few milliseconds are noise: Cyclops and obscura start equally fast and compute equally fast. Cyclops and Chrome were measured on 2026-12-25, obscura and moli the day before on the same machine. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and the places where it loses.
+Differences of a few milliseconds are noise: Cyclops and obscura start equally fast and compute equally fast. Measured on 2026-12-25 with a build newer than 0.7.1. [docs/benchmarks.md](docs/benchmarks.md) has the method, and the memory and CPU figures.
 
 ## What works
 
