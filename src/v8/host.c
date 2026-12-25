@@ -220,7 +220,7 @@ static const struct { const char *name; Own f; } OWN[] = {
   { "moduleSpace", module_space }, { "onModules", on_modules }, { "isClass", is_class }, { "promiseState", promise_state }, { "sourceName", source_name },
   { "canMove", can_move }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
 };
-static void on_own(const X *info) { OWN[v8__Integer__Value(v8__FunctionCallbackInfo__Data(info))].f(page_of(v8__FunctionCallbackInfo__GetIsolate(info)), info); }
+void on_own(const X *info) { OWN[v8__Integer__Value(v8__FunctionCallbackInfo__Data(info))].f(page_of(v8__FunctionCallbackInfo__GetIsolate(info)), info); }
 void install_host(Page *p, const X *host) {
   for (size_t i = 0; i < sizeof OWN / sizeof *OWN; i++) {
     const X *f = v8__Function__New(p->context, on_own, v8__Integer__New(p->isolate, (int32_t)i), 0, 0, 0);

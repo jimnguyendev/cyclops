@@ -30,6 +30,14 @@ fn Vm.install_natives(mut vm: Vm) needs { Engine } {
     for (name, f) in canvas_table() { vm.install(name, .Canvas(f)) }
 }
 
+/// The same numbers for a page in which they are installed already.
+fn Vm.know_natives(mut vm: Vm) {
+    for (_, f) in host_table() { vm.natives.push(.Host(f)) }
+    for (_, f) in dom_table() { vm.natives.push(.Dom(f)) }
+    for (_, f) in style_table() { vm.natives.push(.Style(f)) }
+    for (_, f) in canvas_table() { vm.natives.push(.Canvas(f)) }
+}
+
 priv fn Vm.install(mut vm: Vm, name: str, native: Native) needs { Engine } {
     Engine.install(vm.page, vm.host, name, vm.natives.len().to_u32())
     vm.natives.push(native)

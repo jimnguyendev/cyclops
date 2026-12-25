@@ -14,6 +14,7 @@ void cyv8_start(const char *flags) {
   icu_set_default_locale("en-US"); /* what `navigator.language` says as well */
   v8__V8__InitializePlatform(platform = v8__Platform__NewDefaultPlatform(1, false));
   v8__V8__Initialize();
+  find_image();
 }
 Page *page_of(X *isolate) { return v8__Isolate__GetData(isolate, 0); }
 Page *page_in(uint64_t page) {
@@ -74,7 +75,7 @@ bool ask_blood(Page *p, const X **out) {
   *out = local_of(p, p->command.f);
   return !p->command.threw;
 }
-static void on_native(const X *info) {
+void on_native(const X *info) {
   Page *p = page_of(v8__FunctionCallbackInfo__GetIsolate(info));
   int n = v8__FunctionCallbackInfo__Length(info);
   uint32_t height = p->locals.len;
@@ -167,7 +168,8 @@ static size_t nearly_full(void *about, size_t now, size_t first) {
   v8__Isolate__TerminateExecution(p->isolate);
   return now + 256u * 1024 * 1024; /* for what happens until the script has ended */
 }
-uint64_t cyv8_open(uint64_t most_memory) {
+/* `is_model` is for a page that will be written down, see image.c. */
+uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
   uint64_t params[20];
   if (v8__Isolate__CreateParams__SIZEOF() != sizeof params) return 0; /* a V8 that this file was not written for */
   Page *p = calloc(1, sizeof *p);
@@ -176,7 +178,9 @@ uint64_t cyv8_open(uint64_t most_memory) {
   p->buffers = new_buffers();
   params[12] = (uint64_t)p->buffers;
   v8__ResourceConstraints__ConfigureDefaultsFromHeapSize(&params[1], 0, (most_memory + 0x1ffffff) & ~(uint64_t)0x1ffffff); /* V8 takes whole blocks only */
-  p->isolate = v8__Isolate__New(params);
+  if (inside) { v8__Isolate__Exit(inside->isolate); inside = 0; } /* a model enters its own */
+  bool is_copy = !is_model && use_image(params);
+  p->isolate = is_model ? open_model(p, params) : v8__Isolate__New(params);
   v8__Isolate__SetData(p->isolate, 0, p);
   page_in((uint64_t)p);
   v8__Isolate__SetMicrotasksPolicy(p->isolate, 0);
@@ -192,11 +196,11 @@ uint64_t cyv8_open(uint64_t most_memory) {
   const X *t = v8__ObjectTemplate__New(p->isolate, 0);
   v8__ObjectTemplate__SetInternalFieldCount(t, 2);
   p->template = v8__Global__New(p->isolate, t);
+  if ((p->is_copy = is_copy)) read_image(p);
   return (uint64_t)p;
 }
 static void let_go(List *l) { for (uint32_t i = 0; i < l->len; i++) if (l->at[i]) v8__Global__Reset(l->at[i]); free(l->at); }
-void cyv8_close(uint64_t page) {
-  Page *p = page_in(page);
+void close_contents(Page *p) {
   end_profiler(p); free(p->profile);
   let_go(&p->globals); let_go(&p->things[0]); let_go(&p->things[1]); let_go(&p->unhandled);
   forget_modules(p);
@@ -204,10 +208,17 @@ void cyv8_close(uint64_t page) {
   v8__Context__Exit(p->context); v8__Global__Reset(p->context);
   v8__HandleScope__DESTRUCT(p->scope);
   v8__Isolate__Exit(p->isolate); inside = 0;
-  v8__Isolate__Dispose(p->isolate);
+}
+void close_rest(Page *p) {
   v8__ArrayBuffer__Allocator__DELETE(p->buffers);
   fiber_close(&p->fiber);
   free(p->locals.at); free(p->spare); free(p->dead); free(p);
+}
+void cyv8_close(uint64_t page) {
+  Page *p = page_in(page);
+  close_contents(p);
+  v8__Isolate__Dispose(p->isolate);
+  close_rest(p);
 }
 uint32_t cyv8_global(uint64_t page) { Page *p = page_in(page); return list_add(&p->locals, v8__Context__Global(p->context)); }
 /* An object with the functions that only the prelude may use. */

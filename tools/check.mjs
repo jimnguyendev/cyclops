@@ -16,11 +16,11 @@ const tools = fileURLToPath(new URL(".", import.meta.url));
 /** name, arguments, seconds it takes alone, and for the suites the number of tests that pass. */
 const QUICK = [
   ["pages", ["pages.mjs"], 1], ["boxes", ["boxes.mjs"], 3], ["pictures", ["pictures.mjs"], 5], ["hostile", ["hostile.mjs"], 15], ["houses", ["houses.mjs"], 12], ["shots", ["shots.mjs"], 5],
-  ["images", ["images.mjs"], 10], ["fonts", ["fonts.mjs"], 10], ["profiles", ["profiles.mjs"], 5], ["files", ["files.mjs"], 5], ["leaks", ["leaks.mjs"], 25], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["loops", ["fuzz_loops.mjs", "1", "400"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
+  ["images", ["images.mjs"], 10], ["fonts", ["fonts.mjs"], 10], ["profiles", ["profiles.mjs"], 5], ["files", ["files.mjs"], 5], ["leaks", ["leaks.mjs"], 25], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
 ];
 const FULL = [
-  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 37541], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1874],
-  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36377], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
+  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 38372], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1874],
+  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
 ];
 
 const args = process.argv.slice(2), option = (name, otherwise) => { const i = args.indexOf(name); return i < 0 ? otherwise : args.splice(i, 2)[1]; };

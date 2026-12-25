@@ -1,0 +1,63 @@
+/// The prelude: 650 KB of JavaScript that make up `document`, `fetch` and all the rest. Every page
+/// starts with it, and it always comes to the same. So it runs once for a page that is only there to
+/// be written down, and other pages begin as copies, see `src/v8/image.c`.
+///
+/// The prelude may not keep anything that differs from page to page, such as the time or the address.
+/// It gets to know that from the hooks `address` and `start`.
+namespace cyclops.js
+
+fn Vm.load_prelude(mut vm: Vm) needs { Engine } {
+    vm.global = vm.keep(.Object(Engine.global(vm.page)))
+    vm.host = vm.keep(.Object(Engine.host(vm.page)))
+    vm.install_natives()
+    vm.load_tools(PRELUDE)
+}
+
+/// Makes the page that others will be copies of.
+fn make_image() needs { Engine } {
+    let page = Engine.open(PAGE_MEMORY, true)
+    if page == 0 { return }
+    let vm = Vm { page, document: cyclops.dom.Document.new(), layout: cyclops.layout.Layout.new(), url: "about:blank", epoch_ms: 0.0, fonts: cyclops.paint.Fonts.new(), seed: [], memory_limit: PAGE_MEMORY }
+    vm.load_prelude()
+    let notes = "${note("global", "", vm.global)}${note("host", "", vm.host)}"
+    vm.hooks.for_each({ name, value => notes.push(note("hook", name, value)) })
+    vm.protos.for_each({ name, value => notes.push(note("proto", name, value)) })
+    vm.names.for_each({ name, value => notes.push(note("name", name, value)) })
+    Engine.freeze(page, notes)
+}
+
+/// For `tools/dev.sh release`, which puts the file into the program.
+pub fn write_image() -> bool needs { Engine } {
+    make_image()
+    Engine.write_image(c"image.bin")
+}
+
+/// One line for a value that Blood holds. All of them were kept, and get the same number in a copy.
+priv fn note(kind: str, name: str, value: Value) -> str {
+    let (tag, id) = match value { .Object(id) => ("o", id), .String(id) => ("s", id), _ => return "" }
+    "${kind} ${tag} ${id} ${name}\n"
+}
+
+/// Finds again what Blood holds in a page that is a copy. False if it is none.
+fn Vm.thaw(mut vm: Vm) -> bool needs { Engine } {
+    let bytes: Vec<u8> = []
+    let n = Engine.image_notes(vm.page, mut bytes[..])
+    if n == 0 { return false }
+    bytes = std.Vec.filled(n, 0u8)
+    let _ = Engine.image_notes(vm.page, mut bytes[..])
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        let parts = line.split(" ")
+        if parts.len() < 4 { continue }
+        let id = (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+        let value: Value = if parts[1] == "o" { .Object(id) } else { .String(id) }
+        match parts[0] {
+            "global" => vm.global = value,
+            "host" => vm.host = value,
+            "hook" => vm.hooks.insert(parts[3].clone(), value),
+            "proto" => vm.protos.insert(parts[3].clone(), value),
+            _ => vm.names.insert(parts[3].clone(), value),
+        }
+    }
+    vm.know_natives()
+    true
+}

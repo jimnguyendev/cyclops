@@ -78,14 +78,13 @@ pub const PATIENCE_MS: u64 = 15_000
 /// `seed` should come from the operating system: `crypto.getRandomValues` is derived from it.
 /// A bare machine has no engine. It stands in until there is a page.
 pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false, memory_limit: u64 = PAGE_MEMORY) -> Vm needs { Engine } {
-    let page = if is_bare { 0 } else { Engine.open(memory_limit) }
+    if !is_bare && Engine.is_time_for_image() { make_image() }
+    let page = if is_bare { 0 } else { Engine.open(memory_limit, false) }
     let vm = Vm { page, document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), epoch_ms, fonts: cyclops.paint.Fonts.new(), seed: move seed, memory_limit }
     if page == 0 { return vm }
     vm.limit_time(PATIENCE_MS)
-    vm.global = vm.keep(.Object(Engine.global(page)))
-    vm.host = vm.keep(.Object(Engine.host(page)))
-    vm.install_natives()
-    vm.load_tools(PRELUDE)
+    if !vm.thaw() { vm.load_prelude() }
+    vm.run_hook("wasm", [])
     let address = vm.str_(url)
     vm.run_hook("address", [address])
     vm

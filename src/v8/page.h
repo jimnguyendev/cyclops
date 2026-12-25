@@ -45,6 +45,7 @@ typedef struct Page {
   struct Page *next; uint64_t until, limit_ms, *leash, leash_name;
   volatile int is_stopped; int is_full, was_stopped;
   int64_t weight; /* see `weigh` */
+  bool is_copy; X *model; /* see image.c */
   X *profiler; char *profile;
 } Page;
 
@@ -66,6 +67,15 @@ void forget_modules(Page *p);
 void put(Page *p, const X *object, const char *name, const X *v);
 void fail_with(X *isolate, const char *text);
 X *new_buffers(void);
+void on_native(const X *info);
+void on_own(const X *info);
+void mark_thing(const X *object, uintptr_t word);
+X *open_model(Page *p, uint64_t *params);
+bool use_image(uint64_t *params);
+void read_image(Page *p);
+void find_image(void);
+void close_contents(Page *p);
+void close_rest(Page *p);
 void end_profiler(Page *p);
 void weigh(Page *p, int64_t bytes);
 void watch_begin(Page *p);

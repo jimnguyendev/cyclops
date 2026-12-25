@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and checks without touching the compiler's store in the checkout, so several
-# checkouts can work at the same time.   tools/dev.sh check | build | test [names]
+# checkouts can work at the same time.   tools/dev.sh check | build | release | test [names]
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=${WORK:-/tmp/cyclops-$(printf %s "$here" | cksum | cut -d' ' -f1)}
@@ -17,8 +17,11 @@ blood pkg fetch --offline </dev/null >log.txt 2>&1 || blood pkg fetch </dev/null
 run() { if "$@" </dev/null >log.txt 2>&1; then ok=0; else ok=1; fi; grep -v "^query" log.txt | $trim; return $ok; }
 trim="head -80"
 case "$1" in
-  build)
+  build | release)
     run blood build cyclops.main --release -o ./cyclops
+    if [ "$1" = release ]; then # once more, with the prelude as it is after it has run
+      ./cyclops write-image && mv image.bin src/v8/image.bin && touch src/v8/image.c && run blood build cyclops.main --release -o ./cyclops
+    fi
     said=$(./cyclops js --console /dev/null)
     [ "$said" = "=> undefined" ] || { echo "the prelude is broken: $said"; exit 1; }
     echo "$work/cyclops" ;;

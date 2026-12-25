@@ -4,15 +4,17 @@
 // first it makes simple code, and only for functions that are called, which takes no time.
 (function (host, window) {
 "use strict";
-const { def, isObject } = host;
+const { def } = host;
+// V8 puts a new WebAssembly into every page, also into one that is a copy.
+host.setHook("wasm", () => {
 // These run code on a stack of their own, and V8 already runs on one of ours.
 for (const name of ["promising", "Suspending", "SuspendError"]) delete WebAssembly[name];
 const { Module, CompileError } = WebAssembly;
 // V8 does not count these memories among what may be garbage, and would wait far too long to look.
-const SIZES = new WeakMap(), gone = new FinalizationRegistry((size) => host.weigh(-size.bytes));
+const SIZES = new WeakMap(); let gone;
 const count = (memory) => {
   let size = SIZES.get(memory);
-  if (size === undefined) { SIZES.set(memory, size = { bytes: 0 }); gone.register(memory, size); }
+  if (size === undefined) { gone ??= new FinalizationRegistry((size) => host.weigh(-size.bytes)); SIZES.set(memory, size = { bytes: 0 }); gone.register(memory, size); }
   const bytes = memory.buffer.byteLength;
   if (bytes !== size.bytes) { host.weigh(bytes - size.bytes); size.bytes = bytes; }
 };
@@ -40,5 +42,6 @@ def(WebAssembly, {
   async instantiate(source, imports = undefined) { if (source instanceof Module) { await null; return new Instance(source, imports); } return both(source, imports, "instantiate"); },
   async compileStreaming(source) { return compile(await bytesOf(source, "compileStreaming"), "compileStreaming"); },
   async instantiateStreaming(source, imports = undefined) { return both(await bytesOf(source, "instantiateStreaming"), imports, "instantiateStreaming"); },
+});
 });
 })

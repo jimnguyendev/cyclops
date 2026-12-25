@@ -21,6 +21,8 @@ const sh = (file, ...rest) => { try { return execFileSync(file, rest, { encoding
 const resident = (pid) => Number(sh("ps", "-o", "rss=", "-p", String(pid))) / 1024;
 /** What the system counts against the program. `top` answers at once, `footprint` waits for symbols. */
 const footprint = (pid) => { const m = /([\d.]+)([KMG])/.exec(process.platform === "darwin" ? sh("top", "-l", "1", "-pid", String(pid), "-stats", "mem").trim().split("\n").at(-1) : ""); return m ? Number(m[1]) * { K: 1 / 1024, M: 1, G: 1024 }[m[2]] : resident(pid); };
+/** Milliseconds of processor that the program has used so far. */
+const worked = (pid) => sh("ps", "-o", "time=", "-p", String(pid)).trim().split(":").reduce((all, x) => all * 60 + Number(x), 0) * 1000;
 /** Megabytes that the program has written to disks so far. */
 function written(pid) {
   if (process.platform === "linux") { try { return Number(/^write_bytes: (\d+)/m.exec(readFileSync(`/proc/${pid}/io`, "utf8"))[1]) / 1e6; } catch { return 0; } }
@@ -74,11 +76,10 @@ const scenes = {
   async page(b, note) {
     const dir = mkdtempSync(join(tmpdir(), "cyclops-gauge-"));
     try {
-      const c = await connect(b.url), p = await c.page(); await p.send("Cyclops.startTimes");
+      const c = await connect(b.url), p = await c.page(), before = worked(b.child.pid);
       const [most] = await peak(b.child.pid, async () => { await p.send("Page.navigate", { url }); await pause(5000); });
-      const parts = Object.fromEntries((await p.send("Cyclops.getTimes")).parts.map((x) => [x.name, x.ms]));
-      // Making code counts, and so does looking for garbage: a script that is faster only because others work more is not.
-      note("page: scripts, ms", ["the interpreter", "machine code", "making machine code", "garbage"].reduce((sum, name) => sum + (parts[name] ?? 0), 0));
+      // Of all threads: what is faster only because others work more is not.
+      note("page: processor, ms", worked(b.child.pid) - before);
       note("page: most memory, MB", most); await p.send("HeapProfiler.collectGarbage"); await pause(300); note("page: at rest, MB", footprint(b.child.pid));
     } finally { rmSync(dir, { recursive: true }); }
   },

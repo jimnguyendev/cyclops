@@ -186,12 +186,16 @@ static void gone(const X *info) {
   p->dead[p->dead_len++] = (uint32_t)word;
 }
 bool cyv8_has_thing(uint64_t page, const Value *v) { List *l = &((Page *)page)->things[v->tag - NODE]; return v->id < l->len && l->at[v->id]; }
+/* The number of the thing times 8, plus 2 for a node or 4 for a surface. */
+void mark_thing(const X *o, uintptr_t word) {
+  v8__Object__SetAlignedPointerInInternalField(o, 0, (void *)word, 0);
+  v8__Object__SetAlignedPointerInInternalField(o, 1, 0, 0);
+}
 void cyv8_new_thing(uint64_t page, const Value *v, const Value *proto) {
   Page *p = page_in(page);
   uintptr_t word = (uintptr_t)v->id << 3 | (v->tag == NODE ? 2 : 4);
   const X *o = v8__ObjectTemplate__NewInstance(p->template, p->context);
-  v8__Object__SetAlignedPointerInInternalField(o, 0, (void *)word, 0);
-  v8__Object__SetAlignedPointerInInternalField(o, 1, 0, 0);
+  mark_thing(o, word);
   if (proto->tag == OBJECT) v8__Object__SetPrototype(o, p->context, local_of(p, proto));
   List *l = &p->things[v->tag - NODE];
   while (l->len <= v->id) list_add(l, 0);
