@@ -8,5 +8,7 @@ typedef struct { int file; size_t size; bool is_mapped; } Stored; /* all zero at
 
 /* Whole pages only. Answers how many bytes had to be written, or -1 if all stays as it was. */
 int64_t attic_store(Stored *s, char *at, size_t size, const char *folder);
+/* Writes `size` bytes into a new file, and answers where it is mapped, only for reading, or 0. */
+char *attic_text(const char *text, size_t size, const char *folder);
 /* The memory is gone, or somebody else's. */
 void attic_forget(Stored *s);

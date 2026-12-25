@@ -1,9 +1,11 @@
 /* Memory for the buffers of a page. V8 would take as much as a script asks for. */
 #include "page.h"
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* All buffers of a page together, in bytes. */
@@ -13,7 +15,7 @@
 
 typedef struct Large { struct Large *next; char *at; size_t size; Stored stored; } Large;
 /* The threads that V8 cleans up with give back too. */
-struct Store { pthread_mutex_t lock; size_t used; Large *large; };
+struct Store { pthread_mutex_t lock; size_t used, mapped; Large *large; };
 
 static size_t whole(size_t n) { size_t page = (size_t)sysconf(_SC_PAGESIZE); return (n + page - 1) / page * page; }
 static void *give_large(Store *s, size_t n) {
@@ -50,6 +52,34 @@ X *new_buffers(Store **store) {
   Store *s = *store = calloc(1, sizeof(Store));
   pthread_mutex_init(&s->lock, 0);
   return v8__ArrayBuffer__Allocator__NewRustAllocator(s, &functions);
+}
+
+/* The first `len` bytes of a file as memory: read when somebody looks at them, and the same for all who
+ * have the file. What is written there stays here. The file must not get shorter as long as it is in
+ * use; a new one in its place is fine. 0 if it does not work. */
+uint64_t cyv8_map(const char *name, size_t n, uint64_t len) {
+  char path[1024]; struct stat about; void *at = MAP_FAILED;
+  if (n >= sizeof path || !len) return 0;
+  memcpy(path, name, n); path[n] = 0;
+  int file = open(path, O_RDONLY | O_CLOEXEC);
+  if (file < 0) return 0;
+  if (fstat(file, &about) == 0 && (uint64_t)about.st_size >= len) at = mmap(0, whole(len), PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+  close(file);
+  return at == MAP_FAILED ? 0 : (uint64_t)at;
+}
+static void unmap(void *at, size_t len, void *store) {
+  Store *s = store;
+  munmap(at, whole(len));
+  pthread_mutex_lock(&s->lock); s->mapped -= len; pthread_mutex_unlock(&s->lock);
+}
+/* Makes a buffer of what `cyv8_map` has answered. */
+uint32_t cyv8_mapped(uint64_t page, uint64_t at, uint64_t len) {
+  Page *p = page_in(page); Store *s = p->store;
+  pthread_mutex_lock(&s->lock); s->mapped += len; pthread_mutex_unlock(&s->lock);
+  Shared_ptr b = std__shared_ptr__v8__BackingStore__CONVERT__std__unique_ptr(v8__ArrayBuffer__NewBackingStore__with_data((void *)at, len, unmap, s));
+  uint32_t n = list_add(&p->locals, v8__ArrayBuffer__New__with_backing_store(p->isolate, &b));
+  std__shared_ptr__v8__BackingStore__reset(&b);
+  return n;
 }
 
 /* Memories of WebAssembly are V8's own. The page keeps a number for each. As long as a memory lives it
@@ -102,7 +132,7 @@ uint64_t cyv8_store(uint64_t page, const Value *memories, const char *name, size
 }
 /* How many bytes have a place in a file. Some of them may have been read or changed since. */
 uint64_t cyv8_stored(uint64_t page) {
-  Page *p = (Page *)page; uint64_t n = 0;
+  Page *p = (Page *)page; uint64_t n = p->store->mapped;
   for (Memory *m = p->memories; m; m = m->next) if (m->stored.is_mapped) n += m->stored.size;
   pthread_mutex_lock(&p->store->lock);
   for (Large *l = p->store->large; l; l = l->next) if (l->stored.is_mapped) n += l->stored.size;

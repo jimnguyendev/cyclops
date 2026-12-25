@@ -105,6 +105,25 @@ const cases = {
     const sizes = readdirSync(dir).filter((f) => f.endsWith(".log")).map((f) => statSync(join(dir, f)).size); check(Math.max(...sizes) < 2.5e6, `the logs have ${sizes} bytes`);
     await session(dir, async (c) => { const p = await visit(c); same(await run(p, `return (await done((await open("log")).transaction("s").objectStore("s").get("k"))).slice(-3)`), "x59", "the last value"); same(await p.run("localStorage.k.slice(-3)"), "y59", "the last pair"); });
   },
+  async "a large database stays in its file"(dir) {
+    const FILE = `const sum = async (db) => { let n = 0; for (const r of await all(db, "s")) n = (n * 31 + r.id * r.b[7] + r.b.length) | 0; return [n, await done(db.transaction("s").objectStore("s").count()), (await done(db.transaction("s").objectStore("s").index("k").getAllKeys(3))).length].join(); };`;
+    const look = (p) => run(p, `${FILE} return sum(window.db ??= await open("large"))`), mapped = async (p) => (await p.send("Cyclops.getMemory")).pages[0].parts.find((x) => x.name === "of them in files").bytes;
+    const add = (p, from, to, by) => run(p, `window.db ??= await open("large"); await put(db, "s", ...Array.from({ length: ${to - from} }, (_, i) => ({ id: i + ${from}, k: i % 10, b: new Uint8Array(5000).fill(i + ${by}) })))`);
+    const sums = await session(dir, async (c) => {
+      const p = await visit(c); await run(p, `(await open("large", 1, (db) => db.createObjectStore("s", { keyPath: "id" }).createIndex("k", "k"))).close()`); await add(p, 0, 200, 1); return look(p);
+    });
+    await session(dir, async (c) => {
+      const p = await visit(c), q = await visit(c); same([await look(p), await look(q)], [sums, sums], "after the restart");
+      for (const x of [p, q]) check(await mapped(x) > 1e6, `${await mapped(x)} bytes are in files`);
+      // Written so often that the log is made anew, while both still look at the old one.
+      for (let i = 0; i < 12; i++) await add(i % 2 ? p : q, 100, 220, i); const now = await look(p); check(now !== sums, "nothing was written"); await until(async () => (await look(q)) === now, "the change");
+      const late = await visit(c); same(await look(late), now, "who comes late"); check(await mapped(late) > 1e6, "the new file is not used");
+      await run(late, `const t = db.transaction("s", "readwrite"); t.objectStore("s").delete(IDBKeyRange.upperBound(99)); await over(t)`); const less = await look(late); await until(async () => (await look(p)) === less, "what was deleted");
+      same(less.split(",")[1], "120", "how many are left");
+    }, "kill");
+    for (const f of readdirSync(dir)) if (f.endsWith(".log")) appendFileSync(join(dir, f), Buffer.from([200, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 7]));
+    await session(dir, async (c) => { const p = await visit(c); same((await look(p)).split(",")[1], "120", "with a damaged end"); check(await mapped(p) > 4e5, "it is not mapped"); await add(p, 0, 10, 1); await until(async () => (await look(await visit(c))).split(",")[1] === "130", "all of it"); });
+  },
   async "one browser at a time, and nobody else may read it"(dir) {
     await session(dir, async (c) => { const p = await visit(c); await p.run("localStorage.a = 1"); const r = spawnSync(BIN, ["fetch", site, "--profile-dir", dir], { encoding: "utf8" }); check(r.status === 1 && r.stderr.includes("another browser uses"), `the second said ${r.status} ${r.stderr}`); });
     for (const f of readdirSync(dir)) check((statSync(join(dir, f)).mode & 0o77) === 0, `${f} can be read by others`);

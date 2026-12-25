@@ -126,12 +126,16 @@ const X *v8__Integer__New(X *, int32_t);
 int64_t v8__Integer__Value(const X *);
 const X *v8__String__NewFromUtf8(X *, const char *, int, int);
 const X *v8__String__NewExternalOneByteConst(X *, const void *);
+const X *v8__String__NewExternalOneByte(X *, char *, size_t, void (*)(char *, size_t)); /* the last is called when nobody needs it any more */
+const X *v8__String__NewExternalTwoByte(X *, uint16_t *, size_t, void (*)(uint16_t *, size_t));
+bool v8__String__IsExternal(const X *);
 const X *v8__String__NewFromOneByte(X *, const uint8_t *, int, int);
 const X *v8__String__NewFromTwoByte(X *, const uint16_t *, int, int);
 int v8__String__Length(const X *);
 bool v8__String__ContainsOnlyOneByte(const X *);
 int v8__String__Utf8Length(const X *, X *);
 size_t v8__String__WriteUtf8_v2(const X *, X *, char *, size_t, int, size_t *);
+void v8__String__Write_v2(const X *, X *, uint32_t, uint32_t, uint16_t *, int);
 void v8__String__WriteOneByte_v2(const X *, X *, uint32_t, uint32_t, uint8_t *, int);
 const X *v8__Array__New(X *, int);
 int v8__Object__SetIndex(const X *, const X *, uint32_t, const X *);
@@ -141,6 +145,11 @@ uint32_t v8__Array__Length(const X *);
 bool v8__Array__Iterate(const X *, const X *, int (*)(uint32_t, const X *, void *), void *);
 const X *v8__ArrayBuffer__New__with_byte_length(X *, size_t);
 void *v8__ArrayBuffer__Data(const X *);
+typedef struct { void *a, *b; } Shared_ptr; /* of C++ */
+X *v8__ArrayBuffer__NewBackingStore__with_data(void *, size_t, void (*)(void *, size_t, void *), void *);
+Shared_ptr std__shared_ptr__v8__BackingStore__CONVERT__std__unique_ptr(X *);
+void std__shared_ptr__v8__BackingStore__reset(Shared_ptr *);
+const X *v8__ArrayBuffer__New__with_backing_store(X *, const Shared_ptr *);
 size_t v8__ArrayBuffer__ByteLength(const X *);
 Maybe v8__ArrayBuffer__Detach(const X *, const X *);
 bool v8__ArrayBuffer__IsDetachable(const X *);

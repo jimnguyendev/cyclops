@@ -21,10 +21,13 @@ const script = [
 ].join("\n");
 const picture = Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * 7) & 255));
 const large = (n) => Buffer.alloc(10_000_000, `body ${n} `);
+/** 3 MB of script with little to run in it. With one letter that is not Latin, V8 takes two bytes for each. */
+const long = (word) => `function first() { return "${word}"; }\n${"// Nothing is said here.\n".repeat(125_000)}function last() { return first() + null.x; }\nif (typeof document === "undefined") postMessage(String(first));`;
 const server = createServer((q, r) => {
   const kind = q.url.endsWith(".js") ? "text/javascript" : q.url.startsWith("/bytes") ? "image/x-none" : "text/html";
   r.setHeader("content-type", kind);
   if (q.url === "/a.js") { r.setHeader("content-encoding", "gzip"); r.setHeader("cache-control", "max-age=1000"); return r.end(gzipSync(script)); }
+  if (q.url.startsWith("/long")) { r.setHeader("content-type", "text/javascript; charset=utf-8"); return r.end(long(q.url.includes("wide") ? "số" : "no")); }
   if (q.url === "/bytes") return r.end(picture);
   if (q.url.startsWith("/large")) return r.end(large(q.url.slice(6)));
   r.end(`<!doctype html><meta charset=utf-8><title>${q.url}</title><script src=/a.js></script>`);
@@ -90,6 +93,19 @@ const cases = {
     }
     await p.send("HeapProfiler.collectGarbage"); same(await p.run("where()"), where, "the place of an error"); await p.send("HeapProfiler.collectGarbage"); same(await p.run("what()"), what, "what an error says");
     await p.send("Page.navigate", { url: site + "/other" }); await until(() => p.run("document.title === '/other' && typeof late7 === 'function' && late7(1)"), "the next page");
+  },
+  async "long scripts are not in the heap"(c) {
+    const open = async (path) => { const p = await c.page(site + "/"); await p.run(`new Promise((d) => { const s = document.createElement("script"); s.src = "${path}"; s.onload = () => d(1); document.head.append(s); })`); return p; };
+    const work = (p, path) => p.run(`new Promise((d) => { (window.w ??= []).push(new Worker("${path}")); w.at(-1).onmessage = (e) => d(e.data); })`);
+    const say = (p) => p.run(`(() => { try { last(); } catch (e) { return [String(last), /long\\w*:\\d+:\\d+/.exec(e.stack)[0]].join(); } })()`);
+    for (const [path, word] of [["/long", "no"], ["/longwide", "số"]]) {
+      const first = `function first() { return "${word}"; }`, want = `function last() { return first() + null.x; },${path.slice(1)}:125002:41`, p = await open(path), q = await open(path);
+      same([await work(p, path), await work(p, path)], [first, first], "the workers"); await p.send("HeapProfiler.collectGarbage"); await q.send("HeapProfiler.collectGarbage");
+      const heaps = (await p.send("Cyclops.getMemory")).pages.map((x) => x.parts.find((y) => y.name === "heap").bytes); same(heaps.length, 3, "the page and its workers");
+      check(Math.max(...heaps) < 5e6, `${path}: the heaps have ${heaps} bytes`); same(await say(p), want, "one page");
+      // Who leaves must not take the text away from the others.
+      await c.send("Target.closeTarget", { targetId: p.targetId }); same(await say(q), want, "the other page"); await q.send("Page.reload"); same(await say(await open(path)), want, "a third page");
+    }
   },
 };
 

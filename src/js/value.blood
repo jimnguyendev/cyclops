@@ -48,6 +48,13 @@ fn Vm.put(mut vm: Vm, object: u32, name: str, value: Value) needs { Engine } { E
 /// An `ArrayBuffer`.
 pub fn Vm.new_buffer(mut vm: Vm, bytes: Vec<u8>) -> u32 needs { Engine } { if vm.page == 0 { 0 } else { Engine.buffer(vm.page, bytes[..]) } }
 
+/// The first `size` bytes of a file, as memory. They have to go into a buffer then.
+pub fn map_file(path: str, size: u64) -> Option<u64> needs { Engine } {
+    let at = Engine.map(path, size)
+    if at == 0 { .None } else { .Some(at) }
+}
+pub fn Vm.mapped_buffer(mut vm: Vm, at: u64, size: u64) -> u32 needs { Engine } { if vm.page == 0 { 0 } else { Engine.mapped(vm.page, at, size) } }
+
 // Out of the script
 
 pub fn Vm.truthy(vm: Vm, value: Value) -> bool needs { Engine } {

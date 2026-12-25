@@ -74,10 +74,15 @@ pub shareable extern service Engine {
     fn tidy(page: u64, trees: [u32]) = "cyv8_tidy"
     fn dead(page: u64, mut out: [u32]) -> u32 = "cyv8_dead"
 
+    /// Says where texts of scripts go, see `src/v8/texts.c`
+    fn files(folder: [u8]) = "cyv8_files"
     // Large buffers in files, see `src/v8/attic.c`
     fn store(page: u64, memories: Value, folder: [u8]) -> u64 = "cyv8_store"
     fn stored(page: u64) -> u64 = "cyv8_stored"
     fn runs(page: u64) -> u64 = "cyv8_runs"
+    /// Files as buffers, see `src/v8/buffers.c`
+    fn map(path: [u8], size: u64) -> u64 = "cyv8_map"
+    fn mapped(page: u64, at: u64, size: u64) -> u32 = "cyv8_mapped"
 }
 
 /// What V8 says when it hands the turn back: the value it came to, or which function of the browser
@@ -91,6 +96,9 @@ const THREW: u32 = 1
 const NATIVE: u32 = 2
 /// The script wants to stand still, see `park.blood`.
 const WAITS: u32 = 3
+
+/// Long texts of scripts lie in files in `dir`, see `src/v8/texts.c`.
+pub fn keep_texts_in(dir: str) needs { Engine } { Engine.files(dir) }
 
 /// Has to be called once, before the first page. Unrolling loops goes together with leaving out the
 /// place where a loop finds out that it should stop, and V8 also does that where the loop has no end.

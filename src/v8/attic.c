@@ -63,6 +63,14 @@ static bool write_all(int file, const char *at, size_t n, size_t to) {
   return true;
 }
 
+/* What was written is still in memory, and macOS takes its time with a file that has no name: tens of
+ * megabytes were there after five minutes. Only what is on the disk can be dropped. */
+static void flush(int file) {
+#ifdef __APPLE__
+  fsync(file);
+#endif
+}
+
 /* Writes the pages that are our own, or `all`. */
 static int64_t write_own(int file, char *at, size_t size, bool all) {
   size_t page = (size_t)sysconf(_SC_PAGESIZE); int64_t written = 0;
@@ -95,6 +103,16 @@ int64_t attic_store(Stored *s, char *at, size_t size, const char *folder) {
   /* Nobody could go on if the old pages were gone and the new ones not there. */
   if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, s->file, 0) != at) abort();
   s->is_mapped = true;
+  flush(s->file);
   return written;
 }
 void attic_forget(Stored *s) { if (s->file > 0) close(s->file); s->file = 0; s->size = 0; s->is_mapped = false; }
+
+char *attic_text(const char *text, size_t size, const char *folder) {
+  int file = new_file(folder);
+  if (file < 0) return 0;
+  void *at = write_all(file, text, size, 0) ? mmap(0, size, PROT_READ, MAP_SHARED, file, 0) : MAP_FAILED;
+  if (at != MAP_FAILED) flush(file);
+  close(file);
+  return at == MAP_FAILED ? 0 : at;
+}

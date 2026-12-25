@@ -105,13 +105,17 @@ Try: let `before_collecting` in `page.c` do nothing and run `node tools/houses.m
 
 ### Memory at rest
 
-`src/js/memory.blood`, `src/page/drawer.blood`, `src/v8/attic.c`
+`src/js/memory.blood`, `src/page/drawer.blood`, `src/v8/attic.c`, `src/v8/texts.c`
 
 When a page has nothing to do, V8 is asked to collect garbage and to give memory back. The bodies that a client may ask for with `Network.getResponseBody` lie in a file without a name from the start.
 
 V8 counts its own objects only. The pixels of a canvas and the memory of a WebAssembly program belong to small objects that look cheap to it, so `weigh` tells it what they really take. Without that it would wait far too long to look for garbage.
 
 Some memory is not garbage and still of no use for now. A worker that packs pictures with WebAssembly takes hundreds of megabytes, and such a memory can only grow. When no script has run for 20 seconds, buffers of 4 MB and more are written into a file without a name, and the file is mapped to the place where they were. Scripts and machine code notice nothing: a page of memory that somebody reads comes from the file, and one that somebody writes becomes a copy in memory. The system knows which pages are such copies, and the next time only these are written. Without that a page that is woken every minute for a trifle would write hundreds of gigabytes in a day.
+
+macOS adds a surprise to this. What was written into a file stays in memory until the system finds the time to put it on the disk, and with a file that has no name it finds the time very late. Five minutes after the buffers of a large page were written, 89 MB of them were still there. One `fsync` ends that.
+
+Two more things lie in files because they are large and hardly ever read. V8 keeps the text of every script, as it compiles a function only when it is called. A large app has tens of megabytes of it, twice that with one letter that is not Latin, and again for every worker that runs the same script. Now they all share one file. And the database of a page is a log on the disk already, so a large one is mapped and not read, and all tabs that have it open share the memory.
 
 Try: `node tools/leaks.mjs`, then without `weigh`. And `Cyclops.getMemory` before and after `HeapProfiler.collectGarbage`, which does not wait for the 20 seconds.
 

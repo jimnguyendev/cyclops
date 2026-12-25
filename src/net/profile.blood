@@ -28,6 +28,8 @@ pub struct Log {
     /// The entries, if there is no file.
     priv bytes: Vec<u8>
     pub size: u64
+    /// Where the entries begin in the file, once somebody has looked whether all is well.
+    priv from: u64
     /// How many entries were added since the browser started. Pages use it to tell what they know.
     pub count: u64
     /// Its file could not be written. What came later would not make sense without the lost part.
@@ -48,6 +50,7 @@ pub struct Profile {
 }
 
 priv const HEAD: u64 = 16
+priv const WORTH_A_MAP: u64 = 100_000
 /// What one origin may keep, with a directory and without.
 priv const MOST_ON_DISK: u64 = 1_073_741_824
 priv const MOST_IN_MEMORY: u64 = 268_435_456
@@ -76,7 +79,7 @@ pub fn open_profile(dir: str) -> Profile needs { std.sys.Fs } fails { std.sys.Io
         let start = first_part("${dir}/${entry.name}")?
         let about = if whole(start, 0) is .Some(end) { words(start, HEAD, end) } else { [] }
         if about.len() != 3 { continue }
-        p.logs.push(Log { context: 0, kind: about[0].clone(), origin: about[1].clone(), name: about[2].clone(), file, bytes: [], size: std.sys.Fs.stat("${dir}/${entry.name}")?.len, count: 0, is_broken: false })
+        p.logs.push(Log { context: 0, kind: about[0].clone(), origin: about[1].clone(), name: about[2].clone(), file, bytes: [], size: std.sys.Fs.stat("${dir}/${entry.name}")?.len, from: 0, count: 0, is_broken: false })
     }
     p
 }
@@ -172,6 +175,12 @@ pub fn Profile.find(p: Profile, context: u64, kind: str, origin: str, name: str)
 /// The entries of a log. Of a damaged one, those before the damage.
 pub fn Profile.read(mut p: Profile, i: u64) -> Vec<u8> needs { std.sys.Fs } {
     if p.logs[i].file == 0 { return p.logs[i].bytes.clone() }
+    let bytes = p.whole_file(i)
+    if bytes.is_empty() { bytes } else { bytes[p.logs[i].from..bytes.len()].to_vec() }
+}
+
+/// The file of a log. If it is damaged, it ends before the damage from now on.
+priv fn Profile.whole_file(mut p: Profile, i: u64) -> Vec<u8> needs { std.sys.Fs } {
     let path = p.path(p.logs[i].file)
     let got: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
     let bytes: Vec<u8> = match got {
@@ -191,7 +200,8 @@ pub fn Profile.read(mut p: Profile, i: u64) -> Vec<u8> needs { std.sys.Fs } {
         if mended is .Err(e) { p.complain(i, e) }
     }
     p.logs[i].size = end
-    bytes[start..end].to_vec()
+    p.logs[i].from = start
+    bytes
 }
 
 /// Adds entries to a log, and makes the log if there is none. Answers its place.
@@ -210,7 +220,7 @@ pub fn Profile.add(mut p: Profile, context: u64, kind: str, origin: str, name: s
 priv fn Profile.begin(mut p: Profile, context: u64, kind: str, origin: str, name: str) -> u64 needs { std.sys.Fs } {
     // Only the default context is there again next time, and only for pages that have an origin.
     let has_file = !p.dir.is_empty() && context == 0 && origin != "null"
-    p.logs.push(Log { context, kind: kind.clone(), origin: origin.clone(), name: name.clone(), file: if has_file { p.next } else { 0 }, bytes: [], size: 0, count: 0, is_broken: false })
+    p.logs.push(Log { context, kind: kind.clone(), origin: origin.clone(), name: name.clone(), file: if has_file { p.next } else { 0 }, bytes: [], size: 0, from: 0, count: 0, is_broken: false })
     let i = p.logs.len() - 1
     if has_file {
         p.next += 1
@@ -227,6 +237,7 @@ pub fn Profile.renew(mut p: Profile, i: u64, entries: Vec<u8>) needs { std.sys.F
         return
     }
     let all = entry(0, payload_of([p.logs[i].kind.clone(), p.logs[i].origin.clone(), p.logs[i].name.clone()]))
+    p.logs[i].from = all.len()
     all.append_copy(entries)
     p.logs[i].size = all.len()
     let done: Result<(), std.sys.IoError> = try swap_file(p.path(p.logs[i].file), all)
@@ -258,6 +269,19 @@ pub fn Profile.database(mut p: Profile, context: u64, origin: str, name: str) ->
     let .Some(i) = p.find(context, "database", origin, name) else { return ([], 0) }
     (p.read(i), p.logs[i].count)
 }
+
+/// The file with all of that, where it begins there, and where it ends. Only if it is worth it: a small
+/// one is as well read.
+pub fn Profile.database_file(mut p: Profile, context: u64, origin: str, name: str) -> Option<(str, u64, u64)> needs { std.sys.Fs } {
+    let i = p.find(context, "database", origin, name)?
+    if p.logs[i].file == 0 || p.logs[i].size < WORTH_A_MAP { return .None }
+    if p.logs[i].from == 0 { let _ = p.whole_file(i) }
+    if p.logs[i].is_broken || p.logs[i].from == 0 { return .None }
+    .Some((p.path(p.logs[i].file), p.logs[i].from, p.logs[i].size))
+}
+
+/// How many writes to a database this browser has seen.
+pub fn Profile.seen(p: Profile, context: u64, origin: str, name: str) -> u64 { if p.find(context, "database", origin, name) is .Some(i) { p.logs[i].count } else { 0 } }
 
 /// Adds a transaction. `version` is the one that the database has after it.
 pub fn Profile.write_database(mut p: Profile, context: u64, origin: str, name: str, version: u64, change: Vec<u8>) -> Option<u64> needs { std.sys.Fs } {

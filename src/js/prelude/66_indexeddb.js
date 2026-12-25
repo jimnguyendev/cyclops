@@ -81,6 +81,13 @@ const query = (v, what, required) => {
 // Sorted lists. Records are { key, bytes, keys }: the value as bytes, and under which keys it is in
 // which index, as [index id, keys]. Index entries are { key, primary }.
 
+const NO_KEYS = [];
+/** A record that was read. Its bytes stay in the log, and are only cut out when somebody asks. */
+class Read {
+  constructor(key, log, at, size, keys) { this.key = key; this.log = log; this.at = at; this.size = size; this.keys = keys; }
+  get bytes() { return this.log.subarray(this.at, this.at + this.size); }
+}
+
 /** The first place where `test` no longer holds. */
 const search = (list, test) => { let a = 0, b = list.length; while (a < b) { const m = (a + b) >> 1; if (test(list[m])) a = m + 1; else b = m; } return a; };
 const placeOf = (records, key) => search(records, (r) => compare(r.key, key) < 0);
@@ -161,7 +168,7 @@ const takeOut = (store, r) => {
 };
 const addIndex = (store, index) => {
   store.indexes.set(index.name, index);
-  for (const r of store.records) { const keys = indexKeys(index, host.fromBytes(r.bytes)); if (keys.length) r.keys.push([index.id, keys]); }
+  for (const r of store.records) { const keys = indexKeys(index, host.fromBytes(r.bytes)); if (keys.length) r.keys = [...r.keys, [index.id, keys]]; }
 };
 /** Whether another record already has one of these keys in a unique index. */
 const clashes = (store, index, all, primary) => all.some(([id, keys]) => id === index.id && keys.some((k) => { const list = entriesOf(store, index), i = search(list, (e) => compare(e.key, k) < 0); for (let j = i; j < list.length && compare(list[j].key, k) === 0; j++) if (compare(list[j].primary, primary) !== 0) return true; return false; }));
@@ -205,7 +212,7 @@ const play = (data, bytes) => {
     }
     if (store === undefined) { if (what === "put") at += more[1]; continue; }
     switch (what) {
-      case "put": { const [key, length, keys] = more; putIn(store, { key: fromJson(key), bytes: bytes.subarray(at, at + length), keys: keys.map(([i, k]) => [i, k.map(fromJson)]) }); at += length; break; }
+      case "put": { const [key, length, keys] = more; putIn(store, new Read(fromJson(key), bytes, at, length, keys.length ? keys.map(([i, k]) => [i, k.map(fromJson)]) : NO_KEYS)); at += length; break; }
       case "remove": { const [lower, upper, lowerOpen, upperOpen] = more; takeOut(store, { lower: fromJson(lower), upper: fromJson(upper), lowerOpen, upperOpen }); break; }
       case "next": store.next = more[0]; break;
       case "rename": data.stores.delete(store.name); store.name = more[0]; data.stores.set(store.name, store); break;
@@ -270,6 +277,8 @@ const load = (name, then) => {
   if (found !== undefined || !host.keeps) return then(found);
   host.ask("db.open", { name }, undefined, (what, about, log) => {
     const data = newDatabase(name);
+    // A large log is the file itself, with its name in front. It is not to be written to.
+    if (about.from) log = log.subarray(about.from);
     data.first = data.seen = about.count; data.room = about.room; data.logged = log.length;
     try { for (let at = 0; at < log.length;) { const n = new DataView(log.buffer, log.byteOffset + at).getUint32(0, true); play(data, log.subarray(at + 16, at + 16 + n)); at += 16 + n; } }
     catch (e) { return then(undefined, fault("UnknownError", `Internal error opening the database: ${e}`)); }

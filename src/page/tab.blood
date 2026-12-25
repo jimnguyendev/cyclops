@@ -565,6 +565,11 @@ pub fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Optio
     tab.vm.run_hook("answer", args)
 }
 
+/// The same with a buffer that is there already.
+priv fn Tab.answer_with(mut tab: Tab, key: u64, what: str, json: str, buffer: cyclops.js.Value) needs { cyclops.js.Engine } {
+    tab.vm.run_hook("answer", [.Number((key % 1_000_000).to_f64()), tab.vm.str_(what), tab.vm.str_(json), buffer])
+}
+
 /// Gives the page its copy of the cookies it may see.
 pub fn Tab.show_cookies(mut tab: Tab, shared: Shared) needs { std.sys.Clock, cyclops.js.Engine } {
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(tab.url)
@@ -1147,6 +1152,18 @@ priv fn Tab.keep(mut tab: Tab, shared: Shared, about: std.json.Cursor, key: u64,
     let version = number(about, "version")
     match how {
         "db.open" => {
+            // A large one stays in its file, and all pages that have it open look at the same memory.
+            // Nobody may put another file in its place before it is mapped, hence within the lock.
+            let (file, seen, left) = shared.net.commons.with_mutex { mut c =>
+                let place = c.profile.database_file(context, origin, name)
+                let file: Option<(u64, u64, u64)> = .None
+                if place is .Some(f) && cyclops.js.map_file(f.0, f.2) is .Some(at) { file = .Some((at, f.1, f.2)) }
+                (file, c.profile.seen(context, origin, name), c.profile.room(context, origin))
+            }
+            if file is .Some(f) {
+                let buffer = tab.vm.mapped_buffer(f.0, f.2)
+                return tab.answer_with(key, "end", "{\"count\":${seen},\"room\":${left},\"from\":${f.1}}", .Object(buffer))
+            }
             let (entries, count, room) = shared.net.commons.with_mutex { mut c =>
                 let (entries, count) = c.profile.database(context, origin, name)
                 (entries, count, c.profile.room(context, origin))
