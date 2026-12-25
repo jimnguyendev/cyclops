@@ -17,6 +17,8 @@ pub struct Reader {
     priv is_all: bool
     /// What was written, and where in the source it went. Later places count what was written before.
     priv written: Vec<(u64, str)>
+    /// Places in the source where one text ends and another begins, as in the page.
+    priv seams: Vec<u64>
     /// The script that wrote last, and where it goes on.
     priv writer: u64
     priv place: u64
@@ -36,7 +38,7 @@ pub fn read_start(source: str) -> (cyclops.dom.Document, Reader) {
 
 /// A reader who has not begun. `source` is what the page was made of.
 pub fn Reader.of(source: str, is_all: bool) -> Reader {
-    Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [], parents: [], source: one_line_end(source), is_all, written: [], writer: cyclops.dom.NIL, place: 0 }
+    Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [], parents: [], source: one_line_end(source), is_all, written: [], seams: [], writer: cyclops.dom.NIL, place: 0 }
 }
 
 /// Whether there is something in the beginning of a page that shows or does something.
@@ -79,7 +81,9 @@ pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, sc
     // Until somebody writes, the nodes of a page that came at once have the same numbers here.
     if r.names.is_empty() { r.names = [i for i in 0..size] }
     if !r.names.contains(script) { return .None }
-    if r.writer != script {
+    if r.writer != script || r.b.z.at > r.place {
+        let source = r.source.clone()
+        let (names, parents) = (r.names.clone(), std.mem.take(mut r.parents))
         r.b = Builder.new(cyclops.dom.ROOT, .Initial, true)
         r.document = cyclops.dom.Document.new()
         r.writer = cyclops.dom.NIL
@@ -88,9 +92,11 @@ pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, sc
             let known = r.document.nodes.len()
             r.put(t)
             let made = r.document.nodes.len() - known
-            // A text and the one that follows it are read as one.
-            let goes_on = made > 0 && r.document.nodes[known + made - 1].kind is .Text && r.place < r.source.len() && !r.source[r.place..r.source.len()].starts_with("<")
-            let rest = r.names[known + if goes_on { 1 } else { 0 }..r.names.len()].to_vec()
+            // The page has a text that was written and the one after it as two.
+            r.b.apart = known + made - 1
+            r.seams.push(r.place)
+            r.seams.sort()
+            let rest = r.names[std.num.min(known, r.names.len())..r.names.len()].to_vec()
             r.names.truncate(known)
             for _ in 0..made { r.names.push(cyclops.dom.NIL) }
             r.names.append_copy(rest)
@@ -101,11 +107,13 @@ pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, sc
         let known = r.document.nodes.len()
         let gone = r.names[std.num.min(known, r.names.len())..r.names.len()].to_vec()
         r.names.truncate(known)
+        while r.names.len() < known { r.names.push(cyclops.dom.NIL) }
         // A text that no table can hold stands before it, and so before the script.
         let kept: Set<u64> = Set.new()
         for n in r.names { kept.insert(n) }
         r.free(mut page, gone)
         for n in gone { if n != cyclops.dom.NIL && kept.contains(page.nodes[n].parent) { page.detach(n) } }
+        r.put_back(mut page, source, names, parents)
         // And one before it may have become longer since.
         for e in r.b.open {
             let t = r.document.nodes[e.id].prev
@@ -120,14 +128,48 @@ pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, sc
     .Some(r.hand_over(mut page))
 }
 
+/// An end tag further on has moved what was here already: moves it back, unless a script has moved it.
+/// `names` and `parents` are those of the page as it was read from `source`.
+fn Reader.put_back(r: Reader, mut page: cyclops.dom.Document, source: str, names: Vec<u64>, parents: Vec<u64>) {
+    let strays: Vec<u64> = []
+    for id in 0..r.names.len() {
+        let (n, parent) = (r.names[id], r.document.nodes[id].parent)
+        if n != cyclops.dom.NIL && parent != cyclops.dom.NIL && page.nodes[n].parent != cyclops.dom.NIL && page.nodes[n].parent != r.home_of(parent) { strays.push(id) }
+    }
+    if strays.is_empty() { return }
+    let was = parents.clone()
+    if was.is_empty() {
+        let first = Reader.of(source, true)
+        first.read(source)
+        was = [n.parent for n in first.document.nodes]
+    }
+    for k in 0..strays.len() {
+        let id = strays[strays.len() - 1 - k]
+        let i = names.index_of(r.names[id]) ?? continue
+        if i >= was.len() || was[i] == cyclops.dom.NIL || was[i] >= names.len() || page.nodes[r.names[id]].parent != names[was[i]] { continue }
+        let to = r.home_of(r.document.nodes[id].parent)
+        let next = r.document.nodes[id].next
+        while next != cyclops.dom.NIL && (r.names[next] == cyclops.dom.NIL || page.nodes[r.names[next]].parent != to) { next = r.document.nodes[next].next }
+        let _ = page.insert_before(to, r.names[id], if next == cyclops.dom.NIL { next } else { r.names[next] })
+    }
+}
+
 /// Reads up to the end of `script`, to write there. `false` if that has been passed.
 fn Reader.go_to(mut r: Reader, script: u64) -> bool {
-    if r.writer == script { return true }
+    if r.writer == script && r.b.z.at <= r.place { return true }
     let number = r.names.index_of(script) ?? return false
     if number < r.document.nodes.len() { return false }
-    r.b.is_open = false
     r.b.until = number
-    r.b.run(r.source, mut r.document)
+    r.b.is_open = true
+    r.b.takes_text = true
+    for at in r.seams {
+        if at <= r.b.z.at { continue }
+        r.b.run(r.source[0..at].clone(), mut r.document)
+        if r.b.until == cyclops.dom.NIL { break }
+        r.b.apart = r.document.nodes.len() - 1
+    }
+    r.b.is_open = false
+    if r.b.until != cyclops.dom.NIL { r.b.run(r.source, mut r.document) }
     if r.b.until != cyclops.dom.NIL { return false }
     r.place = r.b.z.at
     r.writer = script
@@ -174,6 +216,7 @@ fn Reader.recognize(mut r: Reader, page: cyclops.dom.Document, here: u64, there:
 priv fn Reader.put(mut r: Reader, text: str) {
     let plain = one_line_end(text)
     r.source = "${r.source[0..r.place]}${plain}${r.source[r.place..r.source.len()]}"
+    r.seams = [if at > r.place { at + plain.len() } else { at } for at in r.seams]
     r.place += plain.len()
     let last = r.written.len() - 1
     r.written[last].1.push(plain)

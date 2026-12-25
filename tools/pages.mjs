@@ -79,6 +79,10 @@ const PAGES = [
     <section id="s"><table><script>document.write("<caption>1</caption>")</script><li><script>document.write("<u>2</u>")</script></table></section><section id="m"><b><dl><dt>1<script>window.runs = (window.runs ?? 0) + 1; document.write("<!--c-->")</script><script>runs++; document.write("<!--c-->")</script><hr></b></dl></section>`,
     ask: `(document.querySelectorAll("script").forEach((e) => e.remove()), [t.rows[0].cells.length, p.innerHTML, d.innerHTML, s.innerHTML, m.innerHTML, runs])`,
     want: [2, "<i>1</i>2", '<a href="x"></a><div><a href="x">1</a><a href="y">2</a></div>', "<li><u>2</u></li><table><caption>1</caption></table>", "<b></b><dl><b></b><dt><b>1<!--c--><!--c--><hr></b></dt></dl>", 2] },
+  { name: "a script that is moved by what it writes runs once", html: `<script>window.log = []</script><section id="a"><b><div>1<script src="/close.js"></script></div><p>2</p></section><section id="b"><b><li><script src="/close.js"></script><script>log.push("in"); document.write("</b>")</script><u>3</u></li></section>
+    <section id="c"><script>document.write("<script>log.push('written'); document.write('<p>')<\\/script>")</script><u>4</u></section><section id="d"><svg><script src="/close.js"></script></svg><u>5</u></section>`,
+    ask: `(document.querySelectorAll("script").forEach((e) => e.remove()), [log, a.innerHTML, b.textContent.trim(), c.innerHTML, d.innerHTML])`,
+    want: [["out", "out", "in", "written"], "<b></b><div><b>1</b></div><p>2</p>", "3", "<p><u>4</u></p>", "<svg></svg><u>5</u>"] },
   { name: "an emoji on a canvas", html: `<canvas id="c" width="60" height="40"></canvas><script>const x = c.getContext("2d"); x.font = "30px Arial"; x.fillText("😀", 5, 30); const d = x.getImageData(5, 5, 30, 30).data; var n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 150 && d[i + 2] < 120) n++;</script>`, ask: `n > 200`, want: true },
 ];
 // The same page in parts, with a pause after each: what is here runs, and the end is as if it had come at once.
@@ -98,7 +102,7 @@ const INNER = {
 const RED = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==", "base64");
 const FILES = {
   "/worker.js": ["text/javascript", `postMessage("started"); importScripts("/one.js", "/two.js"); function onmessage(e) { postMessage(e.data + one + two); }`],
-  "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"], "/late.js": ["text/javascript", `log.push("late " + document.querySelectorAll("p").length)`], "/bad.js": ["text/javascript", "throw new Error('bad')"],
+  "/close.js": ["text/javascript", `log.push("out"); document.write("</b>")`], "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"], "/late.js": ["text/javascript", `log.push("late " + document.querySelectorAll("p").length)`], "/bad.js": ["text/javascript", "throw new Error('bad')"],
   "/later.js": ["text/javascript", `onmessage = (e) => { let said; try { if (e.data[0] === "/") importScripts(e.data); said = globalThis.one + " " + (typeof two === "undefined" ? undefined : two); } catch (x) { said = x.name; } finally { said += ", finally"; } postMessage(e.data + ": " + said); };`],
   "/module.js": ["text/javascript", `import { what } from "/part.js"; onmessage = (e) => postMessage([e.data, what, typeof this]);`], "/part.js": ["text/javascript", `export const what = "imported";`],
   "/red.png": ["image/png", RED], "/open.png": ["image/png", RED], "/add.wasm": ["application/wasm", Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")] };

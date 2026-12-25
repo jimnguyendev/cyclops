@@ -6372,12 +6372,14 @@ const later = (f) => host.setTimer(f, 0, false);
 // Running scripts
 
 const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(jscript|livescript))$/;
+/** The address of a script, or `null`. In an SVG it is in another place. */
+const sourceOf = (s) => isHtml(s, "script") ? attr(s, "src") : attr(s, "href") ?? attr(s, "xlink:href"), hasSource = (s) => sourceOf(s) !== null;
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
 /** Runs the text of a script; its errors belong to the page. With no other script around it (`isAlone`), its promises come before anything else. */
 const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript; host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { const bad = host.load(text, url); if (typeof text !== "string" && bad !== undefined) host.report(bad); } catch (e) { host.report(e); } if (isAlone) host.runJobs(); host.currentScript = before; };
 const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => { const k = host.kindOf(n); return k === 3 || k === 4; }).map(host.data).join("");
 /** Fetches a script. `then(file, url)`, with `null` for the file if it failed. Only the engine gets to read it. */
-const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true, charset: host.encodingName(attr(s, "charset") ?? "") ?? info.charset }); };
+const fetchScript = (s, then) => { const url = isHtml(s, "script") ? s.src : host.resolve(sourceOf(s)), known = sourceOf(s) === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true, charset: host.encodingName(attr(s, "charset") ?? "") ?? info.charset }); };
 const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } runScript(s, text, url, true); host.fire(s, "load", {}); };
 let loadBlockers = 0, isParsed = false, isLoaded = false;
 const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
@@ -6385,16 +6387,16 @@ const inOrder = []; // scripts a page added with `async = false` wait for each o
 const drainOrder = () => { while (inOrder.length && inOrder[0].ready) { const { s, text, url } = inOrder.shift(); finish(s, text, url); pendingLoad(-1); } };
 const startScript = (s) => {
   if (host.started.has(s) || !host.isConnected(s) || host.kind(host.rootOf(s)) === 11 && !host.HOST.has(host.rootOf(s)) || host.infoOf(host.ownerOf(s)).isFrame || host.ownerOf(s) !== document) return;
-  const kind = kindOf(s); if (!has(s, "src") && childText(s) === "") return; host.started.set(s, true);
+  const kind = kindOf(s); if (!hasSource(s) && childText(s) === "") return; host.started.set(s, true);
   if (kind === "data" || (kind === "classic" && has(s, "nomodule"))) return;
   if (kind === "module" || kind === "importmap") { if (kind === "importmap") host.importMap(childText(s)); else runModule(s); return; }
-  if (!has(s, "src")) { runScript(s, childText(s), info.url); return; }
+  if (!hasSource(s)) { runScript(s, childText(s), info.url); return; }
   pendingLoad(1);
   if (host.forcedAsync.get(s) === false && !has(s, "async")) { const item = { s, ready: false }; inOrder.push(item); fetchScript(s, (text, url) => { Object.assign(item, { ready: true, text, url }); drainOrder(); }); }
   else fetchScript(s, (text, url) => { finish(s, text, url); pendingLoad(-1); });
 };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
-const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, has(s, "src") ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (has(s, "src")) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
+const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, hasSource(s) ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (hasSource(s)) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
 /** Style sheets of the page that are on their way. A script waits for those before it. */
 const coming = new Set(); let onStyled, isStarted = false;
 const isUnstyled = () => { for (const e of coming) if (host.isConnected(e)) return true; return false; };
@@ -6463,14 +6465,19 @@ host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.imag
 host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
-  const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
-  if (ahead !== undefined && s === runner && host.isConnected(s)) {
+  // While the page is read, there is one place to write to, also for a script that has been written itself. That one runs before the rest is read.
+  const s = ahead !== undefined && host.isConnected(runner) ? runner : host.currentScript;
+  for (const part of text.split(/(?<=<\/script\s*>)/i)) writeAt(s, part);
+};
+const writeAt = (s, text) => {
+  const isHere = s !== undefined && s !== null && host.isConnected(s), parent = isHere ? host.parent(s) : document.body ?? document.documentElement;
+  if (isHere && s === runner) {
     if (lost !== undefined || !host.isWhole(s, parent, text)) { const parts = host.writeOn(s, text); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
   }
   const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
   if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
-  const nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
-  for (const n of nodes) host.put(parent, n, before);
+  const last = isHere ? WRITTEN.get(s) : undefined; let before = !isHere ? null : last !== undefined && host.parent(last) === parent ? host.next(last) : host.next(s);
+  for (const n of host.childrenOf(f)) { if (isHere) WRITTEN.set(s, n); host.put(parent, n, before); }
 };
 const runInFrame = (doc, text) => { const w = host.infoOf(doc).window; try { new Function("window", "self", "document", "location", "parent", "top", text)(w, w, doc, w.location, window, window); } catch (e) { host.report(e); } };
 const WRITTEN = field(), WRITING = field(), OPENED = field();
@@ -6495,11 +6502,12 @@ const TURN = field(), turn = (c) => TURN.get(c) ?? host.number(c), inTurn = (scr
  * Adds all below `parent` to `all`, each by itself, so that they can go by their numbers.
  */
 const gather = (all, parent, kids, least, next) => {
-  let table = null; const items = [];
+  const items = [], older = []; // `older`: what follows and was read before
   for (const c of kids.toReversed()) {
-    const name = host.name(c), number = Math.max(turn(c), least), below = []; if (name === "table") table = c;
-    if (name !== "script") gather(below, c, host.childrenOf(c), number, null);
-    items.push([{ parent, c, number, before: table !== null && table !== c && turn(table) < number ? table : next }, ...below]);
+    const number = Math.max(turn(c), least), below = [];
+    while (older.length > 0 && older[older.length - 1][1] > number) older.pop();
+    if (host.name(c) !== "script") gather(below, c, host.childrenOf(c), number, null);
+    items.push([{ parent, c, number, before: older.length > 0 ? older[older.length - 1][0] : next }, ...below]); older.push([c, number]);
   }
   for (const list of items.reverse()) for (const item of list) all.push(item);
 };
@@ -6540,8 +6548,8 @@ const readTo = (node) => {
 };
 const whenRead = (s, f) => { const e = placeOf(s); if (unread.has(e)) untilRead.push([e, f]); else f(); };
 /** A script that holds up the reading, until it is here and has run. */
-const holds = (s) => kindOf(s) === "classic" && (!has(s, "nomodule") || host.noModules) && (has(s, "src") ? !has(s, "async") && !has(s, "defer") : childText(s) !== "");
-const askFor = (s) => { host.started.set(s, true); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); } };
+const holds = (s) => kindOf(s) === "classic" && (!has(s, "nomodule") || host.noModules) && (hasSource(s) ? !has(s, "async") && !has(s, "defer") : childText(s) !== "");
+const askFor = (s) => { host.started.set(s, true); if (hasSource(s)) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); } };
 /** How much of the tape and of the queue the script that runs has written itself. `undefined`: none may. */
 let ahead;
 const whileReading = (s, f) => { ahead = info.ready === "loading" ? { nodes: 0, scripts: 0 } : undefined; runner = s; try { f(); } finally { if (lost !== undefined) readAgain(); ahead = runner = undefined; } };
@@ -6585,6 +6593,7 @@ const nested = (parts) => {
     for (const c of host.childrenOf(part)) { host.detach(c); host.place(parent, c, before); } return false;
   });
 };
+const newestIn = (n) => { for (let kids; host.name(n) !== "script" && (kids = host.childrenOf(n)).length > 0; n = kids[kids.length - 1]); return n; };
 /** Puts `parts` on the tape: of each, the node it belongs in, itself, and what it goes before. `waiting`: scripts in them that are in turn already. */
 const hold = (parts, waiting) => {
   if (parts.some(([parent]) => !host.isConnected(parent))) parts = nested(parts);
@@ -6593,7 +6602,7 @@ const hold = (parts, waiting) => {
     isStarted = false; for (const e of host.query(part, "link", true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
     for (const s of sort(part)) waiting.add(s);
     if (waiting.size > 0) for (const s of host.query(part, "script", true)) if (waiting.has(s)) scripts.push(s);
-    const kids = host.childrenOf(part); if (turn(kids[0]) < last) isMixed = true; last = turn(kids[kids.length - 1]);
+    const kids = host.childrenOf(part); if (turn(kids[0]) < last) isMixed = true; last = turn(newestIn(part));
   }
   if (isMixed) { const all = []; for (const [parent, part, before] of parts) gather(all, parent, host.childrenOf(part), 0, before); tape.push(...takeAll(all)); }
   else for (const [parent, part, before] of parts) tape.push(...cut(part, scripts.filter((s) => host.rootOf(s) === part), true, parent, before));
@@ -6601,7 +6610,7 @@ const hold = (parts, waiting) => {
 };
 /** After a script from elsewhere, what is written waits like the rest of the page. */
 const keepBack = (f, parent) => {
-  const all = host.query(f, "script", true).filter(holds), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => has(s, "src")); if (from < 0) return;
+  const all = host.query(f, "script", true).filter((s) => holds(s) && !host.started.has(s)), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => hasSource(s)); if (from < 0) return;
   const scripts = all.slice(from); scripts.forEach(askFor); const rest = cut(f, scripts, isPast, parent);
   tape.splice(read + ahead.nodes, 0, ...rest); ahead.nodes += rest.length; queue.splice(ahead.scripts, 0, ...scripts); ahead.scripts += scripts.length;
 };
@@ -6626,9 +6635,9 @@ const sort = (top) => {
     const kind = kindOf(s); if (kind === "importmap") { host.started.set(s, true); host.importMap(childText(s)); continue; }
     if (kind === "data" || (kind === "classic" && has(s, "nomodule") && !host.noModules)) { host.started.set(s, true); continue; }
     if (kind === "module") { host.started.set(s, true); if (has(s, "async")) { runModule(s); continue; } host.prepareModule(s); deferred.push(s); continue; }
-    if (!has(s, "src") && childText(s) === "") continue;
-    if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => whenRead(s, () => { finish(s, text, url); pendingLoad(-1); })); continue; }
-    (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); askFor(s);
+    if (!hasSource(s) && childText(s) === "") continue;
+    if (hasSource(s) && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => whenRead(s, () => { finish(s, text, url); pendingLoad(-1); })); continue; }
+    (hasSource(s) && has(s, "defer") ? deferred : blocking).push(s); askFor(s);
   }
   return blocking;
 };

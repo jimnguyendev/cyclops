@@ -53,6 +53,8 @@ struct Builder {
     /// Texts below this number that have become longer, and how long they were.
     mark: u64
     grown: Vec<(u64, u64)>
+    /// A text that stays as it is: what follows it gets a node of its own.
+    apart: u64
     /// The script after which to stop. `NIL` once that is done.
     until: u64
 }
@@ -115,7 +117,7 @@ fn Builder.inside(doc: cyclops.dom.Document, parent: u64, into: u64) -> Builder 
 fn Builder.new(root: u64, mode: Mode, runs_scripts: bool) -> Builder {
     Builder {
         z: Tokenizer {}, root, open: [], formatting: [], mode, back_to: mode, templates: [], context: .None, head: cyclops.dom.NIL, form: cyclops.dom.NIL
-        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false, is_open: false, takes_text: false, mark: 0, grown: [], until: cyclops.dom.NIL
+        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false, is_open: false, takes_text: false, mark: 0, grown: [], apart: cyclops.dom.NIL, until: cyclops.dom.NIL
     }
 }
 
@@ -364,7 +366,7 @@ fn Builder.insert_text(mut b: Builder, mut doc: cyclops.dom.Document, text: view
     let spot = b.next_spot(doc)
     if doc.nodes[spot.parent].kind == cyclops.dom.Kind.Document { return }
     let before = if spot.before == cyclops.dom.NIL { doc.nodes[spot.parent].last } else { doc.nodes[spot.before].prev }
-    if before != cyclops.dom.NIL && doc.nodes[before].kind == cyclops.dom.Kind.Text {
+    if before != cyclops.dom.NIL && before != b.apart && doc.nodes[before].kind == cyclops.dom.Kind.Text {
         if before < b.mark && !b.grown.any({ g => g.0 == before }) { b.grown.push((before, doc.nodes[before].text.len())) }
         doc.nodes[before].text.push(text)
         return
