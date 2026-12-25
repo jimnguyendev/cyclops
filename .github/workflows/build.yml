@@ -76,5 +76,7 @@ jobs:
           test -f cyclops-linux-x86_64.tar.gz && test -f cyclops-linux-arm64.tar.gz
           sha256sum cyclops-*.tar.gz > SHA256SUMS
           # A run that is started again, for a machine that came late, adds its files.
-          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes --latest=false
           gh release upload "$GITHUB_REF_NAME" cyclops-*.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
+          # install.sh takes the latest one, so that must have a program for everybody.
+          if test -f cyclops-macos-arm64.tar.gz; then gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --latest; fi
