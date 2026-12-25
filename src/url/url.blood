@@ -6,8 +6,10 @@ pub struct Url {
     /// Host name without the port. Empty for `file`.
     pub host: str
     pub port: u16
-    /// Path and query, always starting with `/`. The fragment never leaves the browser.
+    /// Path and query, always starting with `/`.
     pub path: str
+    /// What follows, with its `#`, or nothing. It never leaves the browser, so `to_text` is without it.
+    pub fragment: str = ""
 }
 
 @derive(Show)
@@ -25,9 +27,10 @@ pub fn parse(text: view str) -> Url fails { BadUrl } {
     if !(scheme is "http" | "https" | "ws" | "wss" | "file") { fail move bad }
     let rest: view str = trimmed[sep + 3..trimmed.len()]
     let end = authority_end(rest)
-    let path = drop_fragment(rest[end..rest.len()])
+    let (path, fragment) = split(rest[end..rest.len()])
     if path.is_empty() || path.byte(0) != '/' { path = "/${path}" }
-    if scheme == "file" { return Url { scheme, host: "", port: 0, path } }
+    path = remove_dots(path)
+    if scheme == "file" { return Url { scheme, host: "", port: 0, path, fragment } }
 
     let authority: view str = rest[0..end]
     // `https://good.example@evil.example/` is a login on evil.example; refuse instead of guessing.
@@ -42,7 +45,7 @@ pub fn parse(text: view str) -> Url fails { BadUrl } {
         if number == 0 || number > 65535 { fail move bad }
         port = number.to_u16()
     }
-    Url { scheme, host, port, path }
+    Url { scheme, host, port, path, fragment }
 }
 
 priv fn authority_end(rest: str) -> u64 {
@@ -52,21 +55,28 @@ priv fn authority_end(rest: str) -> u64 {
     rest.len()
 }
 
-priv fn drop_fragment(path: str) -> str {
-    let end = path.find("#") ?? path.len()
+/// Path with query, and fragment, both as they are written properly.
+priv fn split(text: str) -> (str, str) {
+    let hash = text.find("#") ?? text.len()
+    let fragment = escape(text[hash..text.len()])
+    (escape(text[0..hash]), if fragment == "#" { "" } else { fragment })
+}
+
+/// Spaces and letters beyond ASCII are not allowed on the wire.
+priv fn escape(text: str) -> str {
     let out = ""
     let from: u64 = 0
-    // Spaces and letters beyond ASCII are not allowed on the wire.
-    for i in 0..end {
-        let c = path.byte(i)
+    for i in 0..text.len() {
+        let c = text.byte(i)
         if c > 32 && c < 127 { continue }
-        out.push(path[from..i])
+        // A letter has several bytes, and between them a text cannot be cut.
+        if from < i { out.push(text[from..i]) }
         out.push("%")
         out.push(HEX[(c / 16).to_u64()])
         out.push(HEX[(c % 16).to_u64()])
         from = i + 1
     }
-    out.push(path[from..end])
+    if from < text.len() { out.push(text[from..text.len()]) }
     out
 }
 
@@ -93,7 +103,7 @@ pub fn Url.resolve(base: Url, link: str) -> Url fails { BadUrl } {
     let query = base.path.find("?") ?? base.path.len()
     let base_path: view str = base.path[0..query]
     let joined = if target.is_empty() || target.starts_with("#") {
-        base.path.clone()
+        "${base.path}${target}"
     } else if target.starts_with("/") {
         target.clone()
     } else if target.starts_with("?") {
@@ -101,7 +111,8 @@ pub fn Url.resolve(base: Url, link: str) -> Url fails { BadUrl } {
     } else {
         "${base_path[0..last_slash(base_path) + 1]}${target}"
     }
-    Url { scheme: base.scheme.clone(), host: base.host.clone(), port: base.port, path: remove_dots(drop_fragment(joined)) }
+    let (path, fragment) = split(joined)
+    Url { scheme: base.scheme.clone(), host: base.host.clone(), port: base.port, path: remove_dots(path), fragment }
 }
 
 priv fn last_slash(path: str) -> u64 {

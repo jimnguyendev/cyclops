@@ -57,7 +57,8 @@ pub struct Maker {
 }
 
 /// A page on its way.
-priv struct Arrival { number: u64, visit: Visit, url: str, status: u64, reason: str, headers: Vec<(str, str)>, is_done: bool, body: Vec<u8> }
+/// `fragment` is the end of the address that no server hears of.
+priv struct Arrival { number: u64, visit: Visit, url: str, fragment: str = "", status: u64, reason: str, headers: Vec<(str, str)>, is_done: bool, body: Vec<u8> }
 
 pub struct Stop { pub id: u64, pub url: str, pub title: str, pub number: u64 }
 
@@ -316,6 +317,7 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
         tab.trouble = "net::ERR_INVALID_URL"
         return number
     }
+    arrival.fragment = address.fragment.clone()
     tab.arrival = .Some(move arrival)
     let headers: Vec<(str, str)> = [("Upgrade-Insecure-Requests", "1"), ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")]
     if !visit.referrer.is_empty() { headers.push(("Referer", visit.referrer.clone())) }
@@ -876,6 +878,14 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
     if status is 301 | 302 | 303 | 307 | 308 && cyclops.net.header(lower, "location") is .Some(to) {
         let next: Result<cyclops.url.Url, cyclops.url.BadUrl> = try held.request.url.resolve(to)
         if next is .Ok(address) {
+            if address.fragment.is_empty() { address.fragment = held.request.url.fragment.clone() }
+            if held.request.id % 1_000_000 == 0 {
+                let a = tab.arrival.take()
+                if move a is .Some(x) {
+                    x.fragment = address.fragment.clone()
+                    tab.arrival = .Some(move x)
+                }
+            }
             let request = held.request.clone()
             request.url = address
             shared.net.start(move request)
@@ -907,11 +917,11 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             if is_page && tab.arrival is .Some(_) {
                 let a = tab.arrival.take()
                 if move a is .Some(x) {
-                    x.url = to.clone()
+                    x.fragment = to.fragment.clone()
                     tab.arrival = .Some(move x)
                 }
             }
-            tab.tell(.Sent { id: name, number: key / 1_000_000, url: to, method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
+            tab.tell(.Sent { id: name, number: key / 1_000_000, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
         },
         .Head { status, reason, headers, url, is_redirected, is_kept } => {
             tab.tell(.Got { id: name, number: key / 1_000_000, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept })
@@ -929,7 +939,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                     x.status = status
                     x.reason = reason
                     x.headers = headers
-                    x.url = url
+                    x.url = "${url}${x.fragment}"
                     tab.arrival = .Some(move x)
                 }
                 return

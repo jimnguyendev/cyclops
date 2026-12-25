@@ -39,7 +39,7 @@ pub struct Event { pub owner: u64, pub id: u64, pub kind: EventKind }
 pub enum EventKind {
     Head { status: u64, reason: str, headers: Vec<(str, str)>, url: str, is_redirected: bool, is_kept: bool },
     /// The answer was to ask elsewhere, and that is done now.
-    Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: str, method: str },
+    Redirected { status: u64, reason: str, headers: Vec<(str, str)>, url: str, to: cyclops.url.Url, method: str },
     Data(Vec<u8>),
     /// The rest of the body, or all of it, and the same as it came, if that was packed. `place` is
     /// where it is kept, if it is.
@@ -858,6 +858,8 @@ priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, wor
     if !may_read(r, headers) { return n.tell(r, .Fail("net::ERR_FAILED (blocked by CORS policy)")) }
     let next: Result<cyclops.url.Url, cyclops.url.BadUrl> = try r.url.resolve(location)
     let .Ok(url) = next else { return n.tell(r, .Fail("net::ERR_INVALID_REDIRECT")) }
+    // `/a#here` that moved to `/b` is `/b#here`, unless the server names a place itself.
+    if url.fragment.is_empty() { url.fragment = r.url.fragment.clone() }
     // A site must not be able to point the browser at files of this machine.
     if url.scheme == "file" { return n.tell(r, .Fail("net::ERR_UNSAFE_REDIRECT")) }
     if (status == 303 && r.method != "HEAD") || (status is 301 | 302 && r.method == "POST") {
@@ -868,7 +870,7 @@ priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, wor
     }
     // A password for one server is none of another's business.
     if origin_of(url) != origin_of(r.url) { r.headers.retain { h => cyclops.html.lower(h.0) != "authorization" } }
-    n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.to_text(), method: r.method.clone() })
+    n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.clone(), method: r.method.clone() })
     r.url = url
     r.forget_check()
     n.start_hop(move r, hops)

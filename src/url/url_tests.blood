@@ -30,3 +30,21 @@ test "a host hidden behind a login is refused" {
         assert (try parse(bad)).is_err()
     }
 }
+
+test "letters that are not allowed on the wire" {
+    assert parse("http://h/Trình_duyệt?q=ở#mục")?.path == "/Tr%C3%ACnh_duy%E1%BB%87t?q=%E1%BB%9F"
+    assert parse("http://h/é")?.path == "/%C3%A9"
+    assert parse("http://h/é é%20é")?.path == "/%C3%A9%20%C3%A9%20%C3%A9"
+    assert parse("http://h/😀")?.path == "/%F0%9F%98%80"
+    assert parse("http://h?é")?.path == "/?%C3%A9"
+    assert resolved("http://h/ạ/b", "../ở")? == "http://h/%E1%BB%9F"
+    assert resolved("http://h/", "")? == "http://h/"
+    assert parse("http://h/a/../ạ/./b?x/../y")?.path == "/%E1%BA%A1/b?x/../y"
+}
+
+test "fragments" {
+    let u = parse("http://h/a?q#mục/1")?
+    assert u.fragment == "#m%E1%BB%A5c/1" && u.to_text() == "http://h/a?q"
+    assert u.resolve("#b")?.fragment == "#b" && u.resolve("#b")?.path == "/a?q"
+    assert u.resolve("/c")?.fragment == "" && parse("http://h/#")?.fragment == ""
+}

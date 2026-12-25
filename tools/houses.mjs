@@ -10,6 +10,7 @@ const only = process.argv[2] ?? "";
 const server = createServer((q, r) => {
   r.setHeader("content-type", "text/html");
   if (q.url === "/set") r.setHeader("set-cookie", "from=server; Path=/");
+  if (q.url === "/away") { r.statusCode = 302; r.setHeader("location", Buffer.from("/tới?q=ở").toString("latin1")); return r.end(); }
   r.end(`<!doctype html><title>${q.url}</title><p id=c>${q.headers.cookie ?? "none"}</p>`);
 }).listen(0, "127.0.0.1");
 await new Promise((d) => server.on("listening", d));
@@ -24,6 +25,21 @@ const used = (b) => execFileSync("ps", ["-o", "time=", "-p", String(b.child.pid)
 const isStill = async (b, what) => { await pause(700); const before = used(b); await pause(1000); check(used(b) - before < 0.2, `${what}: it still works, ${(used(b) - before).toFixed(1)} s in one second`); };
 
 const cases = {
+  async "tabs that close while they are profiled"(b, c) {
+    const last = await c.page(site + "/");
+    for (let i = 0; i < 6; i++) { const p = await c.page(site + "/"); await p.run("1"); await p.send("Profiler.start"); await p.run("for (let i = 0; i < 1e7; i++); 1"); if (i % 2) await p.send("Page.navigate", { url: site + "/next" }); await c.send("Target.closeTarget", { targetId: p.targetId }); }
+    await pause(200); same(await last.run("1 + 1"), 2, "the tab that is left");
+  },
+  async "addresses with letters beyond ASCII"(b, c) {
+    // They come from a client, or from a server that sends the browser on. Pages write them down properly themselves.
+    const p = await c.page(), other = await c.page(site + "/other"), at = (path) => until(() => p.run(`document.readyState === "complete" && location.href === ${JSON.stringify(site + path)}`), path);
+    for (const [from, to] of [["/Trình_duyệt", "/Tr%C3%ACnh_duy%E1%BB%87t"], ["/?q=tiếng việt#mục", "/?q=ti%E1%BA%BFng%20vi%E1%BB%87t#m%E1%BB%A5c"], ["/away", "/t%E1%BB%9Bi?q=%E1%BB%9F"]]) { await p.send("Page.navigate", { url: site + from }); await at(to); }
+    // Where a page keeps its place after `#`, that place has to arrive with it.
+    for (const [from, to] of [["/app#/inbox", "/app#/inbox"], ["/away#here", "/t%E1%BB%9Bi?q=%E1%BB%9F#here"]]) { await p.send("Page.navigate", { url: site + from }); await at(to); same(await p.run("location.hash"), to.slice(to.indexOf("#")), "the place"); }
+    same((await p.send("Page.getFrameTree")).frameTree.frame.urlFragment, "#here", "what the client hears"); same(await p.run(`fetch("/x#y").then((r) => r.url)`), site + "/x", "an answer has no place");
+    const { targetId } = await c.send("Target.createTarget", { url: site + "/é" }); check(targetId, "a new tab"); same(await p.run(`fetch("/away").then((r) => r.url)`), site + "/t%E1%BB%9Bi?q=%E1%BB%9F", "fetch");
+    await until(() => other.run("document.title === '/other'"), "the other tab lives on");
+  },
   async "a blank page is only made when somebody needs it"(b, c) {
     // The first question may be any of these, and each finds a whole page.
     const clock = await (await c.page()).run(`(() => { const a = performance.now(), e = Date.now() + 30; while (Date.now() < e); return performance.now() - a; })()`);

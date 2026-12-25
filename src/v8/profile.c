@@ -28,7 +28,9 @@ static int write_heap(Stream *s, void *data, int n) { return 1; }
 static const void *const functions[] = { gone, gone, gone, chunk, write_text, write_heap };
 
 void end_profiler(Page *p) {
-  if (p->profiler) v8__CpuProfiler__Dispose(p->profiler);
+  if (!p->profiler) return;
+  v8__CpuProfiler__StopProfiling(p->profiler, text_of(p, "", 0)); /* or its thread would go on without it */
+  v8__CpuProfiler__Dispose(p->profiler);
   p->profiler = 0;
 }
 void cyv8_profile(uint64_t page) {
