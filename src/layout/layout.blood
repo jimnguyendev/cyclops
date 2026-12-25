@@ -443,7 +443,12 @@ fn Layout.move_by(mut l: Layout, doc: cyclops.dom.Document, node: u64, dx: f64, 
 /// Lays out an element that hangs on `holder`. Without an offset it stays at x, y.
 fn Layout.absolute(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, holder: u64) {
     let look = l.look(doc, e)
+    // Offsets count from the inside of the border.
     let around = l.held(holder)
+    if holder != NIL && holder != WINDOW {
+        let b = l.look(doc, holder).border
+        around = Rect { x: around.x + b.left, y: around.y + b.top, width: std.f64.max(0.0, around.width - b.left - b.right), height: std.f64.max(0.0, around.height - b.top - b.bottom) }
+    }
     let left = l.len(doc, look.left, around.width, look.size)
     let right = l.len(doc, look.right, around.width, look.size)
     let top = l.len(doc, look.top, around.height, look.size)
