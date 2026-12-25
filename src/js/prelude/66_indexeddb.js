@@ -9,6 +9,9 @@
 const { platform, fault, isObject, call, field, expose } = host;
 const { Event, EventTarget } = window;
 const { defineProperty } = Object;
+/** Databases of our own begin with this. */
+host.HIDDEN = "\0";
+let own;
 const build = () => {
 const illegal = () => { throw new TypeError("Illegal constructor"); };
 const later = (f) => host.setTimer(f, 0, false);
@@ -771,14 +774,16 @@ class IDBFactory {
     return request;
   }
   databases() {
-    if (host.keeps) return new Promise((then) => host.ask("db.list", {}, undefined, (what, list) => then(list)));
-    return Promise.resolve([...databases.values()].filter((d) => d.version).map(({ name, version }) => ({ name, version })));
+    const seen = (list) => list.filter((d) => !d.name.startsWith(host.HIDDEN));
+    if (host.keeps) return new Promise((then) => host.ask("db.list", {}, undefined, (what, list) => then(seen(list))));
+    return Promise.resolve(seen([...databases.values()].filter((d) => d.version).map(({ name, version }) => ({ name, version }))));
   }
   cmp(a, b) { const what = "cmp' on 'IDBFactory"; need(2, arguments.length, what); return compare(validKey(a, what), validKey(b, what)); }
 }
 platform(IDBFactory);
-const factory = host.create(IDBFactory.prototype);
+const factory = own = host.create(IDBFactory.prototype);
 defineProperty(window, "indexedDB", { get() { return factory; }, set: undefined, enumerable: true, configurable: true });
 };
-host.lazy("indexedDB IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBDatabase IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue DOMStringList".split(" "), build);
+const make = host.lazy("indexedDB IDBFactory IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBDatabase IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue DOMStringList".split(" "), build);
+host.databases = () => { make(); return own; };
 })

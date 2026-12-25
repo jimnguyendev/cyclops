@@ -77,6 +77,7 @@ host.beWorker = (owner) => {
   class WorkerGlobalScope extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(WorkerGlobalScope);
   class DedicatedWorkerGlobalScope extends WorkerGlobalScope {} platform(DedicatedWorkerGlobalScope);
   for (const k of Object.getOwnPropertyNames(window)) if (/^on/.test(k) ? !HANDLERS.test(k) : NOT_HERE.test(k)) delete window[k];
+  host.giveReaderSync();
   setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
   const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
   /** The bytes of a script. If they have to come from the network the whole machine waits here, see park.blood. */

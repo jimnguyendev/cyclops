@@ -42,7 +42,7 @@ cyclops serve --block-private-networks                    # pages reach the open
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default). Dates are in the time zone of the system, or the one that `TZ` names.
 
-With `--profile-dir`, cookies that have a date, `localStorage` and IndexedDB of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
+With `--profile-dir`, cookies that have a date, `localStorage`, IndexedDB and `caches` of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
 
 Large buffers of a page that sleeps, and bodies that a client may ask for, go into files without a name in the profile or in `/tmp`. They are gone when the browser ends.
 
@@ -98,7 +98,7 @@ Differences of a few milliseconds are noise: Cyclops and obscura start equally f
 
 - **JavaScript:** V8 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (40,368 of 40,660). Another 7,335 were skipped because they need `Temporal`, which is switched off, proposals that no browser has yet, or a test hook that Cyclops does not offer; the list is in `tools/test262.mjs`.
 - **HTML:** parsed by the standard. 1,874 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
-- **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
+- **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, `caches`, and iframes with a JavaScript world of their own.
 - **WebAssembly:** V8's too. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,379 of 36,522 checks, as many as Node.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, `clip-path`, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.

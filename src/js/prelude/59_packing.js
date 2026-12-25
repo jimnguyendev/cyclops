@@ -34,6 +34,7 @@ const freeze = host.freeze = (value, ports = []) => {
     if (host.isClass(v, "Map")) return ["map", [...v].map(([k, x]) => [put(k), put(x)])];
     if (host.isClass(v, "Set")) return ["set", [...v].map(put)];
     if (host.isClass(v, "Error")) return ["error", v.name, v.message, v.stack, Object.hasOwn(v, "cause") ? put(v.cause) : null];
+    if (host.isClass(v, "Module")) return ["module", ...store(new Uint8Array(host.moduleBytes(v)))];
     if (host.isKey(v)) return ["key", ...host.keyParts(v)];
     const image = host.imageParts?.(v); if (image !== undefined) return ["image", ...image.map(put)];
     const known = host.knownParts?.(v); if (known !== undefined) return ["known", ...known];
@@ -56,6 +57,7 @@ const thaw = host.thaw = ({ root, items }, bytes, ports = []) => {
       case "known": return keep(new window[a](...b));
       case "image": return keep(host.imageFrom(...[a, b, c, d].map(get)));
       case "key": return keep(host.keyFrom([a, b, c, d, e]));
+      case "module": return keep(host.moduleFrom(cut(a, b)));
       case "buffer": return keep(cut(a, b).buffer);
       case "date": return keep(new Date(get(a)));
       case "regexp": return keep(new RegExp(a, b));

@@ -91,6 +91,14 @@ class FileReader extends EventTarget {
 }
 host.handlers(FileReader.prototype, ["onload", "onloadstart", "onloadend", "onprogress", "onerror", "onabort"]); platform(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
 const binary = (b) => host.latinText(b.buffer, b.byteOffset, b.length), base64 = (b) => window.btoa(binary(b));
+/** Workers have one that answers at once. */
+host.giveReaderSync = () => {
+  class FileReaderSync {
+    #read(b, how) { if (!host.isBlob(b)) throw new TypeError(`Failed to execute '${how}' on 'FileReaderSync': parameter 1 is not of type 'Blob'.`); return BLOB.get(b).bytes; }
+    readAsText(b, label = "utf-8") { return decode(this.#read(b, "readAsText"), label); } readAsArrayBuffer(b) { return this.#read(b, "readAsArrayBuffer").slice().buffer; } readAsBinaryString(b) { return binary(this.#read(b, "readAsBinaryString")); } readAsDataURL(b) { return `data:${b.type || "application/octet-stream"};base64,${base64(this.#read(b, "readAsDataURL"))}`; }
+  }
+  platform(FileReaderSync);
+};
 
 // FormData
 
@@ -154,6 +162,7 @@ class Response {
 }
 for (const k of ["status", "statusText", "headers", "url", "redirected", "type"]) defineProperty(Response.prototype, k, { get: Object.getOwnPropertyDescriptor({ get [k]() { return RESPONSE.get(this)[k]; } }, k).get, enumerable: true, configurable: true });
 host.mix(Response, Body); platform(Response);
+host.netParts = { REQUEST, RESPONSE, BODY, take, setBody, headersWith };
 
 // Sending
 

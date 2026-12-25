@@ -162,7 +162,7 @@ Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fai
 
 ## 12. What stays
 
-`src/net/profile.blood`, `src/js/prelude/66_indexeddb.js`, `59_packing.js`
+`src/net/profile.blood`, `src/js/prelude/66_indexeddb.js`, `67_caches.js`, `59_packing.js`
 
 Cookies, `localStorage` and databases outlive a page, and with `--profile-dir` the browser. They are kept as logs: a file only ever gets longer, by one entry for each thing that happened. To know what there is now, play the log from its start. A program that is killed while it writes leaves half an entry at the end. The next one sees that the checksum is wrong and cuts it off. Nothing else needs repair. When a log says much more than there is, it is written anew into a second file, which then takes the place of the first.
 

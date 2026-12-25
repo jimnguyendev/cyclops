@@ -70,9 +70,9 @@ const cases = {
     c.raw("Browser.close"); await b.ended;
   },
   async "everything is there after a restart"(dir) {
-    await session(dir, async (c) => { const p = await visit(c, "/set"); await run(p, FILL); await p.run(`localStorage.a = "ă"; localStorage.b = "2"; localStorage.c = "3"; localStorage.removeItem("b"); sessionStorage.s = 1; document.cookie = "script=4; max-age=99"`); await pause(1100); });
+    await session(dir, async (c) => { const p = await visit(c, "/set"); await run(p, FILL); await p.run(`caches.open("kept").then((k) => k.put("/a", new Response("ă", { headers: { "x-b": "c" } }))).then(() => 0)`); await p.run(`localStorage.a = "ă"; localStorage.b = "2"; localStorage.c = "3"; localStorage.removeItem("b"); sessionStorage.s = 1; document.cookie = "script=4; max-age=99"`); await pause(1100); });
     await session(dir, async (c) => {
-      const p = await visit(c); same(await run(p, LOOK), WANT, "the database"); same(await p.run("JSON.stringify(localStorage)"), '{"a":"ă","c":"3"}', "localStorage"); same(await p.run("sessionStorage.length"), 0, "sessionStorage");
+      const p = await visit(c); same(await run(p, LOOK), WANT, "the database"); same(await p.run(`caches.match("/a").then(async (r) => [await caches.keys(), await r.text(), r.headers.get("x-b"), (await indexedDB.databases()).length])`), [["kept"], "ă", "c", 1], "the cache"); same(await p.run("JSON.stringify(localStorage)"), '{"a":"ă","c":"3"}', "localStorage"); same(await p.run("sessionStorage.length"), 0, "sessionStorage");
       const cookies = (await p.run("document.getElementById('c').textContent")).split("; ").sort(); same(cookies, ["script=4", "stays=1"], "the cookies"); same(await p.run("document.cookie"), "script=4", "what the script sees");
       // The key generator goes on where it was.
       same(await run(p, `const db = await open("shop"); await put(db, "things", { name: "d" }); return done(db.transaction("things").objectStore("things").getAllKeys())`), [1, 2, 3, 4], "the next key");

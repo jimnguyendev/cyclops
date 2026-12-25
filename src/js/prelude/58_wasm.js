@@ -10,6 +10,7 @@ host.setHook("wasm", () => {
 // These run code on a stack of their own, and V8 already runs on one of ours.
 for (const name of ["promising", "Suspending", "SuspendError"]) delete WebAssembly[name];
 const { Module, CompileError } = WebAssembly;
+host.moduleFrom = (bytes) => new Module(bytes);
 // V8 does not count these memories among what may be garbage, and would wait far too long to look.
 const SIZES = new WeakMap(), LIVE = new Map(); let gone, last = 0;
 const bufferOf = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer").get;

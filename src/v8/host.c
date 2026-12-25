@@ -159,7 +159,7 @@ static void is_class(Page *p, const X *info) {
   const X *v = v8__FunctionCallbackInfo__Get(info, 0), *name = v8__FunctionCallbackInfo__Get(info, 1);
   static const struct { const char *name; bool (*is)(const X *); } all[] = {
     { "Error", v8__Value__IsNativeError }, { "RegExp", v8__Value__IsRegExp }, { "Date", v8__Value__IsDate }, { "Map", v8__Value__IsMap }, { "Set", v8__Value__IsSet }, { "Promise", v8__Value__IsPromise },
-    { "ArrayBuffer", v8__Value__IsArrayBuffer }, { "SharedArrayBuffer", v8__Value__IsSharedArrayBuffer }, { "Generator", v8__Value__IsGeneratorObject }, { "Proxy", v8__Value__IsProxy },
+    { "ArrayBuffer", v8__Value__IsArrayBuffer }, { "SharedArrayBuffer", v8__Value__IsSharedArrayBuffer }, { "Module", v8__Value__IsWasmModuleObject }, { "Generator", v8__Value__IsGeneratorObject }, { "Proxy", v8__Value__IsProxy },
     { "Boxed", v8__Value__IsStringObject }, { "Boxed", v8__Value__IsNumberObject }, { "Boxed", v8__Value__IsBooleanObject }, { "Boxed", v8__Value__IsSymbolObject }, { "Boxed", v8__Value__IsBigIntObject },
   };
   bool found = false;
@@ -186,6 +186,17 @@ static void source_name(Page *p, const X *info) {
   v8__Function__GetScriptOrigin(f, origin);
   const X *name = v8__ScriptOrigin__ResourceName(origin);
   if (name) answer(info, name);
+}
+/* moduleBytes(module): what it was compiled from. */
+static void module_bytes(Page *p, const X *info) {
+  const X *v = v8__FunctionCallbackInfo__Get(info, 0); size_t len = 0;
+  if (!v8__Value__IsWasmModuleObject(v)) return;
+  X *module = v8__WasmModuleObject__GetCompiledModule(v);
+  const uint8_t *bytes = v8__CompiledWasmModule__GetWireBytesRef(module, &len);
+  const X *b = v8__ArrayBuffer__New__with_byte_length(p->isolate, len);
+  if (len) memcpy(v8__ArrayBuffer__Data(b), bytes, len);
+  v8__CompiledWasmModule__DELETE(module);
+  answer(info, b);
 }
 static void can_move(Page *p, const X *info) { const X *v = v8__FunctionCallbackInfo__Get(info, 0); answer(info, v8__Boolean__New(p->isolate, v8__Value__IsArrayBuffer(v) && v8__ArrayBuffer__IsDetachable(v))); }
 static void encode_text(Page *p, const X *info) {
@@ -220,7 +231,7 @@ typedef void (*Own)(Page *, const X *);
 static const struct { const char *name; Own f; } OWN[] = {
   { "load", load }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
   { "moduleSpace", module_space }, { "onModules", on_modules }, { "isClass", is_class }, { "promiseState", promise_state }, { "sourceName", source_name },
-  { "canMove", can_move }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
+  { "canMove", can_move }, { "moduleBytes", module_bytes }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
 };
 void on_own(const X *info) { OWN[v8__Integer__Value(v8__FunctionCallbackInfo__Data(info))].f(page_of(v8__FunctionCallbackInfo__GetIsolate(info)), info); }
 void install_host(Page *p, const X *host) {

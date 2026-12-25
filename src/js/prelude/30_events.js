@@ -357,7 +357,7 @@ const clone = (value, seen) => {
   if (host.isClass(value, "Map")) { const out = keep(new Map()); for (const [k, v] of [...value]) out.set(clone(k, seen), clone(v, seen)); return out; }
   if (host.isClass(value, "Set")) { const out = keep(new Set()); for (const v of [...value]) out.add(clone(v, seen)); return out; }
   if (host.isClass(value, "Error")) { const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error, out = keep(new C(value.message)); defineProperty(out, "stack", { value: value.stack, writable: true, configurable: true }); if ("cause" in value) defineProperty(out, "cause", { value: clone(value.cause, seen), writable: true, configurable: true }); return out; }
-  if (host.isBlob?.(value) || host.isKey(value)) return value;
+  if (host.isBlob?.(value) || host.isKey(value) || host.isClass(value, "Module")) return value;
   const made = host.cloneKnown?.(value);
   if (made !== undefined) return keep(made);
   const out = keep(isArray(value) ? new Array(value.length) : {});
