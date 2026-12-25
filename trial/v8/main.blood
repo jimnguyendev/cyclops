@@ -1,0 +1,40 @@
+/// Whether Blood and V8 get along: `trial [--pages N] TEXT...`
+namespace trial
+
+shareable extern service Engine {
+    fn start(flags: std.ffi.CStr, ask: fn(f64) -> f64) = "cyv8_start"
+    fn open() -> u64 = "cyv8_open"
+    fn run(page: u64, text: [u8], @ptr mut out: [u8], room: u64) -> i64 = "cyv8_run"
+}
+
+fn answer(n: f64) -> f64 { n * 2.0 }
+
+fn run(page: u64, text: str) -> str needs { Engine } {
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let n = Engine.run(page, bytes[..], mut out[..], 4096)
+    let len = (if n < 0 { 0 - n } else { n } - 1).to_u64()
+    "${if n < 0 { "threw " } else { "" }}${std.text.from_utf8_lossy(out[0..len])}"
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    provide { Engine } {
+        let args = std.os.args()
+        let t0 = std.sys.Clock.now()
+        Engine.start(c"--no-harmony-temporal", answer)
+        let t1 = std.sys.Clock.now()
+        let page = Engine.open()
+        std.sys.Stdio.write_out("start ${(t1 - t0) / 1000} us, first page ${(std.sys.Clock.now() - t1) / 1000} us\n")?
+        for i in 0..args.len() {
+            if args[i] == "pages" {
+                let t = std.sys.Clock.now()
+                for _ in 0..10 { let _ = run(Engine.open(), "1") }
+                std.sys.Stdio.write_out("ten more pages ${(std.sys.Clock.now() - t) / 1000} us\n")?
+                continue
+            }
+            let t = std.sys.Clock.now()
+            let said = run(page, args[i])
+            std.sys.Stdio.write_out("${said}   (${(std.sys.Clock.now() - t) / 1000} us)\n")?
+        }
+    }
+}
