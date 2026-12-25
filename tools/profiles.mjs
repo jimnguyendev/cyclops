@@ -146,6 +146,11 @@ const cases = {
       same((await look(c, "/moving"))[0], "/moved.js", "what moves, at first"); same(await look(c, "/moving"), ["/moved.js?", '{"/fresh.js":1}'], "what has moved");
     });
   },
+  async "what the script of `--eval` writes is kept"(dir) {
+    const write = `localStorage.x = "one"; document.cookie = "two=2; max-age=9999"; const r = indexedDB.open("three", 1); r.onupgradeneeded = () => r.result.createObjectStore("s"); r.onsuccess = () => r.result.transaction("s", "readwrite").objectStore("s").put("in three", 1); 0`;
+    await spawnFetch([site, "--profile-dir", dir, "--eval", write]);
+    await session(dir, async (c) => { const p = await visit(c); same(await run(p, `const db = await open("three"); return [localStorage.x, document.cookie, await all(db, "s")]`), ["one", "two=2", ["in three"]], "the next time"); });
+  },
   async "`fetch` keeps a profile too"(dir) {
     const say = (path) => spawnFetch([site + path, "--text", "--wait", "50", "--profile-dir", join(dir, "new")]); await say("/set"); await pause(1100); same((await say("/")).trim(), "stays=1", "the cookie");
   },
