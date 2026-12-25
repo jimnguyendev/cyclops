@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cyclops: a headless browser written from scratch in Blood</title>
+<title>Cyclops: a headless browser written in Blood</title>
 <meta name="description" content="A small headless browser for agents. Its own HTML parser, CSS, JavaScript engine and network stack, written in Blood. No Chromium, no V8.">
 <meta name="theme-color" content="#140504">
 <meta property="og:title" content="Cyclops">
@@ -130,7 +130,7 @@ footer { padding: 3rem var(--gutter); color: var(--dim); display: flex; flex-wra
   <canvas id="sky" aria-hidden="true"></canvas>
   <div class="pitch">
     <h1 translate="no">Cyclops</h1>
-    <p>A headless browser for agents, written from scratch in Blood.</p>
+    <p>A headless browser for agents, written in Blood.</p>
     <a class="get" href="https://github.com/jimnguyendev/cyclops">Get it on GitHub</a>
   </div>
 </header>
@@ -154,26 +154,27 @@ avoid relying on it for testing and monitoring purposes.
 
 <section id="inside">
   <h2>No Chromium inside</h2>
-  <p>No V8 or WebKit either. Every layer is in the repo, down to the regular expressions. The one borrowed part is TLS, which comes from Blood's own package. Lines of code, layer by layer:</p>
+  <p>V8 runs the scripts, and Blood's own package speaks TLS. Every other layer is in the repo and written from scratch. Lines of code, layer by layer:</p>
   <ul class="beams">
-    <li><h3>JavaScript</h3><div class="beam" style="--n:1.0000">13,421</div><p>Parser, bytecode compiler, virtual machine, garbage collector</p></li>
-    <li><h3>Web APIs</h3><div class="beam" style="--n:0.4027">5,404</div><p>DOM classes, events, fetch, storage, canvas. In JavaScript</p></li>
-    <li><h3>Layout</h3><div class="beam" style="--n:0.1580">2,120</div><p>The cascade, blocks, text, flexbox and grid</p></li>
-    <li><h3>DevTools</h3><div class="beam" style="--n:0.1381">1,853</div><p>Sessions, targets, events and commands</p></li>
-    <li><h3>Network</h3><div class="beam" style="--n:0.0919">1,233</div><p>HTTP/1.1, WebSocket, cookies and CORS in one event loop</p></li>
-    <li><h3>RegExp</h3><div class="beam" style="--n:0.0747">1,003</div><p>Its own parser and matcher, with lookbehind and named groups</p></li>
-    <li><h3>Pages</h3><div class="beam" style="--n:0.0716">961</div><p>Navigation, history, timers, request interception</p></li>
-    <li><h3>CSS</h3><div class="beam" style="--n:0.0538">722</div><p>Style sheets and selectors</p></li>
-    <li><h3>HTML</h3><div class="beam" style="--n:0.0404">542</div><p>Tokenizer, tree builder, entities</p></li>
-    <li><h3>DOM tree</h3><div class="beam" style="--n:0.0344">462</div><p>Nodes, attributes, serialization</p></li>
+    <li><h3>Layout</h3><div class="beam" style="--n:1.0000">7,472</div><p>The cascade, blocks, text, flexbox, grid, and what is painted when</p></li>
+    <li><h3>Web APIs</h3><div class="beam" style="--n:0.7363">5,502</div><p>DOM classes, events, fetch, storage, canvas. In JavaScript</p></li>
+    <li><h3>Painting</h3><div class="beam" style="--n:0.7034">5,256</div><p>Shapes, letters, shadows, images, fonts and PDFs</p></li>
+    <li><h3>DevTools</h3><div class="beam" style="--n:0.3647">2,725</div><p>Sessions, targets, events, commands, and a thread for each tab</p></li>
+    <li><h3>HTML</h3><div class="beam" style="--n:0.2939">2,196</div><p>Tokenizer, tree builder, entities</p></li>
+    <li><h3>Machine</h3><div class="beam" style="--n:0.2915">2,178</div><p>What scripts can ask the browser for</p></li>
+    <li><h3>Network</h3><div class="beam" style="--n:0.2893">2,162</div><p>HTTP/1.1, WebSocket, cookies and CORS in one event loop</p></li>
+    <li><h3>V8 bridge</h3><div class="beam" style="--n:0.2222">1,660</div><p>Pages, values, stacks and the snapshot. In C</p></li>
+    <li><h3>Pages</h3><div class="beam" style="--n:0.1904">1,423</div><p>Navigation, history, timers, request interception</p></li>
+    <li><h3>CSS</h3><div class="beam" style="--n:0.1275">953</div><p>Style sheets and selectors</p></li>
+    <li><h3>DOM tree</h3><div class="beam" style="--n:0.0836">625</div><p>Nodes, attributes, serialization</p></li>
   </ul>
 </section>
 
 <section class="score">
-  <strong>96.0%</strong>
+  <strong>99.3%</strong>
   <div class="words">
     <h2>of the JavaScript conformance tests it runs</h2>
-    <p>37,099 of 38,644 tests from test262, the official suite for the language. Another 9,351 are skipped because they need features that are not there yet.</p>
+    <p>40,368 of 40,660 tests from test262, the official suite for the language. Another 7,335 are skipped: Temporal, proposals that no browser has yet, and what needs a special test hook.</p>
   </div>
 </section>
 
@@ -202,12 +203,11 @@ await page.goto("https://example.com");</pre>
 <section>
   <h2>Its blind spots</h2>
   <ul class="limits">
-    <li>No screenshots. It knows where every box is, but paints nothing.</li>
+    <li>No filters or AVIF images in screenshots.</li>
     <li>No WebGL, audio or video.</li>
     <li>No servers that only offer TLS 1.2.</li>
-    <li>No JavaScript world of its own for an iframe.</li>
     <li>No hiding. <code>navigator.webdriver</code> is true and stays true.</li>
-    <li>No compiler to machine code, so long computations are about three times slower than in V8.</li>
+    <li>No moving animations. An element is shown as it is at the end.</li>
   </ul>
 </section>
 

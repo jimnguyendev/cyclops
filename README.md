@@ -1,10 +1,12 @@
-![Cyclops: a headless browser for agents, written from scratch in Blood](docs/card.jpg)
+![Cyclops: a headless browser for agents, written in Blood](docs/card.jpg)
 
 # Cyclops
 
-A headless browser for agents, written from scratch in [Blood](https://blood-lang.org/). It loads a page, runs its JavaScript and prints the result, or opens a Chrome DevTools Protocol port for Puppeteer and Playwright.
+A headless browser for agents, written in [Blood](https://blood-lang.org/). It loads a page, runs its JavaScript and prints the result, or opens a Chrome DevTools Protocol port for Puppeteer and Playwright.
 
-There is no Chromium, V8 or WebKit inside. The HTML parser, the JavaScript engine, CSS, layout, HTTP, WebSocket and the DevTools protocol are all in this repository. The one library is Blood's own TLS package. The result is a single 6 MB file.
+There is no Chromium or WebKit inside. The HTML parser, the DOM and the web APIs, CSS, layout, painting, HTTP, WebSocket and the DevTools protocol are all in this repository, written from scratch. Two things are not: [V8](https://v8.dev/) runs the scripts, and Blood's own package speaks TLS. The result is a single file of 50 MB, 18 MB to download.
+
+Up to version 0.6.0 the JavaScript engine was written from scratch too, with a compiler to machine code. It is still there to read, in the tag [`v0.6.0`](https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js). Pages were slow with it whenever they had much to compute.
 
 It is young. Read [what does not work](#what-does-not-work) before you depend on it.
 
@@ -20,11 +22,11 @@ curl -fsSL https://github.com/jimnguyendev/cyclops/releases/latest/download/cycl
 
 The Linux programs are built and tested on Ubuntu 22.04 and need its glibc (2.35) or a newer one. On x86-64 they need a processor from 2013 or later (AVX2). `SHA256SUMS` is next to the downloads.
 
-To build it yourself you need [Blood](https://blood-lang.org/) 0.0.22, and Node 22 or newer for the build script and the tests:
+To build it yourself you need [Blood](https://blood-lang.org/) 0.0.22, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8):
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
-tools/dev.sh build          # prints the path of the binary
+tools/dev.sh release        # prints the path of the binary
 ```
 
 ```sh
@@ -38,7 +40,7 @@ cyclops serve --profile-dir ./me                          # keeps cookies and st
 cyclops serve --block-private-networks                    # pages reach the open internet only
 ```
 
-`fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default).
+`fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default). Dates are in the time zone of the system, or the one that `TZ` names.
 
 With `--profile-dir`, cookies that have a date, `localStorage` and IndexedDB of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
 
@@ -69,7 +71,7 @@ await page.waitForURL(/iana/);
 
 Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, request interception, cookies and separate contexts work in both.
 
-Every tab runs on a thread of its own, together with its frames and the windows it opens. While one tab computes, the others answer within a millisecond. A script that never ends is stopped after about five seconds.
+Every tab runs on a thread of its own, together with its frames and the windows it opens. While one tab computes, the others answer within a millisecond. A script that never ends is stopped after 15 seconds.
 
 ## How fast it is
 
@@ -77,34 +79,30 @@ Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0
 
 | | Cyclops | obscura | moli | Chrome |
 | --- | ---: | ---: | ---: | ---: |
-| Install size | **9.4 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
-| Start and print a small page | **11.8 ms** | 18.4 ms | 31.0 ms | 544 ms |
-| Large page, 5,000 elements | **32 ms** | 40 ms | 91 ms | 663 ms |
-| App that renders 2,000 rows | **258 ms** | 2,377 ms | 291 ms | 667 ms |
-| JavaScript computation | 115 ms | **37 ms** | 45 ms | 548 ms |
-| `serve` until the first page answers | **15 ms** | 20 ms | 32 ms | 448 ms |
-| Peak memory, large page | **23 MB** | 49 MB | 58 MB | 210 MB * |
-| Memory with 10 large pages open | 148 MB | 129 MB | **88 MB** | 704 MB |
+| Install size | **49.5 MB** | 142.8 MB | 108.0 MB | 791.4 MB |
+| Start and print a small page | **17.8 ms** | 18.4 ms | 31.0 ms | 522 ms |
+| Large page, 5,000 elements | **35 ms** | 40 ms | 91 ms | 609 ms |
+| App that renders 2,000 rows | **135 ms** | 2,377 ms | 291 ms | 604 ms |
+| JavaScript computation | **35 ms** | 37 ms | 45 ms | 504 ms |
+| `serve` until the first page answers | 23 ms | **20 ms** | 32 ms | 414 ms |
+| Peak memory, large page | **36 MB** | 49 MB | 58 MB | 208 MB * |
+| Memory with 10 large pages open | 97 MB | 129 MB | **88 MB** | 674 MB |
 
 \* Chrome's largest process only. All its processes together take about 1,000 MB.
 
-On the large page the first two are close: the gap is not much larger than the noise.
-
-These are the numbers of 0.4.0. Version 0.6.0 takes 102 MB for ten large pages instead of 148; the times are about the same.
-
-The others use V8. Cyclops has a JavaScript engine of its own, whose compiler to machine code is young, works on ARM processors only, and does much less than V8's. So Cyclops is good at starting, parsing and changing pages, and slow at long computations: small programs that do nothing else take 3 to 19 times as long as in Node. If your pages compute a lot, take a browser with V8. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and more places where it loses.
+Differences of a few milliseconds are noise: Cyclops and obscura start equally fast and compute equally fast. Cyclops and Chrome were measured on 2026-12-25, obscura and moli the day before on the same machine. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and the places where it loses.
 
 ## What works
 
-- **JavaScript:** 97.1% of the [test262](https://github.com/tc39/test262) tests that were run (37,541 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
+- **JavaScript:** V8 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (40,368 of 40,660). Another 7,335 were skipped because they need `Temporal`, which is switched off, proposals that no browser has yet, or a test hook that Cyclops does not offer; the list is in `tools/test262.mjs`.
 - **HTML:** parsed by the standard. 1,874 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
-- **WebAssembly:** all of version 2 with vectors, as machine code on ARM processors and interpreted elsewhere. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
+- **WebAssembly:** V8's too. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,379 of 36,522 checks, as many as Node.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, `clip-path`, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **PDF:** `page.pdf()` and `--pdf FILE`, with print styles, page breaks, links and text that can be searched and copied. The text lies unseen over a picture of the sheet, so letters are pixels when enlarged.
 - **Canvas:** two-dimensional, with real pixels: paths, text, gradients, patterns, shadows, all blend modes, `drawImage`, `getImageData`, `toBlob`, `createImageBitmap` and `OffscreenCanvas`. Pixels of other origins stay unreadable, as in any browser.
-- **Real sites:** on 18 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and Hacker News.
+- **Real sites:** on 20 of 24 public sites it prints at least 97% of the words that Chrome does, among them react.dev, GitHub, MDN, Wikipedia and BBC News. Three of the others answer robots with something else.
 
 ## What does not work
 
@@ -112,7 +110,7 @@ The others use V8. Cyclops has a JavaScript engine of its own, whose compiler to
 - In screenshots: AVIF images and filters. A frame of the same origin stays empty once the page around it has reached into it.
 - Text in the usual fonts needs them on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
-- `importScripts` in a worker cannot wait for the network inside a generator or a callback of a native function.
+- `Temporal`, and the part of WebAssembly that lets a program wait for a promise (JSPI).
 - Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
@@ -124,7 +122,7 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 
 - Blood's TLS package has not been audited and speaks TLS 1.3 only. Do not use Cyclops for accounts you care about.
 - The DevTools port has no password. It listens on 127.0.0.1 and refuses web pages that try to connect, but any program on the same machine can use it.
-- Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop. That stop ends the whole browser, not only the tab. Each page has a memory limit of 512 MB.
+- Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop. That stop ends the whole browser, not only the tab. V8 and the C code around it (`src/v8`) are not checked in this way. A page can take 2 GB for its objects and 2 GB for its buffers.
 
 ## Reading the code
 
@@ -132,22 +130,20 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
-| `src/url` | Addresses | 132 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 2,113 |
+| `src/url` | Addresses | 164 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 2,162 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
-| `src/html` | Bytes to a tree | 2,098 |
+| `src/html` | Bytes to a tree | 2,196 |
 | `src/dom` | The tree | 625 |
-| `src/css` | Style sheets and selectors | 903 |
+| `src/css` | Style sheets and selectors | 953 |
 | `src/layout` | The cascade, the boxes, and what is painted in which order | 7,472 |
-| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,237 |
-| `src/js` | Parser, bytecode compiler, virtual machine, compiler to machine code, garbage collector, built-ins | 23,117 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 7,037 |
-| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter, machine code | 4,572 |
-| `src/machine` | The instructions of ARM processors | 193 |
-| `src/regex` | Regular expressions | 1,068 |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,256 |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot | 1,660 |
+| `src/js` | A page's machine: what scripts can ask the browser for | 2,178 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 5,502 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,441 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,730 |
+| `src/page` | Loading, history, timers | 1,423 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,725 |
 
 ## Tests
 
@@ -162,7 +158,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `tools/` | |
 | --- | --- |
 | `pages.mjs` | Small pages with a known answer |
-| `compare_js.mjs`, `fuzz_js.mjs`, `fuzz_loops.mjs` | The same scripts, and random programs, in Cyclops and in Node |
+| `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
 | `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
 | `boxes.mjs`, `pictures.mjs` | Where everything is and what it looks like, against Chrome |
 | `hostile.mjs` | Pages that try to crash the browser |
@@ -180,4 +176,4 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Marvel or Disney.
+[MIT](LICENSE). The programs also contain V8 and its libraries, whose licenses are in [LICENSES-V8](LICENSES-V8). Not affiliated with Marvel or Disney.

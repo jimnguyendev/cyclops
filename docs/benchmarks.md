@@ -2,12 +2,12 @@
 
 Cyclops against [obscura](https://github.com/h4ckf0r0day/obscura), [moli](https://github.com/lexmount/moli) and headless Chrome.
 
-Measured on 2026-12-24. The machine was in light use: the load average was 3.8 at the start and 5.0 at the end, on 10 cores. Treat differences of a few milliseconds as noise.
+Cyclops and Chrome were measured on 2026-12-25 (load average 1.6 at the start, 6.0 at the end, on 10 cores), obscura and moli on 2026-12-24 (3.8 and 5.0) with the same script on the same machine. Treat differences of a few milliseconds as noise.
 
 ## Running it
 
 ```sh
-tools/dev.sh build                                   # prints the path of the binary
+tools/dev.sh release                                 # prints the path of the binary
 node tools/bench.mjs --ours PATH_TO_BINARY           # 7 runs per cell
 node tools/bench.mjs --ours PATH_TO_BINARY --full    # 21 runs per cell
 ```
@@ -54,7 +54,7 @@ So the outputs are not identical: moli has no text dump, and Chrome's command li
 
 Apple M1 Max, 10 cores, 32 GB, macOS 27.2.1 (arm64), Node 26.15.1.
 
-Cyclops 0.4.0 (release build; its column was measured again later the same day, on the same machine and with two cores kept busy, because the others had company too. On a machine with nothing else to do macOS sometimes puts short programs on its slow cores, and then the large page takes 50 ms instead of 30), obscura 0.2.9, moli 1.1.35, Google Chrome 159.0.8154.113.
+Cyclops with V8 15.8 (the version after 0.6.0), obscura 0.2.9, moli 1.1.35, Google Chrome 159.0.8154.113.
 
 ## Results
 
@@ -64,123 +64,105 @@ Median (minimum). Sizes in MB of 1,000,000 bytes. All four browsers answered eve
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| main binary | 9.4 | 73.3 | 108.0 | 540.4 |
-| whole install | 9.4 | 142.8 | 108.0 | 791.4 |
+| main binary | 49.5 | 73.3 | 108.0 | 540.4 |
+| whole install | 49.5 | 142.8 | 108.0 | 791.4 |
 
 #### Wall time (ms)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 11.8 (11.4) | 18.4 (16.3) | 31.0 (27.6) | 544 (525) |
-| small static page | 11.2 (10.8) | 39.2 (16.9) | 35.3 (28.6) | 562 (538) |
-| large page (5,000 elements, CSS) | 31.9 (31.2) | 40.4 (39.4) | 90.5 (87.3) | 663 (620) |
-| client-rendered app (2,000 rows) | 258 (256) | 2377 (2353) | 291 (272) | 667 (644) |
-| JavaScript compute loops | 115 (114) | 36.9 (33.9) | 45.2 (43.2) | 548 (524) |
-| `serve` to first page evaluated over CDP | 14.9 (14.6) | 20.2 (19.6) | 32.0 (30.7) | 448 (426) |
+| cold start to text of the small page | 17.8 (16.4) | 18.4 (16.3) | 31.0 (27.6) | 522 (500) |
+| small static page | 17.2 (15.8) | 39.2 (16.9) | 35.3 (28.6) | 518 (494) |
+| large page (5,000 elements, CSS) | 34.8 (32.1) | 40.4 (39.4) | 90.5 (87.3) | 609 (581) |
+| client-rendered app (2,000 rows) | 135 (131) | 2377 (2353) | 291 (272) | 604 (587) |
+| JavaScript compute loops | 35.1 (33.4) | 36.9 (33.9) | 45.2 (43.2) | 504 (502) |
+| `serve` to first page evaluated over CDP | 22.8 (22.1) | 20.2 (19.6) | 32.0 (30.7) | 414 (392) |
 
 #### CPU time, user + system (ms, 10 ms steps)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 0 (0) | 0 (0) | 20 (10) | 1470 (1360) |
-| small static page | 0 (0) | 20 (0) | 20 (20) | 1460 (1340) |
-| large page (5,000 elements, CSS) | 20 (20) | 40 (40) | 80 (70) | 1700 (1650) |
-| client-rendered app (2,000 rows) | 240 (240) | 2390 (2360) | 270 (250) | 1690 (1660) |
-| JavaScript compute loops | 100 (100) | 30 (20) | 40 (30) | 1480 (1450) |
+| cold start to text of the small page | 0 (0) | 0 (0) | 20 (10) | 1340 (1270) |
+| small static page | 0 (0) | 20 (0) | 20 (20) | 1340 (1280) |
+| large page (5,000 elements, CSS) | 20 (20) | 40 (40) | 80 (70) | 1590 (1570) |
+| client-rendered app (2,000 rows) | 140 (130) | 2390 (2360) | 270 (250) | 1580 (1560) |
+| JavaScript compute loops | 20 (20) | 30 (20) | 40 (30) | 1380 (1350) |
 
 #### Peak resident memory of the largest process (MB)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| cold start to text of the small page | 14.8 (14.6) | 27.6 (27.5) | 37.2 (37.1) | 201.7 (200.5) |
-| small static page | 14.5 (14.5) | 27.6 (27.5) | 42.0 (41.9) | 201.0 (199.2) |
-| large page (5,000 elements, CSS) | 22.9 (22.2) | 48.7 (48.6) | 58.4 (58.3) | 209.7 (207.6) |
-| client-rendered app (2,000 rows) | 73.8 (73.6) | 51.2 (51.1) | 59.7 (59.4) | 206.1 (205.9) |
-| JavaScript compute loops | 61.8 (61.8) | 44.0 (43.6) | 58.2 (58.1) | 200.8 (200.0) |
+| cold start to text of the small page | 21.7 (21.6) | 27.6 (27.5) | 37.2 (37.1) | 201.7 (198.8) |
+| small static page | 20.4 (20.3) | 27.6 (27.5) | 42.0 (41.9) | 200.5 (199.1) |
+| large page (5,000 elements, CSS) | 36.2 (36.1) | 48.7 (48.6) | 58.4 (58.3) | 207.5 (207.2) |
+| client-rendered app (2,000 rows) | 50.3 (50.2) | 51.2 (51.1) | 59.7 (59.4) | 205.8 (205.7) |
+| JavaScript compute loops | 42.1 (42.1) | 44.0 (43.6) | 58.2 (58.1) | 200.6 (200.0) |
 
 #### Headless Chrome, all processes (sampled)
 
 | | resident memory, CPU time |
 |---|---:|
-| cold start | 757.6 MB resident, 1370 ms CPU |
-| small static page | 780.5 MB resident, 1390 ms CPU |
-| large page (5,000 elements, CSS) | 1017.1 MB resident, 1610 ms CPU |
-| client-rendered app (2,000 rows) | 1067.1 MB resident, 1630 ms CPU |
-| JavaScript compute loops | 706.9 MB resident, 1370 ms CPU |
+| cold start | 770.9 MB resident, 1270 ms CPU |
+| small static page | 750.6 MB resident, 1260 ms CPU |
+| large page (5,000 elements, CSS) | 1041.4 MB resident, 1550 ms CPU |
+| client-rendered app (2,000 rows) | 1032.6 MB resident, 1520 ms CPU |
+| JavaScript compute loops | 736.1 MB resident, 1250 ms CPU |
 
 #### Memory of `serve` with the large page open (MB, all processes)
 
 | | cyclops | obscura | moli | chrome |
 |---|---:|---:|---:|---:|
-| 1 page, physical footprint | 21.5 (21.3) | 28.9 (28.5) | 17.0 (16.9) | 278.9 (278.4) |
-| 10 pages, physical footprint | 148.2 (147.5) | 129.1 (126.9) | 87.8 (87.7) | 704.3 (688.9) |
-| 1 page, sum of resident sizes | 28.9 (28.6) | 53.7 (53.5) | 65.3 (65.3) | 1025.0 (1021.1) |
-| 10 pages, sum of resident sizes | 160.3 (159.6) | 147.3 (145.2) | 135.6 (135.6) | 2191.7 (2180.5) |
+| 1 page, physical footprint | 14.7 (14.7) | 28.9 (28.5) | 17.0 (16.9) | 278.9 (278.4) * |
+| 10 pages, physical footprint | 96.5 (96.5) | 129.1 (126.9) | 87.8 (87.7) | 674.0 (669.8) |
+| 1 page, sum of resident sizes | 37.7 (37.7) | 53.7 (53.5) | 65.3 (65.3) | 1025.5 (1024.5) |
+| 10 pages, sum of resident sizes | 128.1 (127.9) | 147.3 (145.2) | 135.6 (135.6) | 2197.5 (2191.1) |
 | processes with 10 pages | 1 | 1 | 1 | 20 |
+
+\* From the day before; on 2026-12-25 this one measurement of Chrome failed.
 
 All four fetched the style sheet, the script and the JSON. Chrome also asked for a favicon.
 
 ## Where Cyclops loses
 
-1. **Computation.** 115 ms against 37 ms for obscura and 45 ms for moli. Both use V8, which compiles JavaScript to machine code. Cyclops 0.4.0 ran bytecode in an interpreter. The longer a page computes, the wider the gap. See the next section for 0.6.0.
-2. **Memory with many pages.** Ten large pages take 148 MB against 88 MB for moli and 129 MB for obscura. Every page has its own copy of the objects that the web APIs are made of, and each tab has a thread whose freed memory stays with it. One page takes less than in obscura, because the program around it is small.
-3. **Memory of scripts that make many objects.** The client-rendered app peaks at 74 MB against 51 MB and 60 MB. The garbage collector waits until 48 MB have been handed out.
+1. **Memory with many pages.** Ten large pages take 97 MB against 88 MB for moli.
+2. **`serve` until the first page answers.** 23 ms against 20 ms for obscura.
+3. **Pages with many large pictures.** Their buffers stay in memory while the page is quiet, see the [roadmap](roadmap.md).
 
 ## Where it wins
 
-It is one file of 9 MB. It starts faster than the others, and answers a client first. On the large page it is a little ahead of obscura, at less than half the memory. The client-rendered app takes 258 ms, close to moli and ten times faster than obscura 0.2.9.
+The client-rendered app takes 135 ms, half the time of moli. The large page is a little ahead of obscura, with less memory. The program is less than half the size of the others.
 
-## JavaScript against Node
+## Before and after V8
 
-Version 0.6.0 compiles to machine code on ARM processors. Node 26.15.1, 2026-12-25, same machine; the best of 4 runs of the whole program, less the time of an empty one, in ms.
+Version 0.6.0 had a JavaScript engine of its own. `tools/gauge.mjs` on the last build with it and on this one, median of 3:
 
-| Program | Node | Cyclops | |
-|---|---:|---:|---:|
-| sums of square roots | 22 | 68 | 3.1x |
-| a `Map` with 200,000 strings as keys | 176 | 637 | 3.6x |
-| `JSON` there and back | 87 | 324 | 3.7x |
-| sorting 300,000 numbers | 301 | 1,663 | 5.5x |
-| a hash over bytes | 27 | 180 | 6.6x |
-| `map`, `filter`, `reduce` | 144 | 1,074 | 7.4x |
-| building and splitting strings | 35 | 275 | 8.0x |
-| recursion, `fib(32)` | 21 | 280 | 13.4x |
-| 5 million small objects | 20 | 376 | 18.7x |
-
-Programs this short are about the worst case: a part of the time goes into making the machine code, on the same thread. V8 has several compilers, threads for them, and leaves out objects that nobody keeps.
-
-## Against its own past
-
-The same script, on a build from before the work on speed and on this one. The old numbers come from a busier machine (load 14 to 25), which explains a part of the difference but not most of it.
-
-| | before | now |
+| | own engine | V8 |
 |---|---:|---:|
-| cold start to text | 54.7 ms | 11.8 ms |
-| large page | 78.3 ms | 31.9 ms |
-| client-rendered app | 3,733 ms | 258 ms |
-| compute | 290 ms | 115 ms |
-| `serve` to first page | 85.0 ms | 14.9 ms |
-| 1 large page open | 45.0 MB | 21.5 MB |
-| 10 large pages open | 219.6 MB | 148.2 MB |
+| opening nextjs.org/docs, time of the processor | 1,630 ms | 1,060 ms |
+| the same page, most memory | 169 MB | 150 MB |
+| the same page, quiet | 102 MB | 59 MB |
+| four photos packed by workers | 216 ms | 136 ms |
+| the page with the photos, quiet | 111 MB | 139 MB |
+| calls of small functions | 20 ms | 9 ms |
+| making objects | 37 ms | 4 ms |
+| building strings | 58 ms | 3 ms |
+| `map`, `filter` and sorting | 119 ms | 37 ms |
 
-"Now" is 0.4.0. Version 0.6.0, measured alone on 2026-12-25 with a load of 8, needs less memory: 13.6 MB with one large page open and 101.7 MB with ten. The times are the same or a little longer, up to 20 ms for the first page of `serve`. Its memory was read with `top`, because `footprint` did not answer on that day.
+What it costs: the program has 49.5 MB instead of 9.4, starts 6 ms later, and a small page takes 20 MB instead of 15.
 
 ## Real sites
 
-Each page was loaded once with `cyclops fetch URL --text` and compared with the text Chrome shows. The share is the part of Chrome's different words that Cyclops printed too. Time includes the network, and test262 was running next to it, so read it only as an order of magnitude.
+Each page was loaded once with `cyclops fetch URL --text` and compared with the text Chrome shows. The share is the part of Chrome's different words that Cyclops printed too. Time includes the network, so read it only as an order of magnitude.
 
 | Site | Words found | Time |
 |---|---:|---:|
-| react.dev, en.wikipedia.org, docs.python.org, developer.mozilla.org, news.ycombinator.com, lobste.rs, rust-lang.org, go.dev, quotes.toscrape.com/js, todomvc.com (React), vite.dev, github.com (a repository), tailwindcss.com, svelte.dev | 100% | 0.6 to 5.3 s |
-| vuejs.org, nextjs.org/docs | 99% | 1.1 to 3.5 s |
-| excalidraw.com | 98% | 4.5 s |
-| blood-lang.org | 97% | 8.7 s |
-| preactjs.com | 96% | 2.4 s |
-| angular.dev | 87% | 6.5 s |
-| bbc.com/news | 48% | 10.7 s |
+| react.dev, en.wikipedia.org, docs.python.org, developer.mozilla.org, lobste.rs, rust-lang.org, go.dev, quotes.toscrape.com/js, todomvc.com (React), vite.dev, github.com (a repository), tailwindcss.com, svelte.dev, angular.dev, preactjs.com, bbc.com/news | 100% | 0.8 to 6.4 s |
+| vuejs.org, nextjs.org/docs | 99% | 1.1 to 2.4 s |
+| excalidraw.com | 98% | 1.0 s |
+| blood-lang.org | 97% | 5.4 s |
+| vnexpress.net | 58 to 96% | 8 to 20 s |
 | npmjs.com | 30% | bot check |
+| news.ycombinator.com | 21% | too many requests that day |
 | stackoverflow.com | 0% | bot check |
-| vnexpress.net | 0% | over 30 s |
-
-bbc.com sometimes hangs up on the TLS greeting; then nothing comes. vnexpress.net keeps the interpreter busy for about a minute, and the comparison gives up after 30 seconds.
 
 Words say nothing about looks or about whether every button works. Sites change, so the table will age.

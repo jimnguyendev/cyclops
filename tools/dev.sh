@@ -20,7 +20,10 @@ case "$1" in
   build | release)
     run blood build cyclops.main --release -o ./cyclops
     if [ "$1" = release ]; then # once more, with the prelude as it is after it has run
-      ./cyclops write-image && mv image.bin src/v8/image.bin && touch src/v8/image.c && run blood build cyclops.main --release -o ./cyclops
+      ./cyclops write-image
+      mv image.bin src/v8/image.bin && touch src/v8/image.c
+      run blood build cyclops.main --release -o ./cyclops
+      strip cyclops 2>/dev/null; [ "$(uname -s)" != Darwin ] || codesign -f -s - cyclops 2>/dev/null
     fi
     said=$(./cyclops js --console /dev/null)
     [ "$said" = "=> undefined" ] || { echo "the prelude is broken: $said"; exit 1; }

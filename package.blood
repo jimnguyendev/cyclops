@@ -1,4 +1,4 @@
-/// cyclops: a small headless browser, written from scratch to learn Blood and how browsers work.
+/// cyclops: a small headless browser, written to learn Blood and how browsers work.
 Package {
     name: "cyclops"
     entry: "cyclops.main"
@@ -6,7 +6,8 @@ Package {
     // V8 is a library in C++, and `src/v8` says in C what we want of it. `tools/dev.sh` fetches it.
     ffi: Ffi {
         symbols: ["cyv8_*", "memmove", "dlsym", "getenv", "setenv", "@indirect"]
-        common: Link { c_sources: ["src/v8/fiber.c", "src/v8/value.c", "src/v8/page.c", "src/v8/host.c", "src/v8/watch.c", "src/v8/temporal.c", "src/v8/buffers.c", "src/v8/profile.c", "src/v8/image.c"], include_dirs: ["src/v8"], lib_dirs: ["vendor/lib"], libs: ["cyv8engine", "c++"] }
+        common: Link { c_sources: ["src/v8/fiber.c", "src/v8/value.c", "src/v8/page.c", "src/v8/host.c", "src/v8/watch.c", "src/v8/unused.c", "src/v8/buffers.c", "src/v8/profile.c", "src/v8/image.c"], include_dirs: ["src/v8"], lib_dirs: ["vendor/lib"], libs: ["cyv8engine"] }
+        macos: Link { libs: ["c++"] }
     }
     deps: [
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

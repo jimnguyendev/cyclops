@@ -87,49 +87,39 @@ Try: switch the memory in `Layout.block` off and time a page with deeply nested 
 
 ## 7. JavaScript
 
-`src/js`
+`src/v8`, `src/js`
 
-1. `lexer.blood` turns text into tokens and `parser.blood` turns tokens into a syntax tree (`ast.blood`). `early.blood` reports the errors that must show before anything runs.
-2. `compiler.blood` and `compile_expr.blood` turn the tree into instructions for a stack machine (`ops.blood`).
-3. `fuse.blood` joins instructions that often follow each other, such as "read a variable, read a number, add".
-4. `simple.blood` runs the instructions that need only the stack. `interp.blood` runs all the others.
-   `compile_eval.blood` is for direct `eval`, whose code sees the variables around the call: the compiler notes which ones are visible at that place.
-5. `shapes.blood` stores objects. Two objects with the same names in the same order share one list of names, so a lookup that worked once can be repeated without searching.
-6. `gc.blood` finds what nobody can reach any more.
+V8 runs the scripts. It is a library in C++, and Blood can only call C, so `src/v8` stands between them. `v8.h` lists what we use of it, `page.c` opens and closes pages, `value.c` carries values across, and `host.c` has what only V8 knows, such as what a promise has come to.
 
-Values, objects and strings live in vectors of the machine and refer to each other by number. A closure keeps the variables it uses in cells; all other variables stay on the stack.
+Three things there are worth a look:
 
-`tools/fuzz_js.mjs` writes random programs and compares the results with Node. It found more mistakes than all the hand-written tests together.
+- **Scripts that wait.** `importScripts` in a worker has to stop in the middle of a script until the network has answered, while the thread has other tabs to run. V8 cannot lay a script aside. So every page has a stack of its own (`fiber.c`), and leaving a script means switching to another stack: a dozen registers are saved and a dozen others taken. V8 knows of one stack for each thread and stops the program when it finds itself elsewhere, so `page.c` has to tell it where it is before every garbage collection.
+- **Scripts that do not end.** A second thread looks ten times a second whether a page has been running for more than 15 seconds and tells V8 to stop it (`watch.c`).
+- **Nodes and their objects.** An element has two halves: the node in the tree of Blood, and the object that scripts see. Each keeps the other alive, and no garbage collector sees both. When a page has made much, `Vm.tidy` (`src/js/memory.blood`) looks at the trees that are not in the document, asks V8 which of their objects nobody else holds, and drops both halves.
 
-Try: run `node tools/fuzz_js.mjs` after changing one operator in `calculate_other` and see how it reports the difference.
+Until version 0.6.0 there was an engine of our own here: a parser, a compiler to bytecode, an interpreter, a garbage collector, and a compiler to machine code by lazy basic block versioning. It passed 97% of test262 and taught a lot, and pages that compute took 3 to 19 times as long as in Node. It is in the tag `v0.6.0`, with the tour that goes through it.
 
-### Machine code
+`tools/fuzz_js.mjs` writes random programs and compares the results with Node. With V8 on both sides it now tests the way between V8 and Blood.
 
-`src/js/hot.blood`, `grow.blood` and what begins with `grow_`, `src/machine`
-
-A piece of code that runs often becomes machine code. `grow.blood` follows the bytecode from where it is hot, one straight run after the other, and knows on the way what kind of value is in each place. Where it does not know, it asks once and remembers the answer (`ask.blood`). So the same bytecode can be there several times, each for other kinds of values. This is lazy basic block versioning, by Maxime Chevalier-Boisvert and Marc Feeley (2015).
-
-If an answer is one that never came before, the code stops, puts all values back where the interpreter expects them (`saved.blood`), and the interpreter goes on. Short functions are copied to where they are called. For others there is a real call, see `far.blood`.
-
-This is the only part that Blood's checks do not cover. So it has more tests than any other: `tools/fuzz_loops.mjs` writes programs full of loops, exceptions and changing types and compares with Node. `cyclops js --eager` compiles everything at once, and `--cramped` leaves so little room that code is thrown away all the time. `--machine` prints what was made and why it stopped.
+Try: let `before_collecting` in `page.c` do nothing and run `node tools/houses.mjs`.
 
 ### Memory at rest
 
-`src/js/memory.blood`, `shelf.blood`, `attic.blood`, `src/page/drawer.blood`
+`src/js/memory.blood`, `src/page/drawer.blood`
 
-When a page has nothing to do, garbage is collected and the lists of the heap give back their free ends. The text of its scripts goes into a file without a name, and is read from there when somebody needs it. The bodies that a client may ask for with `Network.getResponseBody` lie in such a file from the start.
+When a page has nothing to do, V8 is asked to collect garbage and to give memory back. The bodies that a client may ask for with `Network.getResponseBody` lie in a file without a name from the start.
 
-The memory of a WebAssembly program can only grow, and a worker that has packed a picture keeps hundreds of megabytes for the next one. When nothing has run in a page or a worker for 20 seconds, its large buffers go into such files too. The next task gets them back before it begins, which takes about a tenth of a second for 600 MB. This needs a folder on a real disk: the one of `--profile-dir`, or `/tmp`. The file loses its name as soon as it is open and only this user could read it, but while a worker sleeps its bytes, parts of pictures for example, are on that disk. A page that wakes its workers soon after has to wait twice as long the next time, up to an hour, so that the disk is not written to all the time.
+V8 counts its own objects only. The pixels of a canvas and the memory of a WebAssembly program belong to small objects that look cheap to it, so `weigh` tells it what they really take. Without that it would wait far too long to look for garbage.
 
-Try: `cyclops js --machine tools/loops/far.js`, then `node tools/files.mjs`.
+Try: `node tools/leaks.mjs`, then without `weigh`.
 
 ## 8. The prelude
 
 `src/js/prelude`
 
-Much of a browser is easier to write in JavaScript than in Blood: `Array.prototype.map`, events, `fetch`, form controls, IndexedDB. These files run in every page before its first script. They get an object `host` with raw functions of the engine, which the page never sees.
+Much of a browser is easier to write in JavaScript than in Blood: events, `fetch`, form controls, IndexedDB. These files run in every page before its first script. They get an object `host` with raw functions of the browser, which the page never sees.
 
-The prelude is 600 KB. Compiling it for every page took two thirds of the time a page needed to start. So the build runs it once and keeps what came out of it in the program: the bytecode as constant tables, which all pages read and nobody copies, and the heap as text, which a new page unpacks (`image.blood`). A page starts in 3 to 4 ms instead of 9. V8 calls the same idea a startup snapshot. It works only if the prelude never looks at the page while it starts, and a test makes sure of that.
+The prelude is 600 KB, and running it takes 18 ms. So the build runs it once, V8 writes the whole page down as a snapshot, and the program carries that (`src/v8/image.c`, `src/js/image.blood`). A new page is a copy and is there after 2 ms. It works only if the prelude never looks at the page while it starts, and what differs from page to page comes later through a hook. `tools/dev.sh build` leaves this step out: then the first page runs the prelude, and the second one makes the snapshot.
 
 ## 9. A page
 
@@ -147,9 +137,9 @@ The Chrome DevTools Protocol is JSON over a WebSocket. A client sends `{"id":1,"
 
 Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
 
-A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. The bytes of a picture are copied once on the way, and not at all if the page gives them away (`transfer`). At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 6 MB and 7 ms.
+A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. The bytes of a picture are copied once on the way, and not at all if the page gives them away (`transfer`). At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 2 ms.
 
-`importScripts` is the one call in a worker that has to stop in the middle of a script until the network has answered, while the thread has other tabs to run. The interpreter keeps its calls in lists of its own and not on the stack of the machine, so `park.blood` can lay these lists aside, let the answer in, and put them back. Messages that come meanwhile wait in their order.
+`importScripts` has to stop a script in the middle until the network has answered. `park.blood` leaves its stack, lets the answer in, and goes back to it, see [JavaScript](#7-javascript). Messages that come meanwhile wait in their order.
 
 ## 11. The kernel
 

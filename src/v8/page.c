@@ -1,6 +1,10 @@
 /* Pages: how they begin and end, and how Blood and a script take turns. */
+#define _GNU_SOURCE /* for RTLD_NEXT and pthread_getattr_np */
 #include "page.h"
 #include <dlfcn.h>
+#ifndef __APPLE__
+#include <link.h>
+#endif
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,14 +144,38 @@ bool cyv8_unhandled(uint64_t page, Value *out, size_t room) {
 #define TOP 0x7fffffff0000
 __attribute__((visibility("hidden"))) void *pthread_get_stackaddr_np(pthread_t thread) { return (void *)TOP; }
 __attribute__((visibility("hidden"))) size_t pthread_get_stacksize_np(pthread_t thread) { return TOP - 0x10000; }
-#endif
 static char *thread_stack(void) {
-#ifdef __APPLE__
   static void *(*ask)(pthread_t);
   if (!ask) ask = (void *(*)(pthread_t))dlsym(RTLD_NEXT, "pthread_get_stackaddr_np");
   return ask(pthread_self());
-#endif
 }
+#else
+#ifdef __aarch64__
+#define TOP 0xffffffff0000
+#else
+#define TOP 0x7fffffff0000
+#endif
+__attribute__((visibility("hidden"))) int pthread_getattr_np(pthread_t thread, pthread_attr_t *said) {
+  int bad = pthread_attr_init(said);
+  return bad ? bad : pthread_attr_setstack(said, (void *)0x10000, TOP - 0x10000);
+}
+/* The first thread has the arguments of the program above its stack, and the others what is `__thread`.
+ * That is not to be looked through, and V8 insists on it. */
+extern void *__libc_stack_end;
+static int find_own(struct dl_phdr_info *program, size_t size, void *found) { *(char **)found = program->dlpi_tls_data; return 1; }
+static char *thread_stack(void) {
+  static int (*ask)(pthread_t, pthread_attr_t *);
+  if (!ask) ask = (int (*)(pthread_t, pthread_attr_t *))dlsym(RTLD_NEXT, "pthread_getattr_np");
+  pthread_attr_t said; void *floor = 0; size_t size = 0;
+  if (ask(pthread_self(), &said)) return 0;
+  pthread_attr_getstack(&said, &floor, &size); pthread_attr_destroy(&said);
+  char *end = (char *)floor + size, *first = __libc_stack_end, *own = 0;
+  dl_iterate_phdr(find_own, &own);
+  if (first > (char *)floor && first < end) end = first;
+  if (own > (char *)floor && own < end) end = (char *)((uintptr_t)own & ~15ull);
+  return end;
+}
+#endif
 /* V8 takes it up when an isolate is entered. 0 is for what the function above says. */
 static void stack_starts(X *isolate, char *start) {
   v8__Stack__SetStart(start);

@@ -23,8 +23,8 @@ Most rounds were lost because the number that counts was looked at last. So look
 ## While writing
 
 - One change, one build, one look at the gauge: `node tools/gauge.mjs OLD NEW --only SCENE`.
-- Compare builds that were made the same way. With `FAST=1` the prelude is not in the program, and
-  every number of a page is different.
+- Compare builds that were made the same way: `tools/dev.sh release` for both. After `build` the
+  snapshot is not in the program, and the first page takes 20 ms longer.
 - No gain means the change goes, however clever it was.
 
 ## Before a commit or a handover
