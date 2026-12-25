@@ -121,6 +121,47 @@ fn Layout.paint_replaced(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
     true
 }
 
+/// Before which letter of a field the point is, in units of UTF-16. `text` is what the field shows,
+/// which is painted the way `paint_replaced` does it.
+pub fn Layout.letter_in(mut l: Layout, doc: cyclops.dom.Document, node: u64, text: str, at: (f64, f64)) -> u64 {
+    let look = l.look(doc, node)
+    let r = (l.box_of(node) ?? return 0).0
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    let (left, top) = (r.x + look.border.left + p.left, r.y + look.border.top + p.top)
+    let width = std.f64.max(0.0, r.width - look.border.left - look.border.right - p.left - p.right)
+    let units: u64 = 0
+    let line = text.clone()
+    if doc.nodes[node].name == "textarea" {
+        let lines: Vec<str> = [part.clone() for part in text.split("\n")]
+        let down = std.f64.max(0.0, std.f64.floor((at.1 - top) / std.f64.max(1.0, look.line_height)))
+        // Below the last line is the end of all.
+        if down >= lines.len().to_f64() { return length_16(text) }
+        let n = down.to_u64()
+        for i in 0..n { units += length_16(lines[i]) + 1 }
+        line = lines[n].clone()
+    }
+    let letters: Vec<u32> = [c for c: u32 in line.chars()]
+    let shown: Vec<u32> = [if look.type.is_upper { capital(c) } else { c } for c in letters]
+    let from = if look.text_align == Align.Center { left + std.f64.max(0.0, (width - widths_of(mut l.styles.fonts, shown, look.type)) / 2.0) } else { left }
+    // The last letter whose middle is at the left of the point.
+    let (low, high): (u64, u64) = (0, letters.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let before: Vec<u32> = [c for c in shown[0..middle]]
+        let with: Vec<u32> = [c for c in shown[0..middle + 1]]
+        let edge = (widths_of(mut l.styles.fonts, before, look.type) + widths_of(mut l.styles.fonts, with, look.type)) / 2.0
+        if from + edge <= at.0 { low = middle + 1 } else { high = middle }
+    }
+    for c in letters[0..low] { units += if c > 65535 { 2 } else { 1 } }
+    units
+}
+
+fn length_16(text: str) -> u64 {
+    let n: u64 = 0
+    for c: u32 in text.chars() { n += if c > 65535 { 2 } else { 1 } }
+    n
+}
+
 /// One line of text in the middle of a field's height.
 fn Layout.paint_label(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, text: str, room: Rect, is_centered: bool, is_hint: bool) {
     if text.is_empty() { return }

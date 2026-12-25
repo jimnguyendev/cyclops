@@ -241,7 +241,9 @@ const dom = {
 // Input
 
 const BUTTONS = ["left", "middle", "right", "back", "forward"];
-const pointer = { over: null, down: null, x: 0, y: 0, clicks: 0 };
+/** Elements that were taken away are not kept for the mouse having been there. */
+const loose = (e) => e === null ? null : host.refOf(e), firm = (r) => r?.deref() ?? null;
+const pointer = { overRef: null, downRef: null, get over() { return firm(this.overRef); }, set over(e) { this.overRef = loose(e); }, get down() { return firm(this.downRef); }, set down(e) { this.downRef = loose(e); }, x: 0, y: 0, clicks: 0, drag: null };
 const flags = (p) => { const m = p.modifiers ?? 0; return { altKey: !!(m & 1), ctrlKey: !!(m & 2), metaKey: !!(m & 4), shiftKey: !!(m & 8) }; };
 const path = (e) => { const out = []; for (; e !== null && e !== undefined; e = above(e)) out.push(e); return out; };
 const mouse = (target, type, p, more = {}) => {
@@ -266,16 +268,54 @@ const focusFrom = (target) => { for (let e = target; e !== null; e = above(e)) i
 const isEditable = (e) => { for (; e !== null; e = above(e)) { const v = attr(e, "contenteditable"); if (v !== null) return v !== "false" ? e : null; } return null; };
 const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } window.scrollBy(dx, dy); };
 const nearestCommon = (a, b) => { const p = path(a); return path(b).find((e) => p.includes(e)) ?? null; };
+
+// Where a press puts the caret, and what is selected by moving on
+
+/** The place under the mouse: a letter in a field, or a node and a place in it. */
+const spotAt = (e, x, y) => {
+  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); host.layOut(); return host.letterIn(e, text, px, py); }
+  let at = host.caretAt(x, y); if (at === null) return null;
+  // Where there is no text yet, an editor wants the caret in its innermost block.
+  while (host.kind(at[0]) === 1 && at[1] === 0) { const c = host.children(at[0])[0]; if (c === undefined || host.kind(c) !== 1 || /^(br|img|input|canvas|svg|video|button|textarea|select)$/.test(host.name(c))) break; at = [c, 0]; }
+  return at;
+};
+const wordIn = (text, at) => {
+  const from = Math.max(0, at - 200), piece = text.slice(from, at + 200); if (piece === "") return [at, at];
+  const found = new Intl.Segmenter(undefined, { granularity: "word" }).segment(piece).containing(Math.min(at - from, piece.length - 1)); return [from + found.index, from + found.index + found.segment.length];
+};
+const canSelect = (e) => { for (let x = e; x !== null; x = above(x)) { if (isEditable(x) !== null) return true; if (isHtml(x, "button", "select", "option") || attr(x, "draggable") === "true") return false; } return !/^none/.test(window.getComputedStyle(e).userSelect); };
+const spanTo = (e, a, b, back) => { if (a === b) host.caret.set(e, [a, a, "none"]); else host.span(e, a, b, back ? "backward" : "forward"); };
+const pressAt = (target, field, p) => {
+  pointer.drag = null; const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
+  const at = spotAt(e ?? target, p.x, p.y); if (at === null) return;
+  const s = window.getSelection(), count = p.clickCount ?? 1;
+  if (e !== null) {
+    if (count === 3) { e.select(); return; }
+    if (count === 2) { const [a, b] = wordIn(textOf(e), at); spanTo(e, a, b); return; }
+    const old = spanOf(e), from = flags(p).shiftKey ? (host.caret.get(e)?.[2] === "backward" ? old[1] : old[0]) : at; spanTo(e, Math.min(from, at), Math.max(from, at), at < from); pointer.drag = { field: loose(e), from };
+    return;
+  }
+  const [n, i] = at;
+  if (count === 3) { let box = host.kind(n) === 1 ? n : above(n); while (above(box) !== null && /^inline/.test(window.getComputedStyle(box).display)) box = above(box); s.selectAllChildren(box); return; }
+  if (count === 2 && host.kind(n) === 3) { const [a, b] = wordIn(host.data(n), i); s.setBaseAndExtent(n, a, n, b); return; }
+  if (flags(p).shiftKey && s.rangeCount > 0) s.extend(n, i); else s.collapse(n, i);
+  pointer.drag = { field: null, from: [loose(s.anchorNode), s.anchorOffset] };
+};
+const dragTo = (p) => {
+  const { field, from } = pointer.drag, e = firm(field);
+  if (field !== null) { if (e === null || !host.isConnected(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
+  const n = firm(from[0]), at = host.caretAt(p.x, p.y); if (n !== null && at !== null && host.isConnected(n)) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
+};
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
-    if (p.type === "mouseMoved") { mouse(target, "pointermove", p); mouse(target, "mousemove", p); }
+    if (p.type === "mouseMoved") { mouse(target, "pointermove", p); const go = mouse(target, "mousemove", p); if (pointer.drag !== null && go) { if (p.buttons === undefined ? p.button === "left" : p.buttons & 1) dragTo(p); else pointer.drag = null; } }
     else if (p.type === "mousePressed") {
       pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); host.dismiss(target, p.x, p.y);
-      if (go) { const e = focusFrom(target); if (e !== null && isHtml(e, "input", "textarea") && host.caret.get(e) === undefined && e.value !== undefined) host.caret.set(e, [e.value.length, e.value.length, "none"]); if (p.clickCount === 3 && e?.select) e.select(); }
+      pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
-      host.setActive(null);
+      host.setActive(null); pointer.drag = null;
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
       const down = pointer.down; pointer.down = null; const at = down === null || !host.isConnected(down) || !host.isConnected(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }

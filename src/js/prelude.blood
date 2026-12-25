@@ -1113,15 +1113,33 @@ const needNode = (v, method) => { if (!isNode(v) && !ATTR.has(v)) throw new Type
 
 // Watching for changes
 
-const watchers = new Set();
-let isWaiting = false;
-const deliver = () => { isWaiting = false; for (const w of [...watchers]) w.flush(); };
+const Loose = WeakRef, REF = field(), WATCHED = field(); // a node -> a loose reference to it; a node -> who watches it
+/** Always the same one, so that it can stand for the node in a map. */
+const refOf = host.refOf = (o) => REF.get(o) ?? REF.set(o, new Loose(o));
+/**
+ * Everybody who watches elements in one way. A watcher lives as long as an element that it watches, or
+ * as long as the page holds it, and nobody here holds either of them. Many pages never say
+ * `disconnect`, and each element they ever watched would stay for good.
+ */
+const circle = host.circle = () => {
+  const refs = new Set();
+  return {
+    get size() { return refs.size; },
+    /** From now on `node` keeps `w`. */
+    join(w, node) { (WATCHED.get(node) ?? WATCHED.set(node, new Set())).add(w); refs.add(refOf(w)); },
+    part(w, node) { WATCHED.get(node)?.delete(w); }, leave(w) { refs.delete(refOf(w)); },
+    *[Symbol.iterator]() { for (const r of refs) { const w = r.deref(); if (w === undefined) refs.delete(r); else yield w; } },
+  };
+};
+const watchers = circle(), full = new Set(); // the second: those with something to tell
+const deliver = () => { const all = [...full].sort((a, b) => a.number - b.number); full.clear(); for (const w of all) w.flush(); };
 /** Tells the observers whose target contains `node`. `make` builds the record, only if needed. */
 const record = host.record = (type, node, make) => {
   if (watchers.size === 0) return;
   for (const w of watchers) {
     let wanted = false, wantsOld = false;
-    for (const { target, options: o } of w.targets) {
+    for (const { ref, options: o } of w.targets) {
+      const target = ref.deref(); if (target === undefined) continue;
       if (target !== node && !(o.subtree && holds(target, node))) continue;
       const r = make(true);
       if (!o[type] || (type === "attributes" && o.attributeFilter && !o.attributeFilter.includes(r.attributeName))) continue;
@@ -1132,23 +1150,24 @@ const record = host.record = (type, node, make) => {
     const r = { addedNodes: list([]), removedNodes: list([]), previousSibling: null, nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null, ...make(false) };
     if (!wantsOld) r.oldValue = null;
     w.queue.push(setPrototypeOf({ type, target: node, ...r }, MutationRecord.prototype));
-    if (!isWaiting) { isWaiting = true; host.defer(deliver); }
+    if (full.size === 0) host.defer(deliver); full.add(w);
   }
 };
 class MutationRecord { constructor() { illegal(); } }
 platform(MutationRecord);
+let observers = 0;
 class MutationObserver {
   #w;
-  constructor(f) { need(f); this.#w = { targets: [], queue: [], flush: () => { const q = this.#w.queue; if (q.length === 0) return; this.#w.queue = []; try { call(f, this, q, this); } catch (e) { host.report(e); } } }; }
+  constructor(f) { need(f); this.#w = { number: observers++, targets: [], queue: [], flush: () => { const q = this.#w.queue; if (q.length === 0) return; this.#w.queue = []; try { call(f, this, q, this); } catch (e) { host.report(e); } } }; }
   observe(target, options = {}) {
     needNode(target, "observe");
     const o = { ...options };
     if (o.attributes === undefined && (o.attributeOldValue !== undefined || o.attributeFilter !== undefined)) o.attributes = true;
     if (o.characterData === undefined && o.characterDataOldValue !== undefined) o.characterData = true;
     if (!o.childList && !o.attributes && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
-    this.#w.targets = this.#w.targets.filter((t) => t.target !== target); this.#w.targets.push({ target, options: o }); watchers.add(this.#w);
+    const ref = refOf(target), w = this.#w; w.targets = w.targets.filter((t) => t.ref !== ref && t.ref.deref() !== undefined); w.targets.push({ ref, options: o }); watchers.join(w, target);
   }
-  disconnect() { this.#w.targets = []; this.#w.queue = []; watchers.delete(this.#w); }
+  disconnect() { const w = this.#w; for (const { ref } of w.targets) { const node = ref.deref(); if (node !== undefined) watchers.part(w, node); } w.targets = []; w.queue = []; full.delete(w); watchers.leave(w); }
   takeRecords() { const q = this.#w.queue; this.#w.queue = []; return q; }
 }
 platform(MutationObserver);
@@ -1248,7 +1267,7 @@ host.sizeOf = (n) => { const k = kindOf(n); return k === 2 || k === DOCTYPE ? 0 
 // Ranges and iterators stay with their nodes when these move. Nobody tells us when a script has let
 // go of one, so they are held loosely.
 
-const Loose = WeakRef, ranges = new Set(), iterators = new Set();
+const ranges = new Set(), iterators = new Set();
 host.followRange = (s) => { ranges.add(new Loose(s)); }; host.followIterator = (w) => { iterators.add(new Loose(w)); };
 const each = (all, f) => { for (const loose of all) { const s = loose.deref(); if (s === undefined) all.delete(loose); else f(s); } };
 /** `child` is about to leave `parent`. */
@@ -1858,7 +1877,7 @@ const linesOf = (e, text) => { const doc = host.ownerOf(e), f = doc.createDocume
 
 // Focus
 
-const focused = { element: null };
+let focus; const focused = { get element() { return focus?.deref() ?? null; }, set element(e) { focus = e === null ? undefined : host.refOf(e); } }; // what is taken away with the focus on it may go
 const canFocus = (e) => { const n = nameOf(e); if (host.space(e) !== 0) return false; if (/^(input|select|textarea|button)$/.test(n)) return !isDisabled(e) && !(n === "input" && attr(e, "type") === "hidden"); return (n === "a" || n === "area") && has(e, "href") || n === "iframe" || n === "summary" || (has(e, "contenteditable") && attr(e, "contenteditable") !== "false"); };
 const focusOn = (e) => { if (focused.element === e || !host.isConnected(e) || !(canFocus(e) || has(e, "tabindex")) || isDisabled(e)) return; moveFocus(e); };
 const moveFocus = (next) => {
@@ -2040,7 +2059,7 @@ const caret = (C, works) => {
     },
   });
 };
-host.caret = CARET;
+host.caret = CARET; host.span = span;
 const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }
@@ -2935,24 +2954,35 @@ window.DOMRect ??= DOMRect; Object.assign(host, { layOut: layout, spotsOf: spots
 
 // Observers of size and place
 
-const watchersOf = { size: new Set(), place: new Set() };
+const watchersOf = { size: host.circle(), place: host.circle() };
+/** What an observer looks at, each with what was seen last. It holds none of it, see `host.circle`. */
+class Sights {
+  #on = new Map(); #circle; #owner;
+  constructor(circle, owner) { this.#circle = circle; this.#owner = owner; }
+  has(e) { return this.#on.has(host.refOf(e)); } set(e, seen) { this.#on.set(host.refOf(e), seen); }
+  add(e, seen) { this.set(e, seen); this.#circle.join(this.#owner, e); }
+  drop(e) { this.#on.delete(host.refOf(e)); this.#circle.part(this.#owner, e); if (this.#on.size === 0) this.#circle.leave(this.#owner); }
+  clear() { for (const [e] of this) this.drop(e); this.#on.clear(); this.#circle.leave(this.#owner); }
+  *[Symbol.iterator]() { for (const [ref, seen] of [...this.#on]) { const e = ref.deref(); if (e === undefined) this.#on.delete(ref); else yield [e, seen]; } }
+}
 let isChecking = false;
 const wantCheck = host.wantCheck = () => { if (isChecking || (watchersOf.size.size === 0 && watchersOf.place.size === 0)) return; isChecking = true; host.setTimer(() => { isChecking = false; checkWatchers(); }, 0, false); };
-const checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) w(); };
+const checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) RUNS.get(w)(); };
+const RUNS = field();
 host.onChildren = () => { wantCheck(); if (host.wantsLook) host.lookSoon(); };
 for (const a of ["class", "style", "hidden"]) { const old = host.attrHooks.get(a); host.attrHooks.set(a, old === undefined ? wantCheck : (...x) => { old(...x); wantCheck(); }); }
 class ResizeObserver {
-  #f; #on = new Map(); #run;
-  constructor(f) { if (typeof f !== "function") throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'."); this.#f = f; this.#run = () => { const out = []; for (const [e, old] of this.#on) { const c = host.contentSize(e), r = host.flatOf(e); if (old !== null && old.width === c.width && old.height === c.height) continue; this.#on.set(e, { width: c.width, height: c.height }); const one = (w, h) => [{ inlineSize: w, blockSize: h }]; out.push({ target: e, contentRect: new DOMRectReadOnly(0, 0, c.width, c.height), borderBoxSize: one(r.width, r.height), contentBoxSize: one(c.width, c.height), devicePixelContentBoxSize: one(c.width * view.scale, c.height * view.scale) }); } if (out.length) try { call(this.#f, this, out, this); } catch (x) { host.report(x); } }; }
-  observe(e) { if (!host.isNode(e)) throw new TypeError("parameter 1 is not of type 'Element'."); this.#on.set(e, null); watchersOf.size.add(this.#run); wantCheck(); } unobserve(e) { this.#on.delete(e); if (this.#on.size === 0) watchersOf.size.delete(this.#run); } disconnect() { this.#on.clear(); watchersOf.size.delete(this.#run); }
+  #f; #on = new Sights(watchersOf.size, this);
+  constructor(f) { if (typeof f !== "function") throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'."); this.#f = f; RUNS.set(this, () => { const out = []; for (const [e, old] of this.#on) { const c = host.contentSize(e), r = host.flatOf(e); if (old !== null && old.width === c.width && old.height === c.height) continue; this.#on.set(e, { width: c.width, height: c.height }); const one = (w, h) => [{ inlineSize: w, blockSize: h }]; out.push({ target: e, contentRect: new DOMRectReadOnly(0, 0, c.width, c.height), borderBoxSize: one(r.width, r.height), contentBoxSize: one(c.width, c.height), devicePixelContentBoxSize: one(c.width * view.scale, c.height * view.scale) }); } if (out.length) try { call(this.#f, this, out, this); } catch (x) { host.report(x); } }); }
+  observe(e) { if (!host.isNode(e)) throw new TypeError("parameter 1 is not of type 'Element'."); this.#on.add(e, null); wantCheck(); } unobserve(e) { this.#on.drop(e); } disconnect() { this.#on.clear(); }
 }
 platform(ResizeObserver);
 class IntersectionObserverEntry { constructor(i) { Object.assign(this, i); } } platform(IntersectionObserverEntry);
 class IntersectionObserver {
-  #f; #on = new Map(); #run; #queue = []; #margin;
+  #f; #on = new Sights(watchersOf.place, this); #queue = []; #margin;
   constructor(f, o = {}) { if (typeof f !== "function") throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'."); this.#f = f; this.root = o.root ?? null; this.rootMargin = o.rootMargin || "0px 0px 0px 0px"; this.thresholds = [].concat(o.threshold ?? 0).sort((a, b) => a - b); const m = this.rootMargin.split(/\s+/); this.#margin = [m[0], m[1] ?? m[0], m[2] ?? m[0], m[3] ?? m[1] ?? m[0]];
-    this.#run = () => { const box = this.root === null || this.root === document ? new DOMRect(0, 0, view.width, view.height) : host.rectOf(this.root), by = this.#margin.map((x, i) => lengthOf(x, i % 2 ? box.width : box.height, 16) ?? 0), t = box.top - by[0], r = box.right + by[1], b = box.bottom + by[2], l = box.left - by[3]; for (const [e, old] of this.#on) { const a = host.rectOf(e), has = host.hasBox(e), x = Math.max(a.left, l), y = Math.max(a.top, t), w = Math.min(a.right, r) - x, h = Math.min(a.bottom, b) - y, isIn = has && w >= 0 && h >= 0, area = a.width * a.height, ratio = !isIn ? 0 : area > 0 ? w * h / area : 1, level = isIn ? this.thresholds.filter((v) => ratio >= v).length + (ratio === 0 ? 0.5 : 0) : -1; if (level === old) continue; this.#on.set(e, level); if (old === undefined || (old >= 0) !== isIn || Math.floor(level) !== Math.floor(old)) this.#queue.push(new IntersectionObserverEntry({ target: e, isIntersecting: isIn && ratio >= Math.min(...this.thresholds, 1) - 1e-9, intersectionRatio: ratio, boundingClientRect: a, intersectionRect: isIn ? new DOMRect(x, y, w, h) : new DOMRect(), rootBounds: new DOMRect(l, t, r - l, b - t), time: host.now() })); } if (this.#queue.length) try { call(this.#f, this, this.takeRecords(), this); } catch (x) { host.report(x); } }; }
-  observe(e) { if (!host.isNode(e)) throw new TypeError("parameter 1 is not of type 'Element'."); if (!this.#on.has(e)) this.#on.set(e, undefined); watchersOf.place.add(this.#run); wantCheck(); } unobserve(e) { this.#on.delete(e); if (this.#on.size === 0) watchersOf.place.delete(this.#run); } disconnect() { this.#on.clear(); watchersOf.place.delete(this.#run); } takeRecords() { const q = this.#queue; this.#queue = []; return q; }
+    RUNS.set(this, () => { const box = this.root === null || this.root === document ? new DOMRect(0, 0, view.width, view.height) : host.rectOf(this.root), by = this.#margin.map((x, i) => lengthOf(x, i % 2 ? box.width : box.height, 16) ?? 0), t = box.top - by[0], r = box.right + by[1], b = box.bottom + by[2], l = box.left - by[3]; for (const [e, old] of this.#on) { const a = host.rectOf(e), has = host.hasBox(e), x = Math.max(a.left, l), y = Math.max(a.top, t), w = Math.min(a.right, r) - x, h = Math.min(a.bottom, b) - y, isIn = has && w >= 0 && h >= 0, area = a.width * a.height, ratio = !isIn ? 0 : area > 0 ? w * h / area : 1, level = isIn ? this.thresholds.filter((v) => ratio >= v).length + (ratio === 0 ? 0.5 : 0) : -1; if (level === old) continue; this.#on.set(e, level); if (old === undefined || (old >= 0) !== isIn || Math.floor(level) !== Math.floor(old)) this.#queue.push(new IntersectionObserverEntry({ target: e, isIntersecting: isIn && ratio >= Math.min(...this.thresholds, 1) - 1e-9, intersectionRatio: ratio, boundingClientRect: a, intersectionRect: isIn ? new DOMRect(x, y, w, h) : new DOMRect(), rootBounds: new DOMRect(l, t, r - l, b - t), time: host.now() })); } if (this.#queue.length) try { call(this.#f, this, this.takeRecords(), this); } catch (x) { host.report(x); } }); }
+  observe(e) { if (!host.isNode(e)) throw new TypeError("parameter 1 is not of type 'Element'."); if (!this.#on.has(e)) this.#on.add(e, undefined); wantCheck(); } unobserve(e) { this.#on.drop(e); } disconnect() { this.#on.clear(); } takeRecords() { const q = this.#queue; this.#queue = []; return q; }
 }
 platform(IntersectionObserver);
 
@@ -2965,7 +2995,9 @@ class Animation extends EventTarget {
   play() { this.playState = "running"; this.startTime = host.now(); this.currentTime ??= 0; const t = this.effect?.getComputedTiming().endTime ?? 0; if (this.#timer) host.clearTimer(this.#timer); if (t !== Infinity) this.#timer = host.setTimer(() => this.finish(), Math.max(0, t - this.currentTime), false); running.add(this); } pause() { if (this.#timer) host.clearTimer(this.#timer); this.playState = "paused"; } finish() { if (this.playState === "finished") return; if (this.#timer) host.clearTimer(this.#timer); this.playState = "finished"; this.currentTime = this.effect?.getComputedTiming().endTime ?? 0; running.delete(this); this.#done.resolve(this); host.fire(this, "finish", { currentTime: this.currentTime }); }
   cancel() { if (this.#timer) host.clearTimer(this.#timer); if (this.playState === "idle") return; this.playState = "idle"; this.currentTime = null; running.delete(this); this.#done.reject(fault("AbortError", "The user aborted a request.")); host.fire(this, "cancel", {}); } reverse() { this.playbackRate = -this.playbackRate; this.play(); } updatePlaybackRate(v) { this.playbackRate = v; } commitStyles() {} persist() {}
 }
-const running = new Set(); host.handlers(Animation.prototype, ["onfinish", "oncancel", "onremove"]); platform(Animation);
+/** Those that run. One that never ends lives as long as its element. */
+const RUNNING = field(), all = new Set(), running = { add(a) { const e = a.effect?.target; all.add(host.refOf(a)); if (e) (RUNNING.get(e) ?? RUNNING.set(e, new Set())).add(a); }, delete(a) { const e = a.effect?.target; all.delete(host.refOf(a)); if (e) RUNNING.get(e)?.delete(a); }, *[Symbol.iterator]() { for (const r of all) { const a = r.deref(); if (a === undefined) all.delete(r); else yield a; } } };
+host.handlers(Animation.prototype, ["onfinish", "oncancel", "onremove"]); platform(Animation);
 class KeyframeEffect { #o; #f; constructor(target, frames, options = {}) { this.target = target; this.#f = frames; this.#o = typeof options === "number" ? { duration: options } : { ...options }; } getKeyframes() { return Array.isArray(this.#f) ? this.#f : [this.#f ?? {}]; } setKeyframes(f) { this.#f = f; } updateTiming(t) { Object.assign(this.#o, t); } getTiming() { return { delay: 0, direction: "normal", duration: "auto", easing: "linear", endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1, ...this.#o }; } getComputedTiming() { const t = this.getTiming(), d = t.duration === "auto" ? 0 : t.duration, a = d * t.iterations || 0; return { ...t, duration: d, fill: t.fill === "auto" ? "none" : t.fill, activeDuration: a, endTime: Math.max(0, t.delay + a + t.endDelay), localTime: null, progress: null, currentIteration: null }; } } platform(KeyframeEffect);
 def(window.Element.prototype, { animate(frames, options = {}) { const a = new Animation(new KeyframeEffect(this, frames, options)); if (isObject(options) && options.id !== undefined) a.id = String(options.id); a.play(); return a; }, getAnimations() { return [...running].filter((a) => a.effect?.target === this); } }); def(window.Document.prototype, { getAnimations() { return [...running]; } });
 })
@@ -3090,6 +3122,7 @@ platform(StaticRange);
 const caretKey = {}; class CaretPosition { constructor(key, n, i) { if (key !== caretKey) throw new TypeError("Illegal constructor"); this.offsetNode = n; this.offset = i; } getClientRect() { const r = new Range(); r.setStart(this.offsetNode, this.offset); r.collapse(true); return r.getClientRects()[0] ?? null; } } platform(CaretPosition);
 const textsIn = (e, out = []) => { for (const c of host.shown(e)) if (host.kind(c) === TEXT) out.push(c); else textsIn(c, out); return out; };
 const caretAt = (x, y) => { const e = host.elementsAt(document, x, y)[0]; if (e === undefined) return null; const [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); let best = null; for (const n of textsIn(e)) for (const t of host.spotsOf(n)) { const dy = py < t.y ? t.y - py : py > t.y + t.height ? py - t.y - t.height : 0, dx = px < t.x ? t.x - px : px > t.x + t.width ? px - t.x - t.width : 0, d = dy * 1000 + dx; if (best === null || d < best[0]) best = [d, n, t.at + Math.min(t.length, Math.max(0, Math.round((px - t.x) / Math.max(t.width / Math.max(1, t.length), 0.01))))]; } return best === null ? [e, 0] : [best[1], Math.min(best[2], sizeOf(best[1]))]; };
+host.caretAt = caretAt;
 def(window.Document.prototype, { caretPositionFromPoint(x, y) { const c = caretAt(+x, +y); return c === null ? null : new CaretPosition(caretKey, c[0], c[1]); }, caretRangeFromPoint(x = 0, y = 0) { const c = caretAt(+x, +y); if (c === null) return null; const r = new Range(); r.setStart(c[0], c[1]); r.collapse(true); return r; } });
 
 // What is selected
@@ -7196,7 +7229,9 @@ const dom = {
 // Input
 
 const BUTTONS = ["left", "middle", "right", "back", "forward"];
-const pointer = { over: null, down: null, x: 0, y: 0, clicks: 0 };
+/** Elements that were taken away are not kept for the mouse having been there. */
+const loose = (e) => e === null ? null : host.refOf(e), firm = (r) => r?.deref() ?? null;
+const pointer = { overRef: null, downRef: null, get over() { return firm(this.overRef); }, set over(e) { this.overRef = loose(e); }, get down() { return firm(this.downRef); }, set down(e) { this.downRef = loose(e); }, x: 0, y: 0, clicks: 0, drag: null };
 const flags = (p) => { const m = p.modifiers ?? 0; return { altKey: !!(m & 1), ctrlKey: !!(m & 2), metaKey: !!(m & 4), shiftKey: !!(m & 8) }; };
 const path = (e) => { const out = []; for (; e !== null && e !== undefined; e = above(e)) out.push(e); return out; };
 const mouse = (target, type, p, more = {}) => {
@@ -7221,16 +7256,54 @@ const focusFrom = (target) => { for (let e = target; e !== null; e = above(e)) i
 const isEditable = (e) => { for (; e !== null; e = above(e)) { const v = attr(e, "contenteditable"); if (v !== null) return v !== "false" ? e : null; } return null; };
 const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } window.scrollBy(dx, dy); };
 const nearestCommon = (a, b) => { const p = path(a); return path(b).find((e) => p.includes(e)) ?? null; };
+
+// Where a press puts the caret, and what is selected by moving on
+
+/** The place under the mouse: a letter in a field, or a node and a place in it. */
+const spotAt = (e, x, y) => {
+  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); host.layOut(); return host.letterIn(e, text, px, py); }
+  let at = host.caretAt(x, y); if (at === null) return null;
+  // Where there is no text yet, an editor wants the caret in its innermost block.
+  while (host.kind(at[0]) === 1 && at[1] === 0) { const c = host.children(at[0])[0]; if (c === undefined || host.kind(c) !== 1 || /^(br|img|input|canvas|svg|video|button|textarea|select)$/.test(host.name(c))) break; at = [c, 0]; }
+  return at;
+};
+const wordIn = (text, at) => {
+  const from = Math.max(0, at - 200), piece = text.slice(from, at + 200); if (piece === "") return [at, at];
+  const found = new Intl.Segmenter(undefined, { granularity: "word" }).segment(piece).containing(Math.min(at - from, piece.length - 1)); return [from + found.index, from + found.index + found.segment.length];
+};
+const canSelect = (e) => { for (let x = e; x !== null; x = above(x)) { if (isEditable(x) !== null) return true; if (isHtml(x, "button", "select", "option") || attr(x, "draggable") === "true") return false; } return !/^none/.test(window.getComputedStyle(e).userSelect); };
+const spanTo = (e, a, b, back) => { if (a === b) host.caret.set(e, [a, a, "none"]); else host.span(e, a, b, back ? "backward" : "forward"); };
+const pressAt = (target, field, p) => {
+  pointer.drag = null; const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
+  const at = spotAt(e ?? target, p.x, p.y); if (at === null) return;
+  const s = window.getSelection(), count = p.clickCount ?? 1;
+  if (e !== null) {
+    if (count === 3) { e.select(); return; }
+    if (count === 2) { const [a, b] = wordIn(textOf(e), at); spanTo(e, a, b); return; }
+    const old = spanOf(e), from = flags(p).shiftKey ? (host.caret.get(e)?.[2] === "backward" ? old[1] : old[0]) : at; spanTo(e, Math.min(from, at), Math.max(from, at), at < from); pointer.drag = { field: loose(e), from };
+    return;
+  }
+  const [n, i] = at;
+  if (count === 3) { let box = host.kind(n) === 1 ? n : above(n); while (above(box) !== null && /^inline/.test(window.getComputedStyle(box).display)) box = above(box); s.selectAllChildren(box); return; }
+  if (count === 2 && host.kind(n) === 3) { const [a, b] = wordIn(host.data(n), i); s.setBaseAndExtent(n, a, n, b); return; }
+  if (flags(p).shiftKey && s.rangeCount > 0) s.extend(n, i); else s.collapse(n, i);
+  pointer.drag = { field: null, from: [loose(s.anchorNode), s.anchorOffset] };
+};
+const dragTo = (p) => {
+  const { field, from } = pointer.drag, e = firm(field);
+  if (field !== null) { if (e === null || !host.isConnected(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
+  const n = firm(from[0]), at = host.caretAt(p.x, p.y); if (n !== null && at !== null && host.isConnected(n)) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
+};
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
-    if (p.type === "mouseMoved") { mouse(target, "pointermove", p); mouse(target, "mousemove", p); }
+    if (p.type === "mouseMoved") { mouse(target, "pointermove", p); const go = mouse(target, "mousemove", p); if (pointer.drag !== null && go) { if (p.buttons === undefined ? p.button === "left" : p.buttons & 1) dragTo(p); else pointer.drag = null; } }
     else if (p.type === "mousePressed") {
       pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); host.dismiss(target, p.x, p.y);
-      if (go) { const e = focusFrom(target); if (e !== null && isHtml(e, "input", "textarea") && host.caret.get(e) === undefined && e.value !== undefined) host.caret.set(e, [e.value.length, e.value.length, "none"]); if (p.clickCount === 3 && e?.select) e.select(); }
+      pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
-      host.setActive(null);
+      host.setActive(null); pointer.drag = null;
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
       const down = pointer.down; pointer.down = null; const at = down === null || !host.isConnected(down) || !host.isConnected(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }

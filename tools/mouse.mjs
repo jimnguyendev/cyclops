@@ -1,0 +1,26 @@
+// What the mouse does to a caret and to a selection. The answers are those of Chrome.
+//
+//   CYCLOPS=./cyclops node tools/mouse.mjs
+import { connect, start } from "./client.mjs";
+
+const b = await start(), c = await connect(b.url), p = await c.page(); await p.send("Page.enable"); await p.send("Runtime.enable");
+const run = async (e) => { const r = (await p.send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true })); return r.exceptionDetails ? "ERR " + r.exceptionDetails.exception?.description : r.result.value; };
+const m = (type, x, y, o = {}) => p.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, ...o });
+const click = async (x, y, n = 1, o = {}) => { await m("mouseMoved", x, y, { button: "none", buttons: 0 }); for (let i = 1; i <= n; i++) { await m("mousePressed", x, y, { clickCount: i, ...o }); await m("mouseReleased", x, y, { clickCount: i, ...o }); } };
+const drag = async (x, y, x2, y2) => { await m("mouseMoved", x, y, { button: "none", buttons: 0 }); await m("mousePressed", x, y); for (let i = 1; i <= 4; i++) await m("mouseMoved", x + (x2 - x) * i / 4, y + (y2 - y) * i / 4); await m("mouseReleased", x2, y2); };
+await p.send("Page.setDocumentContent", { frameId: p.targetId, html: `<body style="margin:0"><input id=i style="position:absolute;left:20px;top:20px;width:300px;font:16px monospace"><textarea id=t style="position:absolute;left:20px;top:60px;width:300px;height:80px;font:16px monospace"></textarea><p id=q style="position:absolute;left:20px;top:150px;margin:0;font:16px monospace">one two <b>three</b></p><div id=d contenteditable style="position:absolute;left:20px;top:200px;width:300px;font:16px monospace"><div><br></div></div><button id=u style="position:absolute;left:20px;top:250px">press</button><p style="position:absolute;left:20px;top:300px;margin:0;user-select:none">fixed text</p>` });
+const f = (id) => run(`[${id}.selectionStart, ${id}.selectionEnd, ${id}.selectionDirection].join()`), reset = (id, v) => run(`${id}.value = ${JSON.stringify(v)}; ${id}.setSelectionRange(0, 0); ${id}.blur(); 1`), sel = () => run(`(() => { const s = getSelection(); return [s.toString(), s.type, s.anchorNode?.nodeName, s.anchorOffset].join() })()`);
+let bad = 0, all = 0; const is = (what, got, want) => { all++; if (got !== want) { bad++; console.log(`BAD  ${what}: got ${got}, want ${want}`); } };
+await reset("i", "one two three"); await click(280, 32); is("a click after the text", await f("i"), "13,13,none");
+await click(62, 32); is("a click between two letters", await f("i"), "4,4,none"); await click(66, 32, 2); is("a double click", await f("i"), "4,7,forward"); await click(66, 32, 3); is("a triple click", await f("i"), "0,13,none");
+await drag(24, 32, 90, 32); is("dragging", await f("i"), "0,7,forward"); await drag(90, 32, 24, 32); is("dragging back", await f("i"), "0,7,backward");
+await click(62, 32); await p.send("Input.insertText", { text: "X" }); is("typing after a click", await run("i.value"), "one Xtwo three");
+await reset("t", "one two\nthree four"); await click(62, 72); is("the first line of a textarea", await f("t"), "4,4,none"); await click(62, 90); is("the second line", await f("t"), "12,12,none"); await click(62, 90, 2); is("a word in the second line", await f("t"), "8,13,forward");
+await click(66, 158, 2); is("a word of a paragraph", await sel(), "two,Range,#text,4"); await click(30, 260); is("a button leaves the selection", await sel(), "two,Range,#text,4"); await click(30, 308, 2); is("text that cannot be selected", await sel(), "two,Range,#text,4");
+await click(66, 158); is("a click in a paragraph", (await sel()).slice(0, 12), ",Caret,#text"); await drag(22, 158, 120, 158); is("dragging over a paragraph", await sel(), "one two th,Range,#text,0");
+await click(30, 210); await p.send("Input.insertText", { text: "hello you" }); await click(40, 210); await p.send("Input.insertText", { text: "_" }); is("an editor", await run("d.textContent"), "he_llo you");
+// What was clicked and is gone must not stay in memory for it.
+await run(`(() => { const c = document.createElement("canvas"); c.width = c.height = 1000; c.style = "position:absolute;left:400px;top:0"; c.getContext("2d").fillRect(0, 0, 9, 9); c.id = "gone"; document.body.append(c); })()`); await click(500, 100); await run("gone.remove()");
+for (let i = 0; i < 3; i++) { await run("new Promise((f) => setTimeout(f, 50))"); await p.send("HeapProfiler.collectGarbage"); }
+is("bytes of a canvas that was clicked and taken away", (await p.send("Cyclops.getMemory")).pages[0].parts.find((x) => x.name === "canvases").bytes, 0);
+console.log(`${all - bad} of ${all}`); b.child.kill(); process.exit(bad ? 1 : 0);

@@ -26,15 +26,33 @@ const needNode = (v, method) => { if (!isNode(v) && !ATTR.has(v)) throw new Type
 
 // Watching for changes
 
-const watchers = new Set();
-let isWaiting = false;
-const deliver = () => { isWaiting = false; for (const w of [...watchers]) w.flush(); };
+const Loose = WeakRef, REF = field(), WATCHED = field(); // a node -> a loose reference to it; a node -> who watches it
+/** Always the same one, so that it can stand for the node in a map. */
+const refOf = host.refOf = (o) => REF.get(o) ?? REF.set(o, new Loose(o));
+/**
+ * Everybody who watches elements in one way. A watcher lives as long as an element that it watches, or
+ * as long as the page holds it, and nobody here holds either of them. Many pages never say
+ * `disconnect`, and each element they ever watched would stay for good.
+ */
+const circle = host.circle = () => {
+  const refs = new Set();
+  return {
+    get size() { return refs.size; },
+    /** From now on `node` keeps `w`. */
+    join(w, node) { (WATCHED.get(node) ?? WATCHED.set(node, new Set())).add(w); refs.add(refOf(w)); },
+    part(w, node) { WATCHED.get(node)?.delete(w); }, leave(w) { refs.delete(refOf(w)); },
+    *[Symbol.iterator]() { for (const r of refs) { const w = r.deref(); if (w === undefined) refs.delete(r); else yield w; } },
+  };
+};
+const watchers = circle(), full = new Set(); // the second: those with something to tell
+const deliver = () => { const all = [...full].sort((a, b) => a.number - b.number); full.clear(); for (const w of all) w.flush(); };
 /** Tells the observers whose target contains `node`. `make` builds the record, only if needed. */
 const record = host.record = (type, node, make) => {
   if (watchers.size === 0) return;
   for (const w of watchers) {
     let wanted = false, wantsOld = false;
-    for (const { target, options: o } of w.targets) {
+    for (const { ref, options: o } of w.targets) {
+      const target = ref.deref(); if (target === undefined) continue;
       if (target !== node && !(o.subtree && holds(target, node))) continue;
       const r = make(true);
       if (!o[type] || (type === "attributes" && o.attributeFilter && !o.attributeFilter.includes(r.attributeName))) continue;
@@ -45,23 +63,24 @@ const record = host.record = (type, node, make) => {
     const r = { addedNodes: list([]), removedNodes: list([]), previousSibling: null, nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null, ...make(false) };
     if (!wantsOld) r.oldValue = null;
     w.queue.push(setPrototypeOf({ type, target: node, ...r }, MutationRecord.prototype));
-    if (!isWaiting) { isWaiting = true; host.defer(deliver); }
+    if (full.size === 0) host.defer(deliver); full.add(w);
   }
 };
 class MutationRecord { constructor() { illegal(); } }
 platform(MutationRecord);
+let observers = 0;
 class MutationObserver {
   #w;
-  constructor(f) { need(f); this.#w = { targets: [], queue: [], flush: () => { const q = this.#w.queue; if (q.length === 0) return; this.#w.queue = []; try { call(f, this, q, this); } catch (e) { host.report(e); } } }; }
+  constructor(f) { need(f); this.#w = { number: observers++, targets: [], queue: [], flush: () => { const q = this.#w.queue; if (q.length === 0) return; this.#w.queue = []; try { call(f, this, q, this); } catch (e) { host.report(e); } } }; }
   observe(target, options = {}) {
     needNode(target, "observe");
     const o = { ...options };
     if (o.attributes === undefined && (o.attributeOldValue !== undefined || o.attributeFilter !== undefined)) o.attributes = true;
     if (o.characterData === undefined && o.characterDataOldValue !== undefined) o.characterData = true;
     if (!o.childList && !o.attributes && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
-    this.#w.targets = this.#w.targets.filter((t) => t.target !== target); this.#w.targets.push({ target, options: o }); watchers.add(this.#w);
+    const ref = refOf(target), w = this.#w; w.targets = w.targets.filter((t) => t.ref !== ref && t.ref.deref() !== undefined); w.targets.push({ ref, options: o }); watchers.join(w, target);
   }
-  disconnect() { this.#w.targets = []; this.#w.queue = []; watchers.delete(this.#w); }
+  disconnect() { const w = this.#w; for (const { ref } of w.targets) { const node = ref.deref(); if (node !== undefined) watchers.part(w, node); } w.targets = []; w.queue = []; full.delete(w); watchers.leave(w); }
   takeRecords() { const q = this.#w.queue; this.#w.queue = []; return q; }
 }
 platform(MutationObserver);
@@ -161,7 +180,7 @@ host.sizeOf = (n) => { const k = kindOf(n); return k === 2 || k === DOCTYPE ? 0 
 // Ranges and iterators stay with their nodes when these move. Nobody tells us when a script has let
 // go of one, so they are held loosely.
 
-const Loose = WeakRef, ranges = new Set(), iterators = new Set();
+const ranges = new Set(), iterators = new Set();
 host.followRange = (s) => { ranges.add(new Loose(s)); }; host.followIterator = (w) => { iterators.add(new Loose(w)); };
 const each = (all, f) => { for (const loose of all) { const s = loose.deref(); if (s === undefined) all.delete(loose); else f(s); } };
 /** `child` is about to leave `parent`. */

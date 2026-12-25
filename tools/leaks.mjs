@@ -11,6 +11,8 @@ const scripts = {
   "canvases": `for (let i = 0; i < 20; i++) document.createElement("canvas").getContext("2d").fillText("a", 1, 20)`,
   "elements": `for (let i = 0; i < 500; i++) document.createElement("div").className = "a" + i`,
   "elements that were on the page": `for (let i = 0; i < 300; i++) { const e = document.createElement("p"); e.textContent = "a" + i; e.onclick = () => e; document.body.append(e); e.remove(); }`,
+  // Chrome does not hold them for an observer that nobody has told to stop either.
+  "elements that are still watched": `for (let i = 0; i < 4; i++) { const c = document.createElement("canvas"), see = () => c.width; c.width = c.height = 300; c.getContext("2d").fillRect(0, 0, 300, 300); document.body.append(c); new ResizeObserver(see).observe(c); new IntersectionObserver(see).observe(c); new MutationObserver(see).observe(c, { attributes: true }); c.tabIndex = 0; c.focus(); c.remove(); }`,
   "bytes": `for (let i = 0; i < 20; i++) new Uint8Array(200000).fill(1)`,
   "WebAssembly": `for (let i = 0; i < 4; i++) { const m = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,0,1,7,5,1,1,109,2,0]))).exports.m; m.grow(100); new Uint8Array(m.buffer).fill(1); }`,
   // Machine code knows the functions that it was made for, but must not keep them.

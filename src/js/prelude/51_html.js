@@ -92,7 +92,7 @@ const linesOf = (e, text) => { const doc = host.ownerOf(e), f = doc.createDocume
 
 // Focus
 
-const focused = { element: null };
+let focus; const focused = { get element() { return focus?.deref() ?? null; }, set element(e) { focus = e === null ? undefined : host.refOf(e); } }; // what is taken away with the focus on it may go
 const canFocus = (e) => { const n = nameOf(e); if (host.space(e) !== 0) return false; if (/^(input|select|textarea|button)$/.test(n)) return !isDisabled(e) && !(n === "input" && attr(e, "type") === "hidden"); return (n === "a" || n === "area") && has(e, "href") || n === "iframe" || n === "summary" || (has(e, "contenteditable") && attr(e, "contenteditable") !== "false"); };
 const focusOn = (e) => { if (focused.element === e || !host.isConnected(e) || !(canFocus(e) || has(e, "tabindex")) || isDisabled(e)) return; moveFocus(e); };
 const moveFocus = (next) => {
@@ -274,7 +274,7 @@ const caret = (C, works) => {
     },
   });
 };
-host.caret = CARET;
+host.caret = CARET; host.span = span;
 const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }

@@ -55,6 +55,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
 | `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
 | `boxes.mjs`, `hits.mjs`, `pictures.mjs` | Where everything is, what a click hits and what it looks like, against Chrome |
+| `mouse.mjs` | Where a click puts the caret, and what double clicks and dragging select |
 | `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
 | `origins.mjs` | What a page must not see of another site |
 | `tls.mjs` | Servers that speak TLS in all kinds of ways, and somebody in between |
