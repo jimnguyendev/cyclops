@@ -24,7 +24,7 @@ One loop serves every connection of a tab. It asks the system which sockets are 
 
 A connection between two requests belongs to nobody. It goes into the shared `commons.blood`, and the next page that wants the same server gets it, on whichever thread it runs. Before that, every new tab paid 240 ms for a greeting that another tab had already done.
 
-Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `tls12.blood` is for them. It is 400 lines, because the hard parts are borrowed: hashes, AES-GCM, curves and certificates. What is left is the order of the messages and how both sides make the same keys. A server is asked for 1.3 first, and once more for 1.2 if it refuses. That opens a door: somebody in between could throw away the first greeting so that both use the older one. A server that knows 1.3 therefore writes `DOWNGRD` into its random number when it answers in 1.2, and the client hangs up when it reads that.
+Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `tls12.blood` is for them. It has fewer than 500 lines, because the hard parts are borrowed: hashes, AES-GCM, curves and certificates. What is left is the order of the messages and how both sides make the same keys. A server is asked for 1.3 first, and once more for 1.2 if it refuses. That opens a door: somebody in between could throw away the first greeting so that both use the older one. A server that knows 1.3 therefore writes `DOWNGRD` into its random number when it answers in 1.2, and the client hangs up when it reads that.
 
 Try: take the check for `DOWNGRD` out and run `node tools/tls.mjs`.
 
