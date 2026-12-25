@@ -56,6 +56,7 @@ pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.jso
         fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" }
     }
     let .Some(i) = b.target(b.sessions[s].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
+    if !does_without_page(method, params) { b.rouse(i) }
     let answer = if method.starts_with("Page.") { b.run_page(s, i, id, method, params)? }
         else if method.starts_with("Network.") {
             let answer = b.run_network(s, i, method, params)?
@@ -69,6 +70,17 @@ pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.jso
         .Yes(json) => .Some(json),
         .Later => .None,
         .Unknown => b.ask_page(s, id, method, json_of(params))?,
+    }
+}
+
+/// What clients say before they go somewhere. Everything else may need the scripts of the page.
+priv fn does_without_page(method: str, params: std.json.Cursor) -> bool {
+    match method {
+        "Page.navigate" => !cyclops.page.text(params, "url").starts_with("about:"),
+        "Page.addScriptToEvaluateOnNewDocument" => !cyclops.page.flag(params, "runImmediately"),
+        "Page.enable" | "Page.setLifecycleEventsEnabled" | "Page.getFrameTree" | "Page.createIsolatedWorld" | "Runtime.enable" | "Runtime.runIfWaitingForDebugger"
+            | "Network.enable" | "Network.setCacheDisabled" | "Network.setExtraHTTPHeaders" | "Log.enable" | "Performance.enable" | "Security.enable" => true,
+        _ => false,
     }
 }
 

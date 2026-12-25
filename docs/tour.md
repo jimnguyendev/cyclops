@@ -121,7 +121,7 @@ Try: `node tools/leaks.mjs`, then without `weigh`. And `Cyclops.getMemory` befor
 
 Much of a browser is easier to write in JavaScript than in Blood: events, `fetch`, form controls, IndexedDB. These files run in every page before its first script. They get an object `host` with raw functions of the browser, which the page never sees.
 
-The prelude is 600 KB, and running it takes 18 ms. So the build runs it once, V8 writes the whole page down as a snapshot, and the program carries that (`src/v8/image.c`, `src/js/image.blood`). A new page is a copy and is there after 2 ms. It works only if the prelude never looks at the page while it starts, and what differs from page to page comes later through a hook. `tools/dev.sh build` leaves this step out: then the first page runs the prelude, and the second one makes the snapshot.
+The prelude is 600 KB, and running it takes 18 ms. So the build runs it once, V8 writes the whole page down as a snapshot, and the program carries that (`src/v8/image.c`, `src/js/image.blood`). A new page is a copy and is there after 2 ms. It works only if the prelude never looks at the page while it starts, and what differs from page to page comes later through a hook. The text of the prelude stays in the program, and all pages read it there (`cyv8_share`), or each would keep 600 KB of its own. `tools/dev.sh build` leaves this step out: then the first page runs the prelude, and the second one makes the snapshot.
 
 ## 9. A page
 
@@ -137,7 +137,7 @@ For `cyclops fetch` the page has a clock of its own. When nothing is left to do 
 
 The Chrome DevTools Protocol is JSON over a WebSocket. A client sends `{"id":1,"method":"Runtime.evaluate",...}` and gets an answer with the same `id`. Events have no `id`.
 
-Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
+Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A new tab has no JavaScript machine until a command needs one (`Browser.rouse`): most clients say a dozen things that do not, and then go to another page. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
 
 A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. The bytes of a picture are copied once on the way, and not at all if the page gives them away (`transfer`). At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 2 ms.
 

@@ -24,6 +24,19 @@ const used = (b) => execFileSync("ps", ["-o", "time=", "-p", String(b.child.pid)
 const isStill = async (b, what) => { await pause(700); const before = used(b); await pause(1000); check(used(b) - before < 0.2, `${what}: it still works, ${(used(b) - before).toFixed(1)} s in one second`); };
 
 const cases = {
+  async "a blank page is only made when somebody needs it"(b, c) {
+    // The first question may be any of these, and each finds a whole page.
+    const clock = await (await c.page()).run(`(() => { const a = performance.now(), e = Date.now() + 30; while (Date.now() < e); return performance.now() - a; })()`);
+    check(clock >= 29 && clock < 200, `the first script saw the clock move by ${clock} ms`);
+    let p = await c.page(); const { root } = await p.send("DOM.getDocument", { depth: -1 }); same(root.children[0].nodeName, "HTML", "the document");
+    p = await c.page(); const { frameTree } = await p.send("Page.getFrameTree"), { executionContextId: world } = await p.send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "tools" });
+    same((await p.send("Runtime.evaluate", { expression: "globalThis.mine = location.href", contextId: world })).result.value, "about:blank", "a world of its own");
+    p = await c.page(); await p.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.early = 1", runImmediately: true }); same(await p.run("early"), 1, "a script that runs at once");
+    p = await c.page(); await p.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.early = 2" }); await p.send("Page.navigate", { url: site + "/x" });
+    await until(() => p.run("document.title === '/x'"), "the page"); same(await p.run("early"), 2, "a script for the next page");
+    p = await c.page(); await p.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 }); same(await p.run("document.body.children.length"), 0, "a click on nothing");
+    p = await c.page(); check((await p.send("Page.captureScreenshot")).data.length > 100, "a picture");
+  },
   async "a busy worker holds up nobody"(b, c) {
     const p = await c.page(site + "/"); await p.run(HIRE(`onmessage = (e) => { const t = Date.now() + e.data; let n = 0; while (Date.now() < t) n++; postMessage("done"); }`)); await p.run("workers[0].postMessage(1200)"); await pause(150);
     let worst = 0; const end = Date.now() + 700; while (Date.now() < end) { const t = performance.now(); await p.run("1"); worst = Math.max(worst, performance.now() - t); await pause(5); }

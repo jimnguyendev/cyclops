@@ -54,7 +54,7 @@ static void obey(Page *p) {
       if (args != few) free(args);
       break;
     }
-    case LOAD: v = load_script(p, text_of(p, c.text, c.len), text_of(p, c.name, c.name_len)); break;
+    case LOAD: v = shared_text(p, c.text, c.len); v = load_script(p, v ? v : text_of(p, c.text, c.len), text_of(p, c.name, c.name_len)); break;
     case TO_TEXT: v = v8__Value__ToString(local_of(p, c.f), p->context); break;
     case TO_NUMBER: v = v8__Value__ToNumber(local_of(p, c.f), p->context); break;
     case GET: v = c.f->tag >= OBJECT ? v8__Object__Get(local_of(p, c.f), p->context, text_of(p, c.name, c.name_len)) : v8__Undefined(p->isolate); break;
@@ -206,6 +206,8 @@ uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
   p->buffers = new_buffers(&p->store);
   params[12] = (uint64_t)p->buffers;
   v8__ResourceConstraints__ConfigureDefaultsFromHeapSize(&params[1], 0, (most_memory + 0x1ffffff) & ~(uint64_t)0x1ffffff); /* V8 takes whole blocks only */
+  /* New objects get room for a whole page load. With less, V8 copies them while the page loads and holds both copies. */
+  v8__ResourceConstraints__set_initial_young_generation_size_in_bytes(&params[1], 6 << 20);
   if (inside) { v8__Isolate__Exit(inside->isolate); inside = 0; } /* a model enters its own */
   bool is_copy = !is_model && use_image(params);
   p->isolate = is_model ? open_model(p, params) : v8__Isolate__New(params);

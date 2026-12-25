@@ -144,15 +144,28 @@ priv fn Browser.unwatch(mut b: Browser) {
     }
 }
 
-/// From now on the tab reports what happens in it.
+/// From now on the tab reports what happens in it. A tab that is still bare stays so: what a client
+/// asks for next is mostly to go somewhere, and then nobody has ever needed the blank page.
 pub fn Browser.watch(mut b: Browser, tab: u64) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     let .Some(i) = b.target(tab) else { return }
     if b.targets[i].tab.is_watched { return }
-    b.targets[i].tab.wake()
     b.targets[i].tab.is_watched = true
+    if !b.targets[i].tab.is_bare { b.equip(i) }
+    b.new_worlds(i)
+}
+
+priv fn Browser.equip(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
     b.targets[i].tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
     b.targets[i].tab.introduce()
-    b.new_worlds(i)
+}
+
+/// Somebody wants more of a blank page than its name.
+pub fn Browser.rouse(mut b: Browser, i: u64) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
+    if !b.targets[i].tab.is_bare { return }
+    b.targets[i].tab.wake()
+    // Before the first script runs, or it would find a clock that stands still.
+    b.targets[i].tab.wind(std.sys.Clock.now())
+    if b.targets[i].tab.is_watched { b.equip(i) }
 }
 
 /// Gives the page's own world and the debuggers' worlds of a new document their numbers.

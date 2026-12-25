@@ -92,7 +92,7 @@ const scenes = {
     const [, again] = await peak(b.child.pid, async () => { sum = await p.run("all(4)"); }); note("photos: four more, ms", again); note("photos: the second sum", sum, true);
   },
   async compute(b, note) {
-    const c = await connect(b.url), p = await c.page();
+    const c = await connect(b.url), p = await c.page(); await p.run("1"); // or the first would also count what it takes to make the page
     for (const [name, text] of Object.entries(compute)) { const from = performance.now(); note(`${name}: the answer`, await p.run(text), true); note(`${name}, ms`, performance.now() - from); }
   },
 };

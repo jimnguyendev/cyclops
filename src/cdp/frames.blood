@@ -123,6 +123,7 @@ pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Cloc
 pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, params: str) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     let .Some(k) = b.window(i, window) else { return }
     b.watch(b.targets[k].tab.id)
+    b.rouse(k)
     let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(method), b.targets[k].tab.vm.str_(params), .Number(0.0)]
     let _ = b.targets[k].tab.vm.ask("command", args)
 }

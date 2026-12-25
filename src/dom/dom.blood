@@ -23,9 +23,9 @@ pub struct Attr { pub name: str, pub value: str }
 
 pub struct Node {
     pub kind: Kind
+    pub space: Space
     /// Tag name, in lower case for HTML. Also the name of a doctype.
     pub name: str
-    pub space: Space
     /// Content of a text or comment node.
     pub text: str
     pub attrs: Vec<Attr>
@@ -34,8 +34,6 @@ pub struct Node {
     pub last: u64
     pub next: u64
     pub prev: u64
-    /// The fragment with the content of a `<template>`.
-    pub content: u64
     /// When something last changed that can make other rules apply to this node or to anything
     /// below it, and when its `style` attribute did. Both by `Document.changes`.
     touched: u64
@@ -58,6 +56,8 @@ pub struct Document {
     ghosts: Map<u64, (u64, u64)>
     /// What the reader or a script has put into a control: see `set_state`.
     states: Map<u64, str>
+    /// The fragments with the content of `<template>` elements.
+    contents: Map<u64, u64>
     /// Where an id was seen last. Only a hint: `by_id` checks it.
     ids: Map<str, u64>
     /// Where the last lookups by position ended, see `child_at`.
@@ -70,7 +70,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), ids: Map.new(), places: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), places: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -79,7 +79,7 @@ pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view st
     let id = doc.nodes.len()
     doc.nodes.push(Node {
         kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: []
-        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, content: NIL, touched: 0, restyled: 0
+        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, restyled: 0
     })
     id
 }
@@ -87,6 +87,10 @@ pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view st
 pub fn Document.create_element(mut doc: Document, name: view str) -> u64 { doc.add(.Element, name, "") }
 pub fn Document.create_text(mut doc: Document, text: view str) -> u64 { doc.add(.Text, "", text) }
 pub fn Document.create_comment(mut doc: Document, text: view str) -> u64 { doc.add(.Comment, "", text) }
+
+/// The fragment with the content of a `<template>`, or NIL.
+pub fn Document.content(doc: Document, id: u64) -> u64 { if doc.contents.len() == 0 { NIL } else { doc.contents.lookup(id) ?? NIL } }
+pub fn Document.set_content(mut doc: Document, id: u64, content: u64) { doc.contents.insert(id, content) }
 
 pub fn Document.is_element(doc: Document, id: u64) -> bool { id != NIL && doc.nodes[id].kind == Kind.Element }
 
@@ -236,7 +240,7 @@ pub fn Document.set_shadow(mut doc: Document, id: u64, root: u64) {
 /// belongs to its element and the content of a template to the template.
 pub fn Document.tops(doc: Document) -> Vec<u64> {
     let above: Vec<u64> = [n.parent for n in doc.nodes]
-    for i in 0..doc.nodes.len() { if doc.nodes[i].content != NIL { above[doc.nodes[i].content] = i } }
+    doc.contents.for_each({ i, content => above[content] = i })
     doc.hosts.for_each({ root, holder => above[root] = holder })
     let out: Vec<u64> = std.Vec.filled(above.len(), NIL)
     let way: Vec<u64> = []
@@ -262,7 +266,7 @@ pub fn Document.forget(mut doc: Document, id: u64) {
     doc.nodes[id].last = NIL
     doc.nodes[id].next = NIL
     doc.nodes[id].prev = NIL
-    doc.nodes[id].content = NIL
+    let _ = doc.contents.remove(id)
     if doc.shadows.remove(id) is .Some(root) { let _ = doc.hosts.remove(root) }
     let _ = doc.ghosts.remove(id)
 }
@@ -392,8 +396,13 @@ fn State.number(s: State) -> u64 { match s { .Value => 0, .Checked => 1, .Select
 
 /// All attributes of an element that is not in the tree yet. The names are known to differ.
 pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
-    for a in attrs { if a.name == "id" { doc.ids.insert(a.value.clone(), id) } }
-    doc.nodes[id].attrs = move attrs
+    // Most of them never get another one, so they take only the room that they need.
+    let all: Vec<Attr> = Vec.with_capacity(attrs.len())
+    for a in move attrs {
+        if a.name == "id" { doc.ids.insert(a.value.clone(), id) }
+        all.push(move a)
+    }
+    doc.nodes[id].attrs = move all
 }
 
 pub fn Document.remove_attr(mut doc: Document, id: u64, name: str) {
@@ -477,9 +486,9 @@ pub fn Document.set_text_content(mut doc: Document, id: u64, text: view str) {
 /// A copy without a parent, with everything below it if `deep`.
 pub fn Document.duplicate(mut doc: Document, id: u64, deep: bool) -> u64 {
     let made = doc.copy_one(id)
-    if doc.nodes[id].content != NIL && deep {
-        let content = doc.duplicate(doc.nodes[id].content, true)
-        doc.nodes[made].content = content
+    if doc.content(id) != NIL && deep {
+        let content = doc.duplicate(doc.content(id), true)
+        doc.contents.insert(made, content)
     }
     if !deep { return made }
     // Walks both trees side by side, so that depth costs nothing.
@@ -508,9 +517,9 @@ pub fn Document.duplicate(mut doc: Document, id: u64, deep: bool) -> u64 {
 
 fn Document.copy_with_content(mut doc: Document, id: u64) -> u64 {
     let made = doc.copy_one(id)
-    if doc.nodes[id].content != NIL {
-        let content = doc.duplicate(doc.nodes[id].content, true)
-        doc.nodes[made].content = content
+    if doc.content(id) != NIL {
+        let content = doc.duplicate(doc.content(id), true)
+        doc.contents.insert(made, content)
     }
     made
 }
@@ -584,7 +593,7 @@ fn enter(doc: Document, id: u64, mut out: str) {
         },
         .Element => {
             open_tag(doc, id, mut out)
-            if doc.nodes[id].content != NIL { out.push(doc.inner_html(doc.nodes[id].content)) }
+            if doc.content(id) != NIL { out.push(doc.inner_html(doc.content(id))) }
         },
     }
 }

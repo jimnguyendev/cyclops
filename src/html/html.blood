@@ -72,7 +72,7 @@ pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str, runs_sc
 
 /// Replaces the children of `parent` with the parsed `source`.
 pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
-    let into = if doc.nodes[parent].content != cyclops.dom.NIL { doc.nodes[parent].content } else { parent }
+    let into = if doc.content(parent) != cyclops.dom.NIL { doc.content(parent) } else { parent }
     doc.clear_children(into)
     let b = Builder.new(into, .InBody, true)
     let context = Open { id: parent, tag: tag_of(lower(doc.nodes[parent].name)), space: doc.nodes[parent].space }
@@ -282,7 +282,7 @@ fn Builder.spot(b: Builder, doc: cyclops.dom.Document, target: Open) -> Spot {
             spot = if parent != cyclops.dom.NIL { Spot { parent, before: id } } else { Spot { parent: b.open[i - 1].id, before: cyclops.dom.NIL } }
         } else { spot.parent = b.open[0].id }
     }
-    if doc.nodes[spot.parent].content != cyclops.dom.NIL { spot = Spot { parent: doc.nodes[spot.parent].content, before: cyclops.dom.NIL } }
+    if doc.content(spot.parent) != cyclops.dom.NIL { spot = Spot { parent: doc.content(spot.parent), before: cyclops.dom.NIL } }
     spot
 }
 
@@ -298,7 +298,7 @@ fn make(mut doc: cyclops.dom.Document, name: view str, space: cyclops.dom.Space,
     doc.nodes[id].space = space
     if name == "template" && space == cyclops.dom.Space.Html {
         let content = doc.add(.Fragment, "", "")
-        doc.nodes[id].content = content
+        doc.set_content(id, content)
     }
     doc.set_attrs(id, move attrs)
     id

@@ -80,6 +80,7 @@ void on_native(const X *info);
 void on_own(const X *info);
 void mark_thing(const X *object, uintptr_t word);
 X *open_model(Page *p, uint64_t *params);
+const X *shared_text(Page *p, const char *text, size_t len);
 bool use_image(uint64_t *params);
 void read_image(Page *p);
 void find_image(void);

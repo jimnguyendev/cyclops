@@ -26,6 +26,7 @@ pub shareable extern service Engine {
 
     // Running
     fn call(page: u64, function: Value, this_: Value, args: [Value], mut note: Note) -> u32 = "cyv8_call"
+    fn share(text: [u8]) = "cyv8_share"
     fn load(page: u64, text: [u8], name: [u8], mut note: Note) -> u32 = "cyv8_load"
     fn convert(page: u64, value: Value, to_text: bool, mut note: Note) -> u32 = "cyv8_convert"
     fn get(page: u64, value: Value, name: [u8], mut note: Note) -> u32 = "cyv8_get"
@@ -93,4 +94,11 @@ const WAITS: u32 = 3
 
 /// Has to be called once, before the first page. Unrolling loops goes together with leaving out the
 /// place where a loop finds out that it should stop, and V8 also does that where the loop has no end.
-pub fn start_engine() needs { Engine } { Engine.start(c"--no-harmony-temporal --no-turboshaft-loop-unrolling") }
+pub fn start_engine() needs { Engine } {
+    Engine.start(c"--no-harmony-temporal --no-turboshaft-loop-unrolling")
+    // Always in this order: a copy of a page knows them by their numbers.
+    for (_, text) in PRELUDE { Engine.share(text) }
+    for (_, text) in EXTRACT_TOOLS { Engine.share(text) }
+    for (_, text) in PICTURE_TOOLS { Engine.share(text) }
+    for (_, text) in DEBUG_TOOLS { Engine.share(text) }
+}

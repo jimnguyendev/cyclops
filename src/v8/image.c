@@ -57,8 +57,32 @@ bool cyv8_write_image(const char *path) {
   return fclose(f) == 0 && ok;
 }
 
-/* Functions of ours that objects of the prelude know. In a copy they are the ones with the same number. */
-static const intptr_t outside[] = { (intptr_t)on_native, (intptr_t)on_own, 0 };
+/* Texts of scripts that every page has, and that lie in the program anyway. V8 asks for the bytes
+ * through a table of functions, as an object of C++ has it, so the pages need no copies: the prelude
+ * alone would be 600 KB for each. They are ASCII and stay for good. */
+typedef struct { const void *functions; const char *data; size_t len; } Shared;
+static void nothing(const Shared *s) {}
+static bool yes(const Shared *s) { return true; }
+static size_t unknown(const Shared *s) { return SIZE_MAX; }
+static const char *data_of(const Shared *s) { return s->data; }
+static size_t len_of(const Shared *s) { return s->len; }
+static const void *const table[] = { 0, 0, nothing, nothing, yes, nothing, unknown, nothing, nothing, nothing, nothing, data_of, len_of };
+static Shared shared[32];
+static size_t shared_len;
+void cyv8_share(const char *text, size_t len) {
+  if (shared_len == sizeof shared / sizeof *shared) return;
+  for (size_t i = 0; i < len; i++) if (text[i] & 0x80) return;
+  shared[shared_len++] = (Shared){ table + 2, text, len };
+}
+const X *shared_text(Page *p, const char *text, size_t len) {
+  for (size_t i = 0; i < shared_len; i++) if (shared[i].len == len && (shared[i].data == text || !memcmp(shared[i].data, text, len))) return v8__String__NewExternalOneByteConst(p->isolate, &shared[i]);
+  return 0;
+}
+
+/* What objects of the prelude know of ours. In a copy it is whatever has the same number. */
+#define S(i) (intptr_t)&shared[i], (intptr_t)&shared[i + 1], (intptr_t)&shared[i + 2], (intptr_t)&shared[i + 3]
+static const intptr_t outside[] = { (intptr_t)on_native, (intptr_t)on_own, S(0), S(4), S(8), S(12), S(16), S(20), S(24), S(28), 0 };
+#undef S
 
 enum { SNAPSHOT = 8, OUTSIDE = 15 }; /* their places in the parameters */
 
