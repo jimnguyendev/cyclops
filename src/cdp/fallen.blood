@@ -3,21 +3,49 @@
 /// `fallen.c` keeps the process alive and says which house it was. The kernel, which always has time,
 /// then does what the house cannot do any more: it tells the clients that the tab has crashed and is
 /// gone, the pages that their workers are, and the workers that nobody needs them.
+///
+/// What a house had in memory stays there. So a page that finds out how to bring a worker down, and does
+/// it again and again, must not go on for ever, and neither must the browser.
 namespace cyclops.cdp
 
+/// A page that has lost this many workers gets no more: the next ones crash before they begin.
+priv const MAX_LOSSES: u64 = 4
+/// And after this many houses it is better to start anew.
+priv const MAX_FALLEN: u64 = 32
+
+fn Kernel.is_loser(k: Kernel, top: u64) -> bool {
+    let (count, origin): (u64, str) = (0, k.origin_at(top))
+    for l in k.losers { if l.0 == top && l.1 == origin { count += 1 } }
+    count >= MAX_LOSSES
+}
+
+/// Whose page a tab shows now. The next one in it has a clean slate.
+priv fn Kernel.origin_at(k: Kernel, tab: u64) -> str {
+    let .Some(i) = k.at(tab / cyclops.page.HOUSE_SIZE) else { return "" }
+    for t in k.houses[i].tabs { if t.tab == tab { return cyclops.page.origin_of(t.url) } }
+    ""
+}
+
 /// Clears away the houses that have fallen.
-fn Kernel.bury(mut k: Kernel) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, cyclops.js.Engine } {
+fn Kernel.bury(mut k: Kernel) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     loop {
         let number = cyclops.js.Engine.fallen()
         if number == 0 { return }
-        k.has_fallen = true
+        k.fallen += 1
         k.look_for_lock()
+        if k.fallen >= MAX_FALLEN {
+            std.sys.Stdio.eprintln("cyclops: ${MAX_FALLEN} of them have crashed by now, so this is the end")
+            k.save()
+            cyclops.js.Engine.leave(101)
+        }
         for r in 0..k.rounds.len() { k.rounds[r].waits_for.retain { h => h != number } }
         // One that was told to stop had no tabs any more.
         let .Some(i) = k.at(number) else { continue }
         let .Some(h) = k.houses.try_remove(i) else { continue }
         std.sys.Stdio.eprintln("cyclops: ${if h.is_workshop { "a worker" } else { "a tab" }} has crashed, the others go on")
         k.desk.mourn(h.tabs, h.sessions)
+        for w in h.wishes { if w.0 != 0 { k.desk.refuse(w.0, w.1, w.2, Refused { code: SERVER, message: "The tab has crashed" }) } }
+        for maker in h.jobs { if !k.is_loser(maker.top) { k.losers.push((maker.top, k.origin_at(maker.top))) } }
         for maker in h.jobs { if k.at(maker.tab / cyclops.page.HOUSE_SIZE) is .Some(home) { k.pass(home, .Work { maker, is_for_worker: false, errand: .Fallen }) } }
         k.dismiss_all(number)
         vacate(move h)
@@ -73,7 +101,7 @@ priv fn Browser.spread_word(mut b: Browser, method: str, names: Vec<(str, str)>,
 /// The end of a browser in which something has fallen. Its threads never come home, so nobody waits for
 /// them, but the others may finish what they are at.
 pub fn Kernel.go(k: Kernel) needs { std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
-    if !k.has_fallen { return }
+    if k.fallen == 0 { return }
     for _ in 0..3000 {
         if cyclops.js.Engine.living() == 0 { break }
         cyclops.js.Engine.rest()

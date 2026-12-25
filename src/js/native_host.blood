@@ -83,8 +83,15 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let text = vm.to_utf8(b)?
             let id = vm.next_request
             vm.next_request += 1
-            let body = vm.body_of(vm.arg(args, 2))
-            vm.requests.push(Request { id, kind, text, body })
+            let given = vm.arg(args, 2)
+            // What is sealed can become a page, and with the note the browser knows which. It must not go
+            // anywhere else: a request with it as the body would carry it to whoever wants to read it.
+            let is_sealed = !vm.seal_text(given, false).is_empty()
+            if is_sealed && !(kind is "frame" | "navigate" | "visitAround") { fail vm.type_error("this cannot be sent") }
+            let sealed: Option<Vec<u8>> = if is_sealed { vm.unseal(given) } else { .None }
+            let note = if sealed.is_some() { vm.seal_text(given, false) } else { "" }
+            let body = sealed ?? vm.body_of(given)
+            vm.requests.push(Request { id, kind, text, body, note, command: vm.command.clone() })
             return .Number(id.to_f64())
         },
         .Cancel => {
@@ -106,7 +113,10 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             return .Bool(std.bytes.find(bytes, 0, bytes.len(), word) < bytes.len())
         },
         .SetUrl => vm.url = vm.to_utf8(a)?,
-        .Report => vm.report(a),
+        .Report => {
+            let text = vm.seal_text(a, true)
+            if text.is_empty() { vm.report(a) } else { vm.report_closed(text) }
+        },
         .Digest => {
             // The name of the hash and a buffer.
             let name = vm.to_utf8(a)?

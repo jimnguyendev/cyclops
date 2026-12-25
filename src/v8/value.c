@@ -137,10 +137,8 @@ uint32_t cyv8_numbers(uint64_t page, const Value *list, double *out, size_t room
 }
 
 /* Bytes: of a buffer, or of the part that a view looks at. Answers -1 for anything else. */
-static int64_t bytes_at(Page *p, const Value *v, char **at) {
+static int64_t bytes_in(const X *o, char **at) {
   *at = 0;
-  if (v->tag != OBJECT) return -1;
-  const X *o = local_of(p, v);
   size_t from = 0, len = 0;
   bool is_view = v8__Value__IsArrayBufferView(o);
   if (is_view) { from = v8__ArrayBufferView__ByteOffset(o); len = v8__ArrayBufferView__ByteLength(o); o = v8__ArrayBufferView__Buffer(o); }
@@ -151,6 +149,7 @@ static int64_t bytes_at(Page *p, const Value *v, char **at) {
   if (data) *at = data + from;
   return (int64_t)len;
 }
+static int64_t bytes_at(Page *p, const Value *v, char **at) { return v->tag == OBJECT ? bytes_in(local_of(p, v), at) : -1; }
 int64_t cyv8_bytes(uint64_t page, const Value *v, char *out, size_t room) {
   char *at; int64_t len = bytes_at(page_in(page), v, &at);
   if (len > 0 && (size_t)len <= room && at) memcpy(out, at, (size_t)len);
@@ -161,6 +160,47 @@ uint32_t cyv8_buffer(uint64_t page, const char *bytes, size_t len) {
   const X *b = v8__ArrayBuffer__New__with_byte_length(p->isolate, len);
   if (len) memcpy(v8__ArrayBuffer__Data(b), bytes, len);
   return list_add(&p->locals, b);
+}
+
+/* What another site has sent, on its way to whoever may use it.
+ *
+ * A page may run a script of another site and show its pictures, but not read them. The prelude, which
+ * fetches both, is JavaScript in the page's own machine, and the page can replace everything that
+ * JavaScript stands on. So the prelude gets such an answer sealed: an object with three fields that no
+ * script can see. The first is what was sent, the second a note, and only the browser opens it. */
+bool is_sealed(const X *v) { return v8__Value__IsObject(v) && v8__Object__InternalFieldCount(v) == 3; }
+const X *seal(Page *p, const X *what, const X *note) {
+  if (!p->envelope) {
+    const X *t = v8__ObjectTemplate__New(p->isolate, 0);
+    v8__ObjectTemplate__SetInternalFieldCount(t, 3);
+    p->envelope = v8__Global__New(p->isolate, t);
+  }
+  const X *o = v8__ObjectTemplate__NewInstance(p->envelope, p->context);
+  v8__Object__SetInternalField(o, 0, what); v8__Object__SetInternalField(o, 1, note);
+  v8__Object__SetPrototype(o, p->context, v8__Null(p->isolate));
+  return o;
+}
+uint32_t cyv8_seal(uint64_t page, const Value *buffer, const char *note, size_t len) {
+  Page *p = page_in(page);
+  return list_add(&p->locals, seal(p, local_of(p, buffer), text_of(p, note, len)));
+}
+static const X *opened(Page *p, const Value *v, int field) {
+  const X *o = v->tag == OBJECT ? local_of(p, v) : 0;
+  return o && is_sealed(o) ? v8__Object__GetInternalField(o, field) : 0;
+}
+/* The bytes of what is sealed. Answers how many there are, or -1 if it is nothing of the kind. */
+int64_t cyv8_unseal(uint64_t page, const Value *v, char *out, size_t room) {
+  char *at; const X *o = opened(page_in(page), v, 0);
+  if (!o || v8__Value__IsString(o)) return -1;
+  int64_t len = bytes_in(o, &at);
+  if (len > 0 && (size_t)len <= room && at) memcpy(out, at, (size_t)len);
+  return len;
+}
+/* The note about it, or with `is_text` a text that was sealed. The highest number if it is nothing of the kind. */
+uint32_t cyv8_seal_text(uint64_t page, const Value *v, bool is_text) {
+  Page *p = page_in(page);
+  const X *o = opened(p, v, is_text ? 0 : 1);
+  return o && v8__Value__IsString(o) ? list_add(&p->locals, o) : UINT32_MAX;
 }
 
 /* What it is, by the letters that src/js/value.blood knows. */

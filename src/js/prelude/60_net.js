@@ -16,11 +16,16 @@ const encode = (t) => new window.TextEncoder().encode(t), decode = (b, label = "
 // Asking and answering
 
 const waiting = new Map(); // number -> what to do with an answer
-const ask = host.ask = (kind, about, body, on) => { let buffer; if (body !== undefined && body !== null) buffer = body.byteOffset === 0 && body.byteLength === body.buffer.byteLength ? body.buffer : body.slice().buffer; const id = host.request(kind, JSON.stringify(about), buffer); if (on) waiting.set(id, on); return id; };
-host.setHook("answer", (id, what, json, buffer) => { const on = waiting.get(id); if (on === undefined) return; if (what === "end" || what === "fail") waiting.delete(id); on(what, json === "" ? {} : JSON.parse(json), buffer === undefined ? undefined : new Uint8Array(buffer)); });
+const ask = host.ask = (kind, about, body, on) => { let buffer; if (body !== undefined && body !== null) buffer = body.buffer === undefined ? body : body.byteOffset === 0 && body.byteLength === body.buffer.byteLength ? body.buffer : body.slice().buffer; const id = host.request(kind, JSON.stringify(about), buffer); if (on) waiting.set(id, on); return id; };
+host.setHook("answer", (id, what, json, buffer) => { const on = waiting.get(id); if (on === undefined) return; if (what === "end" || what === "fail") waiting.delete(id); const about = json === "" ? {} : JSON.parse(json); on(what, about, buffer === undefined || about.isSealed ? buffer : new Uint8Array(buffer)); });
 const giveUp = host.giveUp = (id) => { if (waiting.delete(id) && !host.cancel(id)) ask("cancel", { id }); };
-/** Loads something for the page itself, like a script. `then(error, response, bytes)`. */
-host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "", credentials = "include" } = {}) => ask("fetch", { url, method, mode, origin: originOf(document.URL), credentials, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
+/**
+ * Loads something for the page itself, like a script. `then(error, response, bytes)`. Whether the page
+ * may have it is up to the browser (see `page/asked.blood`). What it may use but not read comes sealed
+ * instead of as bytes, and so does everything with `seal`: then `host.load` and `host.readPicture` can
+ * take it, and nothing here can.
+ */
+host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "no-cors", credentials = "include", seal = false } = {}) => ask("fetch", { url, method, mode, credentials, seal, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
 
 // Streams
 
@@ -142,9 +147,11 @@ const REQUEST = field();
 const CHOICES = { mode: ["cors", "no-cors", "same-origin", "navigate"], credentials: ["omit", "same-origin", "include"], redirect: ["follow", "error", "manual"], cache: ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"] };
 /** What a form could send as well. */
 const isSimple = (k, v) => v.length <= 128 && (/^(accept|accept-language|content-language)$/.test(k) || k === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i.test(v));
+/** What a script says about a request, each thing read once: a getter may say something else the next time. */
+const once = (init) => { const out = Object.create(null); for (const k of ["method", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "signal", "headers", "body"]) { const v = init[k]; if (v !== undefined) out[k] = v; } return out; };
 class Request {
   constructor(input, init = {}) {
-    init ??= {}; const from = input instanceof Request ? REQUEST.get(input) : null, u = from !== null ? null : host.parseUrl(String(input), host.parseUrl(document.baseURI) ?? undefined);
+    init = once(init ?? {}); const from = input instanceof Request ? REQUEST.get(input) : null, u = from !== null ? null : host.parseUrl(String(input), host.parseUrl(document.baseURI) ?? undefined);
     if (from === null && u === null) throw new TypeError(`Failed to construct 'Request': Failed to parse URL from ${input}`);
     if (u !== null && (u.username || u.password)) throw new TypeError("Request cannot be constructed from a URL that includes credentials: " + input);
     let method = init.method === undefined ? from?.method ?? "GET" : String(init.method); if (!TOKEN.test(method)) throw new TypeError(`Failed to construct 'Request': '${method}' is not a valid HTTP method.`); if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(`Failed to construct 'Request': '${method}' HTTP method is unsupported.`); if (/^(get|post|put|delete|head|options)$/i.test(method)) method = method.toUpperCase();
@@ -185,9 +192,8 @@ const local = host.localAnswer = (url) => {
 const send = (r, on) => {
   const known = local(r.url);
   if (known !== null) { let off = false; host.setTimer(() => { if (off) return; if (known.error || r.method !== "GET" && r.method !== "HEAD") { on("fail", { error: known.error ?? "ERR_METHOD_NOT_SUPPORTED" }); return; } on("head", { status: 200, statusText: "OK", url: r.url, headers: [["content-type", known.type], ["content-length", String(known.bytes.length)]] }); on("end", {}, known.bytes.slice()); }, 0, false); return () => { off = true; }; }
-  const page = document.URL, isCross = !sameOrigin(r.url, page), headers = [...r.headers], add = (k, v) => { if (!headers.some((h) => h[0].toLowerCase() === k.toLowerCase())) headers.push([k, v]); };
-  add("Accept", "*/*"); if ((r.method !== "GET" && r.method !== "HEAD")) add("Origin", host.originOf(host.parseUrl(page))); if (r.referrer !== "" && /^https?:/.test(page)) add("Referer", isCross ? originOf(page) + "/" : page.split("#")[0]);
-  const id = ask("fetch", { url: r.url.split("#")[0], method: r.method, headers, redirect: r.redirect, credentials: r.credentials, mode: r.mode, origin: originOf(page), type: r.kind ?? "Fetch", stream: !!r.stream, simple: r.isOurs || (r.method === "GET" || r.method === "HEAD" || r.method === "POST" ? [...r.headers].every(([k, v]) => /^(accept|accept-language|content-language|range)$/.test(k) || (k === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)/i.test(v))) : false) }, r.data, on);
+  const headers = [...r.headers]; if (!headers.some((h) => h[0].toLowerCase() === "accept")) headers.push(["Accept", "*/*"]);
+  const id = ask("fetch", { url: r.url.split("#")[0], method: r.method, headers, redirect: r.redirect, credentials: r.credentials, mode: r.mode, type: r.kind ?? "Fetch", stream: !!r.stream, noReferrer: r.referrer === "" || r.referrerPolicy === "no-referrer" }, r.data, on);
   return () => giveUp(id);
 };
 host.send = send;
@@ -203,7 +209,7 @@ def(window, { fetch(input, init = undefined) {
         if (what === "fail") { signal.removeEventListener("abort", abort); const e = new TypeError("Failed to fetch"); if (answer === null) no(e); else c?.error(e); return; }
         if (what === "head") {
           // What another site says to somebody who did not ask to be let in is nobody's business, nor where a server points that the script wants to follow itself.
-          const closed = about.opaque ? "opaque" : a.redirect === "manual" && [301, 302, 303, 307, 308].includes(about.status) ? "opaqueredirect" : null;
+          const closed = about.opaque ? "opaque" : a.redirect === "manual" && about.status === 0 ? "opaqueredirect" : null;
           if (closed !== null) { answer = host.create(Response.prototype); RESPONSE.set(answer, { status: 0, statusText: "", url: closed === "opaque" ? "" : a.url, redirected: false, type: closed, headers: headersWith([], "immutable") }); setBody(answer, null, null); yes(answer); return; }
           const empty = NULL_BODY.has(about.status) || a.method === "HEAD";
           answer = host.create(Response.prototype); RESPONSE.set(answer, { status: about.status, statusText: about.statusText ?? "", url: about.url, redirected: !!about.redirected, type: sameOrigin(about.url, document.URL) ? "basic" : "cors", headers: headersWith(about.headers.filter((h) => !/^set-cookie2?$/i.test(h[0])), "immutable") });
@@ -250,7 +256,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 }
 host.handlers(XMLHttpRequest.prototype, ["onreadystatechange"]); platform(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
 def(window.Navigator?.prototype ?? {}, {});
-host.beacon = (url, data) => { const [bytes, type] = bodyOf(data); const h = new Headers(); if (type !== null) h.set("content-type", type); send({ method: "POST", url: host.resolve(String(url)), headers: h, data: bytes, mode: "no-cors", credentials: "include", redirect: "follow", kind: "Ping" }, () => {}); return true; };
+host.beacon = (url, data) => { const [bytes, type] = bodyOf(data); const h = new Headers(); if (type !== null) h.set("content-type", type); const isPlain = type === null || /^(text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)\s*(;|$)/i.test(type); send({ method: "POST", url: host.resolve(String(url)), headers: h, data: bytes, mode: isPlain ? "no-cors" : "cors", credentials: "include", redirect: "follow", kind: "Ping" }, () => {}); return true; };
 
 // WebSocket and EventSource
 
@@ -260,8 +266,8 @@ class WebSocket extends EventTarget {
     super(); const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null) throw fault("SyntaxError", `Failed to construct 'WebSocket': The URL '${url}' is invalid.`);
     let text = host.writeUrl(u).replace(/^http/, "ws"); if (!/^wss?:/.test(text)) throw fault("SyntaxError", `Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${text.split(":")[0]}' is not allowed.`); if (text.includes("#")) throw fault("SyntaxError", "Failed to construct 'WebSocket': The URL contains a fragment identifier. Fragment identifiers are not allowed in WebSocket URLs.");
     protocols = [].concat(protocols).map(String); if (protocols.some((p) => !TOKEN.test(p)) || new Set(protocols).size !== protocols.length) throw fault("SyntaxError", "Failed to construct 'WebSocket': The subprotocol is invalid."); this.#url = text;
-    this.#id = ask("ws", { url: text, protocols, origin: originOf(document.URL) }, undefined, (what, about, bytes) => {
-      if (what === "head") { this.#state = 1; this.#protocol = about.protocol ?? ""; host.fire(this, "open", {}); }
+    this.#id = ask("ws", { url: text, protocols }, undefined, (what, about, bytes) => {
+      if (what === "head") { this.#state = 1; this.#protocol = about.headers?.find((h) => h[0] === "sec-websocket-protocol")?.[1] ?? ""; host.fire(this, "open", {}); }
       else if (what === "data") { if (this.#state !== 1) return; const data = about.text ? decode(bytes ?? new Uint8Array()) : this.#kind === "arraybuffer" ? (bytes ?? new Uint8Array()).slice().buffer : new Blob([bytes ?? new Uint8Array()]); host.fire(this, "message", { data, origin: originOf(text.replace(/^ws/, "http")).replace(/^http/, "ws") }, window.MessageEvent); }
       else { const was = this.#state; this.#state = 3; host.clearTimer(this.#timer); if (what === "fail") { host.log("error", `WebSocket connection to '${text}' failed: ${about.error ?? ""}`); host.fire(this, "error", {}); } if (was !== 3) host.fire(this, "close", { code: about.code ?? 1006, reason: about.reason ?? "", wasClean: what === "end" && !!about.clean }, window.CloseEvent); }
     });
@@ -275,7 +281,7 @@ class EventSource extends EventTarget {
   #url; #state = 0; #off; #last = ""; #wait = 3000; #with;
   constructor(url, init = {}) { super(); const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null) throw fault("SyntaxError", "Failed to construct 'EventSource': Cannot open an EventSource to '" + url + "'. The URL is invalid."); this.#url = host.writeUrl(u); this.#with = !!init.withCredentials; this.#connect(); }
   #connect() { const headers = new Headers({ accept: "text/event-stream", "cache-control": "no-cache" }); if (this.#last) headers.set("last-event-id", this.#last); const d = new window.TextDecoder(); let rest = "", data = [], type = "", origin = originOf(this.#url); const again = () => { if (this.#state === 2) return; this.#state = 0; host.fire(this, "error", {}); if (this.#state !== 2) host.setTimer(() => { if (this.#state !== 2) this.#connect(); }, this.#wait, false); };
-    this.#off = send({ method: "GET", url: this.#url, headers, mode: "cors", credentials: this.#with ? "include" : "same-origin", redirect: "follow", stream: true, kind: "EventSource", isOurs: true /* the headers */ }, (what, about, bytes) => {
+    this.#off = send({ method: "GET", url: this.#url, headers, mode: "cors", credentials: this.#with ? "include" : "same-origin", redirect: "follow", stream: true, kind: "EventSource" }, (what, about, bytes) => {
       if (what === "head") { if (about.status !== 200 || !about.headers.some((h) => /^content-type$/i.test(h[0]) && /event-stream/i.test(h[1]))) { this.#state = 2; this.#off?.(); host.fire(this, "error", {}); return; } this.#state = 1; host.fire(this, "open", {}); return; }
       if (bytes) { rest += d.decode(bytes, { stream: true }); let m; while ((m = /\r\n|\n|\r(?!$)/.exec(rest)) !== null) { const line = rest.slice(0, m.index); rest = rest.slice(m.index + m[0].length); if (line === "") { if (data.length) { const e = new window.MessageEvent(type || "message", { data: data.join("\n"), lastEventId: this.#last, origin }); host.dispatch(this, host.trust(e)); } data = []; type = ""; continue; } if (line[0] === ":") continue; const c = line.indexOf(":"), k = c < 0 ? line : line.slice(0, c), v = c < 0 ? "" : line.slice(c + 1).replace(/^ /, ""); if (k === "data") data.push(v); else if (k === "event") type = v; else if (k === "id") this.#last = v; else if (k === "retry" && /^\d+$/.test(v)) this.#wait = +v; } }
       if (what === "end" || what === "fail") again();

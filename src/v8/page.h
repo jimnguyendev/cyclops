@@ -33,7 +33,7 @@ typedef struct Store Store;
 
 typedef struct Page {
   X *isolate, *buffers;
-  const X *context, *template;
+  const X *context, *template, *envelope; /* what nodes are made of, and what is sealed, see value.c */
   uint64_t scope[8]; /* where values live that Blood holds between two tasks */
   List locals, globals, things[2]; /* nodes and surfaces, by their numbers */
   uint32_t *spare; uint32_t spare_len, spare_room; /* free places in `globals` */
@@ -79,6 +79,9 @@ void forget_memories(Page *p);
 void on_native(const X *info);
 void on_own(const X *info);
 void mark_thing(const X *object, uintptr_t word);
+/* An object that scripts can hold but not open: `what`, a buffer or a text, and a note about it. */
+const X *seal(Page *p, const X *what, const X *note);
+bool is_sealed(const X *v);
 X *open_model(Page *p, uint64_t *params);
 const X *text_in_file(Page *p, const X *text);
 const X *shared_text(Page *p, const char *text, size_t len);

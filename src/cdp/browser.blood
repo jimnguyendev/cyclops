@@ -225,10 +225,8 @@ pub fn Browser.command(mut b: Browser, client: u64, message: str)
 pub fn Browser.ask_page(mut b: Browser, at: u64, id: i64, method: str, params: str) -> Option<str> needs { cyclops.js.Engine } fails { Refused } {
     let .Some(i) = b.target(b.sessions[at].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
     let number = b.fresh()
-    let vm_name = b.targets[i].tab.vm.str_(method)
-    let vm_params = b.targets[i].tab.vm.str_(params)
     let _ = b.targets[i].tab.vm.was_stopped()
-    let said = b.targets[i].tab.vm.ask("command", [vm_name, vm_params, .Number(number.to_f64())])
+    let said = b.targets[i].tab.vm.obey(method, params, number)
     let .Some(json) = said else {
         if b.targets[i].tab.vm.was_stopped() { fail Refused { code: SERVER, message: "Script ran for too long" } }
         fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" }

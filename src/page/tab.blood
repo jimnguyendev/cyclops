@@ -32,6 +32,8 @@ pub struct Visit {
     pub body: Vec<u8> = []
     pub content_type: str = ""
     pub referrer: str = ""
+    /// The page that wants it, or nothing if the user does.
+    pub from: str = ""
     /// Takes the place of the page before it in the history.
     pub replaces: bool = false
     /// A step in the history that is already there.
@@ -67,6 +69,8 @@ pub struct Held { pub id: str, pub request: cyclops.net.Request, pub kind: str }
 
 /// More navigations by scripts than this within ten seconds are a loop.
 const MAX_OWN_VISITS: u64 = 20
+/// No frame is wider or higher than this.
+const WIDEST: u64 = 100_000
 
 pub struct Tab {
     /// Whose requests are whose, in the network. Never 0.
@@ -128,6 +132,8 @@ pub struct Tab {
     pub held: Vec<Held> = []
     /// What each request on its way is for, as the debugger calls it.
     priv kinds: Vec<(u64, str)> = []
+    /// What scripts have asked for and may not have yet, see `asked.blood`.
+    asked: Map<u64, Asked> = Map.new()
     /// Since when nothing is on its way, in milliseconds of the page.
     priv quiet_since: Option<f64> = .None
     priv is_quiet_told: bool = false
@@ -248,12 +254,16 @@ priv fn machine(html: str, url: str, memory: u64 = cyclops.js.PAGE_MEMORY) -> cy
 pub fn Tab.tell(mut tab: Tab, move notice: Notice) { if tab.is_watched { tab.notices.push(move notice) } }
 
 /// How the network knows a request: unique within the tab, over all its documents.
-priv fn key_of(number: u64, id: u64) -> u64 { number * 1_000_000 + id }
+///
+/// A page that is open for weeks asks for millions of things, if only for the time to be kept in a
+/// cookie. And the number may come from a script.
+fn key_of(number: u64, id: u64) -> u64 { number * KEYS + std.num.min(id, KEYS - 1) }
+const KEYS: u64 = 4294967296
 
 /// How the debugger knows it. A document's own request is called like its loader.
 pub fn Tab.name_of(tab: Tab, key: u64) -> str {
-    let id = key % 1_000_000
-    if id == 0 { tab.loader(key / 1_000_000) } else { "${tab.id}.${key / 1_000_000}.${id}" }
+    let id = key % KEYS
+    if id == 0 { tab.loader(key / KEYS) } else { "${tab.id}.${key / KEYS}.${id}" }
 }
 
 pub fn Tab.loader(tab: Tab, number: u64) -> str { "LOADER${tab.id}.${number}" }
@@ -321,8 +331,12 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
     let headers: Vec<(str, str)> = [("Upgrade-Insecure-Requests", "1"), ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")]
     if !visit.referrer.is_empty() { headers.push(("Referer", visit.referrer.clone())) }
     if !visit.content_type.is_empty() { headers.push(("Content-Type", visit.content_type.clone())) }
-    if visit.method != "GET" && !visit.referrer.is_empty() { headers.push(("Origin", origin_of(visit.referrer))) }
-    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site: tab.top_host.clone() }
+    // Servers go by it when they ask themselves whether a form was one of theirs.
+    let asker = if visit.from.is_empty() { visit.referrer.clone() } else { visit.from.clone() }
+    if visit.method != "GET" && !asker.is_empty() { headers.push(("Origin", origin_of(asker))) }
+    // In a frame the page around it counts, in the tab itself whoever leads there.
+    let site = if tab.top_host.is_empty() && !visit.from.is_empty() { party_of(visit.from) } else { tab.top_host.clone() }
+    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site, is_visit: tab.top_host.is_empty(), asker: origin_of(asker) }
     tab.send(mut shared, move request, "Document")
     number
 }
@@ -362,6 +376,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.pump(mut shared)
     shared.net.stop_all(tab.id)
     tab.held.clear()
+    tab.asked = Map.new()
     let referrer = arrival.visit.referrer.clone()
     let kind = cyclops.net.header(arrival.headers, "content-type") ?? ""
     let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
@@ -556,17 +571,25 @@ priv fn real(about: std.json.Cursor, name: str) -> f64 { try { about.f64_or(name
 /// Answers a question of the page. Only the page that has asked gets it.
 pub fn Tab.answer(mut tab: Tab, key: u64, what: str, json: str, move body: Option<Vec<u8>>) needs { cyclops.js.Engine } {
     // Whoever asked may be gone already.
-    if key / 1_000_000 != tab.number { return }
-    let args: Vec<cyclops.js.Value> = [.Number((key % 1_000_000).to_f64())]
+    if key / KEYS != tab.number { return }
+    if what is "end" | "fail" { let _ = tab.asked.remove(key) }
+    let args: Vec<cyclops.js.Value> = [.Number((key % KEYS).to_f64())]
     args.push(tab.vm.str_(what))
     args.push(tab.vm.str_(json))
     if move body is .Some(bytes) { args.push(.Object(tab.vm.new_buffer(bytes))) }
     tab.vm.run_hook("answer", args)
 }
 
+/// The same with something that scripts may hold but not read.
+fn Tab.answer_sealed(mut tab: Tab, key: u64, bytes: Vec<u8>, note: str) needs { cyclops.js.Engine } {
+    if key / KEYS != tab.number { return }
+    let sealed = tab.vm.new_sealed(bytes, note)
+    tab.answer_with(key, "end", "{\"isSealed\":true}", .Object(sealed))
+}
+
 /// The same with a buffer that is there already.
 priv fn Tab.answer_with(mut tab: Tab, key: u64, what: str, json: str, buffer: cyclops.js.Value) needs { cyclops.js.Engine } {
-    tab.vm.run_hook("answer", [.Number((key % 1_000_000).to_f64()), tab.vm.str_(what), tab.vm.str_(json), buffer])
+    tab.vm.run_hook("answer", [.Number((key % KEYS).to_f64()), tab.vm.str_(what), tab.vm.str_(json), buffer])
 }
 
 /// Gives the page its copy of the cookies it may see.
@@ -575,7 +598,7 @@ pub fn Tab.show_cookies(mut tab: Tab, shared: Shared) needs { std.sys.Clock, cyc
     let .Ok(url) = parsed else { return }
     let context = tab.context
     let now_ms = cyclops.net.wall_ms()
-    let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, true, true)) }
+    let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, .Same, true)) }
     tab.cookies_seen = changes
     // Scripts in a worker cannot see cookies.
     if tab.is_worker() { return }
@@ -639,8 +662,10 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             let url = text(about, "url")
             let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(url)
             let .Ok(address) = parsed else { return tab.answer(key, "fail", "{\"code\":1006}", .None) }
-            let headers: Vec<(str, str)> = [("Origin", text(about, "origin"))]
-            let protocols = std.text.join(strings(about, "protocols"), ", ")
+            let headers: Vec<(str, str)> = [("Origin", tab.origin())]
+            let protocols = strings(about, "protocols")
+            if !protocols.all({ p => cyclops.net.is_token(p) }) { return tab.answer(key, "fail", "{\"code\":1006}", .None) }
+            let protocols = std.text.join(protocols, ", ")
             if !protocols.is_empty() { headers.push(("Sec-WebSocket-Protocol", protocols)) }
             tab.dress(mut headers)
             tab.tell(.SocketCreated { id: tab.name_of(key), url })
@@ -660,6 +685,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             let name = tab.name_of(key_of(tab.number, number(about, "id")))
             shared.net.stop(tab.id, key_of(tab.number, number(about, "id")))
             tab.held.retain { h => h.id != name }
+            let _ = tab.asked.remove(key_of(tab.number, number(about, "id")))
             shared.drawer.forget(name)
             tab.tell(.Failed { id: name, why: "net::ERR_ABORTED", kind: "Fetch", is_canceled: true })
         },
@@ -671,16 +697,19 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             }
             tab.own_visits += 1
             if tab.own_visits > MAX_OWN_VISITS { return tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Too many navigations by scripts", at_ms: 0.0 }) }
-            let method = text(about, "method")
             let replaces = flag(about, "replace") || !tab.is_loaded
             let step: Option<u64> = if flag(about, "reload") { .Some(tab.place) } else { .None }
             let url = text(about, "url")
-            // A page from the network must not read files of this machine.
-            if url.starts_with("file:") && !tab.url.starts_with("file:") { return tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Not allowed to load local resource: ${url}", at_ms: 0.0 }) }
-            let _ = tab.visit(mut shared, Visit { url, method: if method.is_empty() { "GET" } else { method }, body: r.body.clone(), content_type: text(about, "type"), referrer: text(about, "referrer"), replaces, step })
+            if !tab.may_go(url) { return }
+            let visit = tab.visit_of(about, r)
+            visit.replaces = replaces
+            visit.step = step
+            let _ = tab.visit(mut shared, visit)
         },
         "sameDocument" => {
-            tab.url = text(about, "url")
+            let url = text(about, "url")
+            if !is_same_document(tab.url, url) { return }
+            tab.url = url
             match text(about, "how") {
                 "push" => tab.add_stop(false),
                 "go" => {
@@ -696,18 +725,26 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             let to = tab.place.to_i64() + (try { about.i64_or("by", 0)? } catch { _ => 0 })
             if to >= 0 { let _ = tab.go(mut shared, to.to_u64()) }
         },
-        "open" => tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }),
-        "frame" => tab.notices.push(.Frame { window: number(about, "window"), name: text(about, "name"), size: (number(about, "width"), number(about, "height")), visit: visit_of(about, r.body) }),
-        "worker" => tab.notices.push(.Worker { window: number(about, "window"), visit: Visit { url: text(about, "url"), is_given: true, body: r.body.clone(), content_type: "text/javascript" } }),
+        "open" => if tab.may_go(text(about, "url")) { tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }) },
+        "frame" => tab.notices.push(.Frame { window: number(about, "window"), name: text(about, "name"), size: (std.num.min(number(about, "width"), WIDEST), std.num.min(number(about, "height"), WIDEST)), visit: tab.visit_of(about, r) }),
+        "worker" => {
+            let url = text(about, "url")
+            if tab.speaks_for(url) || url.starts_with("data:") { tab.notices.push(.Worker { window: number(about, "window"), visit: Visit { url, is_given: true, body: r.body.clone(), content_type: "text/javascript" } }) }
+        },
         "broadcast" => tab.notices.push(.Broadcast { json: r.text.clone(), body: r.body.clone() }),
         "frameGone" => tab.notices.push(.WindowGone(number(about, "window"))),
-        "visitAround" => tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: visit_of(about, r.body) }),
+        "visitAround" => if tab.may_go(text(about, "url")) { tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: tab.visit_of(about, r) }) },
         "post" => {
             let to = number(about, "window")
             tab.notices.push(.Post { document: tab.number, window: if to == 0 { .None } else { .Some(to) }, tab: number(about, "tab"), target: text(about, "target"), json: r.text.clone(), body: std.mem.take(mut r.body) })
         },
-        "input" => tab.notices.push(.Input { window: number(about, "window"), method: text(about, "method"), params: try { std.text.from_utf8_lossy(about.field("params")?.raw()?) } catch { _ => "{}" } }),
-        "look" => tab.notices.push(.Look { window: number(about, "window"), key: tab.number * 1_000_000 + r.id, how: r.text.clone() }),
+        // Only what a debugger does at this moment, and only with the mouse and the keys: the page in the
+        // frame may be of another site.
+        "input" => if r.command.starts_with("Input.") && r.command == text(about, "method") { tab.notices.push(.Input { window: number(about, "window"), method: text(about, "method"), params: try { std.text.from_utf8_lossy(about.field("params")?.raw()?) } catch { _ => "{}" } }) },
+        "look" => {
+            tab.asked.insert(key, Asked { kind: "Look" })
+            tab.notices.push(.Look { window: number(about, "window"), key, how: r.text.clone() })
+        },
         "focused" => tab.notices.push(.Focused),
         "close" => tab.notices.push(.Close),
         "download" => tab.tell(.Download { url: text(about, "url"), name: text(about, "name") }),
@@ -728,7 +765,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
         "paint" => tab.paint(mut shared.fonts, about),
         "print" => {
             tab.print(mut shared.fonts, about)
-            tab.answer(tab.number * 1_000_000 + r.id, "end", "{}", .None)
+            tab.answer(key, "end", "{}", .None)
         },
         "ready" => {
             tab.is_ready = true
@@ -743,17 +780,17 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
     }
 }
 
-/// A visit that a page asks for in another window. Without a method the body is the page.
-priv fn visit_of(about: std.json.Cursor, body: Vec<u8>) -> Visit {
-    let method = text(about, "method")
-    Visit { url: text(about, "url"), is_given: method.is_empty() && !body.is_empty(), method: if method.is_empty() { "GET" } else { method }, body: body.clone(), content_type: text(about, "type"), referrer: text(about, "referrer") }
+/// The host of a page, for the question which cookies are its own. A page made of a `data:` address or of a
+/// file has none, but that must not look as if nobody was asking.
+pub fn Tab.host(tab: Tab) -> str { party_of(tab.url) }
+fn party_of(url: str) -> str {
+    let host = host_of(origin_of(url))
+    if host.is_empty() { "null" } else { host }
 }
-
-pub fn Tab.host(tab: Tab) -> str { host_of(tab.url) }
 fn host_of(url: str) -> str { try { cyclops.url.parse(url)?.host } catch { _ => "" } }
 
 /// The site whose cookies count. Inside a page of another site it is that one.
-priv fn Tab.site(tab: Tab) -> str {
+fn Tab.site(tab: Tab) -> str {
     let own = tab.host()
     if tab.top_host.is_empty() || cyclops.net.site_of(own) == cyclops.net.site_of(tab.top_host) { own } else { tab.top_host.clone() }
 }
@@ -771,50 +808,15 @@ priv fn Tab.dress(tab: Tab, mut headers: Vec<(str, str)>) {
     }
 }
 
-priv fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key: u64, body: Vec<u8>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
-    let url = text(about, "url")
-    let kind = text(about, "type")
-    if url.starts_with("file:") {
-        // Only a page that is a file itself may load others, and its scripts may not look inside.
-        let path: Vec<u8> = try { unescape(cyclops.url.parse(url)?.path) } catch { _ => [] }
-        let read: Result<Vec<u8>, std.sys.IoError> = if tab.url.starts_with("file:") && !(kind is "Fetch" | "XHR" | "EventSource") { try std.sys.Fs.read(std.text.from_utf8_lossy(path)) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
-        match move read {
-            .Ok(content) => {
-                tab.answer(key, "head", head_json(200, "OK", url, [("content-type", type_of(url))], false, text(about, "mode") == "no-cors"), .None)
-                tab.answer(key, "end", "", .Some(content))
-            },
-            .Err(_) => tab.answer(key, "fail", "{\"error\":\"net::ERR_FILE_NOT_FOUND\"}", .None),
-        }
-        return
-    }
-    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(url)
-    let .Ok(address) = parsed else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_INVALID_URL\"}", .None) }
-    let headers = pairs(about, "headers")
-    let referrer = text(about, "referrer")
-    if !referrer.is_empty() { headers.push(("Referer", referrer)) } else if tab.url.starts_with("http") && kind is "Script" | "Stylesheet" | "Image" { headers.push(("Referer", tab.url[0..tab.url.find("#") ?? tab.url.len()].clone())) }
-    let how = text(about, "redirect")
-    let cookies = text(about, "credentials")
-    let request = cyclops.net.Request {
-        owner: if kind == "Ping" { 0 } else { tab.id }, id: key, method: text(about, "method"), url: address, headers, body: body.clone()
-        redirect: match how { "manual" => .Manual, "error" => .Error, _ => .Follow }
-        has_cookies: cookies != "omit", cookies_stay_home: cookies == "same-origin", mode: cyclops.net.mode_of(text(about, "mode")), asker: text(about, "origin")
-        jar: tab.context, site: tab.site(), needs_preflight: !(try { about.bool_or("simple", true)? } catch { _ => true })
-        is_stream: flag(about, "stream"), may_keep: kind is "Script" | "Stylesheet" && !tab.is_cache_off && !tab.is_fresh
-    }
-    if !request.cross("") { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }
-    tab.send(mut shared, move request, kind)
-}
-
 /// Sends a request, unless somebody has something against it.
-priv fn Tab.send(mut tab: Tab, mut shared: Shared, move request: cyclops.net.Request, kind: str)
+fn Tab.send(mut tab: Tab, mut shared: Shared, move request: cyclops.net.Request, kind: str)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.dress(mut request.headers)
     let url = request.url.to_text()
     let name = tab.name_of(request.id)
     if tab.is_watched {
         tab.kinds.push((request.id, kind.clone()))
-        tab.notices.push(.Sent { id: name.clone(), number: request.id / 1_000_000, url: url.clone(), method: request.method.clone(), headers: tab.sent_headers(request), body: request.body.clone(), kind: kind.clone(), before: .None })
+        tab.notices.push(.Sent { id: name.clone(), number: request.id / KEYS, url: url.clone(), method: request.method.clone(), headers: tab.sent_headers(request), body: request.body.clone(), kind: kind.clone(), before: .None })
     }
     for pattern in tab.blocked { if matches(pattern, url) { return tab.refuse(request.id, kind, "net::ERR_BLOCKED_BY_CLIENT") } }
     if tab.is_offline { return tab.refuse(request.id, kind, "net::ERR_INTERNET_DISCONNECTED") }
@@ -839,7 +841,8 @@ priv fn Tab.sent_headers(tab: Tab, request: cyclops.net.Request) -> Vec<(str, st
 
 priv fn Tab.refuse(mut tab: Tab, key: u64, kind: str, why: str) needs { cyclops.js.Engine } {
     tab.tell(.Failed { id: tab.name_of(key), why: why.clone(), kind: kind.clone(), is_canceled: false })
-    if key % 1_000_000 == 0 {
+    let _ = tab.asked.remove(key)
+    if key % KEYS == 0 {
         tab.arrival = .None
         tab.trouble = why.clone()
         return
@@ -885,7 +888,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
         let next: Result<cyclops.url.Url, cyclops.url.BadUrl> = try held.request.url.resolve(to)
         if next is .Ok(address) {
             if address.fragment.is_empty() { address.fragment = held.request.url.fragment.clone() }
-            if held.request.id % 1_000_000 == 0 {
+            if held.request.id % KEYS == 0 {
                 let a = tab.arrival.take()
                 if move a is .Some(x) {
                     x.fragment = address.fragment.clone()
@@ -893,8 +896,14 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
                 }
             }
             let request = held.request.clone()
+            // It is the same as if the server had said so, see `Network.follow`.
+            if address.scheme == "file" {
+                tab.refuse(held.request.id, held.kind, "net::ERR_UNSAFE_REDIRECT")
+                return true
+            }
+            let sender = cyclops.net.origin_of(request.url)
             request.url = address
-            shared.net.start(move request)
+            if request.cross(sender) { shared.net.start(move request) } else { tab.refuse(held.request.id, held.kind, "net::ERR_FAILED") }
             return true
         }
     }
@@ -915,7 +924,7 @@ pub fn Tab.fail_held(mut tab: Tab, id: str, why: str) -> bool needs { cyclops.js
 pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let key = event.id
-    let is_page = key % 1_000_000 == 0
+    let is_page = key % KEYS == 0
     let name = tab.name_of(key)
     let kind = tab.kind_of(key)
     match move event.kind {
@@ -927,19 +936,18 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                     tab.arrival = .Some(move x)
                 }
             }
-            tab.tell(.Sent { id: name, number: key / 1_000_000, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
+            tab.tell(.Sent { id: name, number: key / KEYS, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
         },
         .Head { status, reason, headers, url, is_redirected, is_kept, is_opaque } => {
-            tab.tell(.Got { id: name, number: key / 1_000_000, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept })
+            tab.tell(.Got { id: name, number: key / KEYS, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept })
             if is_page {
                 let a = tab.arrival.take()
                 if move a is .Some(x) {
-                    // 204 means: stay where you are.
-                    if status == 204 || (cyclops.net.header(headers, "content-disposition") ?? "").starts_with("attachment") {
+                    if !is_shown(status, headers) {
                         shared.net.stop(tab.id, key)
                         tab.trouble = "net::ERR_ABORTED"
                         tab.tell(.Failed { id: tab.name_of(key), why: "net::ERR_ABORTED", kind: "Document", is_canceled: true })
-                        if status != 204 { tab.tell(.Download { url, name: "" }) }
+                        if !(status is 204 | 205) { tab.tell(.Download { url, name: "" }) }
                         return
                     }
                     x.status = status
@@ -950,13 +958,13 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 }
                 return
             }
-            tab.answer(key, "head", head_json(status, reason, url, headers, is_redirected, is_opaque), .None)
+            tab.answer_head(key, status, reason, url, headers, is_redirected, is_opaque)
             for h in headers { if h.0 == "set-cookie" { return tab.show_cookies(shared) } }
         },
         .Data(bytes) => {
             if tab.is_watched { shared.drawer.add(shared.net.files, name, bytes) }
             tab.tell(.Chunk { id: name, size: bytes.len() })
-            tab.answer(key, "data", "", .Some(bytes))
+            tab.answer_part(key, move bytes)
         },
         .End { body: bytes, packed, place } => {
             if tab.is_watched {
@@ -974,7 +982,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 return
             }
             tab.look_for_canvas(bytes)
-            tab.answer(key, "end", "", .Some(bytes))
+            tab.answer_end(key, move bytes)
         },
         .Fail(why) => {
             shared.drawer.forget(name)

@@ -139,7 +139,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
         // address, bytes
         .AddPhoto => {
             let url = vm.to_utf8(a)?
-            let data = vm.need_bytes(b)?
+            let (data, _) = vm.any_bytes(b) ?? return .Bool(false)
             return .Bool(vm.layout.add_photo(url, data).is_some())
         },
         .PhotoSize => {

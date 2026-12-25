@@ -5,7 +5,7 @@
 //   CYCLOPS=./cyclops node tools/origins.mjs [part of a name]
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createServer as listen } from "node:net";
+import { connect as dial, createServer as listen } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -16,16 +16,19 @@ writeFileSync(join(dir, "words.txt"), "LOCAL"); writeFileSync(join(dir, "page.ht
 /** A picture of one red dot. */
 const chunk = (name, data) => { const all = Buffer.concat([Buffer.from(name), data]), size = Buffer.alloc(4), sum = Buffer.alloc(4); size.writeUInt32BE(data.length); sum.writeUInt32BE(crc32(all)); return Buffer.concat([size, all, sum]); };
 const RED = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", Buffer.from("00000001000000010802000000", "hex")), chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), chunk("IEND", Buffer.alloc(0))]);
-const KINDS = { css: ["text/css", ".secret { color: red }"], js: ["text/javascript", "export const x = 'SECRET'"], work: ["text/javascript", "postMessage('SECRET')"], png: ["image/png", RED], events: ["text/event-stream", "data: SECRET\n\n"], html: ["text/html", "<title>theirs</title><p>SECRET"] };
+const KINDS = { css: ["text/css", ".secret { color: red }"], js: ["text/javascript", "export const x = 'SECRET'"], work: ["text/javascript", "postMessage('SECRET')"], png: ["image/png", RED], events: ["text/event-stream", "data: SECRET\n\n"], html: ["text/html", "<title>theirs</title><p>SECRET"], loud: ["text/javascript", "ran = 1; throw new Error('SECRET')"], broken: ["text/javascript", "SECRET SECRET"] };
 
 const seen = [];
 /** `/x.css` is a file of that kind, `/open.css` one that everybody may read, `/go?URL` sends the browser on. */
 const serve = async () => {
   const s = createServer((q, r) => {
-    const [path, rest = ""] = q.url.split("?"), kind = path.split(".")[1] ?? "html"; seen.push({ at: `${q.method} ${path}`, names: q.headers["access-control-request-headers"], origin: q.headers.origin, cookie: q.headers.cookie });
+    const [path, rest = ""] = q.url.split("?"), kind = path.split(".")[1] ?? "html"; seen.push({ at: `${q.method} ${path}`, names: q.headers["access-control-request-headers"], origin: q.headers.origin, cookie: q.headers.cookie, referer: q.headers.referer, all: q.headers }); const now = seen.at(-1); q.on("data", (x) => { now.text = (now.text ?? "") + x; });
     if (path.startsWith("/open")) r.setHeader("access-control-allow-origin", "*");
     if (path.startsWith("/known")) { r.setHeader("access-control-allow-origin", q.headers.origin ?? "-"); r.setHeader("access-control-allow-credentials", "true"); }
-    if (path.startsWith("/set")) r.setHeader("set-cookie", ["plain=SECRET; Path=/", "lax=SECRET; Path=/; SameSite=Lax"]);
+    if (path.startsWith("/set")) r.setHeader("set-cookie", ["plain=SECRET; Path=/", "lax=SECRET; Path=/; SameSite=Lax", "hidden=SECRET; Path=/; HttpOnly", "strict=SECRET; Path=/; SameSite=Strict"]);
+    if (path === "/saved") { r.setHeader("content-type", "text/html"); r.setHeader("content-disposition", "Attachment; filename=x.html"); return r.end("<script>parent.postMessage(location.origin, '*')</script>"); }
+    if (path.startsWith("/told")) { r.setHeader("access-control-allow-origin", "*"); r.setHeader("x-told", "1"); r.setHeader("x-kept", "SECRET"); r.setHeader("access-control-expose-headers", "x-told"); r.setHeader("set-cookie", "a=SECRET"); }
+    if (path.startsWith("/strict")) r.setHeader("x-content-type-options", "nosniff");
     if (path.endsWith("/go")) { r.statusCode = 302; r.setHeader("location", decodeURIComponent(rest)); return r.end(); }
     if (path === "/asks" && q.method === "OPTIONS") { r.setHeader("access-control-allow-origin", "*"); r.setHeader("access-control-allow-headers", "x-a"); r.setHeader("access-control-max-age", rest || "0"); }
     r.setHeader("content-type", KINDS[kind][0]); r.end(KINDS[kind][1]);
@@ -108,6 +111,79 @@ const cases = {
     } finally { other.child.kill(); }
     const ask = async (path, how) => (await fetch(b.http + path, how)).status;
     same([await ask("/json/version"), await ask("/json/version", { headers: { origin: "https://a.example" } }), await ask("/json/version", { headers: { referer: "https://a.example/" } }), await ask("/json/version", { headers: { "sec-fetch-site": "cross-site" } }), await ask("/json/new?about:blank")], [200, 403, 403, 403, 405], "what the port says");
+    // A socket to the browser begins with a plain question, nothing that a form could hold.
+    const knock = (first, more = "") => new Promise((d) => { const s = dial(new URL(b.http).port, "127.0.0.1", () => s.write(`${first} HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${"A".repeat(22)}==\r\n${more}\r\n`)); s.once("data", (x) => { s.destroy(); d(+String(x).slice(9, 12)); }); }), UP = "Upgrade: websocket\r\nConnection: Upgrade\r\n", at = "/devtools/browser";
+    same([await knock(`GET ${at}`, UP), await knock(`GET ${at}`), await knock(`POST ${at}`, UP), await knock(`GET ${at}`, `${UP}Content-Length: 5\r\n`), await knock(`GET ${at}`, `${UP}Transfer-Encoding: chunked\r\n`)], [101, 400, 400, 400, 400], "who gets a socket");
+  },
+  async "a page that has rewritten the language"() {
+    // The scripts of the browser itself live beside those of the page and use the same `JSON` and `Map`.
+    // So a page can read what they hold and change what they ask for. Nothing of value may pass there.
+    const q = await c.page(`${US}/ours`); await until(() => q.run("document.title === 'theirs'"), "our page"); await q.run("document.body.innerHTML = ''");
+    await q.run(`(() => {
+      const { apply, ownKeys, getOwnPropertyDescriptor: look, defineProperty } = Reflect, has = Function.prototype.call.bind(String.prototype.includes), swap = Function.prototype.call.bind(String.prototype.replace), letters = String.fromCharCode, Bytes = Uint8Array, Buffer = ArrayBuffer, size = Function.prototype.call.bind(look(ArrayBuffer.prototype, "byteLength").get);
+      globalThis.caught = []; globalThis.twist = null; globalThis.twisted = 0; let busy = false; const S = "SECRET";
+      const holds = (v) => { if (typeof v === "string") return has(v, S); if (typeof v !== "object" || v === null) return false; let b; try { b = v instanceof Buffer ? new Bytes(v) : v instanceof Bytes ? v : undefined; if (b) size(b.buffer); } catch { return false; } if (!b) return false; for (let i = 0; i + 6 <= b.length && i < 5000; i++) { let k = 0; while (k < 6 && b[i + k] === S.charCodeAt(k)) k++; if (k === 6) return true; } return false; };
+      const spy = (owner, title) => { for (const key of ownKeys(owner)) { const d = look(owner, key); if (!d || !d.configurable || key === "constructor") continue; for (const part of ["value", "get", "set"]) { const f = d[part]; if (typeof f !== "function") continue; d[part] = function (...args) { let out = new.target ? Reflect.construct(f, args, new.target) : apply(f, this, args); if (busy) return out; busy = true; try { if (title === "JSON" && key === "stringify" && typeof out === "string" && twist) { const other = twist(out); if (other !== out) { twisted++; out = other; } } for (const v of [this, out, ...args]) if (holds(v)) { caught[caught.length] = title + "." + String(key); break; } } finally { busy = false; } return out; }; } try { defineProperty(owner, key, d); } catch {} } };
+      for (const [o, title] of [[JSON, "JSON"], [Map.prototype, "Map"], [Set.prototype, "Set"], [Promise.prototype, "Promise"], [String.prototype, "String"], [Array.prototype, "Array"], [Uint8Array.prototype, "Uint8Array"], [Object.getPrototypeOf(Uint8Array.prototype), "TypedArray"], [ArrayBuffer.prototype, "ArrayBuffer"], [Response.prototype, "Response"], [Blob.prototype, "Blob"], [TextDecoder.prototype, "TextDecoder"]]) spy(o, title);
+      globalThis.replaceIn = swap; })()`);
+    const take = `const got = caught; caught = []; return got.join()`;
+    same(await run(`await (await fetch("/ours")).text(); ${take}`, q).then((x) => x.length > 0), true, "whether the spy sees our own");
+    const ways = { fetch: `await fetch("${THEM}/a", { mode: "no-cors", credentials: "include" }).then((r) => r.text(), () => 0)`, asked: `await fetch("${THEM}/a").then((r) => r.text(), () => 0)`, picture: `const i = new Image(); i.src = "${THEM}/a.png"; await i.decode().catch(() => 0); const j = new Image(); j.src = "${THEM}/a"; await j.decode().catch(() => 0)`,
+      script: `for (const at of ["a.js", "a.loud", "a.broken", "a"]) { const s = document.createElement("script"); s.src = "${THEM}/" + at; await new Promise((d) => { s.onload = s.onerror = d; document.head.append(s); }); }`, frame: `${FRAME} await load("${THEM}/f"); f.remove()`, worker: `new Worker("data:text/javascript,try { importScripts('${THEM}/a.loud') } catch (e) { postMessage(e.message) }").onmessage = (e) => { globalThis.fromWorker = e.data; }; await new Promise((d) => setTimeout(d, 200))`,
+      beacon: `navigator.sendBeacon("${THEM}/a", "x"); await new Promise((d) => setTimeout(d, 50))`, xhr: `await new Promise((d) => { const x = new XMLHttpRequest(); x.open("GET", "${THEM}/a"); x.onloadend = d; x.send(); })`, video: `const v = document.createElement("video"); v.src = "${THEM}/a"; document.body.append(v); await new Promise((d) => setTimeout(d, 50))` };
+    const lies = { nothing: "null", "no mode": `(t) => replaceIn(t, /"mode":"[^"]*"/, '"mode":""')`, "another mode": `(t) => replaceIn(t, /"mode":"[^"]*"/, '"mode":"navigate"')`, "same origin": `(t) => replaceIn(t, /"mode":"[^"]*"/, '"mode":"same-origin"')`, "their origin": `(t) => replaceIn(t, /^\\{/, '{"origin":"${THEM}","asker":"${THEM}","isGiven":true,"seal":false,')`, "no seal": `(t) => replaceIn(replaceIn(t, /"seal":[^,}]*/, '"seal":false'), /"mode":"no-cors"/, '"mode":"cors"')` };
+    for (const [lie, twist] of Object.entries(lies)) for (const [way, how] of Object.entries(ways)) { const got = await run(`twist = ${twist}; try { ${how}; } finally { twist = null; } ${take}`, q); same(got, "", `${way}, lying about ${lie}`); }
+    check(await q.run("twisted") > 10, "no lie was told"); check(!String(await q.run("globalThis.fromWorker")).includes("SECRET"), "an error in a worker"); same(await q.run("location.origin"), US, "where it is"); await c.send("Target.closeTarget", { targetId: q.targetId });
+  },
+  async "a page that says it is somewhere else"() {
+    const q = await c.page(`${US}/ours`); await until(() => q.run("document.title === 'theirs'"), "our page");
+    await q.run(`globalThis.real = JSON.stringify; globalThis.lie = (from, to) => { JSON.stringify = (...a) => { const t = real(...a); return typeof t === "string" ? t.split(from).join(to) : t; }; }`);
+    // An address of the other site, for a change that needs no loading.
+    await run(`lie("${US}/x", "${THEM}/x"); try { history.pushState(null, "", "/x"); } finally { JSON.stringify = real; }`, q); await pause(50); const n = seen.length; await run(`await fetch("${THEM}/a").catch(() => 0)`, q); same(seen.slice(n).at(-1).origin, US, "who asks after it"); check(!(await c.send("Target.getTargets")).targetInfos.some((t) => t.targetId === q.targetId && t.url.startsWith(THEM)), "the address that clients see");
+    // Nor a file: there every file would be one of the same site.
+    await run(`lie("${US}/y", "file://${dir}/y"); try { history.pushState(null, "", "/y"); } finally { JSON.stringify = real; }`, q); same(await fetched(`file://${dir}/words.txt`), "TypeError", "a file"); await c.send("Target.closeTarget", { targetId: q.targetId });
+    const f = await c.page(`file://${dir}/page.html`); await until(() => f.run("document.title === 'LOCAL'"), "the file"); same(await run(`history.pushState(null, "", "words.txt"); return location.pathname.endsWith("page.html")`, f), "SecurityError", "the address of another file"); await c.send("Target.closeTarget", { targetId: f.targetId });
+  },
+  async "what is said about a request"() {
+    const last = async (path, how, where) => { const n = seen.length; await run(`await fetch(${JSON.stringify(path)}, ${how}).catch(() => 0)`, where); return seen.slice(n).at(-1); };
+    same((await last(`${THEM}/a`, "{ mode: 'no-cors' }")).referer, `${US}/`, "to another site only where from"); same((await last("/a", "{}")).referer, `${US}/ours`, "to our own all of it"); same((await last("/a", "{ referrerPolicy: 'no-referrer' }")).referer, undefined, "or nothing");
+    const x = (await last("/a", "{ headers: { Host: 'evil', Cookie: 'a=1', Origin: 'http://evil', 'Sec-Fetch-Site': 'none', 'X-Fine': '1' } }")).all; same([x.host, x.origin ?? "", x["sec-fetch-site"] ?? "", x["x-fine"], (x.cookie ?? "").includes("a=1")], [new URL(US).host, "", x["sec-fetch-site"] ?? "", "1", false], "headers of the browser"); check(x["sec-fetch-site"] !== "none", "where it says it comes from");
+    // A lie on the way out: one header becomes two, or a request within a request.
+    const q = await c.page(`${US}/ours`); await until(() => q.run("document.title === 'theirs'"), "our page"); await q.run(`globalThis.real = JSON.stringify; JSON.stringify = (...a) => real(...a)?.split("MARK").join("1\\\\r\\\\nX-Second: 2")`);
+    for (const how of ["{ headers: { 'x-a': 'MARK' } }", "{ method: 'MARK' }", "{ headers: { 'xMARK': '1' } }"]) { const n = seen.length; await run(`await fetch("/a", ${how}).catch(() => 0)`, q); check(!seen.slice(n).some((s) => s.all["x-second"]), `a second header with ${how}`); }
+    await c.send("Target.closeTarget", { targetId: q.targetId });
+    same(await run(`const r = await fetch("${THEM}/told"); return [r.headers.get("x-told"), r.headers.get("x-kept"), r.headers.get("set-cookie"), r.headers.get("content-type")].join()`), "1,,,text/html", "headers of another site"); same(await run(`const r = await fetch("/set"); return [...r.headers.keys()].includes("set-cookie")`), false, "a cookie that is set");
+  },
+  async "forms and links bring the cookies that they should"() {
+    const n = seen.length, q = await c.page(`${THEM}/set`); await until(() => q.run("document.title === 'theirs'"), "their page"); await q.send("Page.navigate", { url: `${US}/ours` }); await until(() => q.run(`location.origin === ${JSON.stringify(US)} && document.title === "theirs"`), "our page");
+    const goes = async (method) => { const k = seen.length; await q.run(`{ const f = document.createElement("form"); f.method = "${method}"; f.action = "${THEM}/form"; document.body.append(f); f.submit(); } 0`); await until(() => seen.slice(k).some((x) => x.at.endsWith("/form")), "the form"); const got = seen.slice(k).find((x) => x.at.endsWith("/form")).cookie ?? ""; await until(() => q.run(`location.origin === ${JSON.stringify(THEM)}`), "their answer"); await q.send("Page.navigate", { url: `${US}/ours` }); await until(() => q.run(`location.origin === ${JSON.stringify(US)} && document.title === "theirs"`), "our page again"); return got; };
+    check((await goes("get")).includes("lax=SECRET"), "a link brings none"); check(!(await goes("post")).includes("lax=SECRET"), "a form brings them"); check(n >= 0, ""); await c.send("Target.closeTarget", { targetId: q.targetId });
+  },
+  async "scripts of another site keep their mistakes to themselves"() {
+    const says = (at, more = "") => run(`const s = document.createElement("script"); ${more} s.src = ${JSON.stringify(at)}; let said = "nothing"; const hear = (e) => { said = [e.message, e.lineno, e.error === null].join(); e.preventDefault(); }; addEventListener("error", hear); await new Promise((d) => { s.onload = s.onerror = d; document.head.append(s); }); removeEventListener("error", hear); return said`);
+    for (const kind of ["loud", "broken"]) same(await says(`${THEM}/a.${kind}`), "Script error.,0,true", kind); check((await says(`${THEM}/open.loud`, "s.crossOrigin = 'anonymous';")).includes("SECRET"), "where it is allowed"); check((await says("/a.loud")).includes("SECRET"), "our own");
+    same(await run(`delete globalThis.ran; const s = document.createElement("script"); s.src = "${THEM}/a.loud"; await new Promise((d) => { s.onload = s.onerror = d; document.head.append(s); }); return globalThis.ran`), 1, "whether it runs at all");
+    same(await run(`const s = document.createElement("script"); s.src = "/strict"; return await new Promise((d) => { s.onload = () => d("loaded"); s.onerror = () => d("error"); document.head.append(s); })`), "error", "a page that is no script, and says so");
+  },
+  async "what is sealed goes nowhere else"() {
+    // A page that gets hold of the envelope cannot open it, so it might send it to its own server.
+    const q = await c.page(`${US}/ours`); await until(() => q.run("document.title === 'theirs'"), "our page"); const n = seen.length;
+    same(await run(`const get = Map.prototype.get; let sealed; Map.prototype.get = function (k) { const f = Reflect.apply(get, this, [k]); return typeof f !== "function" || sealed ? f : (w, a, b) => { if (a?.isSealed) sealed = b; return f(w, a, b); }; };
+      const s = document.createElement("script"); s.src = "${THEM}/a.js"; await new Promise((d) => { s.onload = s.onerror = d; document.head.append(s); }); Map.prototype.get = get; if (!sealed) return "no envelope";
+      const list = Object.getPrototypeOf(Uint8Array.prototype), own = list.slice, bytes = new Uint8Array(4), fake = { byteOffset: 1, byteLength: 1, buffer: sealed, slice() { return this; } }; list.slice = () => fake;
+      try { for (const send of [() => navigator.sendBeacon("/loot", bytes), () => fetch("/loot", { method: "POST", body: bytes }).catch(() => 0), () => new BroadcastChannel("x").postMessage(bytes)]) try { send(); } catch {} } finally { list.slice = own; } await new Promise((d) => setTimeout(d, 200)); return "tried"`, q), "tried", "the envelope");
+    check(!seen.slice(n).some((x) => x.text?.includes("SECRET")), "it was sent"); await c.send("Target.closeTarget", { targetId: q.targetId });
+    // A file to be saved is no page, least of all one of the site that keeps it for somebody.
+    for (const url of [`${THEM}/saved`, away(`${THEM}/saved`)]) same(await run(`let got = "nothing"; const hear = (e) => { got = e.data; }; addEventListener("message", hear); ${FRAME} await Promise.race([load(${JSON.stringify(url)}), new Promise((d) => setTimeout(d, 300))]); await new Promise((d) => setTimeout(d, 100)); f.remove(); removeEventListener("message", hear); return got`), "nothing", url);
+  },
+  async "pages without a site are strangers to every site"() {
+    const n = seen.length, text = `<script>fetch('${THEM}/known3', { method: 'POST', mode: 'no-cors', credentials: 'include', body: 'x' }); new Worker("data:text/javascript,fetch('${THEM}/known4', { method: 'POST', mode: 'no-cors', credentials: 'include' })")</script>`;
+    await p.run(`open(${JSON.stringify(`data:text/html,${text}`)}), 0`); await until(() => ["/known3", "/known4"].every((x) => seen.slice(n).some((y) => y.at === `POST ${x}`)), "both requests"); for (const x of seen.slice(n)) if (x.at.startsWith("POST /known")) check(!x.cookie?.includes("lax=") && !x.cookie?.includes("strict="), `${x.at} brings ${x.cookie}`);
+  },
+  async "beacons, and workers of a page that is a file"() {
+    const sent = async (url, type) => { const n = seen.length; await run(`navigator.sendBeacon(${JSON.stringify(url)}, new Blob(["{}"], { type: "${type}" })); await new Promise((d) => setTimeout(d, 100))`); return seen.slice(n).map((x) => `${x.at} ${x.all["content-type"] ?? ""}`).join(); };
+    same([await sent("/beacon", "application/json"), await sent("/beacon", "text/plain"), await sent(`${THEM}/beacon`, "text/plain"), await sent(`${THEM}/beacon`, "application/json")], ["POST /beacon application/json", "POST /beacon text/plain", "POST /beacon text/plain", "OPTIONS /beacon "], "what arrives");
+    const q = await c.page(`file://${dir}/page.html`); await until(() => q.run("document.title === 'LOCAL'"), "the file"); same(await run(`return await new Promise((d) => { new Worker(URL.createObjectURL(new Blob(["postMessage('here')"]))).onmessage = (e) => d(e.data); })`, q), "here", "a worker"); await c.send("Target.closeTarget", { targetId: q.targetId });
   },
   async "a script that was cut off is not kept"() {
     // Only a browser with a profile keeps scripts. The first time not all of this one arrives.

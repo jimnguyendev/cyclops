@@ -23,9 +23,11 @@ linear struct House {
     tabs: Vec<Listed>
     /// Who talks to them.
     sessions: Vec<Session>
-    /// How many tabs were asked for, and how many of these the house has opened.
+    /// How many tabs were asked for or asked about, and how much of this the house has done.
     asked: u64
     opened: u64
+    /// What it has not done yet: client, session and command.
+    wishes: Vec<(u64, str, str)>
     /// Whose workers these are, if this is a workshop: a house with workers and no pages.
     is_workshop: bool
     jobs: Vec<cyclops.page.Maker>
@@ -50,8 +52,9 @@ pub linear struct Kernel {
     priv next: u64
     /// Houses that have a lease but no thread yet.
     pub unmanned: u64
-    /// Whether a house has come down, see `fallen.blood`.
-    priv has_fallen: bool
+    /// How many houses have come down, and whose workers were in them, see `fallen.blood`.
+    priv fallen: u64
+    priv losers: Vec<(u64, str)>
     /// When to ask for the addresses of this machine again.
     priv looks_at: u64
     /// Memory for the leashes of all houses.
@@ -62,7 +65,7 @@ pub linear struct Kernel {
 pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Engine } {
     let desk = Browser.new(0, move poller, commons_of(setup))
     cyclops.js.keep_texts_in(desk.shared.net.files)
-    Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, has_fallen: false, looks_at: 0, leashes: cyclops.js.new_leashes() }
+    Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, fallen: 0, losers: [], looks_at: 0, leashes: cyclops.js.new_leashes() }
 }
 
 pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine, std.sys.Fs } {
@@ -140,7 +143,7 @@ priv fn Kernel.build(mut k: Kernel, is_workshop: bool) needs { std.sys.Net, std.
     let inbox: std.sync.Channel<Down> = std.sync.Channel.new(0)
     let number = k.fresh()
     let leash = cyclops.js.leash_of(k.leashes, number)
-    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], sessions: [], asked: 0, opened: 0, is_workshop, jobs: [], leash })
+    k.houses.push_linear(House { number, inbox: inbox.sink(), bell: move bell, tabs: [], sessions: [], asked: 0, opened: 0, wishes: [], is_workshop, jobs: [], leash })
     // It answers to everybody who talks to the browser.
     let sessions: Vec<Session> = [s.clone() for s in k.desk.sessions if s.kind == Kind.Browser && !is_workshop]
     let lease = Lease { house: number, poller: move poller, inbox: move inbox, up: k.up.sink(), bell: k.bell.share(), commons: k.desk.shared.net.commons.share(), sessions, leash }
@@ -179,6 +182,7 @@ priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bo
         return
     }
     if errand is .Hire(_) {
+        if k.is_loser(maker.top) { return k.carry(maker, false, .Fallen) }
         let .Some(i) = k.workshop() else { return }
         k.houses[i].jobs.push(maker)
         return k.pass(i, .Work { maker, is_for_worker, errand })
@@ -263,8 +267,16 @@ pub fn Kernel.open(mut k: Kernel, url: str, client: u64) needs { std.sys.Net, st
     let room: Result<u64, Refused> = try k.room()
     if room is .Ok(i) {
         if client != 0 { k.orders.push((ticket, client, 0)) }
+        k.houses[i].wishes.push((0, "", ""))
         k.pass(i, .Open { url: url.clone(), ticket })
     }
+}
+
+/// Passes on a command that has to be answered even if the house falls. (Those of a session do not:
+/// its client hears that it has ended.)
+priv fn Kernel.wish(mut k: Kernel, i: u64, client: u64, session: str, message: str) {
+    k.houses[i].wishes.push((client, session.clone(), message.clone()))
+    k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: true })
 }
 
 /// The house of a session or a target, from the number in its name.
@@ -291,13 +303,14 @@ pub fn Kernel.command(mut k: Kernel, client: u64, message: str)
     }
     let target = house_of(if method == "Target.detachFromTarget" { cyclops.page.text(params, "sessionId") } else { cyclops.page.text(params, "targetId") })
     if method.starts_with("Target.") && target != 0 && k.at(target) is .Some(i) {
-        return k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: false })
+        k.houses[i].asked += 1
+        return k.wish(i, client, session, message)
     }
     match method {
         "Target.createTarget" => {
             let room: Result<u64, Refused> = try k.room()
             match room {
-                .Ok(i) => k.pass(i, .Command { client, text: message.clone(), ticket: 0, opens: true }),
+                .Ok(i) => k.wish(i, client, session, message),
                 .Err(refused) => k.desk.refuse(client, session, message, refused),
             }
         },
@@ -343,7 +356,7 @@ priv fn Kernel.reply(mut k: Kernel, client: u64, session: str, message: str, jso
     k.desk.send(client, session, "\"id\":${id},\"result\":${json}")
 }
 
-priv fn Browser.refuse(mut b: Browser, client: u64, session: str, message: str, why: Refused) {
+fn Browser.refuse(mut b: Browser, client: u64, session: str, message: str, why: Refused) {
     let bytes = std.bytes.of_str(message)
     let id = try { std.json.Cursor.new(bytes).field("id")?.as_i64()? } catch { std.json.Bad { .. } => 0 }
     b.send(client, session, "\"id\":${id},\"error\":{\"code\":${why.code},\"message\":${q(why.message)}}")
@@ -378,7 +391,10 @@ pub fn Kernel.turn(mut k: Kernel)
             .Tabs { house, tabs, sessions, opened } => if k.at(house) is .Some(i) {
                 k.houses[i].tabs = tabs
                 k.houses[i].sessions = sessions
-                k.houses[i].opened = std.num.max(k.houses[i].opened, opened)
+                while k.houses[i].opened < opened {
+                    k.houses[i].opened += 1
+                    let _ = k.houses[i].wishes.try_remove(0)
+                }
             },
             .Done { ticket, house } => for r in 0..k.rounds.len() { if k.rounds[r].number == ticket { k.rounds[r].waits_for.retain { h => h != house } } },
             .Opened { ticket, tab } => for o in 0..k.orders.len() { if k.orders[o].0 == ticket { k.orders[o].2 = tab } },

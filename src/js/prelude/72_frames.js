@@ -114,8 +114,9 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
   if (known !== null) { later(() => { showNear(e, host.decode(known.bytes ?? new Uint8Array()), url); host.holdLoad(-1); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isHtml = error === null && /html/i.test(type);
-    if (!isHtml) loaded(e);
-    else if (isOther(head.url)) { if (host.isConnected(e)) visitFar(f, head.url, { type, body: bytes }); }
+    // The page of another origin is sealed, and only the browser knows where it has come from.
+    if (head?.opaque && error === null) { if (host.isConnected(e)) visitFar(f, url, { body: bytes }); }
+    else if (!isHtml) loaded(e);
     else {
       // A page without scripts needs no machine, unless a debugger wants to see the frame.
       const html = host.decode(bytes);

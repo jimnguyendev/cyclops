@@ -142,6 +142,7 @@ void v8__String__WriteOneByte_v2(const X *, X *, uint32_t, uint32_t, uint8_t *, 
 const X *v8__Array__New(X *, int);
 int v8__Object__SetIndex(const X *, const X *, uint32_t, const X *);
 void v8__Object__SetInternalField(const X *, int, const X *);
+const X *v8__Object__GetInternalField(const X *, int);
 const X *v8__Array__New_with_elements(X *, const X *const *, size_t);
 uint32_t v8__Array__Length(const X *);
 bool v8__Array__Iterate(const X *, const X *, int (*)(uint32_t, const X *, void *), void *);
@@ -191,6 +192,9 @@ void v8__ReturnValue__Value__Set(X *, const X *);
 void v8__TryCatch__CONSTRUCT(X *, X *);
 void v8__TryCatch__DESTRUCT(X *);
 const X *v8__TryCatch__Exception(const X *);
+const X *v8__TryCatch__Message(const X *);
+const X *v8__TryCatch__ReThrow(X *);
+const X *v8__Message__Get(const X *);
 bool v8__TryCatch__HasTerminated(const X *);
 
 /* Promises */

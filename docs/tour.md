@@ -36,7 +36,11 @@ A page may send a request anywhere, but it may read only what comes from its own
 
 The second trap is that not everything is refused. A picture of another site is shown, and its rules apply. The page just cannot look at them: `is_opaque` travels with the answer, a canvas that such a picture was drawn on cannot be read any more, and `cssRules` of such a sheet throws.
 
-Try: let `cross` answer `true` at its beginning and run `node tools/origins.mjs`.
+The third trap is ours alone. Much of this browser is JavaScript that lives beside the scripts of the page (see [The prelude](#8-the-prelude)), and both use the same `JSON.stringify`. A page can put its own function there. Then it reads what the browser's scripts read, and changes what they ask for: a request that says `"mode":"no-cors"` says something else when it arrives. For a while the prelude decided who was asking, and that was worth nothing.
+
+So the Blood side believes no word of it (`src/page/asked.blood`). The origin is that of the address which the browser itself has loaded. Forbidden headers go out here, and the server is asked for permission here. What a page may use but not read comes to it sealed: an object without properties, made by V8, that only native functions can open (`cyv8_seal` in `src/v8/value.c`). A script of another site goes from the network to the compiler in such an envelope, and a picture to the painter. If that script fails, the error is written down before the page can catch it, and the page hears "Script error."
+
+Try: let `cross` answer `true` at its beginning and run `node tools/origins.mjs`. Then look at what the case "a page that has rewritten the language" does.
 
 A page from the network must not be sent on to a `file:` address. Without that rule a website could read files on the machine.
 
@@ -50,7 +54,7 @@ All of this holds as long as the browser does what it was written to do. V8 turn
 
 On macOS that is a list of rules, handed to the system in one call. Linux takes two steps. Landlock is told which folders may be written and closes the rest. seccomp is a small program in the kernel that sees the number of every call and answers "not permitted" to those that a browser never makes. Neither can be undone, not even by us, and that shapes the code around it. The file for a screenshot is opened before the page is loaded, because afterwards nothing can be made there.
 
-Two ways out are easy to forget. A socket file like Docker's leads to a program that starts others for whoever asks. And a process can type into its own terminal, which runs what was typed when the browser ends. Both are closed.
+Three ways out are easy to forget. Before version 3 Landlock lets a program empty a file that it opens to read, so seccomp looks at that. A socket file like Docker's leads to a program that starts others for whoever asks. And a process can type into its own terminal, which runs what was typed when the browser ends. All three are closed.
 
 Reading is harder than writing. A client may upload any file, so `serve` cannot close everything. What it can close is where secrets lie: names in the home that begin with a dot, and what programs keep about the user. Seatbelt takes this as it is said, "all but these". Landlock knows no "but". `allow_around` walks from `/` to the home and names every neighbour of a closed place, one by one.
 
@@ -194,7 +198,7 @@ Now a tab lives in a house: a `Browser` of its own on its own thread, with the f
 
 What all pages share is in `src/net/commons.blood` under one lock: cookies, `localStorage`, idle connections. A page keeps a copy of its cookies, and the jar has a counter. Before a page runs, its house compares the counter and fetches a new copy if it has moved. The first version sent messages about changed cookies instead, and one of the ways to change a cookie was forgotten.
 
-A house can also fall. Blood stops the program at a wrong index or a sum that does not fit, by calling `_exit`. That function is ours (`src/cdp/fallen.c`): if a house calls it, its thread stands still for good, and the kernel tells the clients that the tab has crashed (`fallen.blood`). It is safe to go on because the check came before the damage. Two things can still go wrong. The house may hold the lock of the commons, and then the browser ends after all. And its memory is never given back, since nobody knows what half of it means.
+A house can also fall. Blood stops the program at a wrong index or a sum that does not fit, by calling `_exit`. That function is ours (`src/cdp/fallen.c`): if a house calls it, its thread stands still for good, and the kernel tells the clients that the tab has crashed (`fallen.blood`). It is safe to go on because the check came before the damage. Two things can still go wrong. The house may hold the lock of the commons, and then the browser ends after all. And its memory is never given back, since nobody knows what half of it means. So a page cannot do it over and over: after four workers it gets no more, and after 32 houses the browser ends, for whoever watches over it to start it anew.
 
 Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fail.
 

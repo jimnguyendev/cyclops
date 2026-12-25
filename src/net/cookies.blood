@@ -91,9 +91,15 @@ pub fn Jar.put(mut jar: Jar, move c: Cookie, now_ms: f64, from_script: bool) {
     if jar.cookies.len() > MAX_COOKIES { let _ = jar.cookies.try_remove(0) }
 }
 
-/// The cookies for a request to `url`, longest path first. `is_same_site` is false when another
-/// site's page asks; `to_script` leaves out what scripts must not see.
-pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: bool, to_script: bool) -> Vec<u64> {
+/// Who asks: a page of the same site, one of another, or one of another that leads the user here.
+@derive(Copy, Eq)
+pub enum From { Same, Other, Visit }
+
+/// Whether a cookie goes along. One that says nothing about it is taken for `Lax`.
+priv fn From.lets(from: From, rule: str) -> bool { match from { .Same => true, .Other => rule == "None", .Visit => rule != "Strict" } }
+
+/// The cookies for a request to `url`, longest path first. `to_script` leaves out what scripts must not see.
+pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, from: From, to_script: bool) -> Vec<u64> {
     let found: Vec<u64> = []
     let path: view str = url.path[0..url.path.find("?") ?? url.path.len()]
     for i in 0..jar.cookies.len() {
@@ -101,7 +107,7 @@ pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: b
         if c.host_only && c.domain != url.host || !is_under(url.host, c.domain) { continue }
         if !(path == c.path || (path.starts_with(c.path) && (c.path.ends_with("/") || path.byte(c.path.len()) == '/'))) { continue }
         if c.secure && !(url.scheme is "https" | "wss") && !is_local(url.host) { continue }
-        if to_script && c.http_only || !is_same_site && c.same_site != "None" { continue }
+        if to_script && c.http_only || !from.lets(c.same_site) { continue }
         if c.expires is .Some(end) { if end <= now_ms { continue } }
         let at = found.len()
         while at > 0 && jar.cookies[found[at - 1]].path.len() < c.path.len() { at -= 1 }
@@ -110,9 +116,9 @@ pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: b
     found
 }
 
-pub fn Jar.header(jar: Jar, url: cyclops.url.Url, now_ms: f64, is_same_site: bool, to_script: bool) -> str {
+pub fn Jar.header(jar: Jar, url: cyclops.url.Url, now_ms: f64, from: From, to_script: bool) -> str {
     let out = ""
-    for i in jar.matching(url, now_ms, is_same_site, to_script) {
+    for i in jar.matching(url, now_ms, from, to_script) {
         if !out.is_empty() { out.push("; ") }
         if !jar.cookies[i].name.is_empty() { out.push("${jar.cookies[i].name}=") }
         out.push(jar.cookies[i].value)

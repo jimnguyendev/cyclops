@@ -1,4 +1,4 @@
-# Notes on Blood 0.0.22
+# Notes on Blood 0.0.23
 
 What we ran into while writing Cyclops. The language changes quickly; `blood guide` describes the version you have installed.
 
@@ -47,7 +47,7 @@ Tests that did not change come from a cache, so running all of them again takes 
 - A place in the code or a height of the stack that lives in a struct makes every step wait for the one before. As local variables they made our loops more than twice as fast.
 - A constant array that holds a `str` is copied as a whole each time it is read. Use `match` in a hot place.
 - `blood profile` shows on one screen where the time goes.
-- `@include_bytes` is not built yet in 0.0.21. We embed binary data as text.
+- `@include_bytes` was not built yet in 0.0.21. We embed binary data as text.
 
 ## Easy to miss
 

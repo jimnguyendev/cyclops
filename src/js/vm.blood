@@ -40,6 +40,8 @@ pub struct Vm {
     /// What the page asked the browser for and has not got yet.
     pub requests: Vec<Request> = []
     pub next_request: u64 = 1
+    /// The command of a debugger that is being carried out, see `Vm.obey`.
+    command: str = ""
     selectors: Vec<cyclops.css.Selector> = []
     selector_cache: Map<str, u64> = Map.new()
     surfaces: Vec<cyclops.paint.Canvas> = []
@@ -66,7 +68,16 @@ pub struct Vm {
 pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, handler: Value, args: Vec<Value> }
 
 /// `text` is JSON for everything but the body.
-pub struct Request { pub id: u64, pub kind: str, pub text: str, pub body: Vec<u8> }
+pub struct Request {
+    pub id: u64
+    pub kind: str
+    pub text: str
+    pub body: Vec<u8>
+    /// The note on the body, if that was sealed.
+    pub note: str = ""
+    /// The command of a debugger that runs meanwhile.
+    pub command: str = ""
+}
 
 pub struct ConsoleLine { pub kind: str, pub text: str, pub at_ms: f64 }
 
@@ -254,6 +265,15 @@ pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>) -> Option<str> needs { En
     text
 }
 
+/// Hands a command of a debugger to the page. What the page asks for meanwhile carries its name.
+pub fn Vm.obey(mut vm: Vm, method: str, params: str, ticket: u64) -> Option<str> needs { Engine } {
+    let args: Vec<Value> = [vm.str_(method), vm.str_(params), .Number(ticket.to_f64())]
+    vm.command = method.clone()
+    let said = vm.ask("command", args)
+    vm.command = ""
+    said
+}
+
 /// Runs parts of the prelude. Each is a script whose value is a function that gets `host` and `window`.
 pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) needs { Engine } {
     if vm.page == 0 { return }
@@ -278,6 +298,15 @@ pub fn Vm.report(mut vm: Vm, error: Value) needs { Engine } {
     let handled: Result<Value, Throw> = try vm.call_hook("report", [error])
     if handled is .Ok(.Bool(true)) { return }
     vm.console.push(ConsoleLine { kind: "error", text: "Uncaught ${vm.error_text(error)}", at_ms: vm.epoch_ms + vm.clock() })
+}
+
+/// The same for an error in a script of another site, of which only the text has left the engine. The
+/// page hears that there was one, and no more: the file may be something else than a script.
+fn Vm.report_closed(mut vm: Vm, text: str) needs { Engine } {
+    let handled: Result<Value, Throw> = try vm.call_hook("report", [.Null, .Bool(true)])
+    if handled is .Ok(.Bool(true)) { return }
+    vm.console.push(ConsoleLine { kind: "error", text: text.clone(), at_ms: vm.epoch_ms + vm.clock() })
+    vm.requests.push(Request { id: 0, kind: "exception", text: "{\"exceptionId\":1,\"text\":${quote(text)},\"lineNumber\":0,\"columnNumber\":0}", body: [] })
 }
 
 /// An error with its stack; anything else as text.

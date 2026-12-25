@@ -38,17 +38,47 @@ const X *load_script(Page *p, const X *text, const X *name) {
   v8__ScriptCompiler__Source__DESTRUCT(source);
   return script ? v8__Script__Run(script, p->context) : 0;
 }
-/* load(text or bytes, name) */
+/* A script that the page may run but not read. Even what is wrong with it would say something about
+ * it: other files than scripts can be asked for as well. So the error comes back sealed, as a text. */
+static const X *load_closed(Page *p, const X *text, const X *name) {
+  uint64_t tried[16]; const X *error = 0;
+  v8__TryCatch__CONSTRUCT(tried, p->isolate);
+  if (!load_script(p, text, name)) {
+    if (v8__TryCatch__HasTerminated(tried)) v8__TryCatch__ReThrow(tried);
+    else {
+      const X *m = v8__TryCatch__Message(tried);
+      error = v8__Global__New(p->isolate, seal(p, m ? v8__Message__Get(m) : text_of(p, "Uncaught", 8), text_of(p, "error", 5)));
+    }
+  }
+  v8__TryCatch__DESTRUCT(tried);
+  return error;
+}
+/* load(text or file, name) answers the value of the script. A file, which may be sealed, answers nothing
+ * or an error for `report`. */
 static void load(Page *p, const X *info) {
   const X *text = v8__FunctionCallbackInfo__Get(info, 0), *name = v8__Value__ToString(v8__FunctionCallbackInfo__Get(info, 1), p->context);
+  bool is_closed = false, is_file = v8__Value__IsObject(text);
+  if (is_sealed(text)) {
+    char kind[2] = {0}; const X *note = v8__Object__GetInternalField(text, 1);
+    v8__String__WriteUtf8_v2(note, p->isolate, kind, 2, 0, 0);
+    if (kind[1] != 'c') return; /* asked for as something else */
+    is_closed = kind[0] != 'o';
+    text = v8__Object__GetInternalField(text, 0);
+  }
   if (v8__Value__IsObject(text)) {
     size_t len = 0; char *bytes = bytes_of(text, &len);
     if (!bytes) return;
     if (len >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3)) { bytes += 3; len -= 3; }
     text = text_of(p, bytes, len);
   } else text = v8__Value__ToString(text, p->context);
-  const X *v = text && name ? load_script(p, text, name) : 0;
-  if (v) answer(info, v);
+  if (!text || !name) return;
+  if (is_closed) {
+    const X *error = load_closed(p, text, name);
+    if (error) { answer(info, error); v8__Global__Reset(error); }
+    return;
+  }
+  const X *v = load_script(p, text, name);
+  if (v && !is_file) answer(info, v);
 }
 
 /* Modules: finding and fetching them is up to 65_modules.js. Here they have numbers. */

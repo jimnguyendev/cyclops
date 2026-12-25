@@ -450,18 +450,20 @@ expose({ console });
 // Errors nobody caught
 
 let reporting = false;
-host.setHook("report", (error) => {
+/** Addresses of scripts that other sites have sent. A page hears that something is wrong with one, but not what. */
+host.closedScripts = new Set();
+host.setHook("report", (error, isClosed = false) => {
   if (reporting) return false;
   reporting = true;
   try {
     const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
     const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
-    const init = { message, filename: at[1] ?? at[4] ?? "", lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
+    const file = at[1] ?? at[4] ?? "", init = isClosed || host.closedScripts.has(file) ? { message: "Script error.", filename: "", lineno: 0, colno: 0, error: null, cancelable: true } : { message, filename: file, lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
     const f = window.onerror;
     // `onerror` of the window gets the parts one by one and returns true to say "handled".
-    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, error) === true) return true; } finally { window.onerror = f; } }
+    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { window.onerror = f; } }
     const handled = !host.fire(window, "error", init, window.ErrorEvent);
-    if (!handled) { host.onError?.(init); host.onUncaught?.(error); }
+    if (!handled) { host.onError?.(init); if (!isClosed) host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }
 });
@@ -3887,11 +3889,16 @@ const encode = (t) => new window.TextEncoder().encode(t), decode = (b, label = "
 // Asking and answering
 
 const waiting = new Map(); // number -> what to do with an answer
-const ask = host.ask = (kind, about, body, on) => { let buffer; if (body !== undefined && body !== null) buffer = body.byteOffset === 0 && body.byteLength === body.buffer.byteLength ? body.buffer : body.slice().buffer; const id = host.request(kind, JSON.stringify(about), buffer); if (on) waiting.set(id, on); return id; };
-host.setHook("answer", (id, what, json, buffer) => { const on = waiting.get(id); if (on === undefined) return; if (what === "end" || what === "fail") waiting.delete(id); on(what, json === "" ? {} : JSON.parse(json), buffer === undefined ? undefined : new Uint8Array(buffer)); });
+const ask = host.ask = (kind, about, body, on) => { let buffer; if (body !== undefined && body !== null) buffer = body.buffer === undefined ? body : body.byteOffset === 0 && body.byteLength === body.buffer.byteLength ? body.buffer : body.slice().buffer; const id = host.request(kind, JSON.stringify(about), buffer); if (on) waiting.set(id, on); return id; };
+host.setHook("answer", (id, what, json, buffer) => { const on = waiting.get(id); if (on === undefined) return; if (what === "end" || what === "fail") waiting.delete(id); const about = json === "" ? {} : JSON.parse(json); on(what, about, buffer === undefined || about.isSealed ? buffer : new Uint8Array(buffer)); });
 const giveUp = host.giveUp = (id) => { if (waiting.delete(id) && !host.cancel(id)) ask("cancel", { id }); };
-/** Loads something for the page itself, like a script. `then(error, response, bytes)`. */
-host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "", credentials = "include" } = {}) => ask("fetch", { url, method, mode, origin: originOf(document.URL), credentials, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
+/**
+ * Loads something for the page itself, like a script. `then(error, response, bytes)`. Whether the page
+ * may have it is up to the browser (see `page/asked.blood`). What it may use but not read comes sealed
+ * instead of as bytes, and so does everything with `seal`: then `host.load` and `host.readPicture` can
+ * take it, and nothing here can.
+ */
+host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "no-cors", credentials = "include", seal = false } = {}) => ask("fetch", { url, method, mode, credentials, seal, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
 
 // Streams
 
@@ -4013,9 +4020,11 @@ const REQUEST = field();
 const CHOICES = { mode: ["cors", "no-cors", "same-origin", "navigate"], credentials: ["omit", "same-origin", "include"], redirect: ["follow", "error", "manual"], cache: ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"] };
 /** What a form could send as well. */
 const isSimple = (k, v) => v.length <= 128 && (/^(accept|accept-language|content-language)$/.test(k) || k === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i.test(v));
+/** What a script says about a request, each thing read once: a getter may say something else the next time. */
+const once = (init) => { const out = Object.create(null); for (const k of ["method", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "signal", "headers", "body"]) { const v = init[k]; if (v !== undefined) out[k] = v; } return out; };
 class Request {
   constructor(input, init = {}) {
-    init ??= {}; const from = input instanceof Request ? REQUEST.get(input) : null, u = from !== null ? null : host.parseUrl(String(input), host.parseUrl(document.baseURI) ?? undefined);
+    init = once(init ?? {}); const from = input instanceof Request ? REQUEST.get(input) : null, u = from !== null ? null : host.parseUrl(String(input), host.parseUrl(document.baseURI) ?? undefined);
     if (from === null && u === null) throw new TypeError(`Failed to construct 'Request': Failed to parse URL from ${input}`);
     if (u !== null && (u.username || u.password)) throw new TypeError("Request cannot be constructed from a URL that includes credentials: " + input);
     let method = init.method === undefined ? from?.method ?? "GET" : String(init.method); if (!TOKEN.test(method)) throw new TypeError(`Failed to construct 'Request': '${method}' is not a valid HTTP method.`); if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(`Failed to construct 'Request': '${method}' HTTP method is unsupported.`); if (/^(get|post|put|delete|head|options)$/i.test(method)) method = method.toUpperCase();
@@ -4056,9 +4065,8 @@ const local = host.localAnswer = (url) => {
 const send = (r, on) => {
   const known = local(r.url);
   if (known !== null) { let off = false; host.setTimer(() => { if (off) return; if (known.error || r.method !== "GET" && r.method !== "HEAD") { on("fail", { error: known.error ?? "ERR_METHOD_NOT_SUPPORTED" }); return; } on("head", { status: 200, statusText: "OK", url: r.url, headers: [["content-type", known.type], ["content-length", String(known.bytes.length)]] }); on("end", {}, known.bytes.slice()); }, 0, false); return () => { off = true; }; }
-  const page = document.URL, isCross = !sameOrigin(r.url, page), headers = [...r.headers], add = (k, v) => { if (!headers.some((h) => h[0].toLowerCase() === k.toLowerCase())) headers.push([k, v]); };
-  add("Accept", "*/*"); if ((r.method !== "GET" && r.method !== "HEAD")) add("Origin", host.originOf(host.parseUrl(page))); if (r.referrer !== "" && /^https?:/.test(page)) add("Referer", isCross ? originOf(page) + "/" : page.split("#")[0]);
-  const id = ask("fetch", { url: r.url.split("#")[0], method: r.method, headers, redirect: r.redirect, credentials: r.credentials, mode: r.mode, origin: originOf(page), type: r.kind ?? "Fetch", stream: !!r.stream, simple: r.isOurs || (r.method === "GET" || r.method === "HEAD" || r.method === "POST" ? [...r.headers].every(([k, v]) => /^(accept|accept-language|content-language|range)$/.test(k) || (k === "content-type" && /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)/i.test(v))) : false) }, r.data, on);
+  const headers = [...r.headers]; if (!headers.some((h) => h[0].toLowerCase() === "accept")) headers.push(["Accept", "*/*"]);
+  const id = ask("fetch", { url: r.url.split("#")[0], method: r.method, headers, redirect: r.redirect, credentials: r.credentials, mode: r.mode, type: r.kind ?? "Fetch", stream: !!r.stream, noReferrer: r.referrer === "" || r.referrerPolicy === "no-referrer" }, r.data, on);
   return () => giveUp(id);
 };
 host.send = send;
@@ -4074,7 +4082,7 @@ def(window, { fetch(input, init = undefined) {
         if (what === "fail") { signal.removeEventListener("abort", abort); const e = new TypeError("Failed to fetch"); if (answer === null) no(e); else c?.error(e); return; }
         if (what === "head") {
           // What another site says to somebody who did not ask to be let in is nobody's business, nor where a server points that the script wants to follow itself.
-          const closed = about.opaque ? "opaque" : a.redirect === "manual" && [301, 302, 303, 307, 308].includes(about.status) ? "opaqueredirect" : null;
+          const closed = about.opaque ? "opaque" : a.redirect === "manual" && about.status === 0 ? "opaqueredirect" : null;
           if (closed !== null) { answer = host.create(Response.prototype); RESPONSE.set(answer, { status: 0, statusText: "", url: closed === "opaque" ? "" : a.url, redirected: false, type: closed, headers: headersWith([], "immutable") }); setBody(answer, null, null); yes(answer); return; }
           const empty = NULL_BODY.has(about.status) || a.method === "HEAD";
           answer = host.create(Response.prototype); RESPONSE.set(answer, { status: about.status, statusText: about.statusText ?? "", url: about.url, redirected: !!about.redirected, type: sameOrigin(about.url, document.URL) ? "basic" : "cors", headers: headersWith(about.headers.filter((h) => !/^set-cookie2?$/i.test(h[0])), "immutable") });
@@ -4121,7 +4129,7 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 }
 host.handlers(XMLHttpRequest.prototype, ["onreadystatechange"]); platform(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
 def(window.Navigator?.prototype ?? {}, {});
-host.beacon = (url, data) => { const [bytes, type] = bodyOf(data); const h = new Headers(); if (type !== null) h.set("content-type", type); send({ method: "POST", url: host.resolve(String(url)), headers: h, data: bytes, mode: "no-cors", credentials: "include", redirect: "follow", kind: "Ping" }, () => {}); return true; };
+host.beacon = (url, data) => { const [bytes, type] = bodyOf(data); const h = new Headers(); if (type !== null) h.set("content-type", type); const isPlain = type === null || /^(text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)\s*(;|$)/i.test(type); send({ method: "POST", url: host.resolve(String(url)), headers: h, data: bytes, mode: isPlain ? "no-cors" : "cors", credentials: "include", redirect: "follow", kind: "Ping" }, () => {}); return true; };
 
 // WebSocket and EventSource
 
@@ -4131,8 +4139,8 @@ class WebSocket extends EventTarget {
     super(); const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null) throw fault("SyntaxError", `Failed to construct 'WebSocket': The URL '${url}' is invalid.`);
     let text = host.writeUrl(u).replace(/^http/, "ws"); if (!/^wss?:/.test(text)) throw fault("SyntaxError", `Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${text.split(":")[0]}' is not allowed.`); if (text.includes("#")) throw fault("SyntaxError", "Failed to construct 'WebSocket': The URL contains a fragment identifier. Fragment identifiers are not allowed in WebSocket URLs.");
     protocols = [].concat(protocols).map(String); if (protocols.some((p) => !TOKEN.test(p)) || new Set(protocols).size !== protocols.length) throw fault("SyntaxError", "Failed to construct 'WebSocket': The subprotocol is invalid."); this.#url = text;
-    this.#id = ask("ws", { url: text, protocols, origin: originOf(document.URL) }, undefined, (what, about, bytes) => {
-      if (what === "head") { this.#state = 1; this.#protocol = about.protocol ?? ""; host.fire(this, "open", {}); }
+    this.#id = ask("ws", { url: text, protocols }, undefined, (what, about, bytes) => {
+      if (what === "head") { this.#state = 1; this.#protocol = about.headers?.find((h) => h[0] === "sec-websocket-protocol")?.[1] ?? ""; host.fire(this, "open", {}); }
       else if (what === "data") { if (this.#state !== 1) return; const data = about.text ? decode(bytes ?? new Uint8Array()) : this.#kind === "arraybuffer" ? (bytes ?? new Uint8Array()).slice().buffer : new Blob([bytes ?? new Uint8Array()]); host.fire(this, "message", { data, origin: originOf(text.replace(/^ws/, "http")).replace(/^http/, "ws") }, window.MessageEvent); }
       else { const was = this.#state; this.#state = 3; host.clearTimer(this.#timer); if (what === "fail") { host.log("error", `WebSocket connection to '${text}' failed: ${about.error ?? ""}`); host.fire(this, "error", {}); } if (was !== 3) host.fire(this, "close", { code: about.code ?? 1006, reason: about.reason ?? "", wasClean: what === "end" && !!about.clean }, window.CloseEvent); }
     });
@@ -4146,7 +4154,7 @@ class EventSource extends EventTarget {
   #url; #state = 0; #off; #last = ""; #wait = 3000; #with;
   constructor(url, init = {}) { super(); const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null) throw fault("SyntaxError", "Failed to construct 'EventSource': Cannot open an EventSource to '" + url + "'. The URL is invalid."); this.#url = host.writeUrl(u); this.#with = !!init.withCredentials; this.#connect(); }
   #connect() { const headers = new Headers({ accept: "text/event-stream", "cache-control": "no-cache" }); if (this.#last) headers.set("last-event-id", this.#last); const d = new window.TextDecoder(); let rest = "", data = [], type = "", origin = originOf(this.#url); const again = () => { if (this.#state === 2) return; this.#state = 0; host.fire(this, "error", {}); if (this.#state !== 2) host.setTimer(() => { if (this.#state !== 2) this.#connect(); }, this.#wait, false); };
-    this.#off = send({ method: "GET", url: this.#url, headers, mode: "cors", credentials: this.#with ? "include" : "same-origin", redirect: "follow", stream: true, kind: "EventSource", isOurs: true /* the headers */ }, (what, about, bytes) => {
+    this.#off = send({ method: "GET", url: this.#url, headers, mode: "cors", credentials: this.#with ? "include" : "same-origin", redirect: "follow", stream: true, kind: "EventSource" }, (what, about, bytes) => {
       if (what === "head") { if (about.status !== 200 || !about.headers.some((h) => /^content-type$/i.test(h[0]) && /event-stream/i.test(h[1]))) { this.#state = 2; this.#off?.(); host.fire(this, "error", {}); return; } this.#state = 1; host.fire(this, "open", {}); return; }
       if (bytes) { rest += d.decode(bytes, { stream: true }); let m; while ((m = /\r\n|\n|\r(?!$)/.exec(rest)) !== null) { const line = rest.slice(0, m.index); rest = rest.slice(m.index + m[0].length); if (line === "") { if (data.length) { const e = new window.MessageEvent(type || "message", { data: data.join("\n"), lastEventId: this.#last, origin }); host.dispatch(this, host.trust(e)); } data = []; type = ""; continue; } if (line[0] === ":") continue; const c = line.indexOf(":"), k = c < 0 ? line : line.slice(0, c), v = c < 0 ? "" : line.slice(c + 1).replace(/^ /, ""); if (k === "data") data.push(v); else if (k === "event") type = v; else if (k === "id") this.#last = v; else if (k === "retry" && /^\d+$/.test(v)) this.#wait = +v; } }
       if (what === "end" || what === "fail") again();
@@ -4225,7 +4233,7 @@ class Failure { constructor(reason, isLoad) { this.reason = reason; this.isLoad 
 const load = (url) => new Promise((yes, no) => {
   const bad = (why) => no(new Failure(new TypeError(`Failed to fetch dynamically imported module: ${url}${why ? ` (${why})` : ""}`), true));
   const here = host.localAnswer(url); if (here !== null) { if (here.error) bad(here.error); else yes({ text: host.decode(here.bytes), type: here.type }); return; }
-  host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (head.status >= 400) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); }, { mode: "cors", credentials: "same-origin" });
+  host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) bad(error); else if (!head.isGood) bad(`status ${head.status}`); else yes({ text: host.decode(bytes), type: head.headers.find((h) => h[0].toLowerCase() === "content-type")?.[1] ?? "", url: head.url }); }, { mode: "cors", credentials: "same-origin" });
 });
 /** What V8 has read, by its number: where a module comes from, and what its addresses start from. */
 const numbered = [];
@@ -5258,7 +5266,9 @@ getter({ origin: () => location.origin, isSecureContext: () => /^(blob:)?((https
 const entries = [{ state: null, url: info.url }]; let at = 0;
 const push = (state, url) => { entries.splice(++at); entries.push({ state, url }); };
 const scrolling = { mode: "auto" };
-const changeState = function (state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !host.sameOrigin(host.writeUrl(u), info.url) && !/^file:/.test(info.url)) throw fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${location.origin}' and URL '${info.url}'.`); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); };
+/** Whether the document can go by another address without being loaded again. */
+const canBecome = (to) => { const from = info.url, cut = (u) => u.split(from.startsWith("file:") ? /[?#]/ : "#")[0]; return /^https?:/.test(from) ? host.sameOrigin(to, from) : cut(to) === cut(from); };
+const changeState = function (state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !canBecome(host.writeUrl(u))) throw fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${location.origin}' and URL '${info.url}'.`); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); };
 class History {
   constructor() { throw new TypeError("Illegal constructor"); }
   get length() { return entries.length; } get state() { return entries[at].state; } get scrollRestoration() { return scrolling.mode; } set scrollRestoration(v) { if (v === "auto" || v === "manual") scrolling.mode = v; }
@@ -5324,10 +5334,10 @@ const later = (f) => host.setTimer(f, 0, false);
 const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(jscript|livescript))$/;
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
 /** Runs the text of a script; its errors belong to the page. With no other script around it (`isAlone`), its promises come before anything else. */
-const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript; host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { host.load(text, url); } catch (e) { host.report(e); } if (isAlone) host.runJobs(); host.currentScript = before; };
+const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript; host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { const bad = host.load(text, url); if (typeof text !== "string" && bad !== undefined) host.report(bad); } catch (e) { host.report(e); } if (isAlone) host.runJobs(); host.currentScript = before; };
 const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => host.kind(n) === 3).map(host.data).join("");
-/** Fetches a script. `then(bytes, url)`, with `null` for the bytes if it failed. They stay bytes: as a string a large script takes twice the room. */
-const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } host.loadFile(url, "Script", (error, head, bytes) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); else if (head.status >= 400) host.log("error", `Failed to load resource: the server responded with a status of ${head.status} (${head.statusText}) ${url}`); const bad = error !== null || head.status >= 400 || head.headers.some((h) => /^content-type$/i.test(h[0]) && /^(image|audio|video)\/|^text\/csv/i.test(h[1])); then(bad ? null : bytes, head?.url ?? url); }); };
+/** Fetches a script. `then(file, url)`, with `null` for the file if it failed. Only the engine gets to read it. */
+const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true }); };
 const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } runScript(s, text, url, true); host.fire(s, "load", {}); };
 let loadBlockers = 0, isParsed = false, isLoaded = false;
 const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
@@ -5345,7 +5355,7 @@ const startScript = (s) => {
 };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
 const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, has(s, "src") ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (has(s, "src")) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
-const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url, isClosed); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || head.status >= 400 ? null : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin" }); };
+const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url, isClosed); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || !head.isGood ? null : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin" }); };
 /**
  * Pictures are not fetched, and pages that wait for one are told it is there. It is different where
  * scripts paint: they need the pixels of what they load, for the most part without showing it.
@@ -5357,26 +5367,19 @@ const loadImage = (e, src) => {
   const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) });
   host.images.set(e, { done: false, token });
   if (src.trim() === "") { later(() => { if (!isOver()) broken(); }); return; }
-  if (known !== null || !/^(https?|file):/.test(url) || !host.mayDraw() || !host.draws && host.isConnected(e)) { later(() => { if (isOver()) return; const size = known?.bytes ? sizeOfImage(known.bytes) : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
+  if (known !== null || !/^(https?|file):/.test(url) || !host.mayDraw() || !host.draws && host.isConnected(e)) { later(() => { if (isOver()) return; const size = known?.bytes ? host.pictureSize(known.bytes) ?? null : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
   const cors = attr(e, "crossorigin"); let head;
   pendingLoad(1);
   host.send({ url, method: "GET", headers: [["Accept", "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
     if (what === "head") { head = about; return; }
     if (what !== "end" && what !== "fail") return;
     if (!isOver()) {
-      const size = what === "end" ? sizeOfImage(bytes) : null, isImage = head?.headers.some(([k, v]) => /^content-type$/i.test(k) && /^image\//i.test(v));
-      if (size === null && !(what === "end" && isImage)) broken(); else done({ ...guess(size), bytes: size === null ? undefined : bytes, tainted: !!head.opaque });
+      const size = what === "end" && bytes !== undefined ? host.pictureSize(bytes) ?? null : null;
+      if (size === null && !(what === "end" && head?.isImage)) broken(); else done({ ...guess(size), bytes: size === null ? undefined : bytes, tainted: !!head.opaque });
     }
     pendingLoad(-1);
   });
 };
-/** From the first chunk: a header of its own, or that of the lossless or the lossy picture. */
-const sizeOfWebp = (b, v) => {
-  if (b[15] === 0x58) return [1 + (v.getUint32(24, true) & 0xffffff), 1 + (v.getUint32(26, true) >>> 8)];
-  if (b[15] === 0x4c) { const n = v.getUint32(21, true); return [1 + (n & 0x3fff), 1 + (n >>> 14 & 0x3fff)]; }
-  return [v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff];
-};
-const sizeOfImage = (b) => { const v = new DataView(b.buffer, b.byteOffset, b.byteLength); if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) return [v.getUint32(16), v.getUint32(20)]; if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49) return [v.getUint16(6, true), v.getUint16(8, true)]; if (b.length > 30 && v.getUint32(0) === 0x52494646 && v.getUint32(8) === 0x57454250) return sizeOfWebp(b, v); if (b[0] === 0xff && b[1] === 0xd8) { let i = 2; while (i + 9 < b.length) { if (b[i] !== 0xff) { i++; continue; } if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc3) return [v.getUint16(i + 7), v.getUint16(i + 5)]; i += 2 + v.getUint16(i + 2); } return null; } const t = host.decode(b.subarray(0, 600)); if (/<svg/i.test(t)) return [+/width="([\d.]+)/.exec(t)?.[1] || 300, +/height="([\d.]+)/.exec(t)?.[1] || 150]; return b.length > 12 && /^RIFF....WEBP/s.test(host.binary(b.subarray(0, 12))) ? [1, 1] : null; };
 host.onSource = (e, name, value) => { if (name === "img") loadImage(e, value); else if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.onInsert = (e) => { if (host.ownerOf(e) !== document) return; switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if (has(e, "src") && !host.images.has(e)) loadImage(e, attr(e, "src")); break; case "style": later(() => host.fire(e, "load", {})); break; } };
@@ -5536,8 +5539,9 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
   if (known !== null) { later(() => { showNear(e, host.decode(known.bytes ?? new Uint8Array()), url); host.holdLoad(-1); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isHtml = error === null && /html/i.test(type);
-    if (!isHtml) loaded(e);
-    else if (isOther(head.url)) { if (host.isConnected(e)) visitFar(f, head.url, { type, body: bytes }); }
+    // The page of another origin is sealed, and only the browser knows where it has come from.
+    if (head?.opaque && error === null) { if (host.isConnected(e)) visitFar(f, url, { body: bytes }); }
+    else if (!isHtml) loaded(e);
     else {
       // A page without scripts needs no machine, unless a debugger wants to see the frame.
       const html = host.decode(bytes);
@@ -5621,7 +5625,7 @@ class Worker extends EventTarget {
   }
   #load(url, then) {
     const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; }
-    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : bytes, head?.url ?? url); }, { mode: "same-origin", credentials: "same-origin" });
+    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || !head.isGood; if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); then(bad ? null : bytes, head?.url ?? url); }, { mode: "same-origin", credentials: "same-origin" });
   }
   #start(text) {
     const w = this.#link; if (windows.get(w.number) !== w) return;
@@ -5651,8 +5655,6 @@ host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); pla
 
 /** The thread of a worker is gone. */
 host.setHook("workerFell", (number) => { const link = windows.get(number); link?.take({ note: "error" }, ["The worker crashed", "", 0, 0]); link?.take({ note: "close" }); });
-/** What a worker writes to its console shows in that of its page. */
-host.setHook("workerSays", (kind, text) => { host.log(kind, text, [text]); });
 
 // The worker's side
 
@@ -5667,10 +5669,10 @@ host.beWorker = (owner) => {
   host.giveReaderSync();
   setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
   const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
-  /** The bytes of a script. If they have to come from the network the whole machine waits here, see park.blood. */
+  /** The file of a script. If it has to come from the network the whole machine waits here, see park.blood. */
   const bytesOf = (url) => {
     const known = host.localAnswer(url); if (known !== null) return known.error ? null : known.bytes;
-    const id = host.loadFile(url, "Script", (error, head, bytes) => host.unpark(error !== null || head.status >= 400 ? null : bytes)), bytes = host.park(id);
+    const id = host.loadFile(url, "Script", (error, head, bytes) => host.unpark(error !== null || !head.isGood ? null : bytes), { seal: true }), bytes = host.park(id);
     if (bytes === false) { ask("cancel", { id }); return null; } return bytes;
   };
   const { postMessage, close, importScripts } = {
@@ -5679,7 +5681,7 @@ host.beWorker = (owner) => {
     importScripts(...urls) {
       for (const url of urls.map((u) => host.resolve(String(u)))) {
         const bytes = bytesOf(url); if (bytes === null) throw fault("NetworkError", `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${url}' failed to load.`);
-        host.load(bytes, url);
+        const bad = host.load(bytes, url); if (bad !== undefined) { host.report(bad); throw fault("NetworkError", "Script error."); }
       }
     },
   };
@@ -5832,11 +5834,11 @@ const gather = (area, scale, patience, then) => {
   for (const [e, number] of frames) {
     const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
     if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes.slice().buffer)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
   }
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });
@@ -6024,11 +6026,11 @@ const gather = (area, scale, patience, then) => {
   for (const [e, number] of frames) {
     const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
     if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes.slice().buffer)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
   }
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });

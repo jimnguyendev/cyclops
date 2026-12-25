@@ -316,18 +316,20 @@ expose({ console });
 // Errors nobody caught
 
 let reporting = false;
-host.setHook("report", (error) => {
+/** Addresses of scripts that other sites have sent. A page hears that something is wrong with one, but not what. */
+host.closedScripts = new Set();
+host.setHook("report", (error, isClosed = false) => {
   if (reporting) return false;
   reporting = true;
   try {
     const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
     const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
-    const init = { message, filename: at[1] ?? at[4] ?? "", lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
+    const file = at[1] ?? at[4] ?? "", init = isClosed || host.closedScripts.has(file) ? { message: "Script error.", filename: "", lineno: 0, colno: 0, error: null, cancelable: true } : { message, filename: file, lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
     const f = window.onerror;
     // `onerror` of the window gets the parts one by one and returns true to say "handled".
-    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, error) === true) return true; } finally { window.onerror = f; } }
+    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { window.onerror = f; } }
     const handled = !host.fire(window, "error", init, window.ErrorEvent);
-    if (!handled) { host.onError?.(init); host.onUncaught?.(error); }
+    if (!handled) { host.onError?.(init); if (!isClosed) host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }
 });

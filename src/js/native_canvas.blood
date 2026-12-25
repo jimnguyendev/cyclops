@@ -13,12 +13,12 @@ const MOST_SURFACE: f64 = 67_108_864.0
 const FINE: f64 = 0.2
 
 @derive(Copy, Eq)
-enum CanvasFn { NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, Holds, TextBounds, TextWidth, Show, MayDraw }
+enum CanvasFn { NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, PictureSize, Holds, TextBounds, TextWidth, Show, MayDraw }
 
 fn canvas_table() -> Vec<(str, CanvasFn)> {
     [
         ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
-        ("writeText", .Write), ("drawPicture", .Draw), ("readPixels", .Read), ("putPixels", .Put), ("pictureFile", .File), ("readPicture", .ReadPicture)
+        ("writeText", .Write), ("drawPicture", .Draw), ("readPixels", .Read), ("putPixels", .Put), ("pictureFile", .File), ("readPicture", .ReadPicture), ("pictureSize", .PictureSize)
         ("pathHolds", .Holds), ("textBounds", .TextBounds), ("textWidth", .TextWidth), ("showSurface", .Show), ("mayDraw", .MayDraw)
     ]
 }
@@ -43,6 +43,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             vm.surfaces[s].unclip_to(1)
             let all = vm.surfaces[s].area()
             vm.surfaces[s].erase(all)
+            vm.surfaces[s].is_foreign = false
             .Undefined
         },
         // surface, path, matrix of the path or nothing, ink, matrix of the ink, look, whether even-odd
@@ -50,7 +51,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             let s = vm.surface(a)?
             let path = path_from(vm.floats(b), vm.matrix(c), FINE).0
             let (look, is_smooth) = vm.look(g)?
-            let .Some(ink) = vm.ink(d, vm.matrix(e), is_smooth)? else { return .Undefined }
+            let .Some(ink) = vm.ink(s, d, vm.matrix(e), is_smooth)? else { return .Undefined }
             let even_odd = vm.truthy(vm.arg(args, 6))
             vm.surfaces[s].draw(path, ink, even_odd, look)
             .Undefined
@@ -61,7 +62,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             let m = vm.matrix(e)
             let .Some(path) = stroke_of(vm.floats(b), vm.truthy(c), m, vm.floats(vm.arg(args, 6))) else { return .Undefined }
             let (look, is_smooth) = vm.look(g)?
-            let .Some(ink) = vm.ink(d, m, is_smooth)? else { return .Undefined }
+            let .Some(ink) = vm.ink(s, d, m, is_smooth)? else { return .Undefined }
             vm.surfaces[s].draw(path, ink, false, look)
             .Undefined
         },
@@ -79,7 +80,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
                 return .Undefined
             }
             let (look, is_smooth) = vm.look(e)?
-            let .Some(ink) = vm.ink(d, m, is_smooth)? else { return .Undefined }
+            let .Some(ink) = vm.ink(s, d, m, is_smooth)? else { return .Undefined }
             if on is .Some(place) && look.is_plain() { vm.surfaces[s].fill_rect(place, ink) } else { vm.surfaces[s].draw(rect_path(r).mapped(m), ink, false, look) }
             .Undefined
         },
@@ -112,7 +113,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
                 path = stroked(path.mapped(back), move closes, m, vm.floats(pencil))
             }
             let (look, is_smooth) = vm.look(g)?
-            let .Some(ink) = vm.ink(vm.arg(args, 6), m, is_smooth)? else { return .Undefined }
+            let .Some(ink) = vm.ink(s, vm.arg(args, 6), m, is_smooth)? else { return .Undefined }
             vm.surfaces[s].draw(path, ink, false, look)
             .Undefined
         },
@@ -124,11 +125,13 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             let m = vm.matrix(d)
             let (look, is_smooth) = vm.look(e)?
             vm.draw_picture(s, from, n, m, look, is_smooth)
+            if vm.surfaces[from].is_foreign { vm.surfaces[s].is_foreign = true }
             .Undefined
         },
         // surface, x, y, width, height
         .Read => {
             let s = vm.surface(a)?
+            if vm.surfaces[s].is_foreign { fail vm.type_error("The canvas has been tainted by cross-origin data") }
             let (x, y, w, h) = (vm.to_integer(b)?, vm.to_integer(c)?, vm.to_integer(d)?.to_u64(), vm.to_integer(e)?.to_u64())
             .Object(vm.new_buffer(cyclops.paint.bytes_of_part(vm.surfaces[s].pixels, vm.surfaces[s].width, vm.surfaces[s].height, x.to_i64(), y.to_i64(), w, h)))
         },
@@ -145,17 +148,26 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
         // surface, whether JPEG, quality
         .File => {
             let s = vm.surface(a)?
+            if vm.surfaces[s].is_foreign { fail vm.type_error("The canvas has been tainted by cross-origin data") }
             let quality = vm.to_integer(c)?.to_u64()
             .Object(vm.new_buffer(if vm.truthy(b) { cyclops.paint.write_jpeg(vm.surfaces[s], quality) } else { cyclops.paint.write_png(vm.surfaces[s]) }))
         },
+        // bytes; answers the natural size as the head of the file has it
+        .PictureSize => {
+            let (data, _) = vm.any_bytes(a) ?? return .Undefined
+            let (width, height) = cyclops.paint.size_in(data) ?? return .Undefined
+            vm.array([.Number(width), .Number(height)])
+        },
         // bytes; answers a surface and the natural size
         .ReadPicture => {
-            let data = vm.bytes_of(a) ?? return .Undefined
+            let (data, is_foreign) = vm.any_bytes(a) ?? return .Undefined
             let read = cyclops.layout.read_photo(data)
             let .Some(photo) = move read else { return .Undefined }
             let (width, height) = photo.size
             let cyclops.layout.Photo { picture, .. } = move photo
-            let surface = vm.new_surface(picture.to_canvas())
+            let canvas = picture.to_canvas()
+            canvas.is_foreign = is_foreign
+            let surface = vm.new_surface(move canvas)
             vm.array([surface, .Number(width), .Number(height)])
         },
         // path, matrix or nothing, x, y, whether even-odd, pencil or nothing, matrix of the context
@@ -250,8 +262,8 @@ fn Vm.look(mut vm: Vm, value: Value) -> (cyclops.paint.Look, bool) needs { Engin
 }
 
 /// A colour as text, or a list for a gradient or a pattern: its kind, its numbers, and so on.
-/// Nothing if it cannot paint.
-fn Vm.ink(mut vm: Vm, value: Value, m: cyclops.paint.Matrix, is_smooth: bool) -> Option<cyclops.paint.Ink> needs { Engine } fails { Throw } {
+/// Nothing if it cannot paint. `on` is the surface that is painted.
+fn Vm.ink(mut vm: Vm, on: u64, value: Value, m: cyclops.paint.Matrix, is_smooth: bool) -> Option<cyclops.paint.Ink> needs { Engine } fails { Throw } {
     if !(value is .Object(_)) { return .Some(.Plain(cyclops.css.color(vm.to_utf8(value)?) ?? cyclops.css.BLACK)) }
     let l = vm.list_of(value)
     let kind = vm.to_utf8(nth(l, 0))?
@@ -259,6 +271,7 @@ fn Vm.ink(mut vm: Vm, value: Value, m: cyclops.paint.Matrix, is_smooth: bool) ->
     if kind == "picture" {
         // surface, whether it repeats across and down, matrix
         let s = vm.surface(nth(l, 1))?
+        if vm.surfaces[s].is_foreign { vm.surfaces[on].is_foreign = true }
         let picture = cyclops.paint.Picture { width: vm.surfaces[s].width, height: vm.surfaces[s].height, pixels: vm.surfaces[s].pixels.clone() }
         let own = m.after(cyclops.paint.Matrix { a: n[4], b: n[5], c: n[6], d: n[7], e: n[8], f: n[9] })
         return if made_pattern(move picture, own, vm.truthy(nth(l, 2)), vm.truthy(nth(l, 3)), is_smooth) is .Some(pattern) { .Some(.Picture(pattern)) } else { .None }

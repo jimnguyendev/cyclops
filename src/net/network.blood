@@ -19,6 +19,8 @@ pub struct Request {
     pub jar: u64 = 0
     /// The host of the page that asks; empty when the user does.
     pub site: str = ""
+    /// It asks for a page to be shown in the tab, by which a visitor may also come from elsewhere.
+    pub is_visit: bool = false
     /// Who will see the answer, and for a script the origin of its page.
     pub mode: Mode = .Browser
     pub asker: str = ""
@@ -150,7 +152,7 @@ pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: s
     }
 }
 
-fn origin_of(url: cyclops.url.Url) -> str { "${if url.scheme is "wss" | "https" { "https" } else { "http" }}://${url.host}:${url.port}" }
+pub fn origin_of(url: cyclops.url.Url) -> str { "${if url.scheme is "wss" | "https" { "https" } else { "http" }}://${url.host}:${url.port}" }
 
 fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.push(Event { owner: r.owner, id: r.id, kind: move kind }) }
 
@@ -160,6 +162,7 @@ pub fn Network.start(mut n: Network, move r: Request)
 
 priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if !is_token(r.method) { return n.tell(r, .Fail("net::ERR_INVALID_ARGUMENT")) }
     // A line break in a URL would let a page add headers of its own.
     for i in 0..r.url.path.len() { if r.url.path.byte(i) <= 32 { return n.tell(r, .Fail("net::ERR_INVALID_URL")) } }
     if n.answer_from_cache(mut r, hops) { return }
@@ -330,7 +333,7 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
         let has_language = false
         for h in r.headers {
             let name = cyclops.html.lower(h.0)
-            if name is "host" | "connection" | "content-length" | "cookie" | "accept-encoding" { continue }
+            if (name is "host" | "connection" | "content-length" | "transfer-encoding" | "cookie" | "accept-encoding") || !is_clean(h) { continue }
             if name == "user-agent" { has_agent = true }
             if name == "accept-language" { has_language = true }
             text.push("${h.0}: ${h.1}\r\n")
@@ -343,7 +346,7 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
         } else { text.push("Accept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\n") }
         if r.has_cookies {
             let is_own = r.site.is_empty() || site_of(r.site) == site_of(r.url.host)
-            let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, is_own, false) }
+            let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, if is_own { .Same } else if r.is_visit && r.method == "GET" { .Visit } else { .Other }, false) }
             if !cookies.is_empty() { text.push("Cookie: ${cookies}\r\n") }
         }
         if !r.body.is_empty() || r.method is "POST" | "PUT" | "PATCH" { text.push("Content-Length: ${r.body.len()}\r\n") }
@@ -393,7 +396,7 @@ pub fn Network.send(mut n: Network, owner: u64, id: u64, is_text: bool, data: [u
 pub fn Network.close_socket(mut n: Network, owner: u64, id: u64, code: u64, reason: str)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let payload: Vec<u8> = []
-    if code != 1005 {
+    if code != 1005 && code < 5000 && reason.len() <= 123 {
         payload.push((code / 256).to_u8())
         payload.push((code % 256).to_u8())
         payload.push_bytes(std.bytes.of_str(reason))
@@ -960,6 +963,8 @@ priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, wor
     if origin_of(url) != origin_of(r.url) { r.headers.retain { h => cyclops.html.lower(h.0) != "authorization" } }
     n.tell(r, .Redirected { status, reason: words.clone(), headers: headers.clone(), url: r.url.to_text(), to: url.clone(), method: r.method.clone() })
     let sender = origin_of(r.url)
+    // Who was sent on by a stranger does not speak for the page any more.
+    if r.mode != Mode.Cors && sender != origin_of(url) && sender != home_of(r.asker) { for i in 0..r.headers.len() { if cyclops.html.lower(r.headers[i].0) == "origin" { r.headers[i].1 = "null" } } }
     r.url = url
     if !r.cross(sender) { return n.tell(r, .Fail("net::ERR_FAILED (sent on to another site)")) }
     r.forget_check()

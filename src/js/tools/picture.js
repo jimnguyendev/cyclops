@@ -43,11 +43,11 @@ const gather = (area, scale, patience, then) => {
   for (const [e, number] of frames) {
     const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
     if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes.slice().buffer)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
   }
   for (const [url, elements] of wanted) {
     if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes.slice().buffer)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });

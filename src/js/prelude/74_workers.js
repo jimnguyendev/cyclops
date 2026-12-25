@@ -36,7 +36,7 @@ class Worker extends EventTarget {
   }
   #load(url, then) {
     const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; }
-    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || head.status >= 400; if (bad) host.log("error", `Failed to load resource: ${error ?? `the server responded with a status of ${head.status} (${head.statusText})`} ${url}`); then(bad ? null : bytes, head?.url ?? url); }, { mode: "same-origin", credentials: "same-origin" });
+    host.loadFile(url, "Script", (error, head, bytes) => { const bad = error !== null || !head.isGood; if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); then(bad ? null : bytes, head?.url ?? url); }, { mode: "same-origin", credentials: "same-origin" });
   }
   #start(text) {
     const w = this.#link; if (windows.get(w.number) !== w) return;
@@ -66,8 +66,6 @@ host.handlers(Worker.prototype, ["onmessage", "onmessageerror", "onerror"]); pla
 
 /** The thread of a worker is gone. */
 host.setHook("workerFell", (number) => { const link = windows.get(number); link?.take({ note: "error" }, ["The worker crashed", "", 0, 0]); link?.take({ note: "close" }); });
-/** What a worker writes to its console shows in that of its page. */
-host.setHook("workerSays", (kind, text) => { host.log(kind, text, [text]); });
 
 // The worker's side
 
@@ -82,10 +80,10 @@ host.beWorker = (owner) => {
   host.giveReaderSync();
   setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
   const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
-  /** The bytes of a script. If they have to come from the network the whole machine waits here, see park.blood. */
+  /** The file of a script. If it has to come from the network the whole machine waits here, see park.blood. */
   const bytesOf = (url) => {
     const known = host.localAnswer(url); if (known !== null) return known.error ? null : known.bytes;
-    const id = host.loadFile(url, "Script", (error, head, bytes) => host.unpark(error !== null || head.status >= 400 ? null : bytes)), bytes = host.park(id);
+    const id = host.loadFile(url, "Script", (error, head, bytes) => host.unpark(error !== null || !head.isGood ? null : bytes), { seal: true }), bytes = host.park(id);
     if (bytes === false) { ask("cancel", { id }); return null; } return bytes;
   };
   const { postMessage, close, importScripts } = {
@@ -94,7 +92,7 @@ host.beWorker = (owner) => {
     importScripts(...urls) {
       for (const url of urls.map((u) => host.resolve(String(u)))) {
         const bytes = bytesOf(url); if (bytes === null) throw fault("NetworkError", `Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${url}' failed to load.`);
-        host.load(bytes, url);
+        const bad = host.load(bytes, url); if (bad !== undefined) { host.report(bad); throw fault("NetworkError", "Script error."); }
       }
     },
   };

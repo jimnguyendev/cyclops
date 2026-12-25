@@ -88,6 +88,8 @@ pub fn Browser.is_mail_done(b: Browser) -> bool { b.mail.is_empty() }
 
 /// Two pages may talk if they are in one tab of the user, or if one has opened the other.
 priv fn Browser.may_talk(b: Browser, i: u64, k: u64) -> bool {
+    // A worker knows only the page that has made it, and nobody else knows the worker.
+    for (here, there) in [(i, k), (k, i)] { if b.targets[here].tab.maker is .Some(m) && m.is_worker { return m.tab == b.targets[there].tab.id } }
     let (one, other) = (b.top_of(i), b.top_of(k))
     if one == other { return true }
     for (here, there) in [(one, other), (other, one)] {
@@ -124,8 +126,7 @@ pub fn Browser.pass_input(mut b: Browser, i: u64, window: u64, method: str, para
     let .Some(k) = b.window(i, window) else { return }
     b.watch(b.targets[k].tab.id)
     b.rouse(k)
-    let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(method), b.targets[k].tab.vm.str_(params), .Number(0.0)]
-    let _ = b.targets[k].tab.vm.ask("command", args)
+    let _ = b.targets[k].tab.vm.obey(method, params, 0)
 }
 
 /// Something inside a frame has the focus.

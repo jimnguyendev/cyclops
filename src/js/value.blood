@@ -143,6 +143,41 @@ fn Vm.bytes_of(vm: Vm, value: Value) -> Option<Vec<u8>> needs { Engine } {
 
 fn Vm.need_bytes(mut vm: Vm, value: Value) -> Vec<u8> needs { Engine } fails { Throw } { vm.bytes_of(value) ?? fail vm.type_error("this is not an ArrayBuffer") }
 
+// What scripts may hold but not read, see `cyv8_seal` in `src/v8/value.c`
+
+/// `note` begins with `o` if the page could have read it, and with `x` if it is another site's. The next
+/// letter says what it was asked for as, and it is good for nothing else: `d` for a document, `c` for
+/// code and `i` for a picture. Then comes the type, and on a line of its own the address.
+pub fn Vm.new_sealed(mut vm: Vm, bytes: Vec<u8>, note: str) -> u32 needs { Engine } {
+    if vm.page == 0 { 0 } else { Engine.seal(vm.page, .Object(vm.new_buffer(bytes)), note) }
+}
+
+pub fn Vm.unseal(vm: Vm, value: Value) -> Option<Vec<u8>> needs { Engine } {
+    let none: Vec<u8> = []
+    let len = Engine.unseal(vm.page, value, mut none[..])
+    if len < 0 { return .None }
+    let out: Vec<u8> = Vec.filled(len.to_u64(), 0)
+    let _ = Engine.unseal(vm.page, value, mut out[..])
+    .Some(out)
+}
+
+/// The note on it, or with `is_text` the text that was sealed. Empty for anything else.
+pub fn Vm.seal_text(vm: Vm, value: Value, is_text: bool) -> str needs { Engine } {
+    let id = Engine.seal_text(vm.page, value, is_text)
+    if id == 4294967295 { "" } else { vm.text(.String(id)) }
+}
+
+/// The bytes of a buffer or of a sealed picture, and whether they are another site's. For those who do
+/// not hand them on.
+fn Vm.any_bytes(vm: Vm, value: Value) -> Option<(Vec<u8>, bool)> needs { Engine } {
+    let note = vm.seal_text(value, false)
+    if !note.is_empty() {
+        if note.len() < 2 || note.byte(1) != 'i' { return .None }
+        return .Some((vm.unseal(value) ?? return .None, !note.starts_with("o")))
+    }
+    if vm.bytes_of(value) is .Some(bytes) { .Some((bytes, false)) } else { .None }
+}
+
 /// The elements of an array, or none for anything else.
 fn Vm.list_of(vm: Vm, list: Value) -> Vec<Value> needs { Engine } {
     let out: Vec<Value> = Vec.filled(16u64, .Undefined)

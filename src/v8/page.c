@@ -236,6 +236,7 @@ void close_contents(Page *p) {
   let_go(&p->globals); let_go(&p->things[0]); let_go(&p->things[1]); let_go(&p->unhandled);
   forget_modules(p); forget_memories(p);
   v8__Global__Reset(p->template);
+  if (p->envelope) v8__Global__Reset(p->envelope);
   v8__Context__Exit(p->context); v8__Global__Reset(p->context);
   v8__HandleScope__DESTRUCT(p->scope);
   v8__Isolate__Exit(p->isolate); inside = 0;

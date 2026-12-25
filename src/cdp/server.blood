@@ -238,6 +238,10 @@ priv fn greet(mut c: Client, mut kernel: Kernel, door: Door)
     if line.len() < 2 { return respond(mut c, "400 Bad Request", "{}") }
     let path = door.let_in(line[1]) ?? return respond(mut c, "403 Forbidden", "{}")
     if cyclops.net.header(headers, "sec-websocket-key") is .Some(key) {
+        // What a page can have another program send, a form or a text with lines in it, is no such request.
+        let has_body = cyclops.net.header(headers, "content-length").is_some() || cyclops.net.header(headers, "transfer-encoding").is_some()
+        let is_upgrade = cyclops.html.lower(cyclops.net.header(headers, "upgrade") ?? "") == "websocket" && cyclops.html.lower(cyclops.net.header(headers, "connection") ?? "").contains("upgrade")
+        if line[0] != "GET" || has_body || !is_upgrade { return respond(mut c, "400 Bad Request", "{}") }
         let tab: u64 = 0
         if path.starts_with("/devtools/page/") {
             tab = kernel.find(path[15..path.len()].clone()) ?? return respond(mut c, "404 Not Found", "{}")

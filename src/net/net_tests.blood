@@ -32,13 +32,13 @@ test "cookies go back only where they came from" {
     jar.set(url, "two=2; Domain=shop.example; Path=/; Secure; HttpOnly", 0.0, false)
     jar.set(url, "evil=1; Domain=other.example", 0.0, false)
     jar.set(url, "wide=1; Domain=example", 0.0, false)
-    assert jar.header(url, 0.0, true, false) == "one=1; two=2"
-    assert jar.header(url, 0.0, true, true) == "one=1"
-    assert jar.header(cyclops.url.parse("https://b.shop.example/x/z")?, 0.0, true, false) == "two=2"
-    assert jar.header(cyclops.url.parse("http://b.shop.example/x/z")?, 0.0, true, false) == ""
+    assert jar.header(url, 0.0, .Same, false) == "one=1; two=2"
+    assert jar.header(url, 0.0, .Same, true) == "one=1"
+    assert jar.header(cyclops.url.parse("https://b.shop.example/x/z")?, 0.0, .Same, false) == "two=2"
+    assert jar.header(cyclops.url.parse("http://b.shop.example/x/z")?, 0.0, .Same, false) == ""
     jar.set(url, "one=; Max-Age=0", 5.0, false)
     jar.set(url, "two=9", 5.0, true)
-    assert jar.header(url, 5.0, true, true) == "two=9"
+    assert jar.header(url, 5.0, .Same, true) == "two=9"
 }
 
 test "dates and sites" {

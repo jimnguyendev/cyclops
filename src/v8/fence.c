@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <pwd.h>
+#include <dirent.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -51,11 +52,38 @@ bool cyv8_gate(const char *name, size_t len, bool is_written) {
   return true;
 }
 
-/* The home of the user, where keys and tokens lie in files whose names begin with a dot. */
-static bool find_home(char *real) {
-  const char *home = getenv("HOME"); struct passwd *me;
-  if (!home || !*home) home = (me = getpwuid(getuid())) ? me->pw_dir : 0;
-  return home && realpath(home, real);
+/* Homes, where keys and tokens lie in files whose names begin with a dot. The user's own may be in two
+ * places: `HOME` says one thing in a service or under `sudo`, and the list of users another. */
+#ifdef __APPLE__
+#define MOST_HOMES 16
+#define ALL_HOMES "/Users"
+#else
+#define MOST_HOMES 256
+#define ALL_HOMES "/home"
+#endif
+static char homes[MOST_HOMES][PATH_MAX];
+static int home_count;
+
+static void add_home(const char *name) {
+  if (!name || !*name || home_count == MOST_HOMES || !realpath(name, homes[home_count])) return;
+  for (int i = 0; i < home_count; i++) if (!strcmp(homes[i], homes[home_count])) return;
+  home_count++;
+}
+static void find_homes(void) {
+  if (home_count) return;
+  add_home(getenv("HOME"));
+  struct passwd *me = getpwuid(getuid());
+  if (me) add_home(me->pw_dir);
+  /* Those of others are closed to us, unless we are root. */
+  if (getuid()) return;
+  add_home("/root");
+  DIR *all = opendir(ALL_HOMES);
+  if (!all) return;
+  for (struct dirent *d; (d = readdir(all));) {
+    char path[PATH_MAX];
+    if (d->d_name[0] != '.' && snprintf(path, sizeof path, ALL_HOMES "/%s", d->d_name) < (int)sizeof path) add_home(path);
+  }
+  closedir(all);
 }
 
 /* Whether `place` lies in `folder`, or is it. */
@@ -65,17 +93,23 @@ static bool lies_in(const char *place, const char *folder) {
   return !strncmp(place, folder, n) && (!place[n] || place[n] == '/');
 }
 
+/* Whether a home is `path` or lies in it. */
+static bool has_home(const char *path) {
+  for (int i = 0; i < home_count; i++) if (lies_in(homes[i], path)) return true;
+  return false;
+}
+
 /* Remembers what somebody at the keyboard has named without calling it a gate: the folder we were
  * started in, or a page that is a file, with what lies beside it. But never the whole home. */
 void cyv8_gate_near(const char *name, size_t len) {
-  char home[PATH_MAX]; struct stat s;
+  struct stat s;
   if (count == MOST || !cyv8_gate(name, len, false)) return;
   char *path = gates[count - 1].path, *slash = strrchr(path, '/');
-  bool has_home = find_home(home);
-  if (!stat(path, &s) && S_ISDIR(s.st_mode)) { if (has_home && lies_in(home, path)) count--; return; }
+  find_homes();
+  if (!stat(path, &s) && S_ISDIR(s.st_mode)) { if (has_home(path)) count--; return; }
   if (slash == path) return;
   *slash = 0;
-  if (has_home && lies_in(home, path)) *slash = '/';
+  if (has_home(path)) *slash = '/';
 }
 
 /* A folder of our own for files without a name: everybody writes into /tmp, and we should not. It is
@@ -96,7 +130,7 @@ size_t cyv8_own_folder(char *out, size_t len) {
 
 int sandbox_init(const char *rules, uint64_t flags, char **error); /* old, and still what everybody uses */
 
-static char rules[MOST * PATH_MAX * 2 + 8192];
+static char rules[(MOST * 2 + MOST_HOMES * 8) * PATH_MAX + 8192];
 static size_t used;
 static void rule(const char *text) { used += (size_t)snprintf(rules + used, sizeof rules - used, "%s", text); }
 
@@ -124,9 +158,11 @@ static const char *const ALWAYS =
   "(deny network-outbound (remote unix-socket))\n(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
 
 uint32_t cyv8_fence(bool may_read) {
-  char home[PATH_MAX], real[PATH_MAX]; bool has_home = find_home(home) && strcmp(home, "/");
-  rule(ALWAYS);
-  if (may_read && has_home) {
+  char home[PATH_MAX], real[PATH_MAX];
+  rule(ALWAYS); find_homes();
+  for (int h = 0; may_read && h < home_count; h++) {
+    strcpy(home, homes[h]);
+    if (!home[1]) continue;
     /* Names in the home that begin with a dot. The rule counts how deep the home lies, so that its
      * name need not be written as a pattern. */
     rule_at("(deny file-read-data (require-all", home); used -= 2; rule(" (regex #\"^");
@@ -156,7 +192,6 @@ uint32_t cyv8_fence(bool may_read) {
 }
 
 #else
-#include <dirent.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -217,18 +252,19 @@ static int has_secret(const char *path) {
 /* Allows reading of all that lies in `folder` but for what `cyv8_fence` promises to keep closed: names
  * in the home that begin with a dot, and the places above. There are no rules that forbid, so every
  * neighbour of such a place is named. What is made beside them later stays closed too. */
-static bool allow_around(int set, const char *folder, const char *home, uint64_t read) {
-  DIR *all = opendir(folder); bool ok = true;
+static bool allow_around(int set, const char *folder, uint64_t read) {
+  DIR *all = opendir(folder); bool ok = true, is_home = false;
   if (!all) return true;
+  for (int i = 0; i < home_count; i++) is_home |= !strcmp(homes[i], folder);
   for (struct dirent *d; ok && (d = readdir(all));) {
     char path[PATH_MAX]; struct stat s;
     if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) continue;
     if (snprintf(path, sizeof path, "%s/%s", folder[1] ? folder : "", d->d_name) >= (int)sizeof path) continue;
-    if (has_secret(path) == 2 || (*home && !strcmp(folder, home) && d->d_name[0] == '.')) continue;
+    if (has_secret(path) == 2 || (is_home && d->d_name[0] == '.')) continue;
     /* A link leads to a place that has its own rule, or none. */
     if (lstat(path, &s) || S_ISLNK(s.st_mode)) continue;
     if (!strcmp(path, "/proc")) ok = allow_proc(set, read);
-    else if (has_secret(path) || (*home && lies_in(home, path))) ok = allow_around(set, path, home, read);
+    else if (has_secret(path) || has_home(path)) ok = allow_around(set, path, read);
     else ok = allow(set, path, read) || errno == EACCES;
   }
   closedir(all);
@@ -249,14 +285,13 @@ static bool fence_files(bool may_read) {
   if (set < 0) return false;
   bool ok = allow(set, "/dev/null", WRITE | READ);
   if (may_read) {
-    char home[PATH_MAX];
-    if (!find_home(home)) *home = 0;
-    ok &= allow_around(set, "/", home, read) && allow(set, "/proc/self/exe", read);
+    find_homes();
+    ok &= allow_around(set, "/", read) && allow(set, "/proc/self/exe", read);
   } else {
     static const char *const SYSTEM[] = { "/usr", "/lib", "/lib64", "/sys/devices/system/cpu", "/sys/fs/cgroup", "/dev/urandom", "/dev/random",
       "/run/systemd/resolve", "/run/resolvconf", "/run/NetworkManager", "/var/lib/ca-certificates", "/nix/store", "/proc/self/exe" };
     for (size_t i = 0; i < sizeof SYSTEM / sizeof *SYSTEM; i++) ok &= allow(set, SYSTEM[i], read);
-    ok &= allow_proc(set, read) && allow_around(set, "/etc", "", read);
+    ok &= allow_proc(set, read) && allow_around(set, "/etc", read);
   }
   for (int i = 0; i < count; i++) ok &= allow(set, gates[i].path, (read | (gates[i].is_written ? change : 0)) & all.files);
   ok = ok && !syscall(RESTRICT_SELF, set, 0);
@@ -307,10 +342,12 @@ static void only(int call, int i, uint32_t value) {
   f[n++] = IS((uint32_t)call, 0, 4); f[n++] = LOAD(args[i]); f[n++] = IS(value, 0, 1);
   f[n++] = ANSWER(SECCOMP_RET_ALLOW); f[n++] = FAIL(EPERM);
 }
-/* Emptying a file that is opened to read: before version 3 Landlock lets that pass. */
+/* Emptying a file that is not opened to write: before version 3 Landlock lets that pass. There are two
+ * ways to say so, to read, and with both bits a third that is for neither and that hardly anybody knows. */
 static void no_emptying(int call, int i) {
-  f[n++] = IS((uint32_t)call, 0, 6); f[n++] = LOAD(args[i]); f[n++] = HAS(O_TRUNC, 0, 3);
-  f[n++] = HAS(O_WRONLY | O_RDWR, 2, 0); f[n++] = FAIL(EPERM); f[n++] = ANSWER(SECCOMP_RET_ALLOW); f[n++] = ANSWER(SECCOMP_RET_ALLOW);
+  f[n++] = IS((uint32_t)call, 0, 7); f[n++] = LOAD(args[i]); f[n++] = HAS(O_TRUNC, 0, 4);
+  f[n++] = (struct sock_filter)BPF_STMT(BPF_ALU | BPF_AND | BPF_K, O_ACCMODE);
+  f[n++] = IS(O_WRONLY, 2, 0); f[n++] = IS(O_RDWR, 1, 0); f[n++] = FAIL(EPERM); f[n++] = ANSWER(SECCOMP_RET_ALLOW);
 }
 
 static bool fence_calls(void) {
@@ -384,7 +421,8 @@ static bool set_for(const char *name) { return !setxattr(name, "user.fence", "op
 #endif
 
 /* For the tests: does what a page must not be able to do, and answers whether it could. `r` reads a
- * file or a folder, `w` writes a file, `e` empties one that is opened to read, `t` one that is not
+ * file or a folder, `w` writes a file, `e` empties one that is opened to read, `E` one that is opened
+ * for nothing, `t` one that is not
  * opened, `m` changes who may read it, `p` leaves a mark on it (on macOS a setting for the program of
  * that name), `x` starts a program, `f` another process of ours, `k` reaches the process with that
  * number, `u` talks to a socket file, `s` shares memory under that name. */
@@ -396,7 +434,7 @@ bool cyv8_try(uint8_t what, const char *name, size_t len) {
   if (what == 't') return !truncate(path, 0);
   if (what == 'p') return set_for(path);
   if (what == 'k') return !kill(atoi(path), 0);
-  if (what == 'e') { int file = open(path, O_RDONLY | O_TRUNC | O_CLOEXEC); if (file >= 0) close(file); return file >= 0; }
+  if (what == 'e' || what == 'E') { int file = open(path, (what == 'e' ? O_RDONLY : O_ACCMODE) | O_TRUNC | O_CLOEXEC); if (file >= 0) close(file); return file >= 0; }
   if (what == 's') {
     int file = shm_open(path, O_RDWR | O_CREAT, 0600);
     if (file >= 0) { close(file); shm_unlink(path); return true; }

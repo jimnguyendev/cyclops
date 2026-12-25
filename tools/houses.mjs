@@ -255,6 +255,23 @@ const cases = {
       c.raw("Browser.close"); same(await Promise.race([b.ended, pause(6000)]), 0, "how it ended");
     } finally { b.child.kill("SIGKILL"); }
   },
+  async "who brings down worker after worker gets no more"() {
+    const b = await start(), c = await connect(b.url); let words = ""; b.child.stderr.on("data", (x) => { words += x; });
+    try {
+      const [p, q] = [await c.page(site + "/one"), await c.page(site + "/two")]; await until(() => q.run("document.title === '/two'"), "a page"); const again = (x, n) => until(() => x.run(`said.filter((s) => s === 'error: The worker crashed').length === ${n}`), `end ${n}`);
+      for (let n = 1; n <= 4; n++) { await p.run(HIRE("postMessage('here')")); await until(() => p.run("said.at(-1) === 'here'"), "a worker"); await p.raw("Page.crash", { workers: true }); await again(p, n); }
+      await p.run(HIRE("postMessage('here')")); await again(p, 5); same(words.split("a worker has crashed").length - 1, 4, "how many there were"); same(await p.run("said.at(-1)"), "error: The worker crashed", "the fifth");
+      await p.send("Page.navigate", { url: site.replace("127.0.0.1", "localhost") + "/one" }); await until(() => p.run("location.hostname === 'localhost' && document.title === '/one'"), "a page of another site"); await p.run(HIRE("postMessage('here')")); await until(() => p.run("said.at(-1) === 'here'"), "a worker of the page that comes next");
+      await q.run(HIRE("postMessage('here')")); await until(() => q.run("said.at(-1) === 'here'"), "the worker of another page");
+      // A browser in which everything falls ends by itself.
+      // A command that comes just then is answered too, that is what `lost` counts.
+      let lost = 0; const ask = async (...a) => { const m = await Promise.race([c.raw(...a), b.ended, pause(3000)]); if (m === undefined) lost++; return m?.result; };
+      const fall = async () => { const t = await ask("Target.createTarget", { url: "about:blank" }), s = t && await ask("Target.attachToTarget", { targetId: t.targetId, flatten: true }); if (s) c.raw("Page.crash", {}, s.sessionId); };
+      for (let n = 0; n < 8; n++) { await Promise.all([fall(), fall(), fall(), fall(), fall()]); if (await Promise.race([b.ended, pause(30)])) break; }
+      same(lost, 0, "commands without an answer");
+      same(await Promise.race([b.ended, pause(6000)]), 101, "how it ended"); check(words.includes("so this is the end"), words.slice(-300));
+    } finally { b.child.kill("SIGKILL"); }
+  },
   async "a page that cannot be had says why"(b, c) {
     const p = await c.page(), go = async (url) => (await p.send("Page.navigate", { url })).errorText;
     same([await go("http://nosuch.invalid/"), await go("http://127.0.0.1:1/"), await go(site + "/")], ["net::ERR_NAME_NOT_RESOLVED", "net::ERR_CONNECTION_REFUSED", undefined], "the errors");

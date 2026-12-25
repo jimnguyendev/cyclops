@@ -1,0 +1,246 @@
+/// What the scripts of a page may ask for, and how much of the answer they get.
+///
+/// The prelude knows the rules too, and tells a script that breaks one what is wrong. But it is
+/// JavaScript in the page's own machine. A page that puts something else in the place of `Map` or
+/// `JSON.parse` sees what passes through it and can change it. So nothing that comes from there is
+/// believed: who asks, which headers go out and who reads the answer is settled here, by the address
+/// that the browser itself has loaded.
+///
+/// An answer that a page may use but not read, like a picture of another site, goes to it sealed
+/// (see `cyv8_seal` in `src/v8/value.c`). It can be shown, run or put into a frame, and that is all.
+/// One thing is let through: style sheets of other sites. The page may not read their rules, but a page
+/// that sets out to can find out much of them anyway, from what they do.
+namespace cyclops.page
+
+/// A request on its way, until its answer has come.
+struct Asked {
+    /// What it is for, as the debugger calls it.
+    kind: str
+    /// The prelude does not need to read it. That spares a script of its own site from being copied.
+    wants_seal: bool = false
+    /// A script wants to follow redirects itself.
+    is_manual: bool = false
+    how: How = .Drop
+    note: str = ""
+}
+
+@derive(Copy, Eq)
+enum How { Give, Seal, Drop }
+
+/// Files of this machine are only for pages that are files.
+fn Tab.may_go(mut tab: Tab, url: str) -> bool {
+    if !url.starts_with("file:") || tab.url.starts_with("file:") { return true }
+    tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Not allowed to load local resource: ${url}", at_ms: 0.0 })
+    false
+}
+
+/// Whether the page may say what is at that address: it is one of its own.
+fn Tab.speaks_for(tab: Tab, url: str) -> bool { 
+    if url.starts_with("file:") { return is_beside(tab.url, url) }
+    // A file has no origin that others would know, and its blobs say so.
+    origin_of(url) == tab.origin() || url.starts_with("blob:null/") && tab.url.starts_with("file:")
+}
+
+/// Whether a document may change its address to `to` without being loaded again.
+fn is_same_document(from: str, to: str) -> bool {
+    if from.starts_with("http:") || from.starts_with("https:") { return (to.starts_with("http:") || to.starts_with("https:")) && origin_of(from) == origin_of(to) }
+    let end = if from.starts_with("file:") { "?" } else { "#" }
+    let (a, b) = (from[0..from.find("#") ?? from.len()].clone(), to[0..to.find("#") ?? to.len()].clone())
+    a[0..a.find(end) ?? a.len()] == b[0..b.find(end) ?? b.len()]
+}
+
+/// The path of a file, or nothing if it would lead out of its folder by a detour.
+fn path_in(url: str) -> Option<str> {
+    let path: Vec<u8> = try { unescape(cyclops.url.parse(url)?.path) } catch { _ => return .None }
+    let text = std.text.from_utf8_lossy(path)
+    if text.contains("/../") || text.ends_with("/..") { .None } else { .Some(text) }
+}
+
+/// Whether a file lies in the folder of the page, or deeper.
+fn is_beside(page: str, url: str) -> bool {
+    if !page.starts_with("file:") || !url.starts_with("file:") { return false }
+    let (own, other) = (path_in(page) ?? return false, path_in(url) ?? return false)
+    other.starts_with(own[0..(own.rfind("/") ?? 0) + 1])
+}
+
+/// What to say about where the visitor comes from: all of it to the own site, to others only which site
+/// it was, and nothing where others could listen.
+pub fn Tab.referrer_to(tab: Tab, url: str) -> str {
+    if !(tab.url.starts_with("http:") || tab.url.starts_with("https:")) { return "" }
+    if origin_of(url) == tab.origin() { return tab.url[0..tab.url.find("#") ?? tab.url.len()].clone() }
+    if tab.url.starts_with("https:") && !url.starts_with("https:") { "" } else { "${tab.origin()}/" }
+}
+
+/// A visit that a page asks for, here or in another window. Without a method the body is the page, if
+/// it comes from the browser or the address is the page's own.
+fn Tab.visit_of(tab: Tab, about: std.json.Cursor, r: cyclops.js.Request) -> Visit {
+    let url = text(about, "url")
+    if r.note.len() > 1 && r.note.byte(1) == 'd' {
+        let line = r.note.find("\n") ?? r.note.len() - 1
+        return Visit { url: r.note[line + 1..r.note.len()].clone(), is_given: true, body: r.body.clone(), content_type: r.note[2..line].clone(), referrer: tab.referrer_to(url), from: tab.url.clone() }
+    }
+    let method = text(about, "method")
+    let type = text(about, "type")
+    let referrer = if text(about, "referrer").is_empty() { "" } else { tab.referrer_to(url) }
+    let visit = Visit { url: url.clone(), referrer, from: tab.url.clone() }
+    if method.is_empty() && !r.body.is_empty() && tab.speaks_for(url) {
+        visit.is_given = true
+        visit.body = r.body.clone()
+        visit.content_type = type
+    } else if method == "POST" {
+        visit.method = "POST"
+        visit.body = r.body.clone()
+        visit.content_type = if cyclops.net.is_form_type(type) { type } else { "application/x-www-form-urlencoded" }
+    }
+    visit
+}
+
+/// Sends what a script asks for.
+fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key: u64, body: Vec<u8>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let url = text(about, "url")
+    let kind = text(about, "type")
+    let how = text(about, "redirect")
+    if key % KEYS == 0 { return }
+    if kind != "Ping" { tab.asked.insert(key, Asked { kind: kind.clone(), wants_seal: flag(about, "seal"), is_manual: how == "manual" }) }
+    if url.starts_with("file:") { return tab.fetch_file(key, url, kind, text(about, "mode")) }
+    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(url)
+    let .Ok(address) = parsed else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_INVALID_URL\"}", .None) }
+    if !(address.scheme is "http" | "https") { return tab.answer(key, "fail", "{\"error\":\"net::ERR_UNKNOWN_URL_SCHEME\"}", .None) }
+    // A page to show in a frame may come from anywhere, since it is sealed then. Everything else is
+    // asked for as a script would.
+    let mode: cyclops.net.Mode = if kind == "Document" { .Browser } else { cyclops.net.mode_of(text(about, "mode")) }
+    let cookies = text(about, "credentials")
+    let asker = tab.origin()
+    let request = cyclops.net.Request {
+        owner: if kind == "Ping" { 0 } else { tab.id }, id: key, method: text(about, "method"), url: address, body: body.clone()
+        headers: [h.clone() for h in pairs(about, "headers") if cyclops.net.is_clean(h) && !cyclops.net.is_ours(h.0)]
+        redirect: match how { "manual" => .Manual, "error" => .Error, _ => .Follow }
+        has_cookies: cookies != "omit", cookies_stay_home: cookies == "same-origin", mode, asker: asker.clone()
+        jar: tab.context, site: tab.site()
+        is_stream: flag(about, "stream"), may_keep: kind is "Script" | "Stylesheet" && !tab.is_cache_off && !tab.is_fresh
+    }
+    if request.method is "CONNECT" | "TRACE" | "TRACK" { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }
+    // What an `EventSource` sends of its own accord needs no permission.
+    let own: Vec<(str, str)> = if kind == "EventSource" { [h.clone() for h in request.headers if cyclops.html.lower(h.0) is "cache-control" | "last-event-id"] } else { [] }
+    if !own.is_empty() { request.headers.retain { h => !(cyclops.html.lower(h.0) is "cache-control" | "last-event-id") } }
+    // Without asking the server first, a script gets no further than a form.
+    if mode is .Browser | .NoCors { request.headers.retain { h => cyclops.net.is_simple(h) && cyclops.html.lower(h.0) != "range" } }
+    request.needs_preflight = request.is_unusual()
+    if mode is .Browser | .NoCors && request.needs_preflight { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }
+    for h in own { request.headers.push(h.clone()) }
+    if !(request.method is "GET" | "HEAD") { request.headers.push(("Origin", asker)) }
+    let referrer = if flag(about, "noReferrer") { "" } else { tab.referrer_to(url) }
+    if !referrer.is_empty() { request.headers.push(("Referer", referrer)) }
+    if !request.cross("") { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }
+    tab.send(mut shared, move request, kind)
+}
+
+/// Only a page that is a file itself may load others. What its scripts can read are style sheets, fonts,
+/// and scripts that lie beside it.
+priv fn Tab.fetch_file(mut tab: Tab, key: u64, url: str, kind: str, mode: str) needs { std.sys.Clock, std.sys.Fs, cyclops.js.Engine } {
+    let type = type_of(url)
+    let is_code = kind == "Script" && is_beside(tab.url, url) && type is "text/javascript" | "text/css" | "application/json"
+    let path = path_in(url) ?? ""
+    let may_load = tab.url.starts_with("file:") && !path.is_empty() && !(kind is "Fetch" | "XHR" | "EventSource" | "Ping") && (is_code || !(mode is "cors" | "same-origin") || kind == "Font")
+    let read: Result<Vec<u8>, std.sys.IoError> = if may_load { try std.sys.Fs.read(path) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
+    let .Ok(content) = move read else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FILE_NOT_FOUND\"}", .None) }
+    let is_open = is_code || kind == "Stylesheet" && type == "text/css" || kind == "Font" && is_font(content)
+    tab.look_for_canvas(content)
+    tab.answer_head(key, 200, "OK", url, [("content-type", type)], false, !is_open)
+    tab.answer_end(key, move content)
+}
+
+priv fn is_font(d: Vec<u8>) -> bool {
+    if d.len() < 4 { return false }
+    let mark = std.text.from_utf8_lossy(d[0..4].to_vec())
+    mark is "wOFF" | "wOF2" | "OTTO" | "true" | "ttcf" || d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0
+}
+
+// The way back
+
+/// Whether an answer is what the page wanted it for. Servers can forbid to take it for something else.
+priv fn fits(kind: str, headers: Vec<(str, str)>, is_closed: bool) -> bool {
+    let whole = cyclops.html.lower(cyclops.net.header(headers, "content-type") ?? "")
+    let type = whole[0..whole.find(";") ?? whole.len()].trim().clone()
+    let is_strict = cyclops.html.lower((cyclops.net.header(headers, "x-content-type-options") ?? "").trim()) == "nosniff"
+    match kind {
+        "Script" => !(type.starts_with("image/") || type.starts_with("audio/") || type.starts_with("video/") || type == "text/csv") && (!is_strict || type.contains("javascript") || type.contains("ecmascript") || type.contains("json") || type == "text/css"),
+        "Stylesheet" => type == "text/css" || !is_closed && !is_strict,
+        _ => true,
+    }
+}
+
+/// Whether an answer is a page to go to. 204 means: stay where you are.
+fn is_shown(status: u64, headers: Vec<(str, str)>) -> bool {
+    status != 204 && status != 205 && !cyclops.html.lower((cyclops.net.header(headers, "content-disposition") ?? "").trim()).starts_with("attachment")
+}
+
+/// Tells the page that an answer begins, and settles what becomes of the rest.
+fn Tab.answer_head(mut tab: Tab, key: u64, status: u64, reason: str, url: str, headers: Vec<(str, str)>, is_redirected: bool, is_opaque: bool) needs { std.sys.Clock, cyclops.js.Engine } {
+    let .Some(a) = tab.asked.remove(key) else {
+        // Of a WebSocket.
+        return tab.answer(key, "head", head_json(status, reason, url, cyclops.net.for_scripts(headers, false), is_redirected, is_opaque), .None)
+    }
+    let is_home = origin_of(url) == tab.origin()
+    // A page in a frame is asked for by the browser, wherever it is. Files are not at home with each other.
+    let is_closed = is_opaque || a.kind == "Document" && (!is_home || url.starts_with("file:"))
+    // What is meant to be saved is not shown, in a frame no more than elsewhere: a site that keeps files of
+    // strangers says so for a reason.
+    if a.kind == "Document" && !is_shown(status, headers) { return tab.answer(key, "fail", "{\"error\":\"net::ERR_ABORTED\"}", .None) }
+    let is_good = status < 400 && fits(a.kind, headers, is_closed)
+    let type = cyclops.net.header(headers, "content-type") ?? ""
+    a.note = "${if is_closed { "x" } else { "o" }}${match a.kind { "Document" => "d", "Image" => "i", _ => "c" }}${type}\n${url}"
+    a.how = if a.is_manual && status is 301 | 302 | 303 | 307 | 308 || a.kind == "Script" && !is_good { .Drop } else if !is_closed { if a.wants_seal { .Seal } else { .Give } } else {
+        match a.kind { "Script" | "Document" | "Image" => .Seal, "Stylesheet" => if is_good { .Give } else { .Drop }, _ => .Drop }
+    }
+    if a.kind == "Script" && status >= 400 {
+        tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Failed to load resource: the server responded with a status of ${status} (${reason}) ${url}", at_ms: cyclops.net.wall_ms() })
+    }
+    let more = ",\"isGood\":${is_good},\"isImage\":${cyclops.html.lower(type).starts_with("image/")}"
+    let is_hidden = is_closed || a.is_manual && status is 301 | 302 | 303 | 307 | 308
+    let json = if is_hidden { head_json(0, "", "", [], false, is_closed, more) } else { head_json(status, reason, url, cyclops.net.for_scripts(headers, !is_home), is_redirected, false, more) }
+    tab.asked.insert(key, move a)
+    tab.answer(key, "head", json, .None)
+}
+
+/// A part of the answer to somebody who does not want to wait for all of it.
+fn Tab.answer_part(mut tab: Tab, key: u64, move bytes: Vec<u8>) needs { cyclops.js.Engine } {
+    let is_given = if tab.asked.get_view(key) is .Some(a) { a.how == How.Give } else { false }
+    if is_given { tab.answer(key, "data", "", .Some(bytes)) }
+}
+
+fn Tab.answer_end(mut tab: Tab, key: u64, move bytes: Vec<u8>) needs { cyclops.js.Engine } {
+    let .Some(a) = tab.asked.remove(key) else { return tab.answer(key, "end", "", .None) }
+    match a.how {
+        .Give => tab.answer(key, "end", "", .Some(bytes)),
+        .Seal => tab.answer_sealed(key, bytes, a.note),
+        .Drop => tab.answer(key, "end", "", .None),
+    }
+}
+
+/// The picture of what is in a frame, if the page is waiting for one. It may be of another site.
+pub fn Tab.take_picture(mut tab: Tab, key: u64, file: Vec<u8>) needs { cyclops.js.Engine } {
+    let .Some(a) = tab.asked.remove(key) else { return }
+    if a.kind == "Look" { tab.answer_sealed(key, file, "xiimage/png\n") }
+}
+
+test "where a document may say it is" {
+    assert is_same_document("https://a.example/x", "https://a.example/y?z#1") && !is_same_document("https://a.example/x", "https://b.example/x")
+    assert !is_same_document("https://a.example/", "http://a.example/") && !is_same_document("https://a.example/", "file:///etc") && !is_same_document("https://a.example/", "blob:https://a.example/1")
+    assert is_same_document("file:///a/b.html", "file:///a/b.html?q#1") && !is_same_document("file:///a/b.html", "file:///a/c.html") && !is_same_document("file:///a/b.html", "https://a.example/")
+    assert is_same_document("about:blank", "about:blank#1") && !is_same_document("about:blank", "https://a.example/")
+}
+
+test "files beside a page" {
+    assert is_beside("file:///a/b/page.html", "file:///a/b/x.js") && is_beside("file:///a/b/page.html", "file:///a/b/c/x.js")
+    assert !is_beside("file:///a/b/page.html", "file:///a/x.js") && !is_beside("file:///a/b/page.html", "file:///a/bc/x.js")
+    assert !is_beside("file:///a/b/page.html", "file:///a/b/..%2f..%2fx.js") && !is_beside("https://a.example/", "file:///a/x.js")
+}
+
+priv fn of(type: str, more: str) -> Vec<(str, str)> { [("content-type", type.clone()), ("x-content-type-options", more.clone())] }
+
+test "what a server says a file is" {
+    assert fits("Script", of("text/html", ""), true) && !fits("Script", of("text/html", "nosniff"), true) && fits("Script", of("text/javascript", "nosniff"), true) && !fits("Script", of("image/png", ""), true)
+    assert fits("Stylesheet", of("Text/CSS; charset=utf-8", "nosniff"), true) && !fits("Stylesheet", of("text/html", ""), true) && fits("Stylesheet", of("text/plain", ""), false) && !fits("Stylesheet", of("text/plain", "nosniff"), false)
+}

@@ -229,7 +229,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             if b.is_single { return }
             let maker = cyclops.page.Maker { tab, document: b.targets[i].tab.number, window, is_frame: false, is_worker: false, top: tab }
             let made = b.new_tab(b.targets[i].tab.context, if has_opener { .Some(maker) } else { .None })
-            b.open(move made, cyclops.page.Visit { url })
+            b.open(move made, cyclops.page.Visit { referrer: if has_opener { b.targets[i].tab.referrer_to(url) } else { "" }, from: b.targets[i].tab.url.clone(), url })
         },
         .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
         .Frame { window, name, size, visit } => b.show_in(i, window, name, size, move visit),
@@ -252,7 +252,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             .Some(k) if !b.targets[k].tab.is_bare => b.targets[k].tab.want_picture(cyclops.cdp.with_asker(how, b.targets[i].tab.id, key)),
             _ => b.targets[i].tab.answer(key, "fail", "{}", .None),
         },
-        .Painted { tab, key, file } => if b.target(tab) is .Some(k) { b.targets[k].tab.answer(key, "end", "{}", .Some(move file)) },
+        .Painted { tab, key, file } => if b.targets[i].tab.maker is .Some(m) && m.tab == tab && b.target(tab) is .Some(k) { b.targets[k].tab.take_picture(key, file) },
         .Input { window, method, params } => b.pass_input(i, window, method, params),
         .Focused => b.pass_focus(i),
         .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),

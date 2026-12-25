@@ -19,10 +19,11 @@ pub enum Mode {
     SameOrigin
 }
 
-pub fn mode_of(name: str) -> Mode { match name { "" => .Browser, "no-cors" => .NoCors, "same-origin" => .SameOrigin, _ => .Cors } }
+/// What a page asks for. That it says itself, so nothing here gives it more than a script may have.
+pub fn mode_of(name: str) -> Mode { match name { "" | "no-cors" => .NoCors, "same-origin" => .SameOrigin, _ => .Cors } }
 
 /// An origin as scripts know it, written like those of `origin_of`. Empty for one that is like no other.
-priv fn home_of(asker: str) -> str {
+fn home_of(asker: str) -> str {
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(asker)
     match parsed { .Ok(url) => if url.scheme is "http" | "https" { origin_of(url) } else { "" }, .Err(_) => "" }
 }
@@ -58,10 +59,60 @@ fn may_read(r: Request, headers: Vec<(str, str)>) -> bool {
 }
 
 /// Headers that a form could send as well, or that are the browser's own. For others a server is asked first.
-fn is_simple(h: (str, str)) -> bool {
+pub fn is_simple(h: (str, str)) -> bool {
     let name = cyclops.html.lower(h.0)
-    let value = cyclops.html.lower(h.1.trim())
-    (name is "accept" | "accept-language" | "content-language" | "origin" | "referer") || (name == "content-type" && (value.starts_with("text/plain") || value.starts_with("application/x-www-form-urlencoded") || value.starts_with("multipart/form-data")))
+    if name is "origin" | "referer" { return true }
+    if h.1.len() > 128 { return false }
+    for i in 0..h.1.len() { if h.1.byte(i) < 32 || h.1.byte(i) is '"' | '(' | ')' | ':' | '<' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' | 127 { return name == "accept-language" || name == "content-language" } }
+    match name {
+        "accept" | "accept-language" | "content-language" => true,
+        "content-type" => is_form_type(h.1),
+        // One part of a file, as a video needs it.
+        "range" => h.1.starts_with("bytes=") && h.1.len() > 7 && h.1.byte(6) >= '0' && h.1.byte(6) <= '9' && !h.1.contains(","),
+        _ => false,
+    }
+}
+
+/// The types in which a form can send its fields.
+pub fn is_form_type(value: str) -> bool {
+    let type = cyclops.html.lower(value[0..value.find(";") ?? value.len()].trim())
+    type is "text/plain" | "application/x-www-form-urlencoded" | "multipart/form-data"
+}
+
+/// Whether a server has to be asked before the request itself is sent.
+pub fn Request.is_unusual(r: Request) -> bool { !(r.method is "GET" | "HEAD" | "POST") || !r.headers.all({ h => is_simple(h) }) }
+
+/// Whether it can stand in the head of a request and be nothing but what it says.
+pub fn is_token(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b <= 32 || b >= 127 || b is '"' | '(' | ')' | ',' | '/' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}' { return false }
+    }
+    !text.is_empty()
+}
+pub fn is_clean(h: (str, str)) -> bool {
+    for i in 0..h.1.len() { if h.1.byte(i) is 0 | 10 | 13 { return false } }
+    is_token(h.0)
+}
+
+/// Headers about which only the browser has a say.
+pub fn is_ours(name: str) -> bool {
+    let n = cyclops.html.lower(name)
+    n.starts_with("sec-") || n.starts_with("proxy-") || n.starts_with("access-control-request-") || (n is "accept-charset" | "accept-encoding" | "connection" | "content-length" | "cookie" | "cookie2" | "date" | "dnt" | "expect" | "host" | "keep-alive" | "origin" | "referer" | "set-cookie" | "te" | "trailer" | "transfer-encoding" | "upgrade" | "user-agent" | "via")
+}
+
+/// The headers of an answer that a script may see: never a cookie, and of another site's answer only
+/// the plain ones and those which that site names.
+pub fn for_scripts(headers: Vec<(str, str)>, is_foreign: bool) -> Vec<(str, str)> {
+    let named: Vec<str> = [n.trim().clone() for n in cyclops.html.lower(header(headers, "access-control-expose-headers") ?? "").split(",")]
+    let out: Vec<(str, str)> = []
+    for h in headers {
+        let name = cyclops.html.lower(h.0)
+        if name is "set-cookie" | "set-cookie2" { continue }
+        if is_foreign && !(name is "cache-control" | "content-language" | "content-length" | "content-type" | "expires" | "last-modified" | "pragma") && !named.contains(name) && !named.contains("*") { continue }
+        out.push(h.clone())
+    }
+    out
 }
 
 /// The names of the headers that a server has to allow, in order.
@@ -97,6 +148,15 @@ fn allows(r: Request, headers: Vec<(str, str)>) -> bool {
         return false
     }
     true
+}
+
+test "headers that a page may set, and those that need permission" {
+    assert is_clean(("X-A", "b c")) && !is_clean(("X-A", "b\r\nHost: c")) && !is_clean(("X A", "b")) && !is_clean(("X:", "b")) && !is_clean(("", "b"))
+    assert is_ours("Host") && is_ours("Sec-Anything") && is_ours("transfer-encoding") && !is_ours("X-Host")
+    assert is_simple(("Content-Type", "text/plain; charset=utf-8")) && !is_simple(("Content-Type", "text/plainer")) && !is_simple(("content-type", "application/json"))
+    assert is_simple(("Accept", "image/webp,*/*;q=0.5")) && !is_simple(("Accept", "{}")) && !is_simple(("X-A", "1")) && is_simple(("Range", "bytes=0-5")) && !is_simple(("Range", "bytes=-5"))
+    let all: Vec<(str, str)> = [("set-cookie", "a"), ("content-type", "b"), ("x-c", "c"), ("x-d", "d"), ("access-control-expose-headers", "X-C")]
+    assert for_scripts(all, false).len() == 4 && [h.0.clone() for h in for_scripts(all, true)] == ["content-type", "x-c"]
 }
 
 priv fn asked(url: str, mode: Mode) -> Request fails { cyclops.url.BadUrl } { Request { url: cyclops.url.parse(url)?, owner: 0, id: 0, mode, asker: "http://a.example", cookies_stay_home: true } }

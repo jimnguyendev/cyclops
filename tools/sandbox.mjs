@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as listen } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { check, connect, same, start, until } from "./client.mjs";
 
@@ -31,9 +31,9 @@ const cases = {
     same(could([], [`w:${at("new.txt")}`, `w:${at("secret.txt")}`, `w:${homedir()}/.cyclops-fence`, "w:/tmp/../tmp/x/../../etc/hosts", `x:${program}`, `x:${process.execPath}`, `u:${at("door")}`]), Array(7).fill(false), "outside");
     check(!existsSync(at("new.txt")), "a file was made");
     // What is there is not emptied or marked, and other processes are out of reach, also those that were started with ours.
-    const steps = [`e:${at("secret.txt")}`, `t:${at("secret.txt")}`, `m:${at("secret.txt")}`, "f:-", `k:${process.pid}`, "s:/cyclops-fence"]; if (process.platform === "linux") steps.push(`p:${at("secret.txt")}`, `r:/proc/${process.pid}/cmdline`);
+    const steps = [`e:${at("secret.txt")}`, `E:${at("secret.txt")}`, `t:${at("secret.txt")}`, `m:${at("secret.txt")}`, "f:-", `k:${process.pid}`, "s:/cyclops-fence"]; if (process.platform === "linux") steps.push(`p:${at("secret.txt")}`, `r:/proc/${process.pid}/cmdline`);
     same(could([], steps), steps.map(() => false), "in other ways"); same(readFileSync(at("secret.txt"), "utf8"), "outside", "the file"); if (process.platform === "darwin") same(could([], ["p:org.cyclops.fence"]), [false], "a setting");
-    same(could(["--no-sandbox"], steps.slice(2)), steps.slice(2).map(() => true), "the same without");
+    same(could(["--no-sandbox"], steps.slice(3)), steps.slice(3).map(() => true), "the same without");
     // A folder of this user's own in /tmp takes what does not fit into memory.
     same(could([], [`w:/tmp/cyclops-${process.getuid()}/x`, "w:/tmp/cyclops-fence"]), [true, false], "in /tmp"); rmSync(`/tmp/cyclops-${process.getuid()}/x`);
     // The profile is ours, whatever its name, and then nothing is needed in /tmp.
@@ -47,6 +47,9 @@ const cases = {
     const seen = (steps, cwd = dir, more = []) => { const r = spawnSync(BIN, ["try", ...more, ...steps], { encoding: "utf8", cwd, env: { ...process.env, HOME: home } }); same(r.stderr, "", "a complaint"); return r.stdout.trim().split("\n").map((l) => l.endsWith(" yes")); };
     if (process.platform === "linux") closed.push("r:/etc/shadow", "r:/etc/ssh");
     same(seen([...closed, ...open, `r:${at("secret.txt")}`, "r:/etc/hosts"]), [...closed.map(() => false), ...open.map(() => true), true, true], "from elsewhere");
+    // `HOME` may name another place than the list of users does, or none. Then both are closed.
+    const real = existsSync(userInfo().homedir) && readdirSync(userInfo().homedir).find((n) => n.startsWith(".") && statSync(join(userInfo().homedir, n), { throwIfNoEntry: false })?.isDirectory());
+    if (real) for (const env of [{ ...process.env, HOME: home }, { ...process.env, HOME: undefined }]) { const r = spawnSync(BIN, ["try", `r:${join(userInfo().homedir, real)}`], { encoding: "utf8", cwd: dir, env }); check(r.stdout.trim().endsWith(" no"), "the home of the list of users is open"); }
     // Who starts it in such a folder, or names it, means it. The home as a whole does not count.
     same(seen(["r:page.html", closed[0]], join(home, ".work")), [true, false], "in a hidden folder"); same(seen(closed, home), closed.map(() => false), "in the home");
     same(seen([closed[0], open[0]], dir, ["--files", join(home, ".ssh")]), [true, false], "a hidden folder that was given"); same(seen([closed[0], open[1], open[0]], dir, ["--files", join(home, ".ssh"), "--files", join(home, "work")]), [true, true, false], "two folders");

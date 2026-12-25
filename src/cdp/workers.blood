@@ -29,7 +29,7 @@ pub fn Browser.hire(mut b: Browser, i: u64, window: u64, move visit: cyclops.pag
 }
 
 /// What a worker has written to its console goes to that of its page.
-pub fn Browser.pass_console(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
+pub fn Browser.pass_console(mut b: Browser, i: u64) needs { std.sys.Clock, cyclops.js.Engine } {
     let .Some(m) = b.targets[i].tab.maker else { return }
     if !m.is_worker || b.targets[i].tab.vm.console.is_empty() { return }
     let lines = std.mem.take(mut b.targets[i].tab.vm.console)
@@ -39,9 +39,10 @@ pub fn Browser.pass_console(mut b: Browser, i: u64) needs { cyclops.js.Engine } 
     }
 }
 
-fn Browser.worker_says(mut b: Browser, k: u64, kind: str, text: str) needs { cyclops.js.Engine } {
-    let args: Vec<cyclops.js.Value> = [b.targets[k].tab.vm.str_(kind), b.targets[k].tab.vm.str_(text)]
-    b.targets[k].tab.vm.run_hook("workerSays", args)
+/// The page itself has no part in this. A line may be about a script of another site, and quote from it.
+fn Browser.worker_says(mut b: Browser, k: u64, kind: str, text: str) needs { std.sys.Clock } {
+    b.targets[k].tab.vm.console.push(cyclops.js.ConsoleLine { kind: kind.clone(), text: text.clone(), at_ms: cyclops.net.wall_ms() })
+    b.targets[k].tab.tell(.Console("{\"type\":${q(kind)},\"args\":[{\"type\":\"string\",\"value\":${q(text)}}]}"))
 }
 
 /// Workers follow the rules that a debugger makes for the requests of their page.
