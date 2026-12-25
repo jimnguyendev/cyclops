@@ -15,7 +15,7 @@ const pages = {
   // Boxes that may not be cut and lie over each other like tiles on a roof.
   "/roof": `<body style="margin:0">${Array.from({ length: 40 }, (_, i) => `<div style="position:absolute;top:${i * 40}px;height:300px;break-inside:avoid">tile ${i}</div>`).join("")}`,
   "/text": `<body style="margin:0;font:16px/20px Arial"><ul style="margin:100px 0 0;padding-left:40px"><li><p style="margin:0">words <code style="display:inline-block">code</code></ul>
-    <div style="position:absolute;top:200px;display:inline-flex;width:100px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a>More words than there is room for</a></span></div>`,
+    <div style="position:absolute;top:200px;display:inline-flex;width:100px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a style="background:#888">More words than there is room for</a></span></div>`,
   "/paper": `<title>Đơn 😀</title><style>body { margin: 0; font: 20px/50px Arial } div { height: 50px } p { margin: 0 } @media print { .no { display: none } } .new { break-before: page } .keep { page-break-inside: avoid; height: 300px; background: #f00; color: #fff } .exact { print-color-adjust: exact; background: #0f0 }</style><p class=no>only on screen</p>${Array.from({ length: 10 }, (_, i) => `<div>line ${i}</div>`).join("")}<p class=new>Tiếng Việt 😀 <a href="https://example.com/a?b=(1)">away</a></p><p class=exact>&nbsp;</p><div class=keep>kept</div>`,
 };
 const server = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end((pages[q.url] ?? "").replaceAll("PORT", server.address().port)); }).listen(0);

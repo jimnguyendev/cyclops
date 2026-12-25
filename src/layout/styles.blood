@@ -31,8 +31,17 @@ struct Keys {
 
 fn Keys.new() -> Keys { Keys { ids: Map.new(), classes: Map.new(), tags: Map.new(), rest: [], host: [], count: 0 } }
 
+/// A rule that reaches into the next tree. `slot::slotted(a)` is for elements that are shown in a slot
+/// of this tree: `item` is about them and `near` about the slot. `x-menu::part(label)` is for elements
+/// in the tree of an `x-menu`, by their `part`: `near` is the same as in `item`, about the `x-menu`.
+struct Across { item: u32, near: cyclops.css.Selector, parts: Vec<str> }
+
 /// The rules of one tree. Those for `::before` and its like are kept apart.
-struct Index { items: Vec<Item>, plain: Keys, pseudo: Keys, has_far: bool }
+struct Index { items: Vec<Item>, plain: Keys, pseudo: Keys, has_far: bool, slotted: Vec<Across>, parts: Vec<Across> }
+
+/// More than there are layers in one tree. What a page says about a part goes before what the
+/// element says itself.
+priv const OUTER: u32 = 100_000_000
 
 struct Declaration { name: u32, value: u32, important: bool }
 
@@ -100,7 +109,7 @@ pub fn Styles.new() -> Styles {
 
 /// Starts the index of a tree anew.
 pub fn Styles.start_index(mut s: Styles, root: u64) -> u32 {
-    let fresh = Index { items: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false }
+    let fresh = Index { items: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false, slotted: [], parts: [] }
     s.generation += 1
     if s.roots.lookup(root) is .Some(old) {
         s.indexes[old.to_u64()] = fresh
@@ -124,11 +133,11 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
     let reads_style = selectors.contains("[style")
     while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
     for part in cyclops.css.split(selectors, ',') {
+        if s.add_across(index, rule, layer, part) { continue }
         let (plain, pseudo) = without_pseudo(part)
-        let is_host = plain.starts_with(":host")
-        if is_host {
-            if plain == ":host" { plain = "*" } else if plain.starts_with(":host(") && plain.ends_with(")") { plain = plain[6..plain.len() - 1].clone() } else { continue }
-        }
+        // Alone, it is about an element outside the tree. In `:host([open]) p` it says where `p` stands.
+        let is_host = is_host_only(plain)
+        if is_host { plain = if plain == ":host" { "*" } else { plain[6..plain.len() - 1].clone() } }
         let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(plain)
         let selector = match move parsed { .Ok(good) => good, .Err(_) => continue }
         let far = selector.looks_around()
@@ -138,10 +147,48 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
         let item = s.indexes[at].items.len().to_u32()
         if far && pseudo.is_empty() { s.indexes[at].has_far = true }
         let is_plain = pseudo.is_empty()
-        s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { 0 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
+        s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { weight + 1000 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
         if is_plain { s.indexes[at].plain.add(move key, is_host, item) } else { s.indexes[at].pseudo.add(move key, is_host, item) }
     }
     reads_style
+}
+
+/// `:host` or `:host(...)` and nothing after it.
+fn is_host_only(text: str) -> bool {
+    if text == ":host" { return true }
+    if !text.starts_with(":host(") { return false }
+    let depth: i64 = 0
+    for i in 5..text.len() {
+        if text.byte(i) == '(' { depth += 1 }
+        if text.byte(i) == ')' { depth -= 1 }
+        if depth == 0 { return i + 1 == text.len() }
+    }
+    false
+}
+
+/// Adds a rule with `::slotted(...)` or `::part(...)`, and answers whether it was one. Nothing may
+/// follow these but words like `:hover`, which hold for nobody here.
+fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str) -> bool {
+    let is_part = text.contains("::part(")
+    let mark = if is_part { "::part(" } else { "::slotted(" }
+    let at = text.find(mark) ?? return false
+    let near = text[0..at].clone()
+    let what = text[at + mark.len()..text.len()].trim().clone()
+    if !what.ends_with(")") { return true }
+    what = what[0..what.len() - 1].clone()
+    let bare = near.trim()
+    if bare.is_empty() || bare != near.trim_start() || bare.ends_with(">") || bare.ends_with("+") || bare.ends_with("~") { near = "${near} *" }
+    let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(near)
+    let place = match move parsed { .Ok(good) => good, .Err(_) => return true }
+    let own: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(if is_part { "*" } else { what })
+    let selector = match move own { .Ok(good) => good, .Err(_) => return true }
+    let i = index.to_u64()
+    let item = s.indexes[i].items.len().to_u32()
+    let weight = place.weight() + selector.weight() + 1
+    s.indexes[i].items.push(Item { selector, pseudo: "", weight, layer: if is_part { OUTER + layer } else { 0 }, rule, far: true })
+    let across = Across { item, near: place, parts: if is_part { cyclops.css.classes(what) } else { [] } }
+    if is_part { s.indexes[i].parts.push(across) } else { s.indexes[i].slotted.push(across) }
+    true
 }
 
 fn Keys.add(mut k: Keys, move key: cyclops.css.Key, is_host: bool, item: u32) {
@@ -257,6 +304,28 @@ fn Styles.matching(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, 
     if is_plain { s.hits(doc, node, inner, s.indexes[k].plain.host, pseudo, far, mut out) } else { s.hits(doc, node, inner, s.indexes[k].pseudo.host, pseudo, far, mut out) }
 }
 
+/// The rules that other trees have for `node`: the one it is shown in, and the one that its own tree
+/// is part of. Few elements have any.
+fn Styles.matching_across(s: Styles, doc: cyclops.dom.Document, node: u64, root: u64, mut out: Vec<(u32, u32)>) {
+    let parent = doc.nodes[node].parent
+    let shown_in = if parent == cyclops.dom.NIL { cyclops.dom.NIL } else { doc.shadow_of(parent) }
+    if shown_in != cyclops.dom.NIL && s.index_at(shown_in) != NONE {
+        let index = s.index_at(shown_in)
+        let i = index.to_u64()
+        if !s.indexes[i].slotted.is_empty() {
+            let slot = doc.slot_of(node)
+            if slot != cyclops.dom.NIL { for a in s.indexes[i].slotted { if s.indexes[i].items[a.item.to_u64()].selector.matches(doc, node) && a.near.matches(doc, slot) { out.push((index, a.item)) } } }
+        }
+    }
+    let holder = doc.holder_of(root)
+    if holder == cyclops.dom.NIL { return }
+    let index = s.index_at(doc.root_of(holder))
+    if index == NONE || s.indexes[index.to_u64()].parts.is_empty() { return }
+    let .Some(text) = doc.attr(node, "part") else { return }
+    let names = cyclops.css.classes(text)
+    for a in s.indexes[index.to_u64()].parts { if a.parts.all({ p => names.contains(p) }) && a.near.matches(doc, holder) { out.push((index, a.item)) } }
+}
+
 fn Styles.search(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, k: Keys, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
     if k.count == 0 { return }
     for attr in doc.nodes[node].attrs {
@@ -304,11 +373,13 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
     let is_current = s.known[node].at == now && s.known[node].generation == s.generation
     if is_current && s.known[node].merged != NONE { return s.known[node].merged }
     if !is_current {
-        let index = s.index_at(doc.root_of(node))
+        let root = doc.root_of(node)
+        let index = s.index_at(root)
         let shadow = doc.shadow_of(node)
         let inner = if shadow == cyclops.dom.NIL { NONE } else { s.index_at(shadow) }
         let far: Vec<(u32, u32)> = []
         if (index != NONE && s.indexes[index.to_u64()].has_far) || (inner != NONE && s.indexes[inner.to_u64()].has_far) { s.matching(doc, node, index, inner, "", true, mut far) }
+        if doc.has_shadows() { s.matching_across(doc, node, root, mut far) }
         let far_rules = s.in_order(far)
         let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node) < s.known[node].at && far_rules == s.known[node].far
         s.known[node].at = now

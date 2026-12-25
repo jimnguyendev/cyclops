@@ -37,6 +37,9 @@ pub enum Simple {
     Link,
     PlaceholderShown,
     Defined,
+    /// `:host` and `:host(...)`: the element that holds the shadow tree, by place in `Selector.inner`.
+    /// Only the way up out of the tree leads there, see `Selector.matches_host`.
+    Host(u64),
     /// `:hover`, `:focus` and others that hold for nothing without a user at the screen.
     Never,
 }
@@ -138,18 +141,18 @@ fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { 
     let name = cyclops.html.lower(ident(s, mut at)?)
     if at < s.len() && s.byte(at) == '(' {
         at += 1
-        if name is "is" | "where" | "not" | "matches" | "-webkit-any" | "has" {
+        if name is "is" | "where" | "not" | "matches" | "-webkit-any" | "has" | "host" {
             let inner = list(s, mut at, name == "has", depth + 1)?
             if at >= s.len() { fail BadSelector { at } }
             at += 1
             sel.inner.push(move inner)
             let i = sel.inner.len() - 1
-            return match name { "not" => .Not(i), "has" => .Has(i), "where" => .Where(i), _ => .Is(i) }
+            return match name { "not" => .Not(i), "has" => .Has(i), "where" => .Where(i), "host" => .Host(i), _ => .Is(i) }
         }
         let end = s.find_from(")", at) ?? fail BadSelector { at }
         let inside = cyclops.html.lower(s[at..end]).trim().clone()
         at = end + 1
-        if name is "lang" | "dir" | "host" | "host-context" | "slotted" | "part" { return .Never }
+        if name is "lang" | "dir" | "host-context" | "slotted" | "part" { return .Never }
         if !(name is "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type") { fail BadSelector { at: from } }
         let (step, start) = every(inside) ?? fail BadSelector { at: from }
         return .Nth { step, start, from_end: name.contains("last"), same_type: name.contains("type") }
@@ -166,6 +169,10 @@ fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { 
             sel.inner.push(Selector { alternatives: [[Compound { simples: both, link: .Descendant }]], inner: [], starts: [] })
             .Is(sel.inner.len() - 1)
         },
+        "host" => {
+            sel.inner.push(Selector { alternatives: [[Compound { simples: [.Any], link: .Descendant }]], inner: [], starts: [] })
+            .Host(sel.inner.len() - 1)
+        },
         "root" => .Root,
         "scope" => .Scope,
         "empty" => .Empty,
@@ -181,7 +188,7 @@ fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { 
         "defined" => .Defined,
         "hover" | "focus" | "active" | "focus-within" | "focus-visible" | "visited" | "target" | "invalid" | "valid" | "in-range" => .Never,
         "out-of-range" | "indeterminate" | "default" | "autofill" | "-webkit-autofill" | "fullscreen" | "modal" | "open" | "popover-open" => .Never,
-        "user-invalid" | "user-valid" | "host" | "before" | "after" | "first-line" | "first-letter" | "playing" | "paused" => .Never,
+        "user-invalid" | "user-valid" | "before" | "after" | "first-line" | "first-letter" | "playing" | "paused" => .Never,
         _ => fail BadSelector { at: from },
     }
 }
@@ -330,7 +337,7 @@ fn Selector.matches_from(sel: Selector, compounds: Vec<Compound>, i: u64, doc: c
     match compounds[i].link {
         .Child => {
             let parent = doc.nodes[id].parent
-            doc.is_element(parent) && sel.matches_from(compounds, i - 1, doc, parent, scope)
+            if doc.is_element(parent) { sel.matches_from(compounds, i - 1, doc, parent, scope) } else { i == 1 && sel.matches_host(compounds[0], doc, parent) }
         },
         .Descendant => {
             let at = doc.nodes[id].parent
@@ -338,7 +345,7 @@ fn Selector.matches_from(sel: Selector, compounds: Vec<Compound>, i: u64, doc: c
                 if sel.matches_from(compounds, i - 1, doc, at, scope) { return true }
                 at = doc.nodes[at].parent
             }
-            false
+            i == 1 && sel.matches_host(compounds[0], doc, at)
         },
         .Next => {
             let before = neighbour(doc, id, true)
@@ -353,6 +360,17 @@ fn Selector.matches_from(sel: Selector, compounds: Vec<Compound>, i: u64, doc: c
             false
         },
     }
+}
+
+/// Whether `compound` is about the element that holds the shadow tree below `root`, and right about it.
+fn Selector.matches_host(sel: Selector, compound: Compound, doc: cyclops.dom.Document, root: u64) -> bool {
+    let holder = doc.holder_of(root)
+    if holder == cyclops.dom.NIL { return false }
+    for simple in compound.simples {
+        let .Host(i) = simple else { return false }
+        if !sel.inner[i].matches(doc, holder) { return false }
+    }
+    true
 }
 
 /// The part of a selector that finds candidates fastest.
@@ -387,6 +405,7 @@ pub fn Selector.weight(sel: Selector) -> u64 {
                     .Tag(_) => 1,
                     .Id(_) => 1_000_000,
                     .Is(i) | .Not(i) | .Has(i) => sel.inner[i].weight(),
+                    .Host(i) => 1000 + sel.inner[i].weight(),
                     _ => 1000,
                 }
             }
@@ -450,7 +469,7 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
         .Link => (doc.nodes[id].name is "a" | "area") && doc.has_attr(id, "href"),
         .PlaceholderShown => doc.has_attr(id, "placeholder") && (doc.state(id, .Value) ?? doc.attr(id, "value") ?? "").is_empty(),
         .Defined => true,
-        .Never => false,
+        .Host(_) | .Never => false,
     }
 }
 

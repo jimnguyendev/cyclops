@@ -363,10 +363,31 @@ pub fn Document.styled_at(doc: Document, id: u64) -> u64 {
     let at = id
     while at != NIL {
         last = std.num.max(last, doc.nodes[at].touched)
+        if doc.nodes[at].parent == NIL && doc.hosts.len() > 0 && doc.hosts.lookup(at) is .Some(holder) {
+            // `:host([open]) p` looks at the element that holds the tree, and no further. What changes
+            // at that element is written down at its parent.
+            last = std.num.max(last, doc.nodes[holder].touched)
+            let beside = doc.nodes[holder].parent
+            if beside != NIL { last = std.num.max(last, doc.nodes[beside].touched) }
+        }
         at = doc.nodes[at].parent
     }
     last
 }
+
+pub fn Document.has_shadows(doc: Document) -> bool { doc.shadows.len() > 0 }
+
+/// The slot of its parent's shadow tree that shows `id`, or `NIL`.
+pub fn Document.slot_of(doc: Document, id: u64) -> u64 {
+    let root = if doc.nodes[id].parent == NIL { NIL } else { doc.shadow_of(doc.nodes[id].parent) }
+    if root == NIL { return NIL }
+    let name = doc.attr(id, "slot") ?? ""
+    for at in doc.descendants(root) { if doc.nodes[at].name == "slot" && (doc.attr(at, "name") ?? "") == name { return at } }
+    NIL
+}
+
+/// The element that holds the shadow tree of `root`, or `NIL`.
+pub fn Document.holder_of(doc: Document, root: u64) -> u64 { if doc.hosts.len() == 0 { NIL } else { doc.hosts.lookup(root) ?? NIL } }
 
 pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view str) {
     doc.touch(id, name)
