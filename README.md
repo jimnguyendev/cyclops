@@ -1,4 +1,4 @@
-![Cyclops: a headless browser for agents, written in Blood](docs/card.jpg)
+![Cyclops: a headless browser for agents, in one file, written in Blood](docs/card.jpg)
 
 # Cyclops
 
