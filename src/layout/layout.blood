@@ -112,6 +112,8 @@ struct Flow {
     indent: f64
     /// The width of the space that the line ends with.
     tail: f64
+    /// How much of the line's end is the edge of an inline element that the next word opens.
+    lead: f64
     is_spaced: bool
     /// Lines so far, how many may be shown, and where those end.
     count: u64
@@ -399,7 +401,10 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
         let is_fixed = l.look(doc, entry.0).position == V_FIXED
         if is_fixed { l.has_fixed = true }
         if is_fixed || !is_holder { l.escaped = true }
-        l.absolute(doc, entry.0, entry.1, entry.2, if is_fixed { WINDOW } else { held.node })
+        let span = l.span_around(doc, entry.0, e)
+        l.absolute(doc, entry.0, entry.1, entry.2, if is_fixed { WINDOW } else { span ?? held.node })
+        // What hangs on the box scrolls with it. A span in it has done so already.
+        if is_holder && !is_fixed && span.is_none() && l.scrolled.len() > 0 && l.scrolled.lookup(e) is .Some(by) { l.move_by(doc, entry.0, 0.0 - by.0, 0.0 - by.1, 0) }
     }
     l.base = lines.0
     l.first = lines.1
@@ -446,6 +451,16 @@ fn Layout.aside(mut l: Layout, doc: cyclops.dom.Document, e: u64, y: f64, f: Flo
     let size = l.block(doc, e, 0.0, y, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
     l.first = first
     size
+}
+
+/// The inline element between `node` and the box `e` that `node` hangs on, if there is one.
+fn Layout.span_around(mut l: Layout, doc: cyclops.dom.Document, node: u64, e: u64) -> Option<u64> {
+    let at = doc.above(node)
+    while at != e && at != NIL {
+        if l.look(doc, at).position != V_STATIC && l.look(doc, at).outer == Outer.Inline && l.placed[at].run == l.runs { return .Some(at) }
+        at = doc.above(at)
+    }
+    .None
 }
 
 /// Lays out an element that hangs on `holder`. Without an offset it stays at x, y.
@@ -497,7 +512,7 @@ fn Layout.flow(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
 fn Flow.new(look: Look, x: f64, y: f64, room: f64, holder: Holder) -> Flow {
     Flow {
         x, room, top: y, last: 0.0, eats: false, skips: NIL, has_line: false, used: 0.0, up: 0.0, down: 0.0, strut: rise(look), raise: 0.0, moves: [], left: 0.0, right: 0.0, holder
-        indent: 0.0, tail: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN
+        indent: 0.0, tail: 0.0, lead: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN
         align: look.text_align, never_wraps: look.never_wraps, spans: [], seam: NO_SEAM, widest: 0.0
     }
 }
@@ -515,6 +530,7 @@ fn Flow.open(mut f: Flow, up: f64, down: f64) {
         f.used = f.left + f.indent
         f.indent = 0.0
         f.tail = 0.0
+        f.lead = 0.0
         f.is_spaced = false
         f.up = f.strut.0
         f.down = f.strut.1
@@ -701,6 +717,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
             if before != 0.0 {
                 f.open(0.0, 0.0)
                 f.used += before
+                f.lead += before
             }
             let start = (f.pen(), f.top)
             let lift = l.lift(doc, c, its, look.size)
@@ -711,6 +728,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
                 f.open(0.0, 0.0)
                 f.used += after
                 f.tail = 0.0
+                f.lead = 0.0
             }
             f.spans.push((c, start.0, start.1, its.size))
         } else if its.outer != Outer.Block || (has_size && its.display != V_BLOCK) {
@@ -864,22 +882,34 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
             i += 1
             continue
         }
-        if keeps && f.never_wraps { while i < src.len && src[i] != '\n' { i += 1 } } else { i = next_break(src, from, is_loose) }
+        if look.never_wraps {
+            // One piece, but for the space at its end, which may be the last of a line.
+            while i < src.len && !(keeps && src[i] == '\n') { i += 1 }
+            if !keeps && i > from + 1 && src[i - 1] == ' ' { i -= 1 }
+        } else { i = next_break(src, from, is_loose) }
         let begins = src[from] == ' ' && !keeps
         let (width, units) = measure(mut l.styles.fonts, text[from..i], look.type)
         // Of two spaces one is shown, and none at the start of a line.
         let is_first = !f.has_line || f.used == f.left
         let hides = begins && (is_first || f.is_spaced)
         if hides { width = std.f64.max(0.0, width - space) }
-        let can_break = !f.never_wraps && f.has_line && f.used > f.left && (begins || from > 0 || f.is_spaced || f.tail > 0.0)
+        // Before the first word it is the text around that says whether the line may break.
+        let may_break = if from == 0 && !begins { !f.never_wraps } else { !look.never_wraps }
+        let can_break = may_break && f.has_line && f.used > f.left && (begins || from > 0 || f.is_spaced || f.tail > 0.0)
         let is_only_space = begins && i == from + 1
         if can_break && !is_only_space && f.used + width > f.room - f.right + 0.02 {
+            let lead = if from == 0 && !begins { f.lead } else { 0.0 }
+            f.used -= lead
             l.close(doc, mut f)
+            if lead > 0.0 {
+                f.open(up, down)
+                f.used += lead
+            }
             if begins && !hides { width = std.f64.max(0.0, width - space) }
             hides = begins
         }
         if !can_break && !hides && f.has_line && f.seam.is_there && f.used + width > f.room - f.right + 0.02 { l.carry(doc, mut f, up, down) }
-        if look.breaks == Breaks.Long && !is_loose && i > from + 1 && !f.never_wraps && width > f.room - f.left - f.right + 0.02 {
+        if look.breaks == Breaks.Long && !is_loose && i > from + 1 && !look.never_wraps && width > f.room - f.left - f.right + 0.02 {
             // Too long for any line: once more, letter by letter.
             is_loose = true
             i = from
@@ -890,6 +920,7 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
         let spot = Spot { x: f.x + f.used, y: f.top, width, height, at, len: units }
         at += units
         f.used += width
+        f.lead = 0.0
         f.is_spaced = is_only_space
         f.tail = if is_only_space && !hides { space } else { 0.0 }
         let count = l.spots[mine].len()

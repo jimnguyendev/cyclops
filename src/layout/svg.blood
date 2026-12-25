@@ -95,7 +95,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     if l.trait_of(doc, node, "display") == "none" || l.trait_of(doc, node, "visibility") == "hidden" { return }
     let strength = l.trait_of(doc, node, "opacity")
     let opacity = if strength.is_empty() { 1.0 } else { share_of(strength) }
-    if opacity <= 0.0 { return }
+    if opacity <= 0.0 || l.is_noise(doc, node) { return }
     let pen = l.pen_of(doc, mut s, node, around)
     let before = s.m
     let turn = l.trait_of(doc, node, "transform")
@@ -133,11 +133,24 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
                 } else { l.paint_shape(doc, mut s, found, pen, depth + 1) }
             }
         },
+        "text" => l.paint_words(doc, mut s, node, pen),
         _ => l.paint_outline(doc, mut s, node, name, pen),
     }
     if opacity < 1.0 { s.canvas.close_layer() }
     s.canvas.unclip_to(depth_before)
     s.m = before
+}
+
+/// Whether a filter puts noise in the place of a shape. Without the noise there is nothing to see: the
+/// shape itself would cover the page like a dark sheet.
+fn Layout.is_noise(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> bool {
+    let url = url_of(l.trait_of(doc, node, "filter")) ?? return false
+    let filter = find_id(doc, url[(url.find("#") ?? return false) + 1..url.len()].clone())
+    if filter == NIL { return false }
+    let steps = [c for c in doc.children(filter) if doc.is_element(c)]
+    if steps.is_empty() || doc.nodes[steps[0]].name != "feTurbulence" { return false }
+    for c in steps { for name in ["in", "in2"] { if (doc.attr(c, name) ?? "").starts_with("Source") { return false } } }
+    true
 }
 
 fn Layout.outer_box(l: Layout, doc: cyclops.dom.Document, node: u64) -> str {
@@ -153,7 +166,8 @@ fn Layout.outer_box(l: Layout, doc: cyclops.dom.Document, node: u64) -> str {
 fn Layout.drawing_size(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> (f64, f64) {
     let at = doc.above(node)
     while at != NIL && doc.nodes[at].name != "svg" { at = doc.above(at) }
-    if at == NIL || at >= l.placed.len() || l.placed[at].run != l.runs { return (100.0, 100.0) }
+    // An image file has no page around it, and is as large as its window.
+    if at == NIL || at >= l.placed.len() || l.placed[at].run != l.runs { return l.styles.view }
     l.content_size(doc, at)
 }
 
@@ -167,7 +181,8 @@ fn Layout.number_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: s
     if text.is_empty() { return 0.0 }
     let whole = if text.ends_with("%") {
         let box = numbers_in(l.outer_box(doc, node))
-        if box.len() == 4 { if name is "y" | "cy" | "height" | "ry" | "y1" | "y2" { box[3] } else { box[2] } } else { 100.0 }
+        let (across, down) = if box.len() == 4 { (box[2], box[3]) } else { l.drawing_size(doc, node) }
+        match name { "y" | "cy" | "height" | "ry" | "y1" | "y2" => down, "r" => std.f64.sqrt((across * across + down * down) / 2.0), _ => across }
     } else { 100.0 }
     either(l.styles.length_of(doc, text, whole, em), 0.0)
 }

@@ -7,6 +7,20 @@ namespace cyclops.layout
 /// The value an attribute gives to a property, or `NONE`.
 fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     if doc.nodes[node].attrs.is_empty() && !(doc.nodes[node].name is "td" | "th") { return NONE }
+    if doc.nodes[node].space == cyclops.dom.Space.Svg {
+        // What a drawing says about its text.
+        return match name {
+            P_FONT_SIZE => {
+                let text = (doc.attr(node, "font-size") ?? return NONE).trim().clone()
+                s.words.id(if text.len() > 0 && number_end(text, 0) == text.len() { "${text}px" } else { text })
+            },
+            P_FONT_FAMILY => s.words.id(doc.attr(node, "font-family") ?? return NONE),
+            P_FONT_WEIGHT => s.words.id(doc.attr(node, "font-weight") ?? return NONE),
+            P_FONT_STYLE => s.words.id(doc.attr(node, "font-style") ?? return NONE),
+            P_LETTER_SPACING => s.words.id(doc.attr(node, "letter-spacing") ?? return NONE),
+            _ => NONE,
+        }
+    }
     if doc.nodes[node].space != cyclops.dom.Space.Html { return NONE }
     let n = doc.nodes[node].name
     let is_cell = n is "td" | "th"

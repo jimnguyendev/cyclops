@@ -189,7 +189,8 @@ fn Layout.paint_photo(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     let first = Rect { x: room.x + x, y: room.y + y, width, height }
     let corners = l.corners_of(doc, node, l.placed[node].rect)
     s.canvas.clip(given(room), corners, s.m)
-    if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, first, false, false) }
+    let is_sharp = l.word(doc, node, "image-rendering") is "pixelated" | "crisp-edges"
+    if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, first, false, false, is_sharp) }
     s.canvas.unclip()
 }
 

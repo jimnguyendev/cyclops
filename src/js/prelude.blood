@@ -325,7 +325,8 @@ const dispatch = host.dispatch = (target, event) => {
   for (let node = target, shown = target; node !== null && node !== undefined;) {
     s.path.push({ node, target: shown });
     const up = host.eventParent === undefined ? null : host.eventParent(node, event);
-    if (up !== null && up?.retarget !== undefined) { shown = up.retarget; node = up.retarget; continue; }
+    // Out of a shadow tree, where the event seems to come from its host.
+    if (Array.isArray(up)) { shown = node = up[0]; continue; }
     node = up;
   }
   const path = s.path;
@@ -1729,7 +1730,7 @@ class Document extends Node {
   getElementsByName(name) { name = String(name); return live(() => host.query(this, "[name]", true).filter((e) => host.attr(e, "name") === name), NodeList); }
   get forms() { return formsOf(this); } get images() { return imagesOf(this); } get links() { return linksOf(this); } get scripts() { return scriptsOf(this); } get embeds() { return embedsOf(this); } get plugins() { return embedsOf(this); } get anchors() { return anchorsOf(this); }
   get readyState() { return infoOf(this).ready; } get URL() { return infoOf(this).url; } get documentURI() { return infoOf(this).url; } get contentType() { return infoOf(this).type; }
-  get baseURI() { const b = host.query(this, "base[href]", false), own = infoOf(this).url === "about:blank" ? document === this ? infoOf(this).url : infoOf(document).url : infoOf(this).url; if (b === null) return own; const u = host.parseUrl(host.attr(b, "href"), host.parseUrl(own)); return u === null ? own : host.writeUrl(u); }
+  get baseURI() { const b = host.hasBase() ? host.query(this, "base[href]", false) : null, own = infoOf(this).url === "about:blank" ? document === this ? infoOf(this).url : infoOf(document).url : infoOf(this).url; if (b === null) return own; const u = host.parseUrl(host.attr(b, "href"), host.parseUrl(own)); return u === null ? own : host.writeUrl(u); }
   get characterSet() { return infoOf(this).charset ?? "UTF-8"; } get charset() { return infoOf(this).charset ?? "UTF-8"; } get inputEncoding() { return infoOf(this).charset ?? "UTF-8"; } get compatMode() { if (!infoOf(this).isHtml) return "CSS1Compat"; const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
@@ -1774,7 +1775,7 @@ host.eventParent = (node, event) => {
   const p = host.parent(node);
   if (p !== null) return p;
   const h = HOST.get(node);
-  if (h !== undefined) return event.composed || event[STATE].path[0].node !== node && !event[STATE].path.some((x) => x.node === h) && event.composed ? { retarget: h } : null;
+  if (h !== undefined) return event.composed || event[STATE].path[0].node !== node && !event[STATE].path.some((x) => x.node === h) && event.composed ? [h] : null;
   return node === document && event.type !== "load" ? window : null;
 };
 host.describeNode = (n) => { const k = host.kind(n); return k === ELEMENT ? host.outer(n).slice(0, 300) : k === TEXT ? JSON.stringify(host.data(n)) : k === DOCUMENT ? "#document" : n.nodeName; };
@@ -2347,7 +2348,7 @@ const parts = (name, value) => {
   if (BOXES[name]) { if (name === "border-radius") { const r = split(value, "/")[0]; return parts4(BOXES[name], split(r)); } return v.length > 4 || v.length === 0 ? null : parts4(BOXES[name], v); }
   if (PAIRS[name]) return v.length > 2 || v.length === 0 ? null : [[PAIRS[name][0], v[0]], [PAIRS[name][1], v[1] ?? v[0]]];
   if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
-  if (name === "background") { const color = v.find((x) => colorOf(x) !== null), image = v.filter((x) => /^(url|.*gradient|image-set)\(/.test(x)).join(" "); return [["background-color", color === undefined ? "initial" : accept("color", color)], ["background-image", image || "initial"], ["background-rest", v.filter((x) => x !== color && !/^(url|.*gradient|image-set)\(/.test(x) && x !== "none").join(" ")]]; }
+  if (name === "background") { const color = v.find((x) => colorOf(x) !== null), image = v.filter((x) => /^(url|.*gradient|image-set)\(/.test(x)).join(" "); return [["background-color", color === undefined ? "initial" : accept("color", color)], ["background-image", image || "initial"], ["background-rest", v.filter((x) => x !== color && !/^(url|.*gradient|image-set)\(/.test(x) && x !== "none").join(" ") || "initial"]]; }
   if (name === "flex") { if (/^none$/i.test(value)) return [["flex-grow", "0"], ["flex-shrink", "0"], ["flex-basis", "auto"]]; if (/^auto$/i.test(value)) return [["flex-grow", "1"], ["flex-shrink", "1"], ["flex-basis", "auto"]]; const n = v.filter((x) => /^[\d.]+$/.test(x)), b = v.find((x) => !/^[\d.]+$/.test(x)); return [["flex-grow", n[0] ?? "1"], ["flex-shrink", n[1] ?? "1"], ["flex-basis", b ?? "0%"]]; }
   if (/^grid-(area|row|column)$/.test(name)) { const p = split(value, "/").map((x) => x.trim()), same = (x) => /^(?!auto$|span\b)[a-z_-][\w-]*$/i.test(x) ? x : "auto", n = LONG[name].length; if (p.length > n || p.length === 0) return null; if (n === 2) return [[LONG[name][0], p[0]], [LONG[name][1], p[1] ?? same(p[0])]]; const c = p[1] ?? same(p[0]); return [[LONG[name][0], p[0]], [LONG[name][1], c], [LONG[name][2], p[2] ?? same(p[0])], [LONG[name][3], p[3] ?? same(c)]]; }
   if (name === "grid-template" || name === "grid") return gridOf(name, value);
@@ -2392,7 +2393,7 @@ const read = (map, name) => {
   if (names !== undefined) { const v = names.map((n) => map.get(n)?.value); return v.includes(undefined) ? "" : v.length === 4 ? shortBox(v) : v[0] === v[1] ? v[0] : v.join(" "); }
   if (name === "border") { const s = SIDES.map((x) => read(map, "border-" + x)); return s.every((x) => x === s[0]) ? s[0] : ""; }
   if (/^border-(top|right|bottom|left)$|^outline$/.test(name)) { const w = map.get(name + "-width")?.value, s = map.get(name + "-style")?.value, c = map.get(name + "-color")?.value; if (w === undefined || s === undefined || c === undefined) return ""; return [w === "medium" ? "" : w, s === "none" ? "" : s, c === "currentcolor" ? "" : c].filter(Boolean).join(" ") || "none"; }
-  if (name === "background") { const c = map.get("background-color")?.value, i = map.get("background-image")?.value, r = map.get("background-rest")?.value; return [i === "initial" ? "" : i, r, c === "initial" ? "" : c].filter(Boolean).join(" "); }
+  if (name === "background") { const c = map.get("background-color")?.value, i = map.get("background-image")?.value, r = map.get("background-rest")?.value; return [i === "initial" ? "" : i, r === "initial" ? "" : r, c === "initial" ? "" : c].filter(Boolean).join(" ") || (i && c ? "none" : ""); }
   if (name === "font") { const [style, weight, size, line, family] = LONG.font.map((n) => map.get(n)?.value); return size === undefined || family === undefined ? "" : [style === "normal" ? "" : style, weight === "400" ? "" : weight, line === "normal" || line === undefined ? size : `${size} / ${line}`, family].filter(Boolean).join(" "); }
   if (name === "text-decoration") { const [line, style, color] = LONG[name].map((n) => map.get(n)?.value); return line === undefined ? "" : [line, style === "solid" ? "" : style, color === "currentcolor" ? "" : color].filter(Boolean).join(" "); }
   if (name === "list-style") { const [type, place, image] = LONG[name].map((n) => map.get(n)?.value); return type === undefined ? "" : [place === "outside" ? "" : place, image === "none" ? "" : image, type].filter(Boolean).join(" "); }
@@ -2424,10 +2425,12 @@ const writeBlock = (map) => {
 };
 
 const ABOUT = field(); // a declaration -> where its map comes from and what to do after a change
+/* `background-rest` is ours. If it says nothing, pages do not see it. */
+const namesIn = (map) => { const names = [...map.keys()]; return map.get("background-rest")?.value === "initial" ? names.filter((n) => n !== "background-rest") : names; };
 class CSSStyleDeclaration {
   constructor() { throw new TypeError("Illegal constructor"); }
   get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(readBlock(String(v))); }
-  get length() { const a = ABOUT.get(this); return a.computed ? NAMES.length : a.read().size; } item(i) { const a = ABOUT.get(this); return (a.computed ? NAMES : [...a.read().keys()])[i] ?? ""; }
+  get length() { const a = ABOUT.get(this); return a.computed ? NAMES.length : namesIn(a.read()).length; } item(i) { const a = ABOUT.get(this); return (a.computed ? NAMES : namesIn(a.read()))[i] ?? ""; }
   getPropertyValue(name) { name = String(name); return get(this, name.startsWith("--") ? name : name.toLowerCase()); }
   getPropertyPriority(name) { const a = ABOUT.get(this); return !a.computed && a.read().get(String(name).toLowerCase())?.important ? "important" : ""; }
   setProperty(name, value, priority = "") { name = String(name); value = value === null ? "" : String(value).trim(); set(this, name, value, String(priority).toLowerCase() === "important"); }
@@ -2905,7 +2908,21 @@ const seenAt = (n, x, y, width, height) => { const s = host.seenAt(n, x, y, widt
 host.rectOf = (e) => { const b = boxOf(e); return b === undefined ? new DOMRect() : seenAt(e, b.x, b.y, b.width, b.height); };
 host.contentSize = (e) => { if (boxOf(e) === undefined) return { width: 0, height: 0 }; const [width, height] = host.contentAt(e); return { width, height }; };
 host.offsetParent = (e) => { if (boxOf(e) === undefined || specified(e, "position") === "fixed") return null; for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (host.name(p) === "body" || specified(p, "position") !== "static" || (/^(td|th|table)$/.test(host.name(p)) && specified(e, "position") === "static")) return p; return null; };
-host.offsetOf = (e) => { const b = boxOf(e); if (b === undefined) return { x: 0, y: 0 }; const p = host.offsetParent(e), q = p === null || host.name(p) === "body" ? { x: 0, y: 0 } : boxAt(p) ?? { x: 0, y: 0 }; return { x: b.x - q.x, y: b.y - q.y }; };
+/** Whether any box of the page was ever scrolled. */
+let hasScrolled = false;
+/** From the inner edge of the `offsetParent`, or the outer one if it is in a line, as if nothing in between had been scrolled. */
+host.offsetOf = (e) => {
+  const b = boxOf(e); if (b === undefined) return { x: 0, y: 0 };
+  const p = host.offsetParent(e), q = p === null || host.name(p) === "body" ? undefined : boxAt(p);
+  let x = b.x, y = b.y; if (q !== undefined) { const inLine = displayOf(p) === "inline"; x -= q.x + (inLine ? 0 : borderOf(p, "left")); y -= q.y + (inLine ? 0 : borderOf(p, "top")); }
+  if (hasScrolled) for (let at = host.parentElement(e), how = specified(e, "position"); at !== null && how !== "fixed"; at = host.parentElement(at)) {
+    const its = specified(at, "position"), by = host.scrolled.get(at);
+    // What is absolute hangs on the next box that is not static, and only from there on it scrolls along.
+    if (how !== "absolute" || its !== "static") { if (by !== undefined) { x += by[0]; y += by[1]; } how = its; }
+    if (at === p) break;
+  }
+  return { x, y };
+};
 host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") === "visible";
 /** The elements at a point of the window, the topmost first. */
 host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
@@ -2919,7 +2936,7 @@ const isPage = (e) => e === document.documentElement || e === document.body;
 /** How large the content of an element is, and how much of it can be seen at once. */
 const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
 const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
-host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
 /** Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand. */
@@ -6086,7 +6103,7 @@ const getter = host.windowGetters = (names) => { for (const k of Object.keys(nam
 
 class Window extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(Window, { TEMPORARY: 0, PERSISTENT: 1 });
 /** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window. */
-const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
+const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; if (!host.mayName(k)) return undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
 for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });

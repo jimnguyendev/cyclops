@@ -70,6 +70,10 @@ pub struct Document {
     contents: Map<u64, u64>
     /// Where an id was seen last. Only a hint: `by_id` checks it.
     ids: Map<str, u64>
+    /// Every value that a `name` has had, and which of the tags in `is_rare` there ever were. What is not
+    /// there is asked for all the time, and that must not take a walk through the whole tree.
+    names: Set<str>
+    rare: Set<str>
     /// Where the last lookups by position ended, see `child_at`.
     places: Vec<Place>
 }
@@ -80,19 +84,25 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), places: [], moods: Map.new(), watched: 0, defined: std.Set.new(), raised: [], lively: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, defined: std.Set.new(), raised: [], lively: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
 
 pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view str) -> u64 {
     let id = doc.nodes.len()
+    if kind == Kind.Element && is_rare(name) { doc.rare.insert(name.to_owned()) }
     doc.nodes.push(Node {
         kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: []
         parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, restyled: 0
     })
     id
 }
+
+fn is_rare(name: view str) -> bool { name is "base" | "title" | "q" }
+
+/// Whether there may be an element with this name.
+pub fn Document.may_have(doc: Document, name: str) -> bool { !is_rare(name) || doc.rare.contains(name) }
 
 pub fn Document.create_element(mut doc: Document, name: view str) -> u64 { doc.add(.Element, name, "") }
 pub fn Document.create_text(mut doc: Document, text: view str) -> u64 { doc.add(.Text, "", text) }
@@ -440,7 +450,7 @@ pub fn Document.holder_of(doc: Document, root: u64) -> u64 { if doc.hosts.len() 
 
 pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view str) {
     doc.touch(id, name)
-    if name == "id" { doc.ids.insert(value.to_owned(), id) }
+    if name == "id" { doc.ids.insert(value.to_owned(), id) } else if name == "name" { doc.names.insert(value.to_owned()) }
     for i in 0..doc.nodes[id].attrs.len() {
         if doc.nodes[id].attrs[i].name == name {
             doc.nodes[id].attrs[i].value = value.to_owned()
@@ -469,7 +479,7 @@ pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
     // Most of them never get another one, so they take only the room that they need.
     let all: Vec<Attr> = Vec.with_capacity(attrs.len())
     for a in move attrs {
-        if a.name == "id" { doc.ids.insert(a.value.clone(), id) }
+        if a.name == "id" { doc.ids.insert(a.value.clone(), id) } else if a.name == "name" { doc.names.insert(a.value.clone()) }
         all.push(move a)
     }
     doc.nodes[id].attrs = move all
@@ -503,6 +513,7 @@ pub fn Document.descendants(doc: Document, root: u64) -> Vec<u64> {
 }
 
 pub fn Document.first_by_tag(doc: Document, name: str) -> Option<u64> {
+    if !doc.may_have(name) { return .None }
     let at = doc.after(ROOT, ROOT)
     while at != NIL {
         if doc.nodes[at].kind == Kind.Element && doc.nodes[at].name == name { return .Some(at) }
@@ -511,13 +522,15 @@ pub fn Document.first_by_tag(doc: Document, name: str) -> Option<u64> {
     .None
 }
 
+/// Whether anything may have this name or id. If not, there is no need to look.
+pub fn Document.may_name(doc: Document, name: str) -> bool { doc.ids.contains(name) || doc.names.contains(name) }
+
 /// The first element below `root` with this id, or `NIL`.
 pub fn Document.by_id(mut doc: Document, root: u64, id: str) -> u64 {
     if id.is_empty() { return NIL }
-    if doc.ids.get_view(id) is .Some(hint) {
-        let node = hint.to_owned()
-        if doc.is_inside(node, root) && doc.attr(node, "id") is .Some(found) && found == id { return node }
-    }
+    // Every id that there ever was is in the list, if maybe with a node that has lost it.
+    let node = doc.ids.lookup(id) ?? return NIL
+    if doc.is_inside(node, root) && doc.attr(node, "id") is .Some(found) && found == id { return node }
     let at = doc.after(root, root)
     while at != NIL {
         if doc.nodes[at].kind == Kind.Element && doc.attr(at, "id") is .Some(found) && found == id {

@@ -187,7 +187,8 @@ const dispatch = host.dispatch = (target, event) => {
   for (let node = target, shown = target; node !== null && node !== undefined;) {
     s.path.push({ node, target: shown });
     const up = host.eventParent === undefined ? null : host.eventParent(node, event);
-    if (up !== null && up?.retarget !== undefined) { shown = up.retarget; node = up.retarget; continue; }
+    // Out of a shadow tree, where the event seems to come from its host.
+    if (Array.isArray(up)) { shown = node = up[0]; continue; }
     node = up;
   }
   const path = s.path;

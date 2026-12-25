@@ -36,7 +36,21 @@ const seenAt = (n, x, y, width, height) => { const s = host.seenAt(n, x, y, widt
 host.rectOf = (e) => { const b = boxOf(e); return b === undefined ? new DOMRect() : seenAt(e, b.x, b.y, b.width, b.height); };
 host.contentSize = (e) => { if (boxOf(e) === undefined) return { width: 0, height: 0 }; const [width, height] = host.contentAt(e); return { width, height }; };
 host.offsetParent = (e) => { if (boxOf(e) === undefined || specified(e, "position") === "fixed") return null; for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (host.name(p) === "body" || specified(p, "position") !== "static" || (/^(td|th|table)$/.test(host.name(p)) && specified(e, "position") === "static")) return p; return null; };
-host.offsetOf = (e) => { const b = boxOf(e); if (b === undefined) return { x: 0, y: 0 }; const p = host.offsetParent(e), q = p === null || host.name(p) === "body" ? { x: 0, y: 0 } : boxAt(p) ?? { x: 0, y: 0 }; return { x: b.x - q.x, y: b.y - q.y }; };
+/** Whether any box of the page was ever scrolled. */
+let hasScrolled = false;
+/** From the inner edge of the `offsetParent`, or the outer one if it is in a line, as if nothing in between had been scrolled. */
+host.offsetOf = (e) => {
+  const b = boxOf(e); if (b === undefined) return { x: 0, y: 0 };
+  const p = host.offsetParent(e), q = p === null || host.name(p) === "body" ? undefined : boxAt(p);
+  let x = b.x, y = b.y; if (q !== undefined) { const inLine = displayOf(p) === "inline"; x -= q.x + (inLine ? 0 : borderOf(p, "left")); y -= q.y + (inLine ? 0 : borderOf(p, "top")); }
+  if (hasScrolled) for (let at = host.parentElement(e), how = specified(e, "position"); at !== null && how !== "fixed"; at = host.parentElement(at)) {
+    const its = specified(at, "position"), by = host.scrolled.get(at);
+    // What is absolute hangs on the next box that is not static, and only from there on it scrolls along.
+    if (how !== "absolute" || its !== "static") { if (by !== undefined) { x += by[0]; y += by[1]; } how = its; }
+    if (at === p) break;
+  }
+  return { x, y };
+};
 host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") === "visible";
 /** The elements at a point of the window, the topmost first. */
 host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
@@ -50,7 +64,7 @@ const isPage = (e) => e === document.documentElement || e === document.body;
 /** How large the content of an element is, and how much of it can be seen at once. */
 const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
 const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
-host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
 /** Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand. */

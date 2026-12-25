@@ -5,7 +5,7 @@ fn is_inherited(name: str) -> bool {
     match name {
         "border-collapse" | "border-spacing" | "caption-side" | "caret-color" | "color" | "color-scheme" | "cursor" | "direction" | "empty-cells" | "fill" | "fill-opacity" => true,
         "font-family" | "font-feature-settings" | "font-kerning" | "font-size" | "font-stretch" | "font-style" | "font-variant" | "font-weight" | "hyphens" | "letter-spacing" => true,
-        "line-height" | "list-style-image" | "list-style-position" | "list-style-type" | "pointer-events" | "print-color-adjust" | "quotes" | "stroke" | "stroke-width" | "tab-size" | "text-align" => true,
+        "line-height" | "list-style-image" | "list-style-position" | "list-style-type" | "-webkit-text-fill-color" | "image-rendering" | "pointer-events" | "print-color-adjust" | "quotes" | "stroke" | "stroke-width" | "tab-size" | "text-align" => true,
         "text-indent" | "text-rendering" | "text-shadow" | "text-transform" | "user-select" | "visibility" | "white-space" | "word-break" | "word-spacing" | "overflow-wrap" | "writing-mode" => true,
         _ => false,
     }
@@ -70,11 +70,15 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
         let v = s.declared(doc, at, name)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
         if v == NONE { v = s.hint(doc, at, name) }
-        if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, name) }
+        if v == V_REVERT || v == V_REVERT_LAYER || v == NONE {
+            v = built_in(doc, at, name)
+            if v != NONE && name is P_COLOR | P_BACKGROUND_COLOR | P_BORDER_TOP_COLOR | P_BORDER_RIGHT_COLOR | P_BORDER_BOTTOM_COLOR | P_BORDER_LEFT_COLOR && s.is_dark(doc, at) { v = s.in_the_dark(v) }
+        }
         if v == NONE || v == V_UNSET { v = if is_inherited(s.words.texts[name.to_u64()]) { V_INHERIT } else { V_INITIAL } }
         if v == V_INITIAL { break }
         if v != V_INHERIT {
             // `<center>` moves a table, but not the text in it.
+            if s.words.has_zeros[v.to_u64()] && !(name is P_FONT_SIZE | P_FONT_FAMILY | P_LETTER_SPACING | P_CONTENT) { v = s.without_zeros(doc, at, v) }
             return if from_table && (v == V_WEBKIT_CENTER || v == V_WEBKIT_RIGHT || v == V_WEBKIT_LEFT) { V_START } else { v }
         }
         if name == P_TEXT_ALIGN && doc.nodes[at].name == "table" { from_table = true }
@@ -86,8 +90,48 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
         }
         at = above
     }
+    if name == P_COLOR && s.is_dark(doc, at) { return s.words.id("rgb(255, 255, 255)") }
     let text = initial(s.words.texts[name.to_u64()])
     s.words.id(text)
+}
+
+/// Whether the page asks for the browser's own colours in their dark form, and only for that.
+fn Styles.is_dark(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
+    let name = s.words.id("color-scheme")
+    let v = s.specified(doc, node, name)
+    if v == V_EMPTY || v == V_NORMAL { return false }
+    let text = s.words.text(v)
+    text.contains("dark") && !text.contains("light")
+}
+
+/// The dark form of a colour from the browser's own style sheet.
+fn Styles.in_the_dark(mut s: Styles, v: u32) -> u32 {
+    match v {
+        V_BLACK => s.words.id("rgb(255, 255, 255)"),
+        V_RGB_239_239_239 => s.words.id("rgb(107, 107, 107)"),
+        V_RGB_255_255_255 => s.words.id("rgb(59, 59, 59)"),
+        V_RGB_118_118_118 => s.words.id("rgb(133, 133, 133)"),
+        V_RGB0_0_238 => s.words.id("rgb(158, 158, 255)"),
+        _ => v,
+    }
+}
+
+/// Counts what is given in `ch` in pixels: one is as wide as the `0` of the element's font.
+fn Styles.without_zeros(mut s: Styles, doc: cyclops.dom.Document, node: u64, value: u32) -> u32 {
+    let text = s.words.text(value)
+    let size = s.font_size(doc, node)
+    let type = s.type_of(doc, node, size)
+    let one = letter_width(mut s.fonts, 48, type)
+    let out = ""
+    let from: u64 = 0
+    while next_zeros(text, from) is .Some((start, end)) {
+        let n = read_number(text[start..end].clone()) ?? 0.0
+        out.push(text[from..start])
+        out.push("${n * one}px")
+        from = end + 2
+    }
+    out.push(text[from..text.len()])
+    s.words.id(out)
 }
 
 /// Puts the values of variables in. A shorthand that came in one piece is cut into its parts now.
@@ -252,9 +296,17 @@ fn Styles.variables(mut s: Styles, doc: cyclops.dom.Document, node: u64, text: s
             if comma == inner.len() { return .None }
             value = inner[comma + 1..inner.len()].trim().clone()
         }
-        out = "${out[0..start]}${value}${out[end..out.len()]}"
+        let rest = out[end..out.len()].clone()
+        out = glued(glued(out[0..start].clone(), value), rest)
     }
     .Some(out.trim().clone())
+}
+
+/// Two pieces of CSS one after the other. What was two words stays two: `var(--a)minmax(0,1fr)`.
+fn glued(left: str, right: str) -> str {
+    let a: [u8] = left
+    let b: [u8] = right
+    if a.len > 0 && b.len > 0 && (cyclops.css.is_ident(a[a.len - 1]) || a[a.len - 1] == '%') && (cyclops.css.is_ident(b[0]) || (b[0] is '.' | '#' | '+')) { "${left} ${right}" } else { "${left}${right}" }
 }
 
 /// The value of `--name`, taken from the nearest element that sets it, or `""`.
@@ -438,6 +490,23 @@ fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64,
     let name = cyclops.html.lower(text[from..at].clone())
     if at >= src.len || src[at] != '(' { return UNKNOWN }
     at += 1
+    if name == "env" {
+        // No notch and no rounded corners here, so what the names stand for is 0.
+        skip(src, mut at)
+        let start = at
+        while at < src.len && cyclops.css.is_ident(src[at]) { at += 1 }
+        let is_safe = text[start..at].starts_with("safe-area-inset-") || text[start..at].starts_with("safe-area-max-inset-")
+        let otherwise = UNKNOWN
+        skip(src, mut at)
+        if at < src.len && src[at] == ',' {
+            at += 1
+            otherwise = s.sum(doc, text, mut at, whole, size, depth + 1)
+            skip(src, mut at)
+        }
+        if at >= src.len || src[at] != ')' { return UNKNOWN }
+        at += 1
+        return if is_safe { 0.0 } else { otherwise }
+    }
     let values: Vec<f64> = []
     while true {
         values.push(s.sum(doc, text, mut at, whole, size, depth + 1))

@@ -2,7 +2,8 @@
 namespace cyclops.css
 
 /// Splits at a character (a space stands for any white space) outside brackets and quotes. Leaves
-/// out empty parts.
+/// out empty parts. Words also end at a bracket, as in the `max(1px,2px)0` of style sheets that were
+/// made small.
 pub fn split(text: str, by: u8) -> Vec<str> {
     let src: [u8] = text
     let out: Vec<str> = []
@@ -26,9 +27,17 @@ pub fn split(text: str, by: u8) -> Vec<str> {
         } else if c is '"' | '\'' {
             quote = c
         } else if c is '(' | '[' {
+            if c == '[' && by == ' ' && depth == 0 && i > from {
+                out.push(text[from..i].clone())
+                from = i
+            }
             depth += 1
         } else if c is ')' | ']' {
             depth -= 1
+            if by == ' ' && depth == 0 && i + 1 < src.len && !(src[i + 1] is ' ' | '\t' | '\n' | '\r' | 12 | ',' | '/' | ')') {
+                out.push(text[from..i + 1].trim().clone())
+                from = i + 1
+            }
         }
         i += 1
     }

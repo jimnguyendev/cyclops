@@ -1,0 +1,179 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The film</title>
+<!-- A film that a browser draws. `frame(t)` puts everything where it belongs `t` seconds into it, and
+     make.mjs takes a picture of each frame. Nothing here runs by itself. -->
+<style>
+@font-face { font-family: "Open Mono"; font-weight: 400; src: url(/docs/fonts/openmono-kinky-400.woff2) format("woff2"); }
+@font-face { font-family: "Open Mono"; font-weight: 700; src: url(/docs/fonts/openmono-brand-700.woff2) format("woff2"); }
+@font-face { font-family: Anton; src: url(/docs/fonts/anton.woff2) format("woff2"); }
+* { box-sizing: border-box; margin: 0; }
+body { width: 1920px; height: 1080px; overflow: hidden; background: #0a0a0a; color: #efede7; font: 34px/1.5 "Open Mono", monospace; }
+section { position: absolute; inset: 0; display: none; overflow: hidden; }
+section.on { display: block; }
+b { font-weight: 400; color: #dc1f3a; }
+i { font-style: normal; }
+.big { position: absolute; font: 400 132px/1.12 Anton, sans-serif; text-transform: uppercase; }
+.at { position: absolute; }
+.dim { color: #8a8780; }
+.ink { background: #dc1f3a; color: #0a0a0a; padding: 0 .35em; font-weight: 700; }
+#foot { position: absolute; left: 96px; right: 96px; bottom: 44px; font-size: 22px; color: #6b6862; display: flex; justify-content: space-between; }
+#sky { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; image-rendering: pixelated; }
+#title { left: 90px; top: 262px; font-size: 300px; line-height: 1; letter-spacing: 4px; }
+#title i { display: inline-block; }
+#lead { left: 100px; top: 622px; font-size: 40px; line-height: 1.55; }
+.lane { position: absolute; left: 96px; right: 96px; }
+.name { font: 400 64px/1 Anton, sans-serif; text-transform: uppercase; }
+.rail { position: absolute; left: 0; top: 92px; width: 1728px; height: 26px; background: #1b1a18; }
+.rail div { position: absolute; left: 0; top: 0; height: 26px; }
+.sheet { position: absolute; width: 124px; height: 78px; background: #efede7; color: #0a0a0a; font: 700 30px/78px "Open Mono", monospace; text-align: center; }
+.site { position: absolute; left: 480px; top: 108px; width: 1344px; height: 738px; overflow: hidden; background: #1b1a18; border: 2px solid #343230; }
+.site img { display: block; width: 1340px; }
+#term { left: 96px; top: 250px; width: 1728px; height: 700px; background: #131211; border: 2px solid #343230; padding: 34px 44px; font-size: 30px; line-height: 46px; white-space: pre; overflow: hidden; }
+#term .you { color: #efede7; }
+#term .page { color: #a29e96; }
+#term .hit { background: #dc1f3a; color: #0a0a0a; font-weight: 700; }
+.block { position: absolute; }
+</style>
+<section id="open"><div class="big" id="open1" style="left:96px;top:300px;font-size:150px"></div><div class="big" id="open2" style="left:96px;top:660px;font-size:150px;color:#dc1f3a"></div></section>
+<section id="man"><canvas id="sky" width="480" height="270"></canvas>
+  <div class="big" id="title"></div><div class="at" id="lead"></div></section>
+<section id="race"><div class="big" id="race0" style="left:96px;top:84px;font-size:104px">From nothing to the text of a page</div>
+  <div class="lane" style="top:290px"><div class="name" style="color:#dc1f3a">Cyclops</div><div class="at" id="n1" style="right:0;top:6px;font-size:44px"></div><div class="rail"><div id="r1" style="background:#dc1f3a"></div></div><div id="sheets"></div></div>
+  <div class="lane" style="top:700px"><div class="name">Chrome, headless</div><div class="at" id="n2" style="right:0;top:6px;font-size:44px"></div><div class="rail"><div id="r2" style="background:#efede7"></div></div></div>
+  <div class="at" id="race1" style="left:96px;top:868px;font-size:44px"></div></section>
+<section id="sites"><div id="stack"></div><div class="big" id="site" style="left:96px;top:884px;font-size:92px"></div><div class="at dim" id="count" style="left:96px;top:108px;font-size:34px;line-height:1.5">real pages,<br>drawn by<br>Cyclops.</div></section>
+<section id="agent"><div class="big" id="agent0" style="left:96px;top:76px;font-size:104px">Made for agents</div><div class="at" id="term"></div></section>
+<section id="size"><div class="block" id="chrome" style="border:3px solid #efede7"></div><div class="block" id="ours" style="background:#dc1f3a"></div>
+  <div class="big" id="size1" style="left:96px;top:120px;font-size:150px"></div><div class="at" id="size2" style="left:100px;top:560px;font-size:40px;line-height:1.7"></div>
+  <div class="at" id="size3" style="right:148px;top:196px;font-size:40px;text-align:right"></div></section>
+<div id="foot"><span id="foot1"></span><span id="foot2"></span></div>
+<script>
+const $ = (id) => document.getElementById(id), put = (id, html) => { const e = $(id); if (e.innerHTML !== html) e.innerHTML = html; };
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), part = (t, from, long) => clamp((t - from) / long);
+const out = (x) => 1 - (1 - x) ** 4, both = (x) => x < .5 ? 8 * x ** 4 : 1 - (2 - 2 * x) ** 4 / 2;
+const safe = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const typed = (text, x) => { const n = Math.round(text.length * clamp(x)); return safe(text.slice(0, n)); };
+
+/* The man, the light out of his eyes and the sparks: the shader of docs/index.html in plain JavaScript,
+   one dot for each pixel of a small canvas. */
+const W = 480, H = 270, SCALE = 292, fract = (x) => x - Math.floor(x), mix = (a, b, k) => a + (b - a) * k, step = (e, x) => x < e ? 0 : 1;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const hash = (x, y) => { let a = fract(x * .1031), b = fract(y * .1031), c = a; const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33); a += d; b += d; c += d; return fract((a + b) * c); };
+const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y); let u = x - i, v = y - j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); return mix(mix(hash(i, j), hash(i + 1, j), u), mix(hash(i, j + 1), hash(i + 1, j + 1), u), v); };
+const fbm = (x, y) => { let a = .5, s = 0; for (let i = 0; i < 4; i++) { s += a * noise(x, y); const u = (.8 * x + .6 * y) * 2.04 + 3.7; y = (-.6 * x + .8 * y) * 2.04 + 3.7; x = u; a *= .5; } return s; };
+const bayer = (x, y) => { let s = 0, w = .5; for (let i = 0; i < 3; i++) { const a = x & 1, b = y & 1; s += w * (a === b ? a * .25 : .5 + a * .25); x >>= 1; y >>= 1; w *= .25; } return s * 1.6; };
+const sparks = (x, y, n, speed, seed, time) => { const r = Math.hypot(x, y), g = Math.atan2(y, x) * n / 6.2832, l = Math.log(r + .02) * n * .16 - time * speed, i = Math.floor(g), j = Math.floor(l), h = hash(i + seed, j + seed); if (h < .8) return 0; const k = hash(i + seed + 19, j + seed + 19); return (1 - smooth(0, .1, Math.hypot(g - i - .2 - .6 * k, (l - j - .5) * .3))) * smooth(.06, .16, r); };
+let him, hers = 0;
+const load = async () => {
+  const giant = new Image(); giant.src = "/docs/giant.webp"; await giant.decode();
+  // As large as he will stand there, so that each dot is one pixel of the picture.
+  const h = Math.round(SCALE * .92), w = Math.round(h * 2.4), c = Object.assign(document.createElement("canvas"), { width: w, height: h }), g = c.getContext("2d");
+  g.drawImage(giant, 0, 0, w, h); him = { w, h, data: g.getImageData(0, 0, w, h).data };
+  await document.fonts.load("40px Anton"); await document.fonts.load("400 40px 'Open Mono'"); await document.fonts.load("700 40px 'Open Mono'");
+};
+const man = (time, eyeX, eyeY, angle, power, left) => {
+  const g = $("sky").getContext("2d"), image = g.createImageData(W, H), data = image.data, ax = Math.cos(angle), ay = Math.sin(angle);
+  for (let j = 0, at = 0; j < H; j++) for (let i = 0; i < W; i++, at += 4) {
+    const px = (i + .5 - eyeX) / SCALE, py = (eyeY - j - .5) / SCALE, r = Math.hypot(px, py), dot = bayer(i, H - 1 - j);
+    let bone = 0, red = 0, over = 0;
+    if (power > 0) {
+      const x = px * ax + py * ay, y = px * ay - py * ax, turn = Math.atan2(y, x);
+      if (Math.abs(turn) < 1.75) {
+        const tear = fbm(turn * 5 + 3, r * 1.6 - time * 1.1) - .5, streak = fbm(turn * 30, r * 2.2 - time * 2.6) - .5;
+        const a = Math.atan2(Math.max(Math.abs(y) - .03, 0), x), edge = .72 + .2 * smooth(0, .5, r) + tear * .45 + streak * .55;
+        red = (1 - smooth(edge - .34, edge + .16, a)) * power * (.3 + .75 * (1 - smooth(0, .95, r)));
+        bone = (1 - smooth(edge - .62, edge - .12, a)) * (1 - smooth(.1, .95, r + tear * .5 + streak * .3)) * power * 1.05;
+      }
+      red += .36 * Math.exp(-r * 5) * power;
+    }
+    const gx = px / .92 / 2.4 + .4996, gy = py / .92 + .7856;
+    let k = -1;
+    if (gy > 0 && gy < 1 && gx > 0 && gx < 1) {
+      k = (Math.min(him.h - 1, Math.floor((1 - gy) * him.h)) * him.w + Math.floor(gx * him.w)) * 4;
+      const cr = him.data[k] / 255, cg = him.data[k + 1] / 255, cb = him.data[k + 2] / 255; over = him.data[k + 3] / 255;
+      const light = cr * .35 + cg * .45 + cb * .2, strap = cr > .52 && cb < cr * .36 && cg > cr * .42 && py < -.084;
+      const land = (1 - smooth(.2, .27, gy)) * smooth(.13, .2, Math.abs(px)) + (1 - smooth(.04, .1, gy)), head = py > -.112 && Math.abs(px) < .062;
+      let skin = smooth(.1, .62, light) * (1.1 - .5 * (1 - smooth(-.62, -.08, py)));
+      skin = mix(skin, smooth(.22, .62, light) * .75 * Math.exp(-((px * 1.7) ** 2)), clamp(land));
+      if (head) skin = smooth(.29, .74, light) + .06;
+      const above = k - him.w * 4 * 2, rim = over - (above >= 0 ? him.data[above + 3] / 255 : 0);
+      if (gy > .25 && !head) skin += clamp(rim) * .9;
+      // Without the light he can hardly be seen.
+      skin *= .22 + .78 * power;
+      over *= smooth(.5, .9, over); bone = mix(bone, skin, over); red = mix(red, strap ? .35 + .65 * power : 0, over);
+      if (strap && over > .5) bone = light > .8 ? .35 * power : 0;
+    }
+    const bend = py - .003 + px * px * 5;
+    if (Math.abs(bend) < .0125 && Math.abs(px) < .044) { bone = 0; red = Math.max(.25, power); }
+    if (power > 0) {
+      const slit = Math.abs(bend - .001) < .0038 && Math.abs(px) < .036 ? power : 0, glow = Math.exp(-((Math.hypot(px * .55, py * 1.6) * 21) ** 2)) * power;
+      bone = Math.max(bone, slit * 1.5); red = Math.max(red, glow * .9 * (1 - bone), Math.exp(-r * 13) * over * .16 * power);
+      red += Math.exp(-Math.abs(py) * 190) * Math.exp(-Math.abs(px) * 5) * power * .8 * (1 - over);
+      if (r > .06) { const s = Math.max(sparks(px, py, 90, .5, 1, time), sparks(px + .013, py + .013, 150, .7, 5, time)) * power * (1 - over * .7); red += s; if (s > 0 && hash(Math.floor(i / 3), Math.floor(j / 3)) > .9) bone += s; }
+    }
+    const fade = smooth(left, left + 90, i) * smooth(0, 26, H - j) * (1 - smooth(W - 50, W, i));
+    const c = bone * fade > dot + .02 ? [239, 237, 231] : red * fade > dot + .02 ? [220, 31, 58] : [10, 10, 10];
+    data[at] = c[0]; data[at + 1] = c[1]; data[at + 2] = c[2]; data[at + 3] = 255;
+  }
+  g.putImageData(image, 0, 0);
+};
+
+/* The scenes: when each begins, and what it looks like `t` seconds into it. */
+let info = { sites: [], page: [], ours: 23, theirs: 544 };
+const scenes = [
+  ["open", 0, (t) => { put("open1", typed("Every frame of this film", t / .9) + (t > .9 ? "<br>" + typed("was drawn by a browser.", (t - .9) / .8) : "")); put("open2", typed("It is not Chrome.", (t - 2.1) / .55)); }],
+  ["man", 3.5, (t) => {
+    const power = both(part(t, .5, .8)) * (1 + .04 * Math.sin(t * 9));
+    man(t + 12, 388, 112, 1.98 + Math.sin(t * .6) * .06 - .25 * (1 - out(part(t, .5, 2))), power, t < .5 ? 190 : mix(190, 150, out(part(t, .5, 1))));
+    const html = [..."Cyclops"].map((c, i) => { const x = out(part(t, 1 + i * .06, .6)); return `<i style="transform:translateY(${Math.round((1 - x) * 60)}px);opacity:${x.toFixed(3)}">${c}</i>`; }).join(""); put("title", html);
+    put("lead", typed("A headless browser for AI agents.", (t - 1.7) / .8) + "<br>" + (t > 2.5 ? typed("Written from scratch in ", (t - 2.5) / .5) + (t > 3 ? `<span class="ink">Blood</span>` : "") : ""));
+  }],
+  ["race", 9.3, (t) => {
+    const { ours, theirs } = info, ms = clamp((t - .7) / 4.2) * theirs, done = Math.min(Math.floor(theirs / ours), Math.floor(ms / ours));
+    $("r1").style.width = `${Math.round(1728 * (done >= Math.floor(theirs / ours) ? 1 : (ms % ours) / ours))}px`; $("r2").style.width = `${Math.round(1728 * ms / theirs)}px`;
+    put("n1", done ? `<b>${done}</b> page${done > 1 ? "s" : ""}` : ""); put("n2", ms >= theirs ? "1 page" : `${Math.round(ms)} ms`);
+    put("sheets", Array.from({ length: done }, (_, i) => { const x = out(part(ms, (i + 1) * ours, 26)); return `<div class="sheet" style="left:${(i % 12) * 146}px;top:${146 + (i / 12 | 0) * 98 + Math.round((1 - x) * 24)}px;opacity:${x.toFixed(2)}">${i + 1}</div>`; }).join(""));
+    put("race1", t > 5 ? `${ours} ms against ${theirs} ms, each from a cold start.` : `<span class="dim">slowed down ${Math.round(4200 / theirs)} times</span>`);
+  }],
+  ["sites", 16.2, (t) => {
+    const list = info.sites, each = .62, n = list.length, last = n - 1, now = Math.min(last, Math.floor(t / each));
+    const parts = []; for (let i = Math.max(0, now - 1); i <= now; i++) {
+      const x = out(part(t, i * each, .34)), long = i === last ? both(part(t, i * each + .5, 3.6)) : 0;
+      parts.push(`<div class="site" style="top:${108 + Math.round((1 - x) * 800)}px"><img src="${list[i][1]}" style="margin-top:${-Math.round(long * (list[i][2] ?? 0))}px"></div>`);
+    }
+    put("stack", parts.join("")); put("site", safe(list[now][0]));
+  }],
+  ["agent", 0, (t) => {
+    const lines = []; let from = .5;
+    for (const [kind, text] of info.page) {
+      if (t < from) break;
+      const long = kind === "you" ? .7 : .06, shown = kind === "you" ? typed(text, (t - from) / long) : safe(text).replace(/\{e\d+\}/g, (m) => kind === "hit" && t > from + 1.1 ? `<span class="hit">${m}</span>` : `<b>${m}</b>`);
+      lines.push(`<span class="${kind === "you" ? "you" : "page"}">${kind === "you" ? "<b>&gt;</b> " : ""}${shown}</span>`); from += long + (kind === "you" ? .25 : kind === "end" ? 1.5 : .03);
+    }
+    put("term", lines.slice(-13).join("\n"));
+    put("agent0", t < 2.2 ? "Made for agents" : "A page is text. A link has a number.");
+  }],
+  ["size", 0, (t) => {
+    const x = out(part(t, .2, .7)), y = out(part(t, 1.2, .8)), whole = 800, small = whole * Math.sqrt(info.mb / info.chromeMb);
+    const box = (id, side) => Object.assign($(id).style, { left: `${1808 - side}px`, top: `${964 - side}px`, width: `${side}px`, height: `${side}px` });
+    box("ours", Math.round(small * x)); box("chrome", Math.round(whole * y));
+    put("size1", `One file.<br><b>${Math.round(info.mb * x)} MB.</b>`); put("size3", y > .1 ? `Chrome<br>${Math.round(info.chromeMb * y)} MB` : "");
+    put("size2", t > 2.1 ? ["No Chrome inside.", "No WebKit.", "Its own HTML, CSS, layout,", "painting, TLS and HTTP/2.", `<span class="dim">Scripts run in V8.</span>`].map((l, i) => t > 2.1 + i * .22 ? l : "").join("<br>") : "");
+  }],
+  ["man", 0, (t) => {
+    man(t + 31, 388, 112, 1.9 + Math.sin(t * .7) * .1, 1 + .04 * Math.sin(t * 9), 150);
+    put("title", `Cyclops`); put("lead", `<span class="ink">open source</span><br>github.com/jimnguyendev/cyclops<br><span class="dim">${t > 1.2 ? typed(info.end ?? "", (t - 1.2) / 1) : ""}</span>`);
+  }],
+];
+const starts = () => { const n = info.sites.length, a = scenes[3][1] + n * .62 + 3.9; scenes[4][1] = a; const lines = info.page.reduce((s, [k]) => s + (k === "you" ? .95 : k === "end" ? 1.56 : .09), .5); scenes[5][1] = a + lines + .6; scenes[6][1] = scenes[5][1] + 4.8; return scenes[6][1] + 4.4; };
+const begin = async (given) => { info = { ...info, ...given }; await load(); return starts(); };
+/* `spent` is how long the frame before this one took, in milliseconds. */
+const frame = (t, number, spent, end) => {
+  if (end) info.end = end;
+  let now = 0; scenes.forEach(([, from], i) => { if (t >= from) now = i; });
+  for (const s of document.querySelectorAll("section")) s.classList.toggle("on", s.id === scenes[now][0]);
+  scenes[now][2](t - scenes[now][1]);
+  put("foot1", `frame ${String(number).padStart(4, "0")}`); put("foot2", spent ? `the last one took ${spent} ms` : "");
+};
+</script>

@@ -18,6 +18,8 @@ struct Scene {
     /// Where lines end in "…", if they do.
     ends: f64
     deep: u64
+    /// Whose background shows only through letters, as far as that has come up.
+    veiled: Vec<u64>
 }
 
 const SHARP: cyclops.paint.Corners = cyclops.paint.Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }
@@ -30,9 +32,10 @@ enum Round { Blocks, Floats, Lines }
 pub fn Layout.load_fonts(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts) needs { std.sys.Fs } {
     let rare: Vec<(u64, u32)> = []
     for node in 0..l.texts.len() {
-        if l.texts[node].0 != l.runs || node >= doc.nodes.len() { continue }
+        if node >= doc.nodes.len() { continue }
         let above = doc.above(node)
         if above == NIL { continue }
+        if l.texts[node].0 != l.runs && !(is_drawn_text(doc, above) && !doc.is_element(node)) { continue }
         let face = l.face_of(doc, above)
         let own: Option<u32> = if l.look(doc, above).type.face is .Page(choice) { .Some(choice) } else { .None }
         if own is .Some(choice) { face = l.styles.fonts.fallback(choice) }
@@ -59,9 +62,10 @@ pub fn Layout.missing_fonts(mut l: Layout, doc: cyclops.dom.Document) -> Vec<u64
     let kinds: Map<(u32, u32, u32), u64> = Map.new()
     let letters: Vec<std.Set<u32>> = []
     for node in 0..l.texts.len() {
-        if l.texts[node].0 != l.runs || node >= doc.nodes.len() { continue }
+        if node >= doc.nodes.len() { continue }
         let above = doc.above(node)
         if above == NIL { continue }
+        if l.texts[node].0 != l.runs && !(is_drawn_text(doc, above) && !doc.is_element(node)) { continue }
         let kind = (l.styles.specified(doc, above, P_FONT_FAMILY), l.styles.specified(doc, above, P_FONT_WEIGHT), l.styles.specified(doc, above, P_FONT_STYLE))
         let at = kinds.lookup(kind) ?? {
             kinds.insert(kind, letters.len())
@@ -93,7 +97,7 @@ pub fn Layout.extent(mut l: Layout, doc: cyclops.dom.Document) -> (f64, f64) {
     let root = doc.first_by_tag("html") ?? return l.styles.view
     if l.placed.len() <= root || l.placed[root].run != l.runs { return l.styles.view }
     let ends = (l.placed[root].rect.width, l.placed[root].rect.y + l.placed[root].rect.height)
-    l.reach_out(doc, root, mut ends, 0)
+    l.reach_out(doc, root, mut ends, true, 0)
     ends
 }
 
@@ -107,13 +111,14 @@ pub fn Layout.extent_in(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> 
     let by: (f64, f64) = (0.0, 0.0)
     if l.scrolled.lookup(node) is .Some(known) { by = known }
     let ends: (f64, f64) = (0.0 - 1.0e9, 0.0 - 1.0e9)
-    l.reach_out(doc, node, mut ends, 0)
+    l.reach_out(doc, node, mut ends, look.position != V_STATIC || look.is_moved, 0)
     let inside = (r.width - look.border.left - look.border.right, r.height - look.border.top - look.border.bottom)
     let high = if is_known(l.placed[node].scroll) { l.placed[node].scroll - look.border.top - look.border.bottom } else { 0.0 }
     .Some((std.f64.max(inside.0, ends.0 + by.0 - from.0), std.f64.max(std.f64.max(inside.1, high), ends.1 + by.1 - from.1)))
 }
 
-fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: (f64, f64), depth: u64) {
+/// `holds` says whether what is absolute hangs on a box in here. If not, it does not scroll with it.
+fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: (f64, f64), holds: bool, depth: u64) {
     if depth > DEEPEST { return }
     for child in doc.shown(node) {
         if !doc.is_element(child) {
@@ -126,7 +131,7 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
             continue
         }
         let look = l.look(doc, child)
-        if look.outer == Outer.None || look.position == V_FIXED { continue }
+        if look.outer == Outer.None || look.position == V_FIXED || (look.position == V_ABSOLUTE && !holds) { continue }
         let is_body = doc.nodes[child].name == "body"
         if l.placed[child].run == l.runs {
             let r = l.placed[child].rect
@@ -136,7 +141,7 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
             }
         }
         let hides = !is_body && (look.clips || l.styles.specified(doc, child, P_OVERFLOW_X) is V_HIDDEN | V_CLIP)
-        if !hides { l.reach_out(doc, child, mut ends, depth + 1) }
+        if !hides { l.reach_out(doc, child, mut ends, holds || look.position != V_STATIC || look.is_moved, depth + 1) }
     }
 }
 
@@ -145,7 +150,7 @@ pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops
     let (width, height) = (std.f64.max(1.0, std.f64.ceil(area.width * scale - 0.01)).to_u64(), std.f64.max(1.0, std.f64.ceil(area.height * scale - 0.01)).to_u64())
     let s = Scene {
         canvas: cyclops.paint.Canvas.new(width, height, ground), fonts: std.mem.replace(mut fonts, cyclops.paint.Fonts.new())
-        m: cyclops.paint.scaled(scale, scale).after(cyclops.paint.moved(0.0 - area.x, 0.0 - area.y)), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0
+        m: cyclops.paint.scaled(scale, scale).after(cyclops.paint.moved(0.0 - area.x, 0.0 - area.y)), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
     if doc.first_by_tag("html") is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.paint_ground(doc, mut s, root)
@@ -179,7 +184,7 @@ fn Layout.paint_ground(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, r
     s.ground = holder
     if l.is_plain(doc, holder) { return }
     let color = l.color_of(doc, mut s, holder, P_BACKGROUND_COLOR)
-    if color.a > 0.0 { s.canvas.fill_rect(s.canvas.area(), .Plain(color)) }
+    if color.a > 0.0 { s.canvas.fill_rect(s.canvas.area(), .Plain(color)) } else if l.styles.is_dark(doc, root) { s.canvas.fill_rect(s.canvas.area(), .Plain(cyclops.css.color("rgb(18, 18, 18)") ?? cyclops.css.BLACK)) }
     l.paint_images(doc, mut s, holder, all, SHARP)
 }
 
@@ -191,9 +196,24 @@ fn Layout.depth_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Optio
     let above = doc.above(node)
     let has_z = z != V_AUTO && (is_positioned || (above != NIL && (l.look(doc, above).inner is .Flex | .Grid)))
     let opacity = l.styles.specified(doc, node, P_OPACITY)
-    let is_apart = look.is_moved || look.position == V_FIXED || (opacity != V_1 && l.styles.number(opacity) < 1.0) || l.is_shaped(doc, node)
+    let is_apart = look.is_moved || look.position == V_FIXED || (opacity != V_1 && l.styles.number(opacity) < 1.0) || l.is_shaped(doc, node) || l.holds_together(doc, node)
     if !is_positioned && !has_z && !is_apart { return .None }
     .Some((if has_z { l.styles.number(z) } else { 0.0 }, has_z || is_apart))
+}
+
+/// Whether some rule keeps the depths inside an element to itself without moving or cutting it.
+fn Layout.holds_together(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> bool {
+    let apart = l.styles.words.id("isolation")
+    let v = l.styles.declared(doc, node, apart)
+    if v != NONE && l.styles.is_word(v, "isolate") { return true }
+    for name in ["filter", "backdrop-filter", "mix-blend-mode"] {
+        let id = l.styles.words.id(name)
+        let v = l.styles.declared(doc, node, id)
+        if v != NONE && !(l.styles.words.texts[v.to_u64()] is "none" | "normal" | "initial" | "unset" | "revert" | "inherit" | "") { return true }
+    }
+    let soon = l.styles.words.id("will-change")
+    let w = l.styles.declared(doc, node, soon)
+    w != NONE && (l.styles.words.texts[w.to_u64()].contains("transform") || l.styles.words.texts[w.to_u64()].contains("opacity"))
 }
 
 /// Finds everything below `node` that has a depth of its own there.
@@ -395,7 +415,18 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
     if above == NIL || !l.is_seen(doc, above) { return }
     let look = l.look(doc, above)
     let color = l.color_of(doc, mut s, above, P_COLOR)
+    if l.styles.words.ids.get_view("-webkit-text-fill-color").is_some() {
+        let own = l.word(doc, above, "-webkit-text-fill-color")
+        if cyclops.html.lower(own) != "currentcolor" { color = cyclops.css.color(own) ?? color }
+    }
     if l.is_plain(doc, above) { color = on_paper(color) }
+    // The nearest element around whose background shows through its letters.
+    let veil = NIL
+    if !s.veiled.is_empty() {
+        let at = above
+        while at != NIL && !s.veiled.contains(at) { at = doc.above(at) }
+        veil = at
+    }
     let face = l.face_of(doc, above)
     let lines = l.lines_of(doc, mut s, above)
     let way = l.styles.words.text(l.styles.specified(doc, above, P_TEXT_TRANSFORM))
@@ -434,6 +465,15 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
         let base = y + rounded(look.type.reach.0 * look.size)
         for line in lines { if line.0 != 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
         l.say(s, letters, spot.x, base, width, look.size)
+        if veil != NIL {
+            let shape = s.fonts.trace(mut l.styles.fonts, cyclops.paint.Line { letters: letters.clone(), face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
+            s.canvas.clip_to(shape, false)
+            let r = s.snapped(l.placed[veil].rect)
+            let ground = l.color_of(doc, mut s, veil, P_BACKGROUND_COLOR)
+            if ground.a > 0.0 { s.fill(r, ground) }
+            l.paint_images(doc, mut s, veil, r, SHARP)
+            s.canvas.unclip()
+        }
         s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
         for line in lines { if line.0 == 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
     }

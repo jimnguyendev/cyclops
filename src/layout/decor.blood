@@ -85,14 +85,39 @@ fn Layout.paint_frame(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     if shadows != V_NONE { l.paint_shadows(doc, mut s, node, l.styles.words.text(shadows), r, corners, false) }
     if node != s.ground && !l.is_plain(doc, node) {
         let is_text_only = l.styles.specified(doc, node, P_BACKGROUND_IMAGE) != V_NONE && l.is_for_text(doc, node)
+        if is_text_only { s.veiled.push(node) }
         if !is_text_only {
             let color = l.color_of(doc, mut s, node, P_BACKGROUND_COLOR)
-            if color.a > 0.0 { s.fill_with(r, corners, .Plain(color)) }
+            if color.a > 0.0 {
+                let room = l.room_of(doc, node, r, l.background_box(doc, node, 0, "background-clip"))
+                s.fill_with(room, if room.width == r.width && room.height == r.height { corners } else { corners.inside(room.x - r.x) }, .Plain(color))
+            }
             l.paint_images(doc, mut s, node, r, corners)
         }
     }
     if shadows != V_NONE { l.paint_shadows(doc, mut s, node, l.styles.words.text(shadows), r, corners, true) }
     l.paint_border(doc, mut s, node, r, corners)
+}
+
+/// Which box a background keeps to: `border-box`, `padding-box`, `content-box`, or `""` if nothing says.
+fn Layout.background_box(mut l: Layout, doc: cyclops.dom.Document, node: u64, i: u64, name: str) -> str {
+    let long = l.word(doc, node, name)
+    if !(long is "" | "initial") { return pick(long, i) }
+    // One word in the shorthand is for both, of two the second is for the edge.
+    let words = [p.clone() for p in cyclops.css.split(pick(l.word(doc, node, "background-rest"), i), ' ') if p.ends_with("-box")]
+    if words.is_empty() { "" } else if name == "background-clip" { words[words.len() - 1].clone() } else { words[0].clone() }
+}
+
+/// The part of a box that one of those words stands for.
+fn Layout.room_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, r: Rect, word: str) -> Rect {
+    if !(word is "padding-box" | "content-box") { return r }
+    let look = l.look(doc, node)
+    let b = look.border
+    let p = if word == "content-box" { l.edges(doc, look.padding, r.width, look.size) } else { Sides { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 } }
+    Rect {
+        x: r.x + b.left + p.left, y: r.y + b.top + p.top
+        width: std.f64.max(0.0, r.width - b.left - b.right - p.left - p.right), height: std.f64.max(0.0, r.height - b.top - b.bottom - p.top - p.bottom)
+    }
 }
 
 /// A background that shows only through the letters of the text.
@@ -377,8 +402,8 @@ fn Layout.cut_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node
         return s.canvas.depth() > before
     }
     let open = text.find("(") ?? return false
-    let close = text.find(")") ?? return false
-    if close < open || text.contains("calc(") { return false }
+    let close = text.rfind(")") ?? return false
+    if close < open { return false }
     let inside = text[open + 1..close].clone()
     let near = 0.3 / std.f64.max(s.m.size(), 0.01)
     let p = cyclops.paint.Path.new()

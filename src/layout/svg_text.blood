@@ -1,0 +1,143 @@
+/// Text in drawings. It stands where its numbers say, and never breaks into lines.
+namespace cyclops.layout
+
+/// Letters that stand together: whose they are, where they begin and how wide they are.
+struct Label { node: u64, letters: Vec<u32>, x: f64, y: f64, width: f64, type: Type, pen: Pen, begins: bool }
+
+/// Where the next letters go, and whether a space went before.
+struct Nib { x: f64, y: f64, is_spaced: bool, begins: bool }
+
+fn is_drawn_text(doc: cyclops.dom.Document, node: u64) -> bool { doc.nodes[node].space == cyclops.dom.Space.Svg && (doc.nodes[node].name is "text" | "tspan" | "textPath" | "a") }
+
+fn Layout.paint_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen) {
+    // A file with a drawing is read where no fonts are at hand.
+    if s.fonts.is_empty() { return }
+    let labels: Vec<Label> = []
+    let nib = Nib { x: 0.0, y: 0.0, is_spaced: true, begins: true }
+    l.gather_words(doc, mut s, node, pen, mut nib, mut labels, 0)
+    // The space at the very end does not count.
+    if labels.len() > 0 {
+        let last = labels.len() - 1
+        if labels[last].letters.len() > 1 && labels[last].letters[labels[last].letters.len() - 1] == 32 {
+            let _ = labels[last].letters.try_pop()
+            labels[last].width = widths_of(mut l.styles.fonts, labels[last].letters, labels[last].type)
+        }
+    }
+    let i: u64 = 0
+    while i < labels.len() {
+        // What follows without a place of its own is moved along with the letters before.
+        let end = i + 1
+        while end < labels.len() && !labels[end].begins { end += 1 }
+        let width = labels[end - 1].x + labels[end - 1].width - labels[i].x
+        let back = match l.trait_around(doc, labels[i].node, "text-anchor") { "middle" => width / 2.0, "end" => width, _ => 0.0 }
+        for k in i..end { l.paint_letters(doc, mut s, labels[k], 0.0 - back) }
+        i = end
+    }
+}
+
+/// A trait that comes down from the elements around.
+fn Layout.trait_around(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -> str {
+    let at = node
+    while at != NIL && doc.nodes[at].space == cyclops.dom.Space.Svg {
+        let text = l.trait_of(doc, at, name)
+        if !text.is_empty() { return text }
+        at = doc.above(at)
+    }
+    ""
+}
+
+/// The first of the places that an attribute gives. More of them would place each letter alone.
+fn Layout.place_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str, em: f64) -> Option<f64> {
+    let text = doc.attr(node, name) ?? return .None
+    let first = cyclops.css.split(text.replace(",", " "), ' ')
+    if first.is_empty() { return .None }
+    if first[0].ends_with("%") { return .Some(l.number_of(doc, node, name, em)) }
+    let n = l.styles.length_of(doc, first[0], 100.0, em)
+    if is_known(n) { .Some(n) } else { .None }
+}
+
+fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen, mut nib: Nib, mut labels: Vec<Label>, depth: u64) {
+    if depth > 20 { return }
+    let size = l.styles.font_size(doc, node)
+    let type = l.styles.type_of(doc, node, size)
+    if l.place_of(doc, node, "x", size) is .Some(x) {
+        nib.x = x
+        nib.begins = true
+    }
+    if l.place_of(doc, node, "y", size) is .Some(y) {
+        nib.y = y
+        nib.begins = true
+    }
+    if l.place_of(doc, node, "dx", size) is .Some(x) { nib.x += x }
+    if l.place_of(doc, node, "dy", size) is .Some(y) { nib.y += y }
+    let keeps = l.trait_around(doc, node, "white-space").starts_with("pre") || doc.attr(node, "xml:space") is .Some("preserve")
+    let first = labels.len()
+    let from = nib.x
+    for child in doc.children(node) {
+        if doc.is_element(child) {
+            if !(doc.nodes[child].name is "tspan" | "textPath" | "a") || l.trait_of(doc, child, "display") == "none" { continue }
+            l.gather_words(doc, mut s, child, l.pen_of(doc, mut s, child, pen), mut nib, mut labels, depth + 1)
+            continue
+        }
+        if doc.nodes[child].kind != cyclops.dom.Kind.Text { continue }
+        let letters: Vec<u32> = []
+        for c: u32 in (if keeps { doc.nodes[child].text.clone() } else { collapsed(doc.nodes[child].text) }).chars() {
+            if !keeps && c == 32 && nib.is_spaced { continue }
+            nib.is_spaced = c == 32
+            letters.push(if type.is_upper { capital(c) } else { c })
+        }
+        if letters.is_empty() { continue }
+        let width = widths_of(mut l.styles.fonts, letters, type)
+        labels.push(Label { node, letters, x: nib.x, y: nib.y, width, type, pen: l.pen_of(doc, mut s, node, pen), begins: nib.begins })
+        nib.x += width
+        nib.begins = false
+    }
+    let asked = l.place_of(doc, node, "textLength", size) ?? return
+    let natural = nib.x - from
+    if asked <= 0.0 || natural <= 0.0 || first == labels.len() { return }
+    // Letters give or take room until the text is as long as it says.
+    for i in first..labels.len() {
+        labels[i].x = from + (labels[i].x - from) * asked / natural
+        labels[i].width *= asked / natural
+    }
+    nib.x = from + asked
+}
+
+fn Layout.paint_letters(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, label: Label, by: f64) {
+    if l.trait_around(doc, label.node, "visibility") == "hidden" { return }
+    let (up, down, _) = label.type.reach
+    let size = label.type.size
+    let line = match l.trait_around(doc, label.node, "dominant-baseline") {
+        "central" => (up - down) / 2.0 * size,
+        "middle" => size * 0.26,
+        "hanging" | "text-before-edge" | "text-top" => up * size,
+        "text-after-edge" | "text-bottom" | "ideographic" => 0.0 - down * size,
+        _ => 0.0,
+    }
+    let style = l.styles.specified(doc, label.node, P_FONT_STYLE)
+    let is_slanted = style == V_ITALIC || l.styles.is_word(style, "oblique")
+    let face = label.type.face.number() + (if is_slanted && !(label.type.face is .Page(_)) { 1 } else { 0 })
+    let (x, y) = (label.x + by, label.y + line)
+    let m = s.m
+    let width = label.width
+    if l.trait_around(doc, label.node, "lengthAdjust") == "spacingAndGlyphs" {
+        // The letters themselves are drawn wider or narrower.
+        let natural = widths_of(mut l.styles.fonts, label.letters, label.type)
+        if natural > 0.0 {
+            m = m.after(cyclops.paint.moved(x, 0.0)).after(cyclops.paint.scaled(width / natural, 1.0)).after(cyclops.paint.moved(0.0 - x, 0.0))
+            width = natural
+        }
+    }
+    let back = s.m.inverse() ?? return
+    let pen = label.pen
+    let traced = s.fonts.trace(mut l.styles.fonts, cyclops.paint.Line { letters: label.letters.clone(), face, joins: label.type.spacing == 0.0, size, x, y, width, color: pen.color }, m)
+    if traced.outlines.is_empty() { return }
+    let p = traced.mapped(back)
+    if l.ink_of(doc, mut s, pen.fill, pen, pen.fill_strength, p) is .Some(ink) { s.canvas.fill(traced, ink, false) }
+    if pen.width > 0.0 { if l.ink_of(doc, mut s, pen.stroke, pen, pen.stroke_strength, p) is .Some(ink) {
+        let closes = [true for _ in p.outlines]
+        let near = 0.2 / std.f64.max(s.m.size(), 0.0001)
+        let line = p.stroked(cyclops.paint.Pencil { width: pen.width, joint: pen.joint, tip: pen.tip }, closes, near)
+        s.canvas.fill(line.mapped(s.m), ink, false)
+    } }
+}

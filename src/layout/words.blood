@@ -16,10 +16,10 @@ enum Length {
     Call,
 }
 
-struct Words { texts: Vec<str>, ids: Map<str, u32>, lengths: Vec<Length>, has_var: Vec<bool> }
+struct Words { texts: Vec<str>, ids: Map<str, u32>, lengths: Vec<Length>, has_var: Vec<bool>, has_zeros: Vec<bool> }
 
 fn Words.new() -> Words {
-    let w = Words { texts: [], ids: Map.new(), lengths: [], has_var: [] }
+    let w = Words { texts: [], ids: Map.new(), lengths: [], has_var: [], has_zeros: [] }
     for text in first_words() { let _ = w.id(text) }
     w
 }
@@ -28,6 +28,7 @@ fn Words.id(mut w: Words, text: str) -> u32 {
     if w.ids.get_view(text) is .Some(known) { return known.to_owned() }
     let id = w.texts.len().to_u32()
     w.has_var.push(text.contains("var("))
+    w.has_zeros.push(text.contains("ch") && next_zeros(text, 0).is_some())
     w.lengths.push(.Unread)
     w.texts.push(text.clone())
     w.ids.insert(text.clone(), id)
@@ -40,6 +41,22 @@ fn Words.length(mut w: Words, id: u32) -> Length {
     let at = id.to_u64()
     if w.lengths[at] is .Unread { w.lengths[at] = read_length(w.texts[at]) }
     w.lengths[at]
+}
+
+/// The next number that counts in `ch`: where it begins, where its digits end.
+fn next_zeros(text: str, from: u64) -> Option<(u64, u64)> {
+    let src: [u8] = text
+    let i = from
+    while i < src.len {
+        if i > 0 && cyclops.css.is_ident(src[i - 1]) && src[i - 1] != '-' {
+            i += 1
+            continue
+        }
+        let end = number_end(src, i)
+        if end > i && end + 1 < src.len && (src[end] is 'c' | 'C') && (src[end + 1] is 'h' | 'H') && (end + 2 == src.len || !cyclops.css.is_ident(src[end + 2])) { return .Some((i, end)) }
+        i = if end > i { end } else { i + 1 }
+    }
+    .None
 }
 
 fn read_length(text: str) -> Length {

@@ -160,7 +160,7 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let type = s.type_of(doc, node, size)
     let space = doc.nodes[node].space
     let display = s.specified(doc, node, P_DISPLAY)
-    if space != cyclops.dom.Space.Html { display = if doc.nodes[node].name == "svg" { V_INLINE_BLOCK } else if display == V_NONE { V_NONE } else { V_INLINE } }
+    if space != cyclops.dom.Space.Html { display = if doc.nodes[node].name == "svg" && display == V_BLOCK { V_BLOCK } else if doc.nodes[node].name == "svg" && display != V_NONE { V_INLINE_BLOCK } else if display == V_NONE { V_NONE } else { V_INLINE } }
     let shown = s.words.text(display)
     let natural = s.natural(doc, node, type)
     let outer: Outer = match shown {

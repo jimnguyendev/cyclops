@@ -80,7 +80,7 @@ fn read_drawing(d: Vec<u8>) -> Option<Photo> {
     let k = std.f64.min(std.f64.max(2.0, 256.0 / std.f64.max(width, height)), 2048.0 / std.f64.max(width, height))
     let s = Scene {
         canvas: cyclops.paint.Canvas.new(std.f64.max(1.0, std.f64.ceil(width * k)).to_u64(), std.f64.max(1.0, std.f64.ceil(height * k)).to_u64(), cyclops.css.CLEAR)
-        fonts: cyclops.paint.Fonts.new(), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0
+        fonts: cyclops.paint.Fonts.new(), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
     l.paint_drawing(doc, mut s, root, Rect { x: 0.0, y: 0.0, width, height })
     .Some(Photo { picture: cyclops.paint.Picture { width: s.canvas.width, height: s.canvas.height, pixels: s.canvas.pixels.clone() }, size: (width, height) })
@@ -164,8 +164,13 @@ fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
     let inner = Rect { x: r.x + look.border.left, y: r.y + look.border.top, width: r.width - look.border.left - look.border.right, height: r.height - look.border.top - look.border.bottom }
     let is_round = !corners.is_sharp() || !s.m.is_upright()
     if is_round { s.canvas.clip(given(r), corners, s.m) }
+    let whole_box = inner
+    let is_sharp = l.word(doc, node, "image-rendering") is "pixelated" | "crisp-edges"
     for back in 0..all.len() {
         let i = all.len() - 1 - back
+        let origin = l.background_box(doc, node, i, "background-origin")
+        let inner = if origin.is_empty() { whole_box } else { l.room_of(doc, node, r, origin) }
+        let edge = l.room_of(doc, node, r, l.background_box(doc, node, i, "background-clip"))
         let own = pick(rest, i)
         let slash = own.find("/") ?? own.len()
         let size = if !(sizes is "" | "initial") { pick(sizes, i) } else if slash < own.len() { plain_words(own[slash + 1..own.len()].clone(), true) } else { "auto" }
@@ -180,9 +185,9 @@ fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
         let first = Rect { x: inner.x + x, y: inner.y + y, width, height }
         let (across, down) = (repeat != "no-repeat" && repeat != "repeat-y" && !repeat.starts_with("no-repeat "), repeat != "no-repeat" && repeat != "repeat-x" && !repeat.ends_with(" no-repeat"))
         let area = Rect { x: if across { r.x } else { first.x }, y: if down { r.y } else { first.y }, width: if across { r.width } else { width }, height: if down { r.height } else { height } }
-        s.canvas.clip(given(r), SHARP, s.m)
+        s.canvas.clip(given(edge), SHARP, s.m)
         if url_of(all[i]) is .Some(url) {
-            if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, area, across, down) }
+            if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, area, across, down, is_sharp) }
         } else { l.paint_gradient(doc, mut s, node, all[i], first, area, across, down) }
         s.canvas.unclip()
     }
@@ -220,8 +225,13 @@ fn Layout.tile(mut l: Layout, doc: cyclops.dom.Document, size: str, natural: Opt
 }
 
 /// Paints a picture so that one copy lies at `first`.
-fn Scene.lay(mut s: Scene, p: cyclops.paint.Picture, first: Rect, area: Rect, across: bool, down: bool) {
+fn Scene.lay(mut s: Scene, p: cyclops.paint.Picture, first: Rect, area: Rect, across: bool, down: bool, is_sharp: bool) {
     let m = s.m.after(cyclops.paint.moved(first.x, first.y)).after(cyclops.paint.scaled(first.width / p.width.to_f64(), first.height / p.height.to_f64()))
+    // Only what grows shows its pixels.
+    if is_sharp && first.width >= p.width.to_f64() {
+        if m.inverse() is .Some(back) { s.fill_with(area, SHARP, .Picture(cyclops.paint.Pattern { picture: p.clone(), back, repeats_x: across, repeats_y: down, is_sharp: true })) }
+        return
+    }
     if p.pattern(m, across, down) is .Some(pattern) { s.fill_with(area, SHARP, .Picture(pattern)) }
 }
 
