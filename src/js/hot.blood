@@ -54,6 +54,8 @@ priv const LONG: u32 = 80
 /// costs as much as the interpreter takes for so many.
 priv const TRIAL: u64 = 100
 priv const WORTH: u64 = 12
+/// After that many times an exit is worth some code of its own.
+priv const OFTEN: u64 = 4
 /// How often an entrance is passed by after everything was thrown away.
 priv const RESTS: u32 = 30
 
@@ -192,10 +194,16 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     let last = vm.frames.len() - 1
     let done: u64 = 0
     m.exits[id].taken += 1
-    if m.saved[m.exits[id].context.to_u64()].is_needed {
+    if m.exits[id].down != NONE {
+        let down = m.exits[id].down.to_u64()
+        done = m.downs[down].done.to_u64()
+        vm.stack.top = low + m.downs[down].height.to_u64()
+        vm.go_on_at(m.downs[down].pc, m.downs[down].levels, low)
+    } else if m.saved[m.exits[id].context.to_u64()].is_needed {
         let context = m.open(m.exits[id].context)
         done = context.done.to_u64()
         vm.put_back(context, low, m.state)
+        if m.exits[id].taken == OFTEN { m = write_down(move m, id, move context) }
     }
     vm.hot.skip = vm.pc
     if turns < budget { vm.come_back(mut m, id, low, last) }
@@ -359,18 +367,23 @@ fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>) {
         vm.stack.at[low + i] = value
     }
     vm.stack.top = low + x.items.len()
-    for level in 1..x.levels.len() {
+    vm.go_on_at(x.pc, x.levels, low)
+}
+
+/// Has the interpreter go on at `pc`, in the functions that machine code was in.
+priv fn Vm.go_on_at(mut vm: Vm, pc: u32, levels: Vec<Running>, low: u64) {
+    for level in 1..levels.len() {
         let last = vm.frames.len() - 1
-        vm.frames[last].pc = x.levels[level].back
-        let base = low + x.levels[level].base.to_u64()
+        vm.frames[last].pc = levels[level].back
+        let base = low + levels[level].base.to_u64()
         let .Object(function) = vm.stack.at[base - 1] else { return }
         vm.frames.push(Frame {
-            code: x.levels[level].code, pc: 0, base: base.to_u32(), function, this_: vm.stack.at[base - 2], new_target: if x.levels[level].is_new { function } else { NONE }, is_construct: x.levels[level].is_new
+            code: levels[level].code, pc: 0, base: base.to_u32(), function, this_: vm.stack.at[base - 2], new_target: if levels[level].is_new { function } else { NONE }, is_construct: levels[level].is_new
             owner: NONE, promise: NONE, is_resumed: false, mode: .Next
         })
     }
-    vm.base = low + x.level().base.to_u64()
-    vm.pc = x.pc.to_u64()
+    vm.base = low + levels[levels.len() - 1].base.to_u64()
+    vm.pc = pc.to_u64()
 }
 
 /// The registers of `which` in twos where two follow each other, because the processor reads and
@@ -427,7 +440,7 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
 
 priv fn no_code_yet(move space: Space, map: HeapMap, enter: u64, leave: u64, first: u64) -> Made {
     Made {
-        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], words: [], versions: Map.new()
+        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], words: [], downs: [], versions: Map.new()
         targets: std.Set.new(), known: std.Set.new(), alive: Map.new(), failed: Map.new(), is_full: false
     }
 }

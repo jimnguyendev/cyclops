@@ -44,11 +44,16 @@ struct Exit {
     hits: u32
     next: u32
     height: u32
-    /// How often it was taken at all, for the report.
+    /// Which of `Made.downs` belongs to it, or `NONE`.
+    down: u32
+    /// How often it was taken at all.
     taken: u64
 }
 
-const NO_EXIT: Exit = Exit { way: .Branch, context: 0, at: 0, hits: 0, next: NONE, height: 0, taken: 0 }
+/// What is left to do at an exit whose code has put all values into their slots by itself.
+struct Down { pc: u32, done: u32, height: u32, levels: Vec<Running> }
+
+const NO_EXIT: Exit = Exit { way: .Branch, context: 0, at: 0, hits: 0, next: NONE, height: 0, down: NONE, taken: 0 }
 
 /// Code for a place, and which of `Made.saved` it was made for.
 @derive(Copy)
@@ -68,6 +73,7 @@ pub struct Made {
     /// See `saved.blood`.
     saved: Vec<Saved>
     words: Vec<u32>
+    downs: Vec<Down>
     versions: Map<u32, Vec<Version>>
     /// The targets of all jumps in the functions in `known`.
     targets: std.Set<u32>
@@ -540,6 +546,41 @@ const MIXED: u32 = 2
 /// Enough for any piece, with its exits.
 priv const MAX_PIECE: u64 = 8000
 
+priv fn new_piece(move m: Made, move x: Context, basis: u32, move below: Context) -> Grow {
+    let origin = m.space.used
+    let before = x.twin()
+    Grow {
+        m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move x, before: move before, basis, below: move below, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true
+        ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: []
+    }
+}
+
+/// Ends the piece. From now on exit `e` leads to it.
+priv fn Grow.finish(move g: Grow, e: u64) -> Made needs { Cpu } {
+    let m = move g.m
+    m.space.write(g.origin, g.c.words[..])
+    m.space.used = g.origin + g.c.words.len()
+    let stub = m.exits[e].at
+    if stub != 0 { m.space.write(stub, [cyclops.machine.aimed(0x14000000, g.origin.to_i64() - stub.to_i64())]) }
+    m.exits[e].at = g.origin
+    move m
+}
+
+/// Makes code for exit `id`, which is often taken and leads to the interpreter, that puts all values
+/// into their slots. That takes some instructions. To open the context and to go through it takes a
+/// hundred times as many.
+fn write_down(move m: Made, id: u64, move x: Context) -> Made needs { Cpu } {
+    if m.space.used + 2 * MAX_PIECE > m.space.len { return move m }
+    let m = move m
+    m.exits[id].down = m.downs.len().to_u32()
+    m.downs.push(Down { pc: x.pc, done: x.done, height: x.items.len().to_u32(), levels: x.levels.clone() })
+    let g = new_piece(move m, move x, NONE, no_context())
+    for i in 0..g.height() { g.put_down(i) }
+    g.c.constant(T1, id)
+    g.go_to(g.m.leave)
+    g.finish(id)
+}
+
 /// Makes the code behind exit `id`. The registers in `m.state` are those at the exit. If there is
 /// nothing to be made, the exit leads to the interpreter from now on.
 fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
@@ -566,9 +607,8 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         let hint = vm.read_item(context.items[i], low + i, m.state)
         context.items[i].hint = hint
     }
-    let before = context.twin()
     let (basis, below) = if m.can_carry(from) { (from, context.twin()) } else { (NONE, no_context()) }
-    let g = Grow { m: move m, basis, below: move below, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: [] }
+    let g = new_piece(move m, move context, basis, move below)
     if way is .Widen(i) {
         g.begin(MANY)
         let r = g.real_of(i.to_u64())
@@ -601,12 +641,6 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         g.go_to(g.m.leave)
     }
     for (from, k) in g.cuts { g.c.aim(from, g.m.exits[k.to_u64()].at - origin) }
-    let m = move g.m
-    m.space.write(origin, g.c.words[..])
-    m.space.used = origin + g.c.words.len()
-    let stub = m.exits[e].at
-    if stub != 0 { m.space.write(stub, [cyclops.machine.aimed(0x14000000, origin.to_i64() - stub.to_i64())]) }
-    m.exits[e].at = origin
-    m.let_go(from)
-    move m
+    g.m.let_go(from)
+    g.finish(e)
 }
