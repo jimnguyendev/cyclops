@@ -6,10 +6,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as listen } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { check, connect, same, start, until } from "./client.mjs";
 
-const BIN = process.env.CYCLOPS ?? "./cyclops", dir = realpathSync(mkdtempSync(join(tmpdir(), "cy-fence-"))), at = (name) => join(dir, name);
+const BIN = resolve(process.env.CYCLOPS ?? "./cyclops"), dir = realpathSync(mkdtempSync(join(tmpdir(), "cy-fence-"))), at = (name) => join(dir, name);
 mkdirSync(at("files")); mkdirSync(at("quote\"d")); writeFileSync(at("files/a.txt"), "inside"); writeFileSync(at("secret.txt"), "outside");
 const door = listen().listen(at("door")); await new Promise((d) => door.on("listening", d));
 const program = ["/usr/bin/true", "/bin/true"].find(existsSync);
