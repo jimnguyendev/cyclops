@@ -17,11 +17,12 @@ const later = (f) => host.setTimer(f, 0, false);
 // ends call it by the number it got from the page that sent the port.
 
 const lines = new Map(), addressOf = (to) => to.window !== undefined ? `w${to.window}` : `t${to.tab}`; let lineCount = 0;
-const send = host.sendTo = (to, data, ports, more, before = undefined) => {
-  const value = host.clone(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
-  const { root, items, bytes } = freeze(value, ports);
+/** `gifts` are what the script gives away. `before` hears about the message first. */
+const send = host.sendTo = (to, data, ports, more, gifts = [], before = undefined) => {
+  const { root, items, parts } = freeze(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
   if (before !== undefined && host.blobs.size > 0) before(JSON.stringify(items) + (typeof root === "string" ? root : ""));
-  ask("post", { ...to, ...more, root, items, ports: names }, bytes.length ? bytes : undefined);
+  host.request("post", JSON.stringify({ ...to, ...more, root, items, ports: names }), parts, gifts[0]);
+  for (const g of gifts) host.giveAway(g);
 };
 host.setHook("message", (sender, json, buffer) => {
   const from = JSON.parse(sender), m = JSON.parse(json);
@@ -36,7 +37,7 @@ const post = (to, data, target = "/", transfer = undefined) => {
   if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
   target = String(target);
   if (target !== "*" && target !== "/") { const u = host.parseUrl(target); if (u === null) throw fault("SyntaxError", `Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`); target = host.originOf(u); }
-  send(to, data, transfer === undefined ? [] : [...transfer].filter((p) => p instanceof MessagePort), { target });
+  send(to, data, transfer === undefined ? [] : [...transfer].filter((p) => p instanceof MessagePort), { target }, host.giftsIn(transfer));
 };
 
 // Windows of other origins

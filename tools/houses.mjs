@@ -52,6 +52,24 @@ const cases = {
     same(said.slice(0, 2), [[5, 1, 2], "a port"], "first"); check(said.includes("port back") && said.some((x) => /^error: .*oh/.test(x)), JSON.stringify(said));
     check(c.events.some((e) => e.method === "Runtime.consoleAPICalled" && e.params.args[0].value === "from the worker"), "nothing on the console");
   },
+  async "bytes and pictures go to a worker, as a copy or for good"(b, c) {
+    const p = await c.page(site + "/");
+    await p.run(HIRE(`onmessage = ({ data: d }) => postMessage(d instanceof ImageData ? ["image", d.width, d.height, ...d.data] : d instanceof ImageBitmap ? ["bitmap", d.width, d.height] : d instanceof ArrayBuffer ? ["buffer", ...new Uint8Array(d)] : ArrayBuffer.isView(d) ? [d.constructor.name, d.byteOffset, ...d] : Object.values(d).map((x) => [...x]));`));
+    await p.run(`globalThis.ask = (v, gifts) => new Promise((d) => { workers[0].onmessage = (e) => d(e.data); workers[0].postMessage(v, gifts); }); globalThis.bytes = (...x) => new Uint8Array(x); globalThis.why = (f) => { try { f(); return "nothing"; } catch (e) { return e.name; } }; 0`);
+    same(await p.run(`(async () => { const u = bytes(7, 8, 9); return [await ask(u), u.length]; })()`), [["Uint8Array", 0, 7, 8, 9], 3], "a copy");
+    same(await p.run(`(async () => { const u = bytes(7, 8, 9); return [await ask(u.buffer, [u.buffer]), u.length, u.buffer.byteLength, u.buffer.detached]; })()`), [["buffer", 7, 8, 9], 0, 0, true], "a buffer for good");
+    same(await p.run(`(async () => { const u = bytes(6, 7, 8, 9).subarray(1); return [await ask(u, { transfer: [u.buffer] }), u.length]; })()`), [["Uint8Array", 1, 7, 8, 9], 0], "a part of a buffer");
+    same(await p.run(`(async () => { const a = bytes(1, 2), b = bytes(3); return [await ask({ a, b, c: a }, [b.buffer]), a.length, b.length]; })()`), [[[1, 2], [3], [1, 2]], 2, 0], "one of two");
+    same(await p.run(`ask(new ImageData(new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]), 2, 1))`), ["image", 2, 1, 1, 2, 3, 4, 5, 6, 7, 8], "ImageData");
+    same(await p.run(`(async () => { const c = new OffscreenCanvas(4, 3); c.getContext("2d").fillRect(0, 0, 4, 3); const i = await createImageBitmap(c); return [await ask(i, [i]), i.width]; })()`), [["bitmap", 4, 3], 0], "ImageBitmap");
+    same(await p.run(`(() => { const u = bytes(1, 2), v = structuredClone(u, { transfer: [u.buffer] }); return [u.length, ...v]; })()`), [0, 1, 2], "structuredClone");
+    same(await p.run(`(async () => { const { port1, port2 } = new MessageChannel(), u = bytes(1, 2); const r = new Promise((d) => { port2.onmessage = (e) => d([...e.data]); }); port1.postMessage(u, [u.buffer]); return [await r, u.length]; })()`), [[1, 2], 0], "a port");
+    same(await p.run(`(async () => { const w = new Worker(URL.createObjectURL(new Blob(["onmessage = (e) => postMessage([...e.data])"]))), u = bytes(1, 2), r = new Promise((d) => { w.onmessage = (e) => d(e.data); }); w.postMessage(u, [u.buffer]); return [u.length, await r]; })()`), [0, [1, 2]], "before the worker listens");
+    // Whatever cannot go stays whole.
+    same(await p.run(`(() => { const u = bytes(1, 2), m = new WebAssembly.Memory({ initial: 1 }).buffer, gone = bytes(1); structuredClone(gone, { transfer: [gone.buffer] });
+      return [why(() => structuredClone([u, () => 0], { transfer: [u.buffer] })), u.length, why(() => workers[0].postMessage(m, [m])), m.byteLength, why(() => workers[0].postMessage(gone.buffer)), why(() => workers[0].postMessage(u, [u.buffer, u.buffer])), why(() => workers[0].postMessage({ f() {} })), why(() => workers[0].postMessage(Symbol("s")))]; })()`),
+      ["DataCloneError", 2, "DataCloneError", 65536, "DataCloneError", "DataCloneError", "DataCloneError", "DataCloneError"], "refused");
+  },
   async "questions about workers do not wait for a busy one"(b, c) {
     const p = await c.page(site + "/"); await p.run(HIRE("postMessage(0)")); await until(() => p.run("said.length"), "the worker"); same((await p.send("Cyclops.getMemory")).pages.map((x) => x.worker), [false, true], "memory of");
     await p.send("Profiler.start"); await p.run(HIRE("let n = 0; for (let i = 0; i < 3e6; i++) n += i; postMessage(n)")); await until(async () => (await p.run("said.length")) === 2, "the second"); await p.run("workers[1].terminate()"); await pause(50);

@@ -1175,9 +1175,21 @@ species(NativeBuffer); tag(NativeBuffer.prototype, "ArrayBuffer");
 const sizeOf = Object.getOwnPropertyDescriptor(NativeBuffer.prototype, "byteLength").get;
 const infoOf = host.typedInfo;
 const Uint8 = Uint8Array;
+/** Buffers whose bytes went to somebody else. */
+const GONE = new WeakSet(); host.isGone = (b) => GONE.has(b);
+/** Moves the bytes of a buffer, into another of the same size or a new one. The old one is empty from then on. */
+host.moveBuffer = (b, to = undefined) => { const made = host.moveBytes(b, to); if (made === false) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a non-detachable ArrayBuffer"); GONE.add(b); return made; };
+const moveTo = (b, size) => {
+  const had = call(sizeOf, b), n = size === undefined ? had : Math.trunc(+size) || 0;
+  if (n < 0 || n > Number.MAX_SAFE_INTEGER) throw new RangeError("Invalid array buffer length");
+  if (GONE.has(b)) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
+  const all = host.moveBuffer(b); if (n === had) return all;
+  const out = new NativeBuffer(n); new Uint8(out).set(new Uint8(all, 0, Math.min(n, had))); return out;
+};
 def(NativeBuffer, { isView(v) { return infoOf(v) !== undefined || views.has(v); } });
 def(NativeBuffer.prototype, {
-  get maxByteLength() { return call(sizeOf, this); }, get resizable() { call(sizeOf, this); return false; }, get detached() { call(sizeOf, this); return false; },
+  get maxByteLength() { return call(sizeOf, this); }, get resizable() { call(sizeOf, this); return false; }, get detached() { call(sizeOf, this); return GONE.has(this); },
+  transfer(size = undefined) { return moveTo(this, size); }, transferToFixedLength(size = undefined) { return moveTo(this, size); },
 });
 
 const TypedArray = function TypedArray() { throw new TypeError("Abstract class TypedArray not directly constructable"); };
@@ -1881,11 +1893,18 @@ host.setHook("unhandled", (promise, reason) => { const handled = !host.fire(wind
 
 // Copying values
 
-const clone = (value, seen) => {
+/** Throws for what cannot leave the script that has it. */
+host.canClone = (value) => {
   if (typeof value === "symbol" || typeof value === "function") throw fault("DataCloneError", `${String(value)} could not be cloned.`);
-  if (!isObject(value)) return value;
+  if (!isObject(value)) return;
+  if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
+  if (host.isGone(value)) throw fault("DataCloneError", "An ArrayBuffer is detached and could not be cloned.");
+};
+const clone = (value, seen) => {
+  if (!isObject(value) && typeof value !== "symbol") return value;
   const known = seen.get(value);
   if (known !== undefined) return known;
+  host.canClone(value);
   const keep = (v) => { seen.set(value, v); return v; };
   const info = host.typedInfo(value);
   if (info !== undefined) return keep(new window[info[4]](clone(info[0], seen), info[1], info[2]));
@@ -1896,7 +1915,6 @@ const clone = (value, seen) => {
   if (host.isClass(value, "Map")) { const out = keep(new Map()); for (const [k, v] of [...value]) out.set(clone(k, seen), clone(v, seen)); return out; }
   if (host.isClass(value, "Set")) { const out = keep(new Set()); for (const v of [...value]) out.add(clone(v, seen)); return out; }
   if (host.isClass(value, "Error")) { const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error, out = keep(new C(value.message)); defineProperty(out, "stack", { value: value.stack, writable: true, configurable: true }); if ("cause" in value) defineProperty(out, "cause", { value: clone(value.cause, seen), writable: true, configurable: true }); return out; }
-  if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
   if (host.isBlob?.(value) || host.isKey(value)) return value;
   const made = host.cloneKnown?.(value);
   if (made !== undefined) return keep(made);
@@ -1904,9 +1922,29 @@ const clone = (value, seen) => {
   for (const k of Object.keys(value)) out[k] = clone(value[k], seen);
   return out;
 };
-/** `ports` go along as they are. */
-host.clone = (v, ports = []) => clone(v, new Map(ports.map((p) => [p, p])));
-def(window, { structuredClone(value, options) { return clone(value, new Map()); } });
+/**
+ * `ports` go along as they are. `gifts` belong to the copy from then on: something of the same size
+ * takes their place in it, and gets the bytes when nothing can fail any more. `made` hears what.
+ */
+host.clone = (v, ports = [], gifts = [], made = []) => {
+  if (gifts.length === 0) return clone(v, new Map(ports.map((p) => [p, p])));
+  for (const g of gifts) made.push(host.isBitmap?.(g) ? host.cloneKnown(g) : new ArrayBuffer(g.byteLength));
+  const copy = clone(v, new Map([...ports.map((p) => [p, p]), ...gifts.map((g, i) => [g, made[i]])]));
+  gifts.forEach((g, i) => host.giveAway(g, made[i])); return copy;
+};
+host.giveAway = (gift, to = undefined) => { if (host.isBitmap?.(gift)) gift.close(); else host.moveBuffer(gift, to); };
+/** What a script gives away with a message, besides ports: `transfer` is a list, or options with one. */
+host.giftsIn = (transfer) => {
+  const gifts = [];
+  for (const v of (isObject(transfer) && !(Symbol.iterator in transfer) ? transfer.transfer : transfer) ?? []) {
+    const isBuffer = host.isClass(v, "ArrayBuffer"), at = gifts.length; if (!isBuffer && !host.isBitmap?.(v)) continue;
+    if (gifts.includes(v) || isBuffer && host.isGone(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is already detached.`);
+    if (isBuffer && !host.moveBytes(v, true)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
+    gifts.push(v);
+  }
+  return gifts;
+};
+def(window, { structuredClone(value, options = undefined) { return host.clone(value, [], host.giftsIn(options)); } });
 
 // Text and bytes
 
@@ -1986,7 +2024,7 @@ class MessagePort extends EventTarget {
   };
   get onmessage() { return this.#handler; } set onmessage(f) { this.#handler = typeof f === "function" ? f : null; this.start(); }
   #take(data, ports) { if (this.#closed) return; if (this.#relay) { this.#relay(data, ports); return; } if (!this.#open) { this.#waiting.push([data, ports]); return; } host.setTimer(() => { const e = host.trust(new MessageEvent("message", { data, ports })); if (this.#handler) { try { call(this.#handler, this, e); } catch (x) { host.report(x); } } dispatch(this, e); }, 0, false); }
-  postMessage(data, transfer = undefined) { const ports = [...(isArray(transfer) ? transfer : transfer?.transfer ?? [])].filter((p) => p instanceof MessagePort); this.#send?.(host.clone(data, ports), ports); }
+  postMessage(data, transfer = undefined) { const ports = [...(isArray(transfer) ? transfer : transfer?.transfer ?? [])].filter((p) => p instanceof MessagePort); this.#send?.(host.clone(data, ports, host.giftsIn(transfer)), ports); }
   start() { if (this.#open) return; this.#open = true; for (const [v, ports] of this.#waiting.splice(0)) this.#take(v, ports); }
   close() { this.#closed = true; this.#send = null; }
 }
@@ -1995,7 +2033,7 @@ platform(MessagePort);
 class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
 platform(MessageChannel);
 const channels = new Map();
-class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); host.setHook("broadcast", hearOthers); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, bytes } = host.freeze(v); host.ask("broadcast", { name: this.#name, root, items }, bytes.length ? bytes : undefined); } close() { channels.get(this.#name)?.delete(this); } }
+class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); host.setHook("broadcast", hearOthers); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, parts } = host.freeze(v); host.request("broadcast", JSON.stringify({ name: this.#name, root, items }), parts); } close() { channels.get(this.#name)?.delete(this); } }
 /** Another page of this origin, or a worker, has said something. Nobody tells a page that has no channel. */
 const hearOthers = (json, buffer) => { const m = JSON.parse(json), all = channels.get(m.name); if (all === undefined || all.size === 0) return; const data = host.thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer)); for (const c of [...all]) if (all.has(c)) host.fire(c, "message", { data, origin: window.origin }, MessageEvent); };
 host.handlers(BroadcastChannel.prototype, ["onmessage", "onmessageerror"]);
@@ -4255,6 +4293,18 @@ platform(ImageBitmap);
 const bitmap = (hold) => { const b = host.create(ImageBitmap.prototype); BITMAP.set(b, hold); return b; };
 const cloneBefore = host.cloneKnown;
 host.cloneKnown = (v) => IMAGE.has(v) ? new ImageData(v.data.slice(), v.width, v.height, { colorSpace: v.colorSpace }) : BITMAP.has(v) ? bitmap(BITMAP.get(v)) : cloneBefore(v);
+host.isBitmap = (v) => BITMAP.has(v);
+/** What makes the same picture in another machine: its pixels, how wide and high it is, and the space of its colors if a script made them. */
+host.imageParts = (v) => {
+  if (IMAGE.has(v)) return [v.data, v.width, v.height, v.colorSpace];
+  if (!BITMAP.has(v)) return undefined;
+  const { surface, w, h, tainted } = BITMAP.get(v); if (!w || tainted) throw fault("DataCloneError", w ? "An ImageBitmap with pixels of another origin could not be cloned." : "An ImageBitmap is detached and could not be cloned.");
+  return [new Uint8ClampedArray(host.readPixels(surface, 0, 0, w, h)), w, h, null];
+};
+host.makeImage = (data, w, h, colorSpace) => {
+  if (colorSpace !== null) return new ImageData(data, w, h, { colorSpace });
+  const surface = host.newSurface(w, h); host.putPixels(surface, data, [w, h, 0, 0, 0, 0, w, h]); return bitmap({ surface, w, h, tainted: false });
+};
 
 /** The picture of an `img` whose file is here. */
 const pictureOf = (e) => {
@@ -5298,7 +5348,8 @@ defineProperty(window, "WebAssembly", { value: WebAssembly, writable: true, enum
 "#),
     ("59_packing.js", r#"// Values that leave the machine: to another page, or to a database.
 //
-// `freeze` says what each object is, in a list, and puts all bytes in one piece. In JSON a list
+// `freeze` says what each object is, in a list, and lists the arrays with all the bytes, which nobody
+// has copied yet. In JSON a list
 // stands for an object by its place, an object for a value that JSON does not have.
 (function (host, window) {
 "use strict";
@@ -5313,7 +5364,7 @@ const freeze = host.freeze = (value, ports = []) => {
       case "number": return Number.isFinite(v) && !Object.is(v, -0) ? v : { n: Object.is(v, -0) ? "-0" : String(v) };
       case "bigint": return { b: String(v) };
       case "object": break;
-      default: return v;
+      default: host.canClone(v); return v;
     }
     if (v === null) return null;
     let at = places.get(v); if (at !== undefined) return [at];
@@ -5323,6 +5374,7 @@ const freeze = host.freeze = (value, ports = []) => {
     if (ports.includes(v)) return ["port", ports.indexOf(v)];
     const typed = host.typedInfo(v); if (typed !== undefined) return ["view", typed[4], put(typed[0]), typed[1], typed[2]];
     if (host.isBlob(v)) return ["blob", v.type, ...store(host.blobBytes(v)), v instanceof window.File ? v.name : null, v.lastModified ?? 0];
+    host.canClone(v);
     if (host.isClass(v, "ArrayBuffer")) return ["buffer", ...store(new Uint8Array(v))];
     if (host.isClass(v, "Date")) return ["date", put(host.dateValue(v))];
     if (host.isClass(v, "RegExp")) return ["regexp", host.regexSource(v), host.regexFlags(v)];
@@ -5331,15 +5383,17 @@ const freeze = host.freeze = (value, ports = []) => {
     if (host.isClass(v, "Set")) return ["set", [...v].map(put)];
     if (host.isClass(v, "Error")) return ["error", v.name, v.message, v.stack, Object.hasOwn(v, "cause") ? put(v.cause) : null];
     if (host.isKey(v)) return ["key", ...host.keyParts(v)];
+    const image = host.imageParts?.(v); if (image !== undefined) return ["image", ...image.map(put)];
     const known = host.knownParts?.(v); if (known !== undefined) return ["known", ...known];
     return [Array.isArray(v) ? "array" : "object", v.length ?? 0, Object.keys(v).map((k) => [k, put(v[k])])];
   };
-  const root = put(value), bytes = new Uint8Array(size); let at = 0;
-  for (const p of parts) { bytes.set(p, at); at += p.length; }
-  return { root, items, bytes };
+  const root = put(value); return { root, items, parts, size };
 };
+/** The canvas is built when a script first asks for one of its names. */
+host.imageFrom = (...parts) => window.ImageData && host.makeImage(...parts);
 const thaw = host.thaw = ({ root, items }, bytes, ports = []) => {
-  const made = new Map(), cut = (at, n) => bytes.slice(at, at + n);
+  // Often a message is about one large buffer. Then these are its bytes, and nobody else needs them.
+  const made = new Map(), cut = (at, n) => n > 0 && n === bytes.buffer.byteLength ? bytes : bytes.slice(at, at + n);
   const get = (v) => { if (!isObject(v)) return v; if (Array.isArray(v)) return made.has(v[0]) ? made.get(v[0]) : make(v[0]); return v.u ? undefined : v.n !== undefined ? Number(v.n) : BigInt(v.b); };
   const make = (at) => {
     const [what, a, b, c, d, e] = items[at], keep = (o) => { made.set(at, o); return o; };
@@ -5348,6 +5402,7 @@ const thaw = host.thaw = ({ root, items }, bytes, ports = []) => {
       case "view": return keep(new window[a](get(b), c, d));
       case "blob": return keep(d === null ? new window.Blob([cut(b, c)], { type: a }) : new window.File([cut(b, c)], d, { type: a, lastModified: e }));
       case "known": return keep(new window[a](...b));
+      case "image": return keep(host.imageFrom(...[a, b, c, d].map(get)));
       case "key": return keep(host.keyFrom([a, b, c, d, e]));
       case "buffer": return keep(cut(a, b).buffer);
       case "date": return keep(new Date(get(a)));
@@ -5364,9 +5419,10 @@ const thaw = host.thaw = ({ root, items }, bytes, ports = []) => {
 
 /** The same as one piece of bytes: the length of the JSON, the JSON, the bytes. */
 host.toBytes = (value) => {
-  const { root, items, bytes } = freeze(value), json = new Uint8Array(host.encodeText(JSON.stringify({ root, items })));
-  const out = new Uint8Array(4 + json.length + bytes.length);
-  new DataView(out.buffer).setUint32(0, json.length, true); out.set(json, 4); out.set(bytes, 4 + json.length);
+  const { root, items, parts, size } = freeze(value), json = new Uint8Array(host.encodeText(JSON.stringify({ root, items })));
+  const out = new Uint8Array(4 + json.length + size); let at = 4 + json.length;
+  new DataView(out.buffer).setUint32(0, json.length, true); out.set(json, 4);
+  for (const p of parts) { out.set(p, at); at += p.length; }
   return out;
 };
 host.fromBytes = (packed) => {
@@ -6649,7 +6705,7 @@ def(window, {
   open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { if (!host.leaveTo(target, to)) navigate(to); return window; } if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
   alert(m = "") { host.dialog("alert", String(m)); }, confirm(m = "") { return host.dialog("confirm", String(m)); }, prompt(m = "", d = "") { return host.dialog("prompt", String(m), String(d)); },
   scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); }, scrollBy(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(host.scroll.x + (+x || 0), host.scroll.y + (+y || 0)); },
-  postMessage(data, to = "/", transfer = undefined) { if (isObject(to)) { transfer = to.transfer; to = to.targetOrigin ?? "/"; } const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports), origin = location.origin; if (to !== "*" && to !== "/" && !host.sameOrigin(String(to), info.url)) return; host.setTimer(() => host.fire(window, "message", { data: v, origin, source: window, ports }, window.MessageEvent), 0, false); },
+  postMessage(data, to = "/", transfer = undefined) { if (isObject(to)) { transfer = to.transfer; to = to.targetOrigin ?? "/"; } const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports, host.giftsIn(transfer)), origin = location.origin; if (to !== "*" && to !== "/" && !host.sameOrigin(String(to), info.url)) return; host.setTimer(() => host.fire(window, "message", { data: v, origin, source: window, ports }, window.MessageEvent), 0, false); },
   requestIdleCallback(f, o = {}) { return host.setTimer(() => { const from = host.now(); f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (host.now() - from)) }); }, 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); }, captureEvents() {}, releaseEvents() {}, find() { return false; },
   reportError(e) { host.report(e); },
 });
@@ -6809,11 +6865,12 @@ const later = (f) => host.setTimer(f, 0, false);
 // ends call it by the number it got from the page that sent the port.
 
 const lines = new Map(), addressOf = (to) => to.window !== undefined ? `w${to.window}` : `t${to.tab}`; let lineCount = 0;
-const send = host.sendTo = (to, data, ports, more, before = undefined) => {
-  const value = host.clone(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
-  const { root, items, bytes } = freeze(value, ports);
+/** `gifts` are what the script gives away. `before` hears about the message first. */
+const send = host.sendTo = (to, data, ports, more, gifts = [], before = undefined) => {
+  const { root, items, parts } = freeze(data, ports), names = ports.map((p) => { const line = ++lineCount; lines.set(`${addressOf(to)} mine ${line}`, (v, more) => host.portSend(p, v, more)); host.portBridge(p, (v, more) => send(to, v, more, { line, isMine: true })); return line; });
   if (before !== undefined && host.blobs.size > 0) before(JSON.stringify(items) + (typeof root === "string" ? root : ""));
-  ask("post", { ...to, ...more, root, items, ports: names }, bytes.length ? bytes : undefined);
+  host.request("post", JSON.stringify({ ...to, ...more, root, items, ports: names }), parts, gifts[0]);
+  for (const g of gifts) host.giveAway(g);
 };
 host.setHook("message", (sender, json, buffer) => {
   const from = JSON.parse(sender), m = JSON.parse(json);
@@ -6828,7 +6885,7 @@ const post = (to, data, target = "/", transfer = undefined) => {
   if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
   target = String(target);
   if (target !== "*" && target !== "/") { const u = host.parseUrl(target); if (u === null) throw fault("SyntaxError", `Failed to execute 'postMessage' on 'Window': Invalid target origin '${target}' in a call to 'postMessage'.`); target = host.originOf(u); }
-  send(to, data, transfer === undefined ? [] : [...transfer].filter((p) => p instanceof MessagePort), { target });
+  send(to, data, transfer === undefined ? [] : [...transfer].filter((p) => p instanceof MessagePort), { target }, host.giftsIn(transfer));
 };
 
 // Windows of other origins
@@ -6970,8 +7027,8 @@ const portsIn = (transfer) => { const list = Array.isArray(transfer) ? transfer 
 const blobsIn = (text, sent) => { const out = []; if (host.blobs.size > 0) for (const [url] of text.matchAll(/blob:[^\s"'`\\)]+/g)) { const b = host.blobs.get(url); if (b !== undefined && !sent.has(url)) { sent.add(url); out.push([url, b]); } } return out; };
 const keepBlobs = (list, sent) => { for (const [url, b] of list) { sent.add(url); host.blobs.set(url, b); } };
 /** Sends to the other side; `note` is for what the scripts do not see. */
-const tell = (to, note, data, ports, sent) => {
-  host.sendTo(to, data, ports, { note, isWorker: true }, (items) => { const blobs = blobsIn(items, sent); if (blobs.length) host.sendTo(to, blobs, [], { note: "blobs", isWorker: true }); });
+const tell = (to, note, data, ports, sent, gifts = []) => {
+  host.sendTo(to, data, ports, { note, isWorker: true }, gifts, (items) => { const blobs = blobsIn(items, sent); if (blobs.length) host.sendTo(to, blobs, [], { note: "blobs", isWorker: true }); });
 };
 
 // The page's side
@@ -7008,9 +7065,9 @@ class Worker extends EventTarget {
     }
   }
   postMessage(data, transfer = undefined) {
-    const w = this.#link, ports = portsIn(transfer); if (windows.get(w.number) !== w) return;
-    if (w.queue === null) { tell({ window: w.number }, undefined, data, ports, w.sent); return; }
-    const copy = host.clone(data, ports); w.queue.push(() => tell({ window: w.number }, undefined, copy, ports, w.sent));
+    const w = this.#link, ports = portsIn(transfer), gifts = host.giftsIn(transfer); if (windows.get(w.number) !== w) return;
+    if (w.queue === null) { tell({ window: w.number }, undefined, data, ports, w.sent, gifts); return; }
+    const moved = [], copy = host.clone(data, ports, gifts, moved); w.queue.push(() => tell({ window: w.number }, undefined, copy, ports, w.sent, moved));
   }
   terminate() { if (this.#end()) ask("frameGone", { window: this.#link.number }); }
 }
@@ -7038,7 +7095,7 @@ host.beWorker = (owner) => {
     if (bytes === false) { ask("cancel", { id }); return null; } return bytes;
   };
   const { postMessage, close, importScripts } = {
-    postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent); },
+    postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent, host.giftsIn(transfer)); },
     close() { if (!isOver) { note("close"); isOver = true; } },
     importScripts(...urls) {
       for (const url of urls.map((u) => host.resolve(String(u)))) {
@@ -7861,4 +7918,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "e7b4dc2c553e0eca"
+const STAMP: str = "9084bdc38bae33da"

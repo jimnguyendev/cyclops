@@ -335,11 +335,18 @@ host.setHook("unhandled", (promise, reason) => { const handled = !host.fire(wind
 
 // Copying values
 
-const clone = (value, seen) => {
+/** Throws for what cannot leave the script that has it. */
+host.canClone = (value) => {
   if (typeof value === "symbol" || typeof value === "function") throw fault("DataCloneError", `${String(value)} could not be cloned.`);
-  if (!isObject(value)) return value;
+  if (!isObject(value)) return;
+  if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
+  if (host.isGone(value)) throw fault("DataCloneError", "An ArrayBuffer is detached and could not be cloned.");
+};
+const clone = (value, seen) => {
+  if (!isObject(value) && typeof value !== "symbol") return value;
   const known = seen.get(value);
   if (known !== undefined) return known;
+  host.canClone(value);
   const keep = (v) => { seen.set(value, v); return v; };
   const info = host.typedInfo(value);
   if (info !== undefined) return keep(new window[info[4]](clone(info[0], seen), info[1], info[2]));
@@ -350,7 +357,6 @@ const clone = (value, seen) => {
   if (host.isClass(value, "Map")) { const out = keep(new Map()); for (const [k, v] of [...value]) out.set(clone(k, seen), clone(v, seen)); return out; }
   if (host.isClass(value, "Set")) { const out = keep(new Set()); for (const v of [...value]) out.add(clone(v, seen)); return out; }
   if (host.isClass(value, "Error")) { const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error, out = keep(new C(value.message)); defineProperty(out, "stack", { value: value.stack, writable: true, configurable: true }); if ("cause" in value) defineProperty(out, "cause", { value: clone(value.cause, seen), writable: true, configurable: true }); return out; }
-  if (host.isClass(value, "Promise") || host.isClass(value, "Node") || value instanceof WeakMap || value instanceof WeakSet || value instanceof EventTarget) throw fault("DataCloneError", `${Object.prototype.toString.call(value)} could not be cloned.`);
   if (host.isBlob?.(value) || host.isKey(value)) return value;
   const made = host.cloneKnown?.(value);
   if (made !== undefined) return keep(made);
@@ -358,9 +364,29 @@ const clone = (value, seen) => {
   for (const k of Object.keys(value)) out[k] = clone(value[k], seen);
   return out;
 };
-/** `ports` go along as they are. */
-host.clone = (v, ports = []) => clone(v, new Map(ports.map((p) => [p, p])));
-def(window, { structuredClone(value, options) { return clone(value, new Map()); } });
+/**
+ * `ports` go along as they are. `gifts` belong to the copy from then on: something of the same size
+ * takes their place in it, and gets the bytes when nothing can fail any more. `made` hears what.
+ */
+host.clone = (v, ports = [], gifts = [], made = []) => {
+  if (gifts.length === 0) return clone(v, new Map(ports.map((p) => [p, p])));
+  for (const g of gifts) made.push(host.isBitmap?.(g) ? host.cloneKnown(g) : new ArrayBuffer(g.byteLength));
+  const copy = clone(v, new Map([...ports.map((p) => [p, p]), ...gifts.map((g, i) => [g, made[i]])]));
+  gifts.forEach((g, i) => host.giveAway(g, made[i])); return copy;
+};
+host.giveAway = (gift, to = undefined) => { if (host.isBitmap?.(gift)) gift.close(); else host.moveBuffer(gift, to); };
+/** What a script gives away with a message, besides ports: `transfer` is a list, or options with one. */
+host.giftsIn = (transfer) => {
+  const gifts = [];
+  for (const v of (isObject(transfer) && !(Symbol.iterator in transfer) ? transfer.transfer : transfer) ?? []) {
+    const isBuffer = host.isClass(v, "ArrayBuffer"), at = gifts.length; if (!isBuffer && !host.isBitmap?.(v)) continue;
+    if (gifts.includes(v) || isBuffer && host.isGone(v)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is already detached.`);
+    if (isBuffer && !host.moveBytes(v, true)) throw fault("DataCloneError", `ArrayBuffer at index ${at} is not detachable and could not be transferred.`);
+    gifts.push(v);
+  }
+  return gifts;
+};
+def(window, { structuredClone(value, options = undefined) { return host.clone(value, [], host.giftsIn(options)); } });
 
 // Text and bytes
 
@@ -440,7 +466,7 @@ class MessagePort extends EventTarget {
   };
   get onmessage() { return this.#handler; } set onmessage(f) { this.#handler = typeof f === "function" ? f : null; this.start(); }
   #take(data, ports) { if (this.#closed) return; if (this.#relay) { this.#relay(data, ports); return; } if (!this.#open) { this.#waiting.push([data, ports]); return; } host.setTimer(() => { const e = host.trust(new MessageEvent("message", { data, ports })); if (this.#handler) { try { call(this.#handler, this, e); } catch (x) { host.report(x); } } dispatch(this, e); }, 0, false); }
-  postMessage(data, transfer = undefined) { const ports = [...(isArray(transfer) ? transfer : transfer?.transfer ?? [])].filter((p) => p instanceof MessagePort); this.#send?.(host.clone(data, ports), ports); }
+  postMessage(data, transfer = undefined) { const ports = [...(isArray(transfer) ? transfer : transfer?.transfer ?? [])].filter((p) => p instanceof MessagePort); this.#send?.(host.clone(data, ports, host.giftsIn(transfer)), ports); }
   start() { if (this.#open) return; this.#open = true; for (const [v, ports] of this.#waiting.splice(0)) this.#take(v, ports); }
   close() { this.#closed = true; this.#send = null; }
 }
@@ -449,7 +475,7 @@ platform(MessagePort);
 class MessageChannel { #a = new MessagePort(STATE); #b = new MessagePort(STATE); constructor() { tie(this.#a, this.#b); } get port1() { return this.#a; } get port2() { return this.#b; } }
 platform(MessageChannel);
 const channels = new Map();
-class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); host.setHook("broadcast", hearOthers); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, bytes } = host.freeze(v); host.ask("broadcast", { name: this.#name, root, items }, bytes.length ? bytes : undefined); } close() { channels.get(this.#name)?.delete(this); } }
+class BroadcastChannel extends EventTarget { #name; constructor(name) { super(); this.#name = String(name); const s = channels.get(this.#name) ?? new Set(); s.add(this); channels.set(this.#name, s); host.setHook("broadcast", hearOthers); } get name() { return this.#name; } postMessage(data) { const v = host.clone(data); for (const c of channels.get(this.#name) ?? []) if (c !== this) host.setTimer(() => host.fire(c, "message", { data: v }, MessageEvent), 0, false); const { root, items, parts } = host.freeze(v); host.request("broadcast", JSON.stringify({ name: this.#name, root, items }), parts); } close() { channels.get(this.#name)?.delete(this); } }
 /** Another page of this origin, or a worker, has said something. Nobody tells a page that has no channel. */
 const hearOthers = (json, buffer) => { const m = JSON.parse(json), all = channels.get(m.name); if (all === undefined || all.size === 0) return; const data = host.thaw(m, buffer === undefined ? new Uint8Array() : new Uint8Array(buffer)); for (const c of [...all]) if (all.has(c)) host.fire(c, "message", { data, origin: window.origin }, MessageEvent); };
 host.handlers(BroadcastChannel.prototype, ["onmessage", "onmessageerror"]);

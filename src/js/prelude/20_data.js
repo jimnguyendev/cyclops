@@ -48,9 +48,21 @@ species(NativeBuffer); tag(NativeBuffer.prototype, "ArrayBuffer");
 const sizeOf = Object.getOwnPropertyDescriptor(NativeBuffer.prototype, "byteLength").get;
 const infoOf = host.typedInfo;
 const Uint8 = Uint8Array;
+/** Buffers whose bytes went to somebody else. */
+const GONE = new WeakSet(); host.isGone = (b) => GONE.has(b);
+/** Moves the bytes of a buffer, into another of the same size or a new one. The old one is empty from then on. */
+host.moveBuffer = (b, to = undefined) => { const made = host.moveBytes(b, to); if (made === false) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a non-detachable ArrayBuffer"); GONE.add(b); return made; };
+const moveTo = (b, size) => {
+  const had = call(sizeOf, b), n = size === undefined ? had : Math.trunc(+size) || 0;
+  if (n < 0 || n > Number.MAX_SAFE_INTEGER) throw new RangeError("Invalid array buffer length");
+  if (GONE.has(b)) throw new TypeError("Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
+  const all = host.moveBuffer(b); if (n === had) return all;
+  const out = new NativeBuffer(n); new Uint8(out).set(new Uint8(all, 0, Math.min(n, had))); return out;
+};
 def(NativeBuffer, { isView(v) { return infoOf(v) !== undefined || views.has(v); } });
 def(NativeBuffer.prototype, {
-  get maxByteLength() { return call(sizeOf, this); }, get resizable() { call(sizeOf, this); return false; }, get detached() { call(sizeOf, this); return false; },
+  get maxByteLength() { return call(sizeOf, this); }, get resizable() { call(sizeOf, this); return false; }, get detached() { call(sizeOf, this); return GONE.has(this); },
+  transfer(size = undefined) { return moveTo(this, size); }, transferToFixedLength(size = undefined) { return moveTo(this, size); },
 });
 
 const TypedArray = function TypedArray() { throw new TypeError("Abstract class TypedArray not directly constructable"); };

@@ -613,11 +613,11 @@ pub fn Tab.pump(mut tab: Tab, mut shared: Shared)
     }
     for _ in 0..100 {
         if tab.vm.requests.is_empty() { return }
-        for r in move std.mem.take(mut tab.vm.requests) { tab.act(mut shared, r) }
+        for r in move std.mem.take(mut tab.vm.requests) { tab.act(mut shared, move r) }
     }
 }
 
-priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
+priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Cpu } {
     let bytes = std.bytes.of_str(r.text)
     let about = std.json.Cursor.new(bytes)
@@ -695,7 +695,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
         "visitAround" => tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: visit_of(about, r.body) }),
         "post" => {
             let to = number(about, "window")
-            tab.notices.push(.Post { document: tab.number, window: if to == 0 { .None } else { .Some(to) }, tab: number(about, "tab"), target: text(about, "target"), json: r.text.clone(), body: r.body.clone() })
+            tab.notices.push(.Post { document: tab.number, window: if to == 0 { .None } else { .Some(to) }, tab: number(about, "tab"), target: text(about, "target"), json: r.text.clone(), body: std.mem.take(mut r.body) })
         },
         "input" => tab.notices.push(.Input { window: number(about, "window"), method: text(about, "method"), params: try { std.text.from_utf8_lossy(about.field("params")?.raw()?) } catch { _ => "{}" } }),
         "look" => tab.notices.push(.Look { window: number(about, "window"), key: tab.number * 1_000_000 + r.id, how: r.text.clone() }),
@@ -1029,7 +1029,7 @@ pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { std.sys.Fs, cy
 pub fn Tab.tidy(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } {
     tab.vm.tidy()
     // With no room for a file the texts stay.
-    let _ = try tab.shelve_texts(dir)
+    let _ = try tab.make_shelf(dir)
     tab.vm.put_texts_away()
 }
 
@@ -1052,18 +1052,11 @@ priv fn Tab.store_buffer(mut tab: Tab, i: u64, dir: str) -> bool needs { std.sys
 }
 
 /// See `js/shelf.blood`.
-priv fn Tab.shelve_texts(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } fails { std.sys.IoError } {
-    let list = tab.vm.loose_texts()
-    if list.is_empty() { return }
+priv fn Tab.make_shelf(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } fails { std.sys.IoError } {
+    if !tab.vm.wants_shelf() { return }
     let file = nameless(dir)?
     defer std.sys.Fs.close_quiet(move file)
-    let at: u64 = 0
-    for i in list {
-        write_whole(file, at, tab.vm.program.sources[i].text)?
-        at += cyclops.js.shelf_room(tab.vm.program.sources[i].text.len())
-    }
-    std.sys.Fs.truncate(file, at)?
-    tab.vm.shelve(list, file.borrow().raw_fd(), at)
+    tab.vm.take_shelf(file.borrow().raw_fd())
 }
 
 /// How long the page must have been still, and the time from one time to the next.

@@ -129,8 +129,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Cpu } 
         .Read => {
             let s = vm.surface(a)?
             let (x, y, w, h) = (vm.to_integer(b)?, vm.to_integer(c)?, vm.to_integer(d)?.to_u64(), vm.to_integer(e)?.to_u64())
-            let part = cyclops.paint.cut_out(vm.surfaces[s].pixels, vm.surfaces[s].width, vm.surfaces[s].height, x.to_i64(), y.to_i64(), w, h)
-            .Object(vm.new_buffer(part.to_bytes()))
+            .Object(vm.new_buffer(cyclops.paint.bytes_of_part(vm.surfaces[s].pixels, vm.surfaces[s].width, vm.surfaces[s].height, x.to_i64(), y.to_i64(), w, h)))
         },
         // surface, bytes, their width and height, where they go, the part that counts
         .Put => {

@@ -75,7 +75,7 @@ fn Vm.allow_gc(mut vm: Vm) {
 fn Vm.maybe_collect(mut vm: Vm) needs { Cpu } fails { Throw } {
     if vm.no_gc == 0 {
         vm.collect()
-        vm.gc_at = next_look(vm.memory)
+        vm.gc_at = vm.next_look()
     } else {
         // Not now. But machine code and the fast loops stop at `gc_at`, so it has to move, or
         // everything until the return would be left to the slow way.

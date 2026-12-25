@@ -5,13 +5,20 @@
 /// a moment when the browser has nothing else to do, see `Vm.is_worth_tidying`.
 namespace cyclops.js
 
-/// How much garbage may gather before the next look: the square root of what there is, times that
-/// of `EASE`. A small page looks every 48 MB. For a large one a look takes longer, so it gets more
-/// room, but not in proportion: 200 MB get 93 MB. This is the rule of Marisa Kirisame, Pranav
-/// Shenoy and Pavel Panchekha, "Optimal Heap Limits for Reducing Browser Memory Use" (2022).
+/// How much garbage may gather before the next look: the square root of what a look goes through,
+/// times that of `EASE`. A small page looks every 48 MB. For a large one a look takes longer, so it
+/// gets more room, but not in proportion: 200 MB get 93 MB. This is the rule of Marisa Kirisame,
+/// Pranav Shenoy and Pavel Panchekha, "Optimal Heap Limits for Reducing Browser Memory Use" (2022).
+///
+/// Nobody looks into the bytes of buffers. So a worker with 250 MB of them and little else is
+/// looked through in a moment, and should not let them pile up: it looks every 12 MB.
 priv const EASE: f64 = 43.0e6
 
-fn next_look(live: u64) -> u64 { live + std.num.max(FIRST_GC, std.f64.sqrt(live.to_f64() * EASE).to_u64()) }
+fn Vm.next_look(vm: Vm) -> u64 {
+    let heap = vm.memory - std.num.min(vm.bulk, vm.memory)
+    let least = if vm.bulk > FIRST_GC { FIRST_GC / 4 } else { FIRST_GC }
+    vm.memory + std.num.max(least, std.f64.sqrt(heap.to_f64() * EASE).to_u64())
+}
 
 /// Whether enough has gathered since the last look that a page at rest should be looked through.
 pub fn Vm.is_worth_tidying(vm: Vm) -> bool { vm.memory > vm.live + std.num.max(4_000_000, vm.live / 10) }
@@ -24,28 +31,28 @@ pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
     vm.collect()
     for id in vm.free_objects { vm.objects[id.to_u64()].slots = [] }
     vm.shorten()
-    vm.gc_at = next_look(vm.memory)
+    vm.gc_at = vm.next_look()
 }
 
 /// Gives back the room at the end of the lists that nothing in use needs. A list never gets shorter
 /// by itself, and one moment in which a script makes a million objects is enough to make it long.
 fn Vm.shorten(mut vm: Vm) {
     let n = first_of_tail(vm.free_objects, vm.objects.len())
-    if n * 4 < vm.objects.cap() * 3 {
+    if n * 8 < vm.objects.cap() * 7 {
         vm.objects.truncate(n)
         fit(mut vm.objects)
         vm.free_objects.retain { id => id.to_u64() < n }
         fit(mut vm.free_objects)
     }
     n = first_of_tail(vm.free_strings, vm.strings.len())
-    if n * 4 < vm.strings.cap() * 3 {
+    if n * 8 < vm.strings.cap() * 7 {
         vm.strings.truncate(n)
         fit(mut vm.strings)
         vm.free_strings.retain { id => id.to_u64() < n }
         fit(mut vm.free_strings)
     }
     n = first_of_tail(vm.free_cells, vm.cells.len())
-    if n * 4 < vm.cells.cap() * 3 {
+    if n * 8 < vm.cells.cap() * 7 {
         vm.cells.truncate(n)
         fit(mut vm.cells)
         vm.marks.truncate(n)

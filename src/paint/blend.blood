@@ -246,6 +246,25 @@ pub fn cut_out(pixels: Vec<u32>, width: u64, height: u64, x: i64, y: i64, w: u64
     Picture { width: w, height: h, pixels: out }
 }
 
+/// The bytes of such a part. A canvas can be large, so there is no picture in between.
+pub fn bytes_of_part(pixels: Vec<u32>, width: u64, height: u64, x: i64, y: i64, w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(w * h * 4, 0)
+    let (from, to) = (std.num.max(0i64, 0 - x), std.num.min(w.to_i64(), width.to_i64() - x))
+    for j in 0..h {
+        let row = y + j.to_i64()
+        if row < 0 || row >= height.to_i64() { continue }
+        for i in from..to {
+            let (r, g, b, a) = plain(pixels[row.to_u64() * width + (x + i).to_u64()])
+            let at = (j * w + i.to_u64()) * 4
+            out[at] = r
+            out[at + 1] = g
+            out[at + 2] = b
+            out[at + 3] = a
+        }
+    }
+    out
+}
+
 /// Red, green, blue and how solid, a byte each, the way scripts see pixels.
 pub fn Picture.to_bytes(p: Picture) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(p.pixels.len() * 4)

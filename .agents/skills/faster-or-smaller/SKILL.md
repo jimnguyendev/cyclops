@@ -17,6 +17,9 @@ Most rounds were lost because the number that counts was looked at last. So look
 3. Find out how much there is to win before building it: take the time or the memory away by a trick (a
    constant, a switch, a scratch script) and look at the number. If the best case is under 5%, stop.
 
+   For memory, `python3 tools/blocks.py PID SECONDS` shows the blocks at the worst moment. Their
+   sizes say what they are: ask of each why it is there before thinking about the collector.
+
 ## While writing
 
 - One change, one build, one look at the gauge: `node tools/gauge.mjs OLD NEW --only SCENE`.
@@ -38,6 +41,7 @@ Most rounds were lost because the number that counts was looked at last. So look
 | 90 MB more for properties | A count in the middle of work. `ps` and `top` showed no difference |
 | All tests pass | Machine code was off. It had not found where strings are, and the interpreter is right as well |
 | 600 MB of workers down to 16 | Only while the page was silent. A cookie woke them, and 540 MB went to the disk again, all day |
+| Garbage that comes too fast for the collector | One line that made a value of 16 bytes out of every byte of a picture, 250 MB for a moment. Without it a picture took a fifth of the time |
 | Four times faster than another browser | Their number had a wait of ten seconds in it, ours did not |
 
 So: a scene needs the noise of a real page (timers, cookies, storage), a number from `ps` or `top`

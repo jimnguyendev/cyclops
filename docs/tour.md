@@ -117,7 +117,7 @@ This is the only part that Blood's checks do not cover. So it has more tests tha
 
 `src/js/memory.blood`, `shelf.blood`, `attic.blood`, `src/page/drawer.blood`
 
-When a page has nothing to do, garbage is collected and the lists of the heap give back their free ends. The text of its scripts goes into a file without a name, which the system shows as memory but can take away at any time. The bodies that a client may ask for with `Network.getResponseBody` lie in such a file from the start.
+When a page has nothing to do, garbage is collected and the lists of the heap give back their free ends. The text of its scripts goes into a file without a name, and is read from there when somebody needs it. The bodies that a client may ask for with `Network.getResponseBody` lie in such a file from the start.
 
 The memory of a WebAssembly program can only grow, and a worker that has packed a picture keeps hundreds of megabytes for the next one. When nothing has run in a page or a worker for 20 seconds, its large buffers go into such files too. The next task gets them back before it begins, which takes about a tenth of a second for 600 MB. This needs a folder on a real disk: the one of `--profile-dir`, or `/tmp`. The file loses its name as soon as it is open and only this user could read it, but while a worker sleeps its bytes, parts of pictures for example, are on that disk. A page that wakes its workers soon after has to wait twice as long the next time, up to an hour, so that the disk is not written to all the time.
 
@@ -147,7 +147,7 @@ The Chrome DevTools Protocol is JSON over a WebSocket. A client sends `{"id":1,"
 
 Puppeteer and Playwright both speak it, but not in the same way: Playwright attaches to a "tab" around each page and expects events in a certain order. `browser.blood` keeps those sessions, `commands.blood` answers, `events.blood` tells. A frame of another origin is a target of its own with its own JavaScript machine, see `frames.blood` and `72_frames.js` in the prelude.
 
-A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 6 MB and 7 ms.
+A worker is such a tab too, one without a document. `workers.blood` hires it when a page asks, and `74_workers.js` holds both ends of the line between them: messages cross as bytes. The bytes of a picture are copied once on the way, and not at all if the page gives them away (`transfer`). At first a worker ran in the machine of its page, and what it assigned without declaring turned up there. A machine for each costs 6 MB and 7 ms.
 
 `importScripts` is the one call in a worker that has to stop in the middle of a script until the network has answered, while the thread has other tabs to run. The interpreter keeps its calls in lists of its own and not on the stack of the machine, so `park.blood` can lay these lists aside, let the answer in, and put them back. Messages that come meanwhile wait in their order.
 

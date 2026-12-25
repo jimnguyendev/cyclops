@@ -79,8 +79,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
             let text = vm.to_utf8(b)?
             let id = vm.next_request
             vm.next_request += 1
-            let body: Vec<u8> = []
-            if vm.arg(args, 2) is .Object(o) && vm.objects[o.to_u64()].class is .Buffer(i) { body = vm.buffers.at[i.to_u64()].clone() }
+            let body = vm.body_of(vm.arg(args, 2), vm.arg(args, 3))
             vm.requests.push(Request { id, kind, text, body })
             return .Number(id.to_f64())
         },
@@ -207,6 +206,24 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Cpu } fail
 const MAX_PLAIN: u64 = 128_000_000
 
 /// Compresses for `CompressionStream`. All three formats hold the same data in different wrappers.
+/// The bytes that go along with a request: those of a buffer, or of all typed arrays in a list one
+/// after the other. The script gives the buffer `given` away. If that is all there is, nothing has
+/// to be copied.
+priv fn Vm.body_of(mut vm: Vm, body: Value, given: Value) -> Vec<u8> {
+    let .Object(id) = body else { return [] }
+    if vm.objects[id.to_u64()].class is .Buffer(i) { return vm.buffers.at[i.to_u64()].clone() }
+    let parts = [vm.view_of(part) ?? (0, 0, 0) for part in vm.objects[id.to_u64()].items]
+    if parts.len() == 1 && given is .Object(g) && vm.objects[g.to_u64()].class is .Buffer(i) {
+        let (buffer, from, len) = parts[0]
+        if buffer == i.to_u64() && from == 0 && len == vm.buffers.at[buffer].len() { return vm.take_bytes(i) }
+    }
+    let size: u64 = 0
+    for p in parts { size += p.2 }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for (buffer, from, len) in parts { if len > 0 { out.push_bytes(vm.buffers.at[buffer][from..from + len]) } }
+    out
+}
+
 fn pack(format: str, data: Vec<u8>) -> Vec<u8> {
     let whole = std.compress.gzip.compress(data)
     if format == "gzip" { return whole }

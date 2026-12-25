@@ -54,6 +54,18 @@ platform(ImageBitmap);
 const bitmap = (hold) => { const b = host.create(ImageBitmap.prototype); BITMAP.set(b, hold); return b; };
 const cloneBefore = host.cloneKnown;
 host.cloneKnown = (v) => IMAGE.has(v) ? new ImageData(v.data.slice(), v.width, v.height, { colorSpace: v.colorSpace }) : BITMAP.has(v) ? bitmap(BITMAP.get(v)) : cloneBefore(v);
+host.isBitmap = (v) => BITMAP.has(v);
+/** What makes the same picture in another machine: its pixels, how wide and high it is, and the space of its colors if a script made them. */
+host.imageParts = (v) => {
+  if (IMAGE.has(v)) return [v.data, v.width, v.height, v.colorSpace];
+  if (!BITMAP.has(v)) return undefined;
+  const { surface, w, h, tainted } = BITMAP.get(v); if (!w || tainted) throw fault("DataCloneError", w ? "An ImageBitmap with pixels of another origin could not be cloned." : "An ImageBitmap is detached and could not be cloned.");
+  return [new Uint8ClampedArray(host.readPixels(surface, 0, 0, w, h)), w, h, null];
+};
+host.makeImage = (data, w, h, colorSpace) => {
+  if (colorSpace !== null) return new ImageData(data, w, h, { colorSpace });
+  const surface = host.newSurface(w, h); host.putPixels(surface, data, [w, h, 0, 0, 0, 0, w, h]); return bitmap({ surface, w, h, tainted: false });
+};
 
 /** The picture of an `img` whose file is here. */
 const pictureOf = (e) => {

@@ -18,8 +18,8 @@ const portsIn = (transfer) => { const list = Array.isArray(transfer) ? transfer 
 const blobsIn = (text, sent) => { const out = []; if (host.blobs.size > 0) for (const [url] of text.matchAll(/blob:[^\s"'`\\)]+/g)) { const b = host.blobs.get(url); if (b !== undefined && !sent.has(url)) { sent.add(url); out.push([url, b]); } } return out; };
 const keepBlobs = (list, sent) => { for (const [url, b] of list) { sent.add(url); host.blobs.set(url, b); } };
 /** Sends to the other side; `note` is for what the scripts do not see. */
-const tell = (to, note, data, ports, sent) => {
-  host.sendTo(to, data, ports, { note, isWorker: true }, (items) => { const blobs = blobsIn(items, sent); if (blobs.length) host.sendTo(to, blobs, [], { note: "blobs", isWorker: true }); });
+const tell = (to, note, data, ports, sent, gifts = []) => {
+  host.sendTo(to, data, ports, { note, isWorker: true }, gifts, (items) => { const blobs = blobsIn(items, sent); if (blobs.length) host.sendTo(to, blobs, [], { note: "blobs", isWorker: true }); });
 };
 
 // The page's side
@@ -56,9 +56,9 @@ class Worker extends EventTarget {
     }
   }
   postMessage(data, transfer = undefined) {
-    const w = this.#link, ports = portsIn(transfer); if (windows.get(w.number) !== w) return;
-    if (w.queue === null) { tell({ window: w.number }, undefined, data, ports, w.sent); return; }
-    const copy = host.clone(data, ports); w.queue.push(() => tell({ window: w.number }, undefined, copy, ports, w.sent));
+    const w = this.#link, ports = portsIn(transfer), gifts = host.giftsIn(transfer); if (windows.get(w.number) !== w) return;
+    if (w.queue === null) { tell({ window: w.number }, undefined, data, ports, w.sent, gifts); return; }
+    const moved = [], copy = host.clone(data, ports, gifts, moved); w.queue.push(() => tell({ window: w.number }, undefined, copy, ports, w.sent, moved));
   }
   terminate() { if (this.#end()) ask("frameGone", { window: this.#link.number }); }
 }
@@ -86,7 +86,7 @@ host.beWorker = (owner) => {
     if (bytes === false) { ask("cancel", { id }); return null; } return bytes;
   };
   const { postMessage, close, importScripts } = {
-    postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent); },
+    postMessage(data, transfer = undefined) { if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present."); if (!isOver) tell(to, undefined, data, portsIn(transfer), sent, host.giftsIn(transfer)); },
     close() { if (!isOver) { note("close"); isOver = true; } },
     importScripts(...urls) {
       for (const url of urls.map((u) => host.resolve(String(u)))) {

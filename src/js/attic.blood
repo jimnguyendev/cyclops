@@ -4,16 +4,16 @@
 /// back: the memory of WebAssembly can only grow. The page keeps the worker for the next picture,
 /// which may come in an hour. Until then nobody can look at the bytes, because only a script can.
 ///
-/// So once nothing has run for a while they go into a file, which the system shows as memory, like
-/// the texts in `shelf.blood`. The first task after that gets them back before it begins.
+/// So once nothing has run for a while they go into a file, like the texts in `shelf.blood`. The
+/// first task after that gets them back before it begins.
 namespace cyclops.js
 
 /// To write a smaller one is not worth it.
 priv const LARGE: u64 = 8_000_000
 
-/// Buffer number `place`, whose bytes are at an address that belongs to a file.
+/// Buffer number `place`, whose bytes are in a file.
 @derive(Copy)
-struct Stored { place: u32, at: u64, len: u64 }
+struct Stored { place: u32, file: i32, len: u64 }
 
 /// The buffers that could go into a file.
 pub fn Vm.large_buffers(vm: Vm) -> Vec<u64> { [i for i in 0..vm.buffers.at.len() if vm.buffers.at[i].len() >= LARGE] }
@@ -21,9 +21,9 @@ pub fn Vm.large_buffers(vm: Vm) -> Vec<u64> { [i for i in 0..vm.buffers.at.len()
 /// All of buffer `i` is in `file`. Answers whether its memory is free now.
 pub fn Vm.store_buffer(mut vm: Vm, i: u64, file: i32) -> bool needs { Cpu } {
     let len = vm.buffers.at[i].len()
-    let at = Cpu.map(0, len, READS, PRIVATE_MAP, file, 0)
-    if at == 0 || at == std.u64.MAX { return false }
-    vm.stored.push(Stored { place: i.to_u32(), at, len })
+    let own = Cpu.keep(file)
+    if own == NO_FILE { return false }
+    vm.stored.push(Stored { place: i.to_u32(), file: own, len })
     vm.buffers.at[i] = []
     vm.memory -= std.num.min(len, vm.memory)
     vm.bulk -= std.num.min(len, vm.bulk)
@@ -36,10 +36,8 @@ pub fn Vm.store_buffer(mut vm: Vm, i: u64, file: i32) -> bool needs { Cpu } {
 /// Gets back what is in files. Whoever is about to run a script calls this first.
 fn Vm.fetch_buffers(mut vm: Vm) needs { Cpu } {
     for s in std.mem.take(mut vm.stored) {
-        let bytes: Vec<u8> = Vec.filled(s.len, 0)
-        let _ = Cpu.read(mut bytes[..], s.at, s.len)
-        let _ = Cpu.unmap(s.at, s.len)
-        vm.buffers.at[s.place.to_u64()] = move bytes
+        vm.buffers.at[s.place.to_u64()] = read_all(s.file, 0, s.len)
+        let _ = Cpu.close(s.file)
         vm.memory += s.len
         vm.bulk += s.len
         vm.live += s.len
@@ -52,11 +50,11 @@ fn Vm.note_waking(mut vm: Vm, by: str) { if !vm.stored.is_empty() && vm.woken_by
 
 /// Forgets buffer `place`, which nobody can reach any more.
 fn Vm.drop_stored(mut vm: Vm, place: u32) needs { Cpu } {
-    for s in vm.stored { if s.place == place { let _ = Cpu.unmap(s.at, s.len) } }
+    for s in vm.stored { if s.place == place { let _ = Cpu.close(s.file) } }
     vm.stored.retain { s => s.place != place }
 }
 
 fn Vm.clear_stored(mut vm: Vm) needs { Cpu } {
-    for s in vm.stored { let _ = Cpu.unmap(s.at, s.len) }
+    for s in vm.stored { let _ = Cpu.close(s.file) }
     vm.stored = []
 }

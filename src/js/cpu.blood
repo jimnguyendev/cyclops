@@ -13,6 +13,11 @@ pub shareable extern service Cpu {
     fn write(to: u64, @ptr words: [u32], len: u64) -> u64 = "memmove";
     fn write_bytes(to: u64, @ptr bytes: [u8], len: u64) -> u64 = "memmove";
     fn read(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memmove";
+    /// Files that stay open for a machine, see `shelf.blood`: a second number for one, its bytes, its end.
+    fn keep(file: i32) -> i32 = "dup";
+    fn write_at(file: i32, @ptr bytes: [u8], len: u64, from: i64) -> i64 = "pwrite";
+    fn read_at(file: i32, @ptr mut to: [u8], len: u64, from: i64) -> i64 = "pread";
+    fn close(file: i32) -> i32 = "close";
     /// Seconds and nanoseconds of the clock `which`.
     fn time(which: i32, @ptr mut to: [u64]) -> i32 = "clock_gettime";
     /// The address of something. `memmove` answers its first argument, and moves nothing here.
