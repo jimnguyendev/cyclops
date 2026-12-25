@@ -30,7 +30,7 @@ static void prepare(void **top, void (*body)(void *), void *about) {
   top[0] = (void *)body; top[1] = about; top[11] = (void *)cyv8_begin; /* x19, x20, x30 */
 }
 #elif defined(__x86_64__)
-#define SAVED 8 /* rbp, rbx, r12 to r15, where to go on, and one to keep the stack even */
+#define SAVED 9 /* rbp, rbx, r12 to r15, where to go on, and two so that a call finds the stack at a multiple of 16 */
 __asm__(".text\n.p2align 4\n.globl " NAME(cyv8_switch) "\n" NAME(cyv8_switch) ":\n"
         "pushq %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
         "movq %rsp, (%rdi)\n movq %rsi, %rsp\n"
