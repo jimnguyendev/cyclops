@@ -74,6 +74,9 @@ pub struct Made {
     saved: Vec<Saved>
     words: Vec<u32>
     downs: Vec<Down>
+    /// See `far.blood`, and how often each function was made part of another.
+    sites: Vec<Site>
+    copies: Map<u32, u32>
     versions: Map<u32, Vec<Version>>
     /// The targets of all jumps in the functions in `known`.
     targets: std.Set<u32>
@@ -111,6 +114,8 @@ struct Grow {
     open: Vec<u32>
     /// Whether nothing was made yet, so that every guess is the truth.
     is_first: bool
+    /// Whether this is the beginning of a function that was called just now.
+    is_called: bool
     /// Registers that this instruction uses besides those in `x`.
     ints: u32
     reals: u32
@@ -185,6 +190,13 @@ fn Grow.pause(mut g: Grow) -> bool {
     let at = g.c.b()
     g.cuts.push((at, id))
     false
+}
+
+/// Goes on with the same instruction in another way if the last comparison came out like that. For
+/// what is no surprise, like the end of a list. See `Way.Pause`.
+fn Grow.turn(mut g: Grow, when: u32) {
+    let id = g.new_exit(.Pause, g.before.twin())
+    g.cut(when, id)
 }
 
 /// Ends the piece at `pc`, to go on when somebody gets there.
@@ -550,7 +562,7 @@ priv fn new_piece(move m: Made, move x: Context, basis: u32, move below: Context
     let origin = m.space.used
     let before = x.twin()
     Grow {
-        m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move x, before: move before, basis, below: move below, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true
+        m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move x, before: move before, basis, below: move below, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, is_called: false
         ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: []
     }
 }
@@ -583,7 +595,7 @@ fn write_down(move m: Made, id: u64, move x: Context) -> Made needs { Cpu } {
 
 /// Makes the code behind exit `id`. The registers in `m.state` are those at the exit. If there is
 /// nothing to be made, the exit leads to the interpreter from now on.
-fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
+fn Vm.grow(mut vm: Vm, move m: Made, id: u32, low: u64) -> Made needs { Cpu } {
     let e = id.to_u64()
     let m = move m
     let way = m.exits[e].way
@@ -602,7 +614,6 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         m.is_full = true
     }
     if m.exits[e].way == Way.Leave { return move m }
-    let low = vm.base - context.levels[0].base.to_u64()
     for i in 0..context.items.len() {
         let hint = vm.read_item(context.items[i], low + i, m.state)
         context.items[i].hint = hint
@@ -618,7 +629,8 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
     while true {
         let need = vm.first_op(g.x.pc.to_u64()).needs_registers()
         g.begin(need)
-        if can_meet && g.m.targets.contains(g.x.pc) {
+        if g.is_called || (can_meet && g.m.targets.contains(g.x.pc)) {
+            g.is_called = false
             let level = g.x.level()
             vm.forget_unused(mut g.m, mut g.x, g.x.levels.len() - 1, g.x.pc)
             if g.join((level.base + vm.program.codes[level.code.to_u64()].slots).to_u64(), vm.epoch) { break }

@@ -298,6 +298,7 @@ pub fn Vm.delete(mut vm: Vm, target: Value, key: u32) -> bool needs { Cpu } fail
         if i < vm.objects[o].items.len() && !(vm.objects[o].items[i] is .Unset) {
             if vm.objects[o].item_flags & CONFIGURABLE == 0 { return false }
             vm.objects[o].items[i] = .Unset
+            vm.deletions += 1
             return true
         }
     }
@@ -305,6 +306,7 @@ pub fn Vm.delete(mut vm: Vm, target: Value, key: u32) -> bool needs { Cpu } fail
     if vm.spot(o, key) is .Some(found) {
         if found.flags & CONFIGURABLE == 0 { return false }
         vm.remove(o, found.slot.to_u64())
+        vm.deletions += 1
     }
     true
 }

@@ -26,6 +26,12 @@ enum What {
     Parent,
     /// `a instanceof b`.
     Inherits,
+    /// Property of `a` with this name, for the item with this number.
+    Named(u32, u32),
+    /// What `for...in` visits in `a`.
+    Names,
+    /// A regular expression that is written in the program.
+    Regex(u32),
     /// An operator on two values that are not objects.
     Binary(BinaryOp),
     /// The length of the string `a`.
@@ -128,6 +134,21 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             m.state[S_EPOCH] = vm.epoch.to_u64()
             return done is .Ok(true)
         },
+        .Named(key, to) => {
+            let found = vm.get_named_quietly(a, key)
+            if found is .Unset { return false }
+            vm.stack.at[low + to.to_u64()] = found
+            return true
+        },
+        .Names => {
+            m.state[S_NOTE] = (vm.deletions_for(a) & 0xffff_ffff).to_u64()
+            vm.names_quietly(a) ?? return false
+        },
+        .Regex(i) => {
+            let (body, flags) = vm.program.regexes[i.to_u64()]
+            let done: Result<Value, Throw> = try vm.new_regex(body, flags)
+            match done { .Ok(value) => value, .Err(_) => return false }
+        },
         .Inherits => .Bool(vm.inherits_quietly(a, b) ?? return false),
         .Binary(kind) => {
             let done: Result<Value, Throw> = try vm.binary(kind, a, b)
@@ -166,7 +187,11 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             // The arguments are in their slots.
             let at = low + ask.a_at
             if native is .Dom(f) && !vm.is_known_step(f, vm.stack.at[at + 2]) { return false }
-            if native is .Object(_) && !(vm.stack.at[at + 2] is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy)) { return false }
+            if native is .Object(f) && f != ObjectFn.Is {
+                let whose = if f is .HasOwnProperty | .PropertyIsEnumerable { a } else { vm.stack.at[at + 2] }
+                let is_fine = if f == ObjectFn.SetPrototypeOf { whose is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy) } else { vm.is_frank(whose) }
+                if !is_fine { return false }
+            }
             vm.stack.top = at + 2 + argc.to_u64()
             let done: Result<Value, Throw> = try vm.native(native, a, Args { from: at + 2, len: argc.to_u64() }, NONE)
             match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
@@ -298,6 +323,10 @@ fn Vm.grow_letter(vm: Vm, mut g: Grow, text: u64, key: u64, is_number: bool) -> 
 
 // Functions of the machine
 
+/// Whether an object says what it has without running a script, and without getting `name` and
+/// `length` only now, as a function does.
+priv fn Vm.is_frank(vm: Vm, value: Value) -> bool { value is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy | .Function { .. }) }
+
 /// Whether a call with these arguments does its work without ever running a script.
 priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
     let are_plain = true
@@ -317,7 +346,14 @@ priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
             .Slice | .Fill => are_plain,
             _ => false,
         },
-        .Object(f) => f == ObjectFn.SetPrototypeOf && items.len() == at + 4 && items[at + 2].kind == Kind.Thing && (items[at + 3].kind == Kind.Thing || items[at + 3].kind == Kind.Null),
+        .Object(f) => match f {
+            .SetPrototypeOf => items.len() == at + 4 && items[at + 2].kind == Kind.Thing && (items[at + 3].kind == Kind.Thing || items[at + 3].kind == Kind.Null),
+            .HasOwnProperty | .PropertyIsEnumerable => items.len() == at + 3 && are_plain && vm.is_frank(items[at].hint),
+            .HasOwn => items.len() == at + 4 && items[at + 3].kind != Kind.Thing && vm.is_frank(items[at + 2].hint),
+            .Keys | .GetPrototypeOf => items.len() == at + 3 && vm.is_frank(items[at + 2].hint),
+            .Is => items.len() == at + 4,
+            _ => false,
+        },
         // Any value can be a key, and is not asked anything.
         .Data(f) => match f {
             .MapGet | .MapHas | .MapSet | .MapDelete | .MapSize | .SetAdd | .SetHas | .SetDelete | .SetSize => items[at].kind == Kind.Thing,
@@ -370,7 +406,7 @@ fn Vm.grow_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bo
     g.ask(.Native(native, argc.to_u32()), at, at, .Slot)
     // Only what an array has in it can be different now, and nothing but `wrote` remembers that.
     g.wrote.clear()
-    if native is .Object(_) { g.forget_parents() }
+    if native is .Object(.SetPrototypeOf) { g.forget_parents() }
     g.x.items.truncate(at)
     g.x.items.push(NOWHERE)
     true

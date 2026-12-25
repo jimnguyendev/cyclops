@@ -36,6 +36,8 @@ priv fn Op.uses(op: Op) -> Option<Uses> {
         .SetLocal(s) | .ClearLocal(s) | .NewCell(s) => .Some(writes_one(s)),
         .BinSet(_, s) => .Some(writes_one(s.to_u32())),
         .GetIter(s) => .Some(Uses { writes: (s, 2), ..NOTHING }),
+        .ForInKeys(s) => .Some(Uses { writes: (s, 4), ..NOTHING }),
+        .StillThere(s) => .Some(Uses { reads: (s + 2, s + 3, NONE), writes: (0, 0) }),
         .IterNext(s) | .ForNext(s) | .IterRest(s) | .IterClose(s) | .IterCloseQuiet(s) => .Some(Uses { reads: (s, s + 1, NONE), writes: (0, 0) }),
         .Nop | .Int(_) | .Num(_) | .Big(_) | .Str(_) | .Sym(_) | .Undef | .Null | .Bool(_) | .This | .Pop | .Dup | .Dup2 | .Swap | .Rot3 | .Rot4 | .Renew(_)
         | .GetUp(_) | .SetUp(_) | .GetUpCheck(_) | .SetUpCheck(_) | .GetGlobal(_) | .GetGlobalOrUndef(_) | .SetGlobal(_) | .SetGlobalStrict(_) | .ThrowConst(_)
@@ -44,7 +46,7 @@ priv fn Op.uses(op: Op) -> Option<Uses> {
         | .NewObject | .NewArray | .ArrayPush | .ArrayHole | .ArraySpread | .DefField(_) | .DefMember(_) | .ObjectSpread | .ObjectRest | .Regex(_) | .TemplateObject(_) | .Concat(_) | .Closure(_) | .SetHome
         | .Not | .Negate | .ToNumber | .ToNumeric | .BitNot | .TypeOf | .Increase | .Decrease | .Bin(_) | .BinInt(_, _) | .GetThisField(_) | .PutField(_)
         | .Jump(_) | .JumpIfFalse(_) | .JumpIfTrue(_) | .JumpIfFalseKeep(_) | .JumpIfTrueKeep(_) | .JumpIfPresentKeep(_) | .JumpIfDefinedKeep(_) | .JumpIfMissing(_) | .JumpIfMissing2(_) | .JumpIfObjectKeep(_)
-        | .Call(_) | .CallSpread | .New(_) | .NewSpread | .GetParent | .Return | .Throw | .PushTry(_) | .PopTry | .ForInKeys | .NewTarget => .Some(NOTHING),
+        | .Call(_) | .CallSpread | .New(_) | .NewSpread | .GetParent | .Return | .Throw | .PushTry(_) | .PopTry | .NewTarget => .Some(NOTHING),
         _ => .None,
     }
 }
@@ -88,7 +90,7 @@ priv fn Vm.find_alive(vm: Vm, code: u32) -> Option<Alive> {
             let falls = !(op is .Jump(_) | .StepJump(_, _, _) | .Return | .Throw | .ThrowConst(_))
             for w in 0..wide { row[w] = if falls { words[after * wide + w] } else { 0 } }
             if op.target() is .Some(to) { add_row(mut row, words, (to.to_u64() - start) * wide) }
-            if op is .ForNext(_) && i + 2 <= size { add_row(mut row, words, (i + 2) * wide) }
+            if op is .ForNext(_) | .StillThere(_) && i + 2 <= size { add_row(mut row, words, (i + 2) * wide) }
             let uses = op.uses() ?? return .None
             for s in uses.writes.0..uses.writes.0 + uses.writes.1 { row[(s / 64).to_u64()] &= ~(1u64 << (s % 64).to_u64()) }
             for s in [uses.reads.0, uses.reads.1, uses.reads.2] { if s != NONE { row[(s / 64).to_u64()] |= 1u64 << (s % 64).to_u64() } }

@@ -769,7 +769,6 @@ fn Compiler.statement(mut c: Compiler, id: u32) fails { SyntaxError } {
         },
         .ForIn { declares, target, subject, body, names } => {
             c.expr(subject)?
-            let _ = c.emit(.ForInKeys)
             c.for_each(labels, declares, target, body, names, false, false)?
         },
         .ForOf { declares, target, subject, body, names, is_await } => {
@@ -796,8 +795,8 @@ fn Compiler.statement(mut c: Compiler, id: u32) fails { SyntaxError } {
 fn Compiler.for_each(mut c: Compiler, labels: Vec<u32>, declares: Option<Bind>, target: u32, body: u32, names: Span, closes: bool, is_await: bool) fails { SyntaxError } {
     let f = c.top()
     let before = c.fns[f].next_slot
-    let slot = c.slots(2)
-    let _ = c.emit(if is_await { .GetAsyncIter(slot) } else { .GetIter(slot) })
+    let slot = c.slots(if closes { 2 } else { 4 })
+    let _ = c.emit(if is_await { .GetAsyncIter(slot) } else if closes { .GetIter(slot) } else { .ForInKeys(slot) })
     let handler = if closes { c.emit(.PushTry(0)) } else { NONE }
     c.target(labels, true, true)
     let t = c.fns[f].targets.len() - 1
@@ -814,6 +813,10 @@ fn Compiler.for_each(mut c: Compiler, labels: Vec<u32>, declares: Option<Bind>, 
         let _ = c.emit(.ForNext(slot))
     }
     let out = c.emit(.Jump(0))
+    if !closes {
+        let _ = c.emit(.StillThere(slot))
+        let _ = c.emit(.Jump(top))
+    }
     let mark = c.open(names, NO_SPAN)?
     c.pattern(target, if declares is .Some(kind) && kind != Bind.Var { .Init } else { .Assign })?
     c.statement(body)?

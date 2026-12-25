@@ -296,7 +296,7 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
         }
     }
     // The names that functions answer for in their own way are plain properties once they are there.
-    let is_own_way = is_odd(key) && vm.objects[o].class is .Function { .. }
+    let is_own_way = is_odd(key) && match vm.objects[o].class { .Function { .. } | .Native(_) => true, _ => false }
     if is_own_way { vm.finish_function(id) }
     let place = (if is_own_way { vm.spot(o, key) } else { vm.look_up(id, key) }) ?? return .None
     if place.flags & ACCESSOR != 0 { return .None }
@@ -725,7 +725,7 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
     let .Function { code, home } = vm.objects[id.to_u64()].class else { return g.stop() }
     let c = code.to_u64()
     // Each cell takes a register, and there are not that many at once.
-    if g.x.levels.len() >= MAX_LEVELS || vm.program.codes[c].boxed.len() > 4 { return g.stop() }
+    if vm.program.codes[c].boxed.len() > 4 { return g.stop() }
     let slots = vm.program.codes[c].slots.to_u64()
     if at + slots + 8 > MAX_ITEMS { return g.stop() }
     if !vm.program.codes[c].is_strict {
@@ -765,10 +765,12 @@ fn Vm.grow_body(mut vm: Vm, mut g: Grow, id: u32, at: u64, argc: u64, is_new: bo
         g.ask(.Cell, slot, slot, .Int(r))
         g.x.items[slot] = item_of(.Cell, .Int(r), .Unset)
     }
+    let is_far = vm.is_far(mut g, code)
     vm.know_targets(mut g.m, code)
     let _ = g.m.targets.insert(g.x.pc)
     vm.forget_unused(mut g.m, mut g.x, g.x.levels.len() - 1, g.x.pc)
     g.x.levels.push(Running { code, base: from.to_u32(), back: g.x.pc, is_new })
+    if is_far { g.call_far(at) }
     g.x.pc = vm.program.codes[c].start
     true
 }

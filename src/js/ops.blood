@@ -185,8 +185,12 @@ pub enum Op {
     IterClose(u32),
     /// After an error, so errors of the iterator itself are dropped.
     IterCloseQuiet(u32),
-    /// object - array of its keys
-    ForInKeys,
+    /// object - ; fills four slots: an iterator over the names in it like `GetIter`, the object, and
+    /// how many properties had ever been deleted
+    ForInKeys(u32),
+    /// Skips the jump that follows if the name on top is still in the object of `ForInKeys`.
+    /// Otherwise takes it away.
+    StillThere(u32),
 
     InitialYield,
     Yield,

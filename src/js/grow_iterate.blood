@@ -45,7 +45,7 @@ fn Vm.grow_next(vm: Vm, mut g: Grow, at: u64, is_loop: bool) -> bool {
     g.c.ldr_x(T0, T1, g.m.map.items + 8)
     if n.to_u64() >= count {
         if index.1 { g.c.cmp_x(index.0, T0) } else { g.c.cmp_w(index.0, T0) }
-        g.check(cyclops.machine.LO)
+        g.turn(cyclops.machine.LO)
         g.x.items[at] = missing_item()
         if !is_loop { g.x.items.push(missing_item()) }
         return true
@@ -53,7 +53,8 @@ fn Vm.grow_next(vm: Vm, mut g: Grow, at: u64, is_loop: bool) -> bool {
     let hint = g.noted(W_ELEMENT, id, n.to_u32(), vm.objects[id.to_u64()].items[n.to_u64()])
     // A hole can stand for something in a prototype.
     if hint is .Unset { return g.stop() }
-    g.expect_below(index)
+    if index.1 { g.c.cmp_x(index.0, T0) } else { g.c.cmp_w(index.0, T0) }
+    g.turn(cyclops.machine.HS)
     g.c.ldr_x(T1, T1, g.m.map.items)
     g.go_along(T1, index, 4)
     let item = g.take_value(T1, 0, hint) ?? return g.pause()

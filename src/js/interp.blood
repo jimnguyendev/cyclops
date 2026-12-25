@@ -1039,9 +1039,19 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             },
             .IterClose(slot) => vm.close_iterator(slot)?,
             .IterCloseQuiet(slot) => { let _ = try vm.close_iterator(slot) },
-            .ForInKeys => {
-                let keys = vm.for_in_keys(vm.stack.at[vm.stack.len() - 1])?
-                vm.replace_top(1, keys)
+            .ForInKeys(slot) => {
+                let value = vm.stack.at[vm.stack.len() - 1]
+                let keys = vm.for_in_keys(value)?
+                let _ = vm.pop()
+                let at = vm.base + slot.to_u64()
+                vm.stack.at[at] = keys
+                vm.stack.at[at + 1] = .Number(0.0)
+                vm.stack.at[at + 2] = value
+                vm.stack.at[at + 3] = .Number(vm.deletions_for(value).to_f64())
+            },
+            .StillThere(slot) => {
+                let at = vm.base + slot.to_u64() + 2
+                if vm.stack.at[at + 1] is .Number(n) && n == vm.deletions.to_f64() || vm.is_still_there(vm.stack.at[at], vm.stack.at[vm.stack.len() - 1])? { vm.pc += 1 } else { let _ = vm.pop() }
             },
 
             .InitialYield => {
@@ -1447,6 +1457,24 @@ fn Vm.template_object(mut vm: Vm, i: u64) -> Value {
 }
 
 /// Everything `for...in` visits, as strings.
+/// What `for...in` compares later to see whether it has to look for its names again. An array loses
+/// elements in many ways, so there it always looks.
+fn Vm.deletions_for(vm: Vm, value: Value) -> i64 {
+    if value is .Object(id) && (vm.objects[id.to_u64()].class is .Array | .Arguments | .Typed { .. }) { -1 } else { vm.deletions.to_i64() }
+}
+
+/// Whether nobody has deleted this name since the loop began. A proxy is not asked again.
+fn Vm.is_still_there(mut vm: Vm, value: Value, name: Value) -> bool needs { Cpu } fails { Throw } {
+    let .Object(id) = value else { return true }
+    let at = id
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy { return true }
+        at = vm.objects[at.to_u64()].proto
+    }
+    let key = vm.to_key(name)?
+    vm.has(id, key)?
+}
+
 fn Vm.for_in_keys(mut vm: Vm, value: Value) -> Value needs { Cpu } fails { Throw } {
     if value is .Undefined | .Null { return vm.array([]) }
     let at = vm.to_object(value)?

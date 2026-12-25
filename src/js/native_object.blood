@@ -7,6 +7,8 @@ pub enum ObjectFn {
     Freeze, Seal, PreventExtensions, IsFrozen, IsSealed, IsExtensible, Is, HasOwn
     HasOwnProperty, IsPrototypeOf, PropertyIsEnumerable, ToString, ValueOf
     NewFunction, FunctionToString, Bind, Eval
+    /// `Function.prototype` itself.
+    Nothing
     Show, DefinePair
     ReflectDefine, ReflectOwnKeys, ReflectApply, ReflectConstruct, ReflectGet, ReflectSet, ReflectHas, ReflectDelete, ReflectSetPrototypeOf, ReflectPreventExtensions
 }
@@ -234,6 +236,7 @@ fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_targe
             let name = if vm.own(id, A_NAME)? is .Some(slot) && slot.value is .String(s) { vm.to_utf8(.String(s))? } else { "" }
             vm.str_("function ${name}() { [native code] }")
         },
+        .Nothing => .Undefined,
         .Bind => {
             let .Object(target) = this_ else { fail vm.type_error("Bind must be called on a function") }
             if !vm.is_function(this_) { fail vm.type_error("Bind must be called on a function") }

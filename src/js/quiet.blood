@@ -18,9 +18,13 @@ priv fn Vm.quiet_key(mut vm: Vm, key: Value) -> u32 {
 
 /// `value[key]`, or `Unset` if that is not so simple.
 fn Vm.get_quietly(mut vm: Vm, value: Value, key: Value) -> Value {
-    let .Object(id) = value else { return .Unset }
     let k = vm.quiet_key(key)
-    if k == NONE { return .Unset }
+    if k == NONE { .Unset } else { vm.get_named_quietly(value, k) }
+}
+
+/// The same for a key that is known.
+fn Vm.get_named_quietly(mut vm: Vm, value: Value, k: u32) -> Value {
+    let .Object(id) = value else { return .Unset }
     if vm.look_up(id, k) is .Some(place) {
         if place.holder == NONE { return .Undefined }
         if place.flags & ACCESSOR != 0 { return .Unset }
@@ -104,6 +108,68 @@ fn Vm.grow_get_any(mut vm: Vm, mut g: Grow, list: u64, key: u64, to: u64) -> boo
     g.x.items.truncate(to)
     g.x.items.push(Item { hint, ..NOWHERE })
     true
+}
+
+/// Checks for one place that have failed so often stand for as many kinds of objects there.
+priv const WILD: u32 = 16
+
+/// Whether so many kinds of objects come as item `i` to the instruction at `pc` that comparing
+/// their shapes one after the other makes no sense any more.
+fn Grow.is_wild(g: Grow, pc: u32, i: u64) -> bool { (g.m.failed.lookup(pc) ?? 0) >= WILD && g.x.items[i].hint is .Object(_) }
+
+/// Reads property `key` of item `i` for item `to`, which is the top or above it, for any object.
+fn Vm.grow_get_named(mut vm: Vm, mut g: Grow, i: u64, key: u32, to: u64, next: u32) -> bool {
+    if !g.settle(i) { return g.pause() }
+    let hint = vm.get_named_quietly(g.x.items[i].hint, key)
+    if hint is .Unset { return g.stop() }
+    g.ask(.Named(key, to.to_u32()), i, i, .Slot)
+    g.x.items.truncate(to)
+    g.x.items.push(Item { hint, ..NOWHERE })
+    g.x.pc = next
+    true
+}
+
+/// The names for `for (const x in object)`, as an array that nobody else sees, into item `at`. The
+/// three after it are the next index, the object, and what `Vm.deletions_for` says.
+fn Vm.grow_names(vm: Vm, mut g: Grow, at: u64) -> bool {
+    let i = g.height() - 1
+    if !g.settle(i) { return g.pause() }
+    if g.x.items[i].kind != Kind.Thing && g.x.items[i].kind != Kind.Undefined && g.x.items[i].kind != Kind.Null { return g.stop() }
+    let r = g.int()
+    g.ask(.Names, i, i, .Int(r))
+    g.x.items[at] = Item { sort: .List, ..item_of(.Thing, .Int(r), .Unset) }
+    g.x.items[at + 1] = whole_item(0)
+    let hint = vm.deletions_for(g.x.items[i].hint).to_f64()
+    g.move_item(i, at + 2)
+    g.x.items.truncate(i)
+    let note = g.int()
+    g.c.ldr_x(note, STATE, (S_NOTE * 8).to_u32())
+    g.x.items[at + 3] = item_of(.Int, .Int(note), .Number(hint))
+    true
+}
+
+/// Goes on with the name on top if nothing at all was deleted since the count in item `i`.
+fn Grow.still_there(mut g: Grow, i: u64) -> bool {
+    if !g.look_at(i) { return g.pause() }
+    if g.x.items[i].kind != Kind.Int || (g.x.items[i].hint is .Number(n) && n < 0.0) { return g.stop() }
+    let count = g.int_of(i)
+    g.c.ldr_x(T0, STATE, (S_DELETIONS * 8).to_u32())
+    g.c.cmp_w(count, T0)
+    let otherwise = g.leave_exit()
+    g.cut(cyclops.machine.NE, otherwise)
+    g.x.pc += 1
+    true
+}
+
+/// Everything that `for...in` visits, or `None` if a proxy has a say in it.
+fn Vm.names_quietly(mut vm: Vm, value: Value) -> Option<Value> needs { Cpu } {
+    let at = if value is .Object(id) { id } else { NONE }
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy { return .None }
+        at = vm.objects[at.to_u64()].proto
+    }
+    let names: Result<Value, Throw> = try vm.for_in_keys(value)
+    if names is .Ok(list) { .Some(list) } else { .None }
 }
 
 /// Puts the top value into item `list` at item `key`.

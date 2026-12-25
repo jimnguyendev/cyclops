@@ -141,13 +141,19 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     if vm.steps + 1 >= end || vm.frames.len() + 10 > MAX_FRAMES || vm.memory > vm.gc_at { return }
     let m = std.mem.take(mut vm.made) ?? return
     let low = vm.base - 2
+    // Where the part of the stack begins that belongs to the first function in machine code.
+    let bottom = low
     let first: Option<u32> = .None
+    m.state[S_DEPTH] = 0
     if rest is .Some(r) && vm.is_back(m, r) {
         first = .Some(vm.way_back(mut m, r))
         low = r.low
+        bottom = r.bottom
+        // The list of calls is still there.
+        m.state[S_DEPTH] = r.depth
         vm.frames.truncate(r.last + 1)
-        vm.base = low + 2
     }
+    m.state[S_DEEPEST] = std.num.min(MOST_CALLS, (MAX_FRAMES - vm.frames.len()) / 12)
     while vm.stack.at.len() < low + ROOM { vm.stack.grow() }
     if first is .None {
         first = vm.way_in(mut m, k, low)
@@ -161,9 +167,12 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     let id = (first ?? return).to_u64()
     let whose = vm.turn_to(MACHINE)
     vm.point(mut m, low)
+    let start = m.state[S_STACK] - low * VALUE_BYTES
+    m.state[S_END] = start + (vm.stack.at.len() - ROOM) * VALUE_BYTES
     let budget = std.num.min(end - vm.steps, 1_000_000_000)
     m.state[S_STEPS] = budget
     m.state[S_EPOCH] = vm.epoch.to_u64()
+    m.state[S_DELETIONS] = vm.deletions.to_u64()
     while true {
         if m.exits[id].way == Way.Leave { break }
         if m.exits[id].way is .Ask(n) {
@@ -178,13 +187,14 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
             } else { id = ask.otherwise.to_u64() }
         } else if m.exits[id].way != DONE {
             let _ = vm.turn_to(MAKING)
-            m = vm.grow(move m, id.to_u32())
+            m = vm.grow(move m, id.to_u32(), low)
             vm.turn_back(MACHINE)
             if m.exits[id].way == Way.Leave { break }
             m.exits[id].way = DONE
         }
         let target = m.space.at + m.exits[id].at * 4
         id = Cpu.enter(m.space.at + m.enter * 4, mut m.state[..], target)
+        low = (m.state[S_STACK] - start) / VALUE_BYTES
     }
     vm.turn_back(whose)
     let turns = budget - m.state[S_STEPS]
@@ -194,19 +204,21 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     let last = vm.frames.len() - 1
     let done: u64 = 0
     m.exits[id].taken += 1
+    vm.put_callers(m, bottom)
+    let is_called = m.state[S_DEPTH] > 0
     if m.exits[id].down != NONE {
         let down = m.exits[id].down.to_u64()
         done = m.downs[down].done.to_u64()
         vm.stack.top = low + m.downs[down].height.to_u64()
-        vm.go_on_at(m.downs[down].pc, m.downs[down].levels, low)
+        vm.go_on_at(m.downs[down].pc, m.downs[down].levels, low, is_called)
     } else if m.saved[m.exits[id].context.to_u64()].is_needed {
         let context = m.open(m.exits[id].context)
         done = context.done.to_u64()
-        vm.put_back(context, low, m.state)
+        vm.put_back(context, low, m.state, is_called)
         if m.exits[id].taken == OFTEN { m = write_down(move m, id, move context) }
     }
     vm.hot.skip = vm.pc
-    if turns < budget { vm.come_back(mut m, id, low, last) }
+    if turns < budget { vm.come_back(mut m, id, low, last, bottom) }
     if m.is_full { m = vm.start_over(move m) }
     vm.made = .Some(move m)
     vm.hot.entries[k].runs += 1
@@ -260,8 +272,11 @@ priv fn Made.begin_at(mut m: Made, x: Context, basis: u32, below: Context) -> u3
 struct Rest {
     exit: u32
     low: u64
-    /// The frame that the code was entered in.
+    /// The frame that the code was entered in, where its part of the stack begins, and how many calls
+    /// have waited, see `far.blood`.
     last: u64
+    bottom: u64
+    depth: u64
     frames: u64
     steps: u64
     /// Behind the instruction, and where the variables of its function begin.
@@ -272,7 +287,7 @@ struct Rest {
 }
 
 /// Notes that the code has stopped here, and after some times has it go on behind the instruction.
-priv fn Vm.come_back(mut vm: Vm, mut m: Made, id: u64, low: u64, last: u64) {
+priv fn Vm.come_back(mut vm: Vm, mut m: Made, id: u64, low: u64, last: u64, bottom: u64) {
     let op = vm.first_op(vm.pc)
     if op is .Return {
         // Whoever called this goes on in the interpreter. Often that is worth an entrance as well.
@@ -293,7 +308,7 @@ priv fn Vm.come_back(mut vm: Vm, mut m: Made, id: u64, low: u64, last: u64) {
         if after < vm.program.first.to_u64() || (vm.hot.heat.lookup(after.to_u32()) ?? 0) >= CLOSED { return }
         if !(vm.op_at(after) is .Machine(_)) { vm.open_entrance(after.to_u32()) }
     }
-    vm.hot.rest = .Some(Rest { exit: id.to_u32(), low, last, frames: vm.frames.len(), steps: vm.steps, after, base: vm.base, is_call: op is .Call(_) | .CallSpread | .New(_) | .NewSpread })
+    vm.hot.rest = .Some(Rest { exit: id.to_u32(), low, last, bottom, depth: m.state[S_DEPTH], frames: vm.frames.len(), steps: vm.steps, after, base: vm.base, is_call: op is .Call(_) | .CallSpread | .New(_) | .NewSpread })
 }
 
 /// How often an instruction must have stopped the code.
@@ -325,11 +340,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
     let base = x.level().base
     for i in base + slot..base + slot + count { x.items[i.to_u64()] = NOWHERE }
     // Whatever ran in between can have changed any object.
-    for i in 0..height {
-        x.items[i].shape = NONE
-        x.items[i].proto = NONE
-        if !(x.items[i].sort is .Code(_)) { x.items[i].sort = .Unsure }
-    }
+    for i in 0..height { x.items[i].forget() }
     m.exits[e].height = height.to_u32()
     m.exits[e].next = if m.can_carry(from) { m.begin_at(x, from, old) } else { m.begin_at(x, NONE, no_context()) }
     m.exits[e].next
@@ -343,7 +354,7 @@ fn Op.effect(op: Op) -> Option<(u32, u32, u32)> {
         | .GetGlobal(_) | .GetGlobalOrUndef(_) | .SetGlobal(_) | .SetGlobalStrict(_) | .GetField(_) | .GetFieldKeep(_) | .SetField(_) | .GetIndex | .GetIndexKeep | .SetIndex
         | .ToObject | .DeleteField(_) | .DeleteIndex | .GetPrivate(_) | .GetPrivateKeep(_) | .SetPrivate(_) | .HasPrivate(_) | .GetSuper | .ToKey | .NeedObject
         | .NewObject | .NewArray | .ArrayPush | .ArrayHole | .ArraySpread | .DefField(_) | .DefMember(_) | .ObjectSpread | .Regex(_) | .TemplateObject(_) | .Concat(_) | .Closure(_) | .SetHome
-        | .Not | .Negate | .ToNumber | .ToNumeric | .BitNot | .TypeOf | .Increase | .Decrease | .Bin(_) | .Call(_) | .CallSpread | .New(_) | .NewSpread | .ForInKeys | .NewTarget => .Some((1, 0, 0)),
+        | .Not | .Negate | .ToNumber | .ToNumeric | .BitNot | .TypeOf | .Increase | .Decrease | .Bin(_) | .Call(_) | .CallSpread | .New(_) | .NewSpread | .NewTarget => .Some((1, 0, 0)),
         .BinLocal(_, _) | .BinInt(_, _) | .GetLocalField(_, _) | .GetLocalFieldKeep(_, _) | .GetThisField(_) | .PutField(_) => .Some((2, 0, 0)),
         .BinLocals(_, _, _) | .BinLocalInt(_, _, _) => .Some((3, 0, 0)),
         .NewCell(s) | .RenewCell(s) => .Some((1, s, 1)),
@@ -351,6 +362,8 @@ fn Op.effect(op: Op) -> Option<(u32, u32, u32)> {
         .BinSet(_, to) => .Some((2, to.to_u32(), 1)),
         .BinLocalsTo(_, _, _, to) => .Some((4, to.to_u32(), 1)),
         .GetIter(s) | .IterNext(s) => .Some((1, s, 2)),
+        .ForInKeys(s) => .Some((1, s, 4)),
+        .StillThere(_) => .Some((2, 0, 0)),
         // Another item: the jump that follows is for when there is none.
         .ForNext(s) => .Some((2, s, 2)),
         _ => .None,
@@ -361,20 +374,22 @@ fn Op.effect(op: Op) -> Option<(u32, u32, u32)> {
 const DONE: Way = .Widen(NONE)
 
 /// Gives the interpreter its stack and its frames as if it had done all that itself.
-fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>) {
+fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>, is_called: bool) {
     for i in 0..x.items.len() {
         let value = vm.read_item(x.items[i], low + i, state)
         vm.stack.at[low + i] = value
     }
     vm.stack.top = low + x.items.len()
-    vm.go_on_at(x.pc, x.levels, low)
+    vm.go_on_at(x.pc, x.levels, low, is_called)
 }
 
-/// Has the interpreter go on at `pc`, in the functions that machine code was in.
-priv fn Vm.go_on_at(mut vm: Vm, pc: u32, levels: Vec<Running>, low: u64) {
-    for level in 1..levels.len() {
+/// Has the interpreter go on at `pc`, in the functions that machine code was in. `is_called` says that
+/// the interpreter does not know of the first one either.
+fn Vm.go_on_at(mut vm: Vm, pc: u32, levels: Vec<Running>, low: u64, is_called: bool) {
+    let first: u64 = if is_called { 0 } else { 1 }
+    for level in first..levels.len() {
         let last = vm.frames.len() - 1
-        vm.frames[last].pc = levels[level].back
+        vm.frames[last].pc = if level == 0 { vm.pc.to_u32() } else { levels[level].back }
         let base = low + levels[level].base.to_u64()
         let .Object(function) = vm.stack.at[base - 1] else { return }
         vm.frames.push(Frame {
@@ -428,6 +443,7 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
     c.add_i(T0, STATE, reals)
     for (r, u) in pairs(REALS) { if u < 32 { c.stp_d(r, u, T0, r * 8) } else { c.str_d(r, T0, r * 8) } }
     c.str_x(STEPS, STATE, (S_STEPS * 8).to_u32())
+    c.str_x(STACK, STATE, (S_STACK * 8).to_u32())
     c.mov_x(0, T1)
     for i in 0..6u32 { c.ldp_x(19 + 2 * i, 20 + 2 * i, cyclops.machine.SP, 16 * i) }
     c.add_i(cyclops.machine.SP, cyclops.machine.SP, 96)
@@ -440,7 +456,7 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
 
 priv fn no_code_yet(move space: Space, map: HeapMap, enter: u64, leave: u64, first: u64) -> Made {
     Made {
-        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], words: [], downs: [], versions: Map.new()
+        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], words: [], downs: [], sites: [], copies: Map.new(), versions: Map.new()
         targets: std.Set.new(), known: std.Set.new(), alive: Map.new(), failed: Map.new(), is_full: false
     }
 }

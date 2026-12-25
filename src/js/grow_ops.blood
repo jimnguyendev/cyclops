@@ -6,8 +6,6 @@
 /// is left to the interpreter: everything that makes an object, runs a getter or joins strings.
 namespace cyclops.js
 
-/// Functions inside functions, as far as they are put into one piece.
-priv const MAX_LEVELS: u64 = 12
 const MAX_ITEMS: u64 = 500
 
 /// The instruction at `pc` as it was before it became the entrance to machine code.
@@ -187,6 +185,14 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.ask(.Closure(code, base.to_u32()), h, h, .Int(r))
             g.x.items[h] = Item { sort: .Code(code), ..item_of(.Thing, .Int(r), .Unset) }
         },
+        .ForInKeys(s) => return vm.grow_names(mut g, base + s.to_u64()),
+        .StillThere(s) => return g.still_there(base + s.to_u64() + 3),
+        .Regex(i) => {
+            let r = g.int()
+            g.x.items.push(missing_item())
+            g.ask(.Regex(i), h, h, .Int(r))
+            g.x.items[h] = item_of(.Thing, .Int(r), .Unset)
+        },
         .NewArray => {
             let r = g.int()
             g.x.items.push(missing_item())
@@ -218,22 +224,29 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
         },
 
         .GetField(key) => {
+            if g.is_wild(pc, h - 1) { return vm.grow_get_named(mut g, h - 1, key, h - 1, pc + 1) }
             if vm.grow_getter(mut g, h - 1, key, false, pc + 1) is .Some(goes_on) { return goes_on }
             let item = vm.grow_field(mut g, h - 1, key) ?? return g.pause()
             g.x.items[h - 1] = item
         },
         .GetFieldKeep(key) => {
+            if g.is_wild(pc, h - 1) { return vm.grow_get_named(mut g, h - 1, key, h, pc + 1) }
             if vm.grow_getter(mut g, h - 1, key, true, pc + 1) is .Some(goes_on) { return goes_on }
             let item = vm.grow_field(mut g, h - 1, key) ?? return g.pause()
             g.x.items.push(item)
         },
         .GetLocalField(s, key) => {
+            if g.is_wild(pc, base + s.to_u64()) { return vm.grow_get_named(mut g, base + s.to_u64(), key, h, pc + 2) }
             if vm.grow_getter(mut g, base + s.to_u64(), key, true, pc + 2) is .Some(goes_on) { return goes_on }
             let item = vm.grow_field(mut g, base + s.to_u64(), key) ?? return g.pause()
             g.x.items.push(item)
             g.x.pc = pc + 2
         },
         .GetLocalFieldKeep(s, key) => {
+            if g.is_wild(pc, base + s.to_u64()) {
+                g.push_copy(base + s.to_u64())
+                return vm.grow_get_named(mut g, h, key, h + 1, pc + 2)
+            }
             let item = vm.grow_field(mut g, base + s.to_u64(), key) ?? return g.pause()
             g.push_copy(base + s.to_u64())
             g.x.items.push(item)
@@ -314,11 +327,11 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
         .New(argc) => return vm.grow_new(mut g, h - argc.to_u64() - 2, argc.to_u64()),
         .Return => {
             let last = g.x.levels.len() - 1
-            if last == 0 { return g.stop() }
             if g.x.levels[last].is_new {
                 if !g.settle(h - 1) { return g.pause() }
                 if g.x.items[h - 1].kind != Kind.Thing { g.push_copy(base - 2) }
             }
+            if last == 0 { return g.give_back() }
             g.x.pc = g.x.levels[last].back
             g.x.levels.truncate(last)
             g.move_item(g.height() - 1, base - 2)
