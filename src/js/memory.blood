@@ -6,17 +6,22 @@
 namespace cyclops.js
 
 /// How much garbage may gather before the next look: the square root of what a look goes through,
-/// times that of `EASE`. A small page looks every 48 MB. For a large one a look takes longer, so it
-/// gets more room, but not in proportion: 200 MB get 93 MB. This is the rule of Marisa Kirisame,
+/// times that of `EASE`. A small page looks every 16 MB. For a large one a look takes longer, so it
+/// gets more room, but not in proportion: 200 MB get 69 MB. This is the rule of Marisa Kirisame,
 /// Pranav Shenoy and Pavel Panchekha, "Optimal Heap Limits for Reducing Browser Memory Use" (2022).
 ///
+/// The two numbers are a trade. With 48 MB and an `EASE` of 43 the scripts of a large page took 7%
+/// less time, but the page a fifth more memory, and a page has many workers that each get this room.
+///
 /// Nobody looks into the bytes of buffers. So a worker with 250 MB of them and little else is
-/// looked through in a moment, and should not let them pile up: it looks every 12 MB.
-priv const EASE: f64 = 43.0e6
+/// looked through in a moment, and should not let them pile up.
+priv const EASE: f64 = 24.0e6
+priv const MANY_BYTES: u64 = 48_000_000
+priv const NEXT_BYTES: u64 = 12_000_000
 
 fn Vm.next_look(vm: Vm) -> u64 {
     let heap = vm.memory - std.num.min(vm.bulk, vm.memory)
-    let least = if vm.bulk > FIRST_GC { FIRST_GC / 4 } else { FIRST_GC }
+    let least = if vm.bulk > MANY_BYTES { NEXT_BYTES } else { FIRST_GC }
     vm.memory + std.num.max(least, std.f64.sqrt(heap.to_f64() * EASE).to_u64())
 }
 
