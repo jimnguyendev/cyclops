@@ -349,11 +349,11 @@ host.def(window, { matchMedia(q) { const l = host.create(MediaQueryList.prototyp
 host.setView = (change) => { const { width, height } = view; Object.assign(view, change); sheetChanges++; for (const l of queries) { const q = QUERY.get(l), now = mediaMatches(q.text); if (now !== q.was) { q.was = now; host.dispatch(l, host.trust(new MediaQueryListEvent("change", { media: q.text, matches: now }))); } } if (view.width !== width || view.height !== height) host.fire(window, "resize", {}); for (const e of host.byTag(document, "img")) if (host.hasAttr(e, "srcset") || host.isHtml(host.parent(e), "picture")) host.changeImage(e, false); };
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
 /** Read and kept, but nothing is done with them, or Chrome does not have them: a page that asks is better told no. */
-const UNDONE = new Set("background-blend-mode border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
+const UNDONE = new Set("border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
 const UNITS = /^(px|em|ex|ch|rem|vh|dvh|svh|lvh|vw|dvw|svw|lvw|vmin|vmax|pt|pc|in|cm|mm|q|fr|%|deg|rad|grad|turn|s|ms|x|dppx|dpi)?$/i;
 const CALLS = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax|repeat|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|url|(repeating-)?(linear|radial|conic)-gradient|image-set|translate([xyz]|3d)?|scale([xyz]|3d)?|rotate([xyz]|3d)?|skew[xy]?|matrix(3d)?|perspective|cubic-bezier|steps|linear|attr|counters?|blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|circle|ellipse|inset|polygon|path)$/i;
 /** Whether `property: value` is understood here. */
-const declares = (name, value) => {
+const declares = host.declares = (name, value) => {
   if (name.startsWith("--")) return true;
   value = value.trim().replace(/\s*!\s*important$/i, "");
   if (UNDONE.has(name.toLowerCase()) || value === "") return false;
@@ -497,7 +497,7 @@ const computedValue = (e, name, pseudo) => {
   if (NUMBERS[name] !== undefined && MATH.test(v)) { let n = lengthOf(v, null, size()); if (n !== null) { if (name === "z-index" || name === "order") n = Math.round(n); else if (name === "rotate") n = n * 180 / Math.PI; return +n.toFixed(5) + NUMBERS[name]; } }
   if (name === "color" || name.endsWith("-color") || name === "fill" || name === "stroke") {
     if (/^light-dark\(/i.test(v)) { const scheme = specified(e, "color-scheme"); v = split(v.slice(11, -1), ",")[/\bdark\b/.test(scheme) && !/\blight\b/.test(scheme) ? 1 : 0].trim(); }
-    if (v === "currentcolor" || v === "") return computedValue(e, "color", "");
+    if (/^(currentcolor)?$/i.test(v)) { const from = name === "color" ? host.parentElement(e) : e; return from === null ? "rgb(0, 0, 0)" : computedValue(from, "color", ""); }
     // Plain ones are done here; what is mixed, moved between spaces or worked out, on the other side.
     if (!v.includes("(") || /^(rgb|hsl)a?\((?!from\b)[^()]*\)$/i.test(v)) return colorOf(v) ?? v;
     const parent = name === "color" ? host.parentElement(e) : e, current = !/currentcolor/i.test(v) ? "black" : parent === null ? "black" : computedValue(parent, "color", "");

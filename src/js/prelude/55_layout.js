@@ -67,11 +67,15 @@ const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) |
 host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
-/** Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand. */
-host.reveal = (e, block, inline) => {
+/**
+ * Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand.
+ * With `isLoose`, what is sticky counts as being where it would be without that.
+ */
+host.reveal = (e, block, inline, isLoose = false) => {
+  const placeOf = (p) => { const r = host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
   if (boxOf(e) === undefined) return;
-  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = host.rectOf(e), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
-  const c = host.rectOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
+  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
+  const c = placeOf(null); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
 };
 /** Brings something into view that is not, into the middle. */
 host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > view.height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };

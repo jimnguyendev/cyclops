@@ -127,17 +127,18 @@ fn with_range(c: (f64, f64, f64), range: f64) -> (f64, f64, f64) {
     ((c.0 - low) * k, (c.1 - low) * k, (c.2 - low) * k)
 }
 
-/// What a page has set for all that it paints: how solid, how it meets what is there, its shadow.
-@derive(Copy)
-pub struct Look { pub alpha: f64 = 1.0, pub how: Blend = .Over, pub shadow: cyclops.css.Color = cyclops.css.CLEAR, pub blur: f64 = 0.0, pub dx: f64 = 0.0, pub dy: f64 = 0.0 }
+/// What a page has set for all that it paints: how solid, how it meets what is there, its shadow,
+/// and what changes it before all of that.
+pub struct Look { pub filters: Vec<Filter> = [], pub alpha: f64 = 1.0, pub how: Blend = .Over, pub shadow: cyclops.css.Color = cyclops.css.CLEAR, pub blur: f64 = 0.0, pub dx: f64 = 0.0, pub dy: f64 = 0.0 }
 
 /// Whether paint simply covers what is there.
-pub fn Look.is_plain(look: Look) -> bool { look.alpha >= 1.0 && look.how == Blend.Over && !look.has_shadow() }
+pub fn Look.is_plain(look: Look) -> bool { look.alpha >= 1.0 && look.how == Blend.Over && !look.has_shadow() && look.filters.is_empty() }
 
 fn Look.has_shadow(look: Look) -> bool { look.shadow.a > 0.0 && (look.blur > 0.0 || look.dx != 0.0 || look.dy != 0.0) }
 
 /// Fills a shape, its shadow first.
 pub fn Canvas.draw(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Look) {
+    if !look.filters.is_empty() { return c.draw_filtered(p, ink, even_odd, look) }
     if look.has_shadow() { c.draw_shadow(p, ink, even_odd, look) }
     match cover_of(p, c.area(), even_odd) {
         .Some(cover) => c.lay(cover, ink, look.alpha, look.how),

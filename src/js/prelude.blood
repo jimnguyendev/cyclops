@@ -1130,7 +1130,7 @@ const circle = host.circle = () => {
     *[Symbol.iterator]() { for (const r of refs) { const w = r.deref(); if (w === undefined) refs.delete(r); else yield w; } },
   };
 };
-const watchers = circle(), full = new Set(); // the second: those with something to tell
+const watchers = circle(), full = new Set(); host.isWatched = () => watchers.size > 0; // the second: those with something to tell
 const deliver = () => { const all = [...full].sort((a, b) => a.number - b.number); full.clear(); for (const w of all) w.flush(); };
 /** Tells the observers whose target contains `node`. `make` builds the record, only if needed. */
 const record = host.record = (type, node, make) => {
@@ -1232,7 +1232,9 @@ const childrenOf = host.children;
 const canHold = (p) => { const k = host.kind(p); return k === ELEMENT || k === DOCUMENT || k === FRAGMENT; };
 const customs = new Map(); // name -> definition
 /** What an element does by itself once it is in the document: scripts run, styles "load". */
-const inserted = (node) => { for (const e of host.special(node)) { if (host.name(e).includes("-")) { upgrade(e); react(e, "connectedCallback"); } else host.onInsert?.(e); } };
+const inserted = (node) => {
+  for (const e of host.special(node)) { const isOwn = host.name(e).includes("-"); if (isOwn || customs.size > 0 && host.attr(e, "is") !== null) { upgrade(e); react(e, "connectedCallback"); } if (!isOwn) host.onInsert?.(e); }
+};
 const removed = (node) => { if (customs.size > 0) for (const e of host.special(node)) react(e, "disconnectedCallback"); host.onRemove?.(node); };
 const leavers = new Set();
 /** `f` hears of every node that leaves the page. Listening costs time, so it only begins when somebody must know. */
@@ -1303,7 +1305,7 @@ const insert = host.put = (parent, child, before, method = "insertBefore") => {
   return place(parent, child, before === child ? host.next(child) : before);
 };
 /** Puts a node where it may go. */
-const place = (parent, child, before, isQuiet = false) => {
+const place = host.place = (parent, child, before, isQuiet = false) => {
   const isMany = host.kind(child) === FRAGMENT, nodes = isMany ? childrenOf(child) : [child];
   if (isMany && nodes.length > 0 && (ranges.size > 0 || iterators.size > 0)) for (const n of nodes) left(child, n);
   if (isMany && nodes.length && watchers.size) record("childList", child, () => ({ removedNodes: list(nodes) }));
@@ -1627,7 +1629,7 @@ class Element extends Node {
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
   get scrollTop() { return SCROLL.get(this)?.[1] ?? 0; } set scrollTop(v) { host.scrollElement(this, undefined, +v || 0); } get scrollLeft() { return SCROLL.get(this)?.[0] ?? 0; } set scrollLeft(v) { host.scrollElement(this, +v || 0, undefined); }
   scroll(...a) { this.scrollTo(...a); } scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollElement(this, x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); } scrollBy(x, y) { if (isObject(x)) { y = x.top ?? 0; x = x.left ?? 0; } this.scrollTo(this.scrollLeft + x, this.scrollTop + y); }
-  scrollIntoView(how = undefined) { const o = isObject(how) ? how : {}, at = (v, usual) => /^(start|center|end|nearest)$/.test(v) ? v : usual; host.reveal(this, how === false ? "end" : at(o.block, "start"), at(o.inline, "nearest")); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
+  scrollIntoView(how = undefined) { const o = isObject(how) ? how : {}, at = (v, usual) => /^(start|center|end|nearest)$/.test(v) ? v : usual; host.reveal(this, how === false ? "end" : at(o.block, "start"), at(o.inline, "nearest"), true); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
   requestFullscreen() { return Promise.resolve(); } requestPointerLock() {} setPointerCapture() {} releasePointerCapture() {} hasPointerCapture() { return false; }
   animate(frames, options) { return host.animation(this, options); } getAnimations() { return []; }
 }
@@ -2618,11 +2620,11 @@ host.def(window, { matchMedia(q) { const l = host.create(MediaQueryList.prototyp
 host.setView = (change) => { const { width, height } = view; Object.assign(view, change); sheetChanges++; for (const l of queries) { const q = QUERY.get(l), now = mediaMatches(q.text); if (now !== q.was) { q.was = now; host.dispatch(l, host.trust(new MediaQueryListEvent("change", { media: q.text, matches: now }))); } } if (view.width !== width || view.height !== height) host.fire(window, "resize", {}); for (const e of host.byTag(document, "img")) if (host.hasAttr(e, "srcset") || host.isHtml(host.parent(e), "picture")) host.changeImage(e, false); };
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
 /** Read and kept, but nothing is done with them, or Chrome does not have them: a page that asks is better told no. */
-const UNDONE = new Set("background-blend-mode border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
+const UNDONE = new Set("border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
 const UNITS = /^(px|em|ex|ch|rem|vh|dvh|svh|lvh|vw|dvw|svw|lvw|vmin|vmax|pt|pc|in|cm|mm|q|fr|%|deg|rad|grad|turn|s|ms|x|dppx|dpi)?$/i;
 const CALLS = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax|repeat|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|url|(repeating-)?(linear|radial|conic)-gradient|image-set|translate([xyz]|3d)?|scale([xyz]|3d)?|rotate([xyz]|3d)?|skew[xy]?|matrix(3d)?|perspective|cubic-bezier|steps|linear|attr|counters?|blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|circle|ellipse|inset|polygon|path)$/i;
 /** Whether `property: value` is understood here. */
-const declares = (name, value) => {
+const declares = host.declares = (name, value) => {
   if (name.startsWith("--")) return true;
   value = value.trim().replace(/\s*!\s*important$/i, "");
   if (UNDONE.has(name.toLowerCase()) || value === "") return false;
@@ -2766,7 +2768,7 @@ const computedValue = (e, name, pseudo) => {
   if (NUMBERS[name] !== undefined && MATH.test(v)) { let n = lengthOf(v, null, size()); if (n !== null) { if (name === "z-index" || name === "order") n = Math.round(n); else if (name === "rotate") n = n * 180 / Math.PI; return +n.toFixed(5) + NUMBERS[name]; } }
   if (name === "color" || name.endsWith("-color") || name === "fill" || name === "stroke") {
     if (/^light-dark\(/i.test(v)) { const scheme = specified(e, "color-scheme"); v = split(v.slice(11, -1), ",")[/\bdark\b/.test(scheme) && !/\blight\b/.test(scheme) ? 1 : 0].trim(); }
-    if (v === "currentcolor" || v === "") return computedValue(e, "color", "");
+    if (/^(currentcolor)?$/i.test(v)) { const from = name === "color" ? host.parentElement(e) : e; return from === null ? "rgb(0, 0, 0)" : computedValue(from, "color", ""); }
     // Plain ones are done here; what is mixed, moved between spaces or worked out, on the other side.
     if (!v.includes("(") || /^(rgb|hsl)a?\((?!from\b)[^()]*\)$/i.test(v)) return colorOf(v) ?? v;
     const parent = name === "color" ? host.parentElement(e) : e, current = !/currentcolor/i.test(v) ? "black" : parent === null ? "black" : computedValue(parent, "color", "");
@@ -3090,11 +3092,15 @@ const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) |
 host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
-/** Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand. */
-host.reveal = (e, block, inline) => {
+/**
+ * Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand.
+ * With `isLoose`, what is sticky counts as being where it would be without that.
+ */
+host.reveal = (e, block, inline, isLoose = false) => {
+  const placeOf = (p) => { const r = host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
   if (boxOf(e) === undefined) return;
-  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = host.rectOf(e), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
-  const c = host.rectOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
+  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
+  const c = placeOf(null); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
 };
 /** Brings something into view that is not, into the middle. */
 host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > view.height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
@@ -3271,7 +3277,10 @@ class Range extends AbstractRange {
   getClientRects() {
     host.layOut(); const out = [], s = stateOf(this), common = commonOf(s), isEmpty = this.collapsed;
     const walk = (n) => {
-      if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity; for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at) - t.at, b = Math.min(end, t.at + t.length) - t.at; if (b < a || (b === a && !isEmpty)) continue; const each = t.width / Math.max(1, t.length); out.push(host.seenRect(n, t.x + a * each, t.y, (b - a) * each, t.height)); } return; }
+      if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity, box = host.parentElement(n);
+        // Text of a drawing has no lines, only the box of the element that it is in.
+        if (box instanceof SVGElement && host.space(box) !== 0) { const r = host.rectOf(box), each = r.width / Math.max(1, host.data(n).length); if (r.width > 0) out.push(new DOMRect(r.x + from * each, r.y, (Math.min(end, host.data(n).length) - from) * each, r.height)); return; }
+        for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at) - t.at, b = Math.min(end, t.at + t.length) - t.at; if (b < a || (b === a && !isEmpty)) continue; const each = t.width / Math.max(1, t.length); out.push(host.seenRect(n, t.x + a * each, t.y, (b - a) * each, t.height)); } return; }
       for (const c of childrenOf(n)) { if (n === common && (n === s.a && indexOf(c) < s.i || n === s.b && indexOf(c) >= s.j)) continue; if (host.kind(c) === ELEMENT && !holds(c, s.a) && !holds(c, s.b) && host.hasBox(c) && touches(s, c)) out.push(host.rectOf(c)); else walk(c); }
     };
     walk(common); return out;
@@ -3951,13 +3960,13 @@ const STATE_OF = {
   lineCap: ["butt", oneOf("butt", "round", "square")], lineJoin: ["miter", oneOf("round", "bevel", "miter")],
   globalCompositeOperation: ["source-over", oneOf("source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity")],
   font: ["10px sans-serif", font], textAlign: ["start", oneOf("start", "end", "left", "right", "center")], textBaseline: ["alphabetic", oneOf("top", "hanging", "middle", "alphabetic", "ideographic", "bottom")],
-  direction: ["inherit", oneOf("ltr", "rtl", "inherit")], filter: ["none", text], letterSpacing: ["0px", text], wordSpacing: ["0px", text], fontKerning: ["auto", oneOf("auto", "normal", "none")],
+  direction: ["inherit", oneOf("ltr", "rtl", "inherit")], filter: ["none", (v) => host.declares("filter", v = String(v)) && !/^\s*(inherit|initial|unset|revert(-layer)?)?\s*$/i.test(v) ? v : undefined], letterSpacing: ["0px", text], wordSpacing: ["0px", text], fontKerning: ["auto", oneOf("auto", "normal", "none")],
   imageSmoothingEnabled: [true, (v) => !!v], imageSmoothingQuality: ["low", oneOf("low", "medium", "high")],
 };
 const FIRST = {}; for (const k in STATE_OF) FIRST[k] = STATE_OF[k][0];
 /** `look` and `pencil` are what the natives take, worked out again after a change. `clips` counts the clips of the surface. */
 const fresh = () => ({ values: { ...FIRST }, m: STILL, dash: [], clips: 1, look: undefined, pencil: undefined });
-const lookOf = (s) => { const v = s.values; return s.look ??= [v.globalAlpha, v.globalCompositeOperation, v.shadowBlur, v.shadowOffsetX, v.shadowOffsetY, v.shadowColor, v.imageSmoothingEnabled]; };
+const lookOf = (s) => { const v = s.values; return s.look ??= [v.globalAlpha, v.globalCompositeOperation, v.shadowBlur, v.shadowOffsetX, v.shadowOffsetY, v.shadowColor, v.imageSmoothingEnabled, v.filter, v.filter === "none" ? 0 : sizeOf(v.font)]; };
 const pencilOf = (s) => { const v = s.values; return s.pencil ??= [v.lineWidth, ["miter", "round", "bevel"].indexOf(v.lineJoin), ["butt", "round", "square"].indexOf(v.lineCap), v.miterLimit, v.lineDashOffset, ...(s.dash.some((n) => n > 0) ? s.dash : [])]; };
 /** A colour or a list for the natives. A pattern of pixels that may not be read taints the canvas. */
 const inkOf = (c, v) => { if (typeof v === "string") return v; const ink = INK.get(v); if (ink.tainted) c.hold.tainted = true; return ink.list; };
@@ -6424,36 +6433,95 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
   const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
-  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.body : parent), nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
-  for (const x of host.query(f, "script", true)) host.started.drop(x); for (const n of nodes) host.put(parent, n, before);
+  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
+  if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
+  const nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
+  for (const n of nodes) host.put(parent, n, before);
 };
 const runInFrame = (doc, text) => { const w = host.infoOf(doc).window; try { new Function("window", "self", "document", "location", "parent", "top", text)(w, w, doc, w.location, window, window); } catch (e) { host.report(e); } };
 const WRITTEN = field(), WRITING = field();
 /** `document.open()` empties the page, unless the page is still being read. */
-host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); if (doc === document) { info.ready = "loading"; isLoaded = false; } };
+host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); if (doc === document) { read = tape.length; unread.clear(); info.ready = "loading"; isLoaded = false; } };
 /** `document.close()`: what was written is the whole page now, and it says so once more. */
 host.closeDocument = (doc) => { if (!WRITING.has(doc)) return; WRITING.drop(doc); if (doc !== document) return; later(() => { ready("interactive"); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); finishLoad(); }); };
 const ready = (state) => { info.ready = state; host.fire(document, "readystatechange", {}); };
 const finishLoad = () => { if (isLoaded || loadBlockers > 0) return; isLoaded = true; ready("complete"); ask("loaded", {}); host.fire(window, "load", {}); host.fire(window, "pageshow", { persisted: false }, window.PageTransitionEvent); ask("afterLoad", {}); };
+/*
+ * The page came in one piece, but a script must see it as read up to its own end. So what comes after
+ * the first script that holds up the reading is taken out and kept on a tape, and comes back in the
+ * order of the page, up to the next script each time.
+ */
+const tape = [], unread = new Set(), untilRead = [], queue = [], texts = new Map(); let read = 0;
+/** What stands for a script in the page itself: the script, or the element in whose shadow it is. */
+const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(s)) s = h; return s; };
+/** Takes out what comes after the first of `scripts` below `top`, in order: [the node it belongs in, itself]. `isPast` takes all. */
+const cut = (top, scripts, isPast, into = top) => {
+  const ends = new Set(scripts.map(placeOf)), ways = new Set(), out = [];
+  for (const e of ends) for (let n = host.parent(e); n !== null && !ways.has(n); n = host.parent(n)) ways.add(n);
+  const walk = (parent) => { for (const c of host.childrenOf(parent)) {
+    if (isPast) { host.detach(c); out.push([parent === top ? into : parent, c]); unread.add(c); } else if (ends.has(c)) { isPast = true; continue; }
+    if (ways.has(c) && !ends.has(c)) walk(c);
+  } };
+  if (isPast || ends.size > 0) walk(top);
+  return out;
+};
+/** Observers hear of each node by itself, as when a page comes in slowly. */
+const bring = (parent, node) => { const kids = host.isWatched() && host.kind(node) === 1 && host.name(node) !== "script" ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); host.place(parent, node, null); for (const c of kids) bring(node, c); };
+/** Reads on until `node` is there, or to the end. */
+const readTo = (node) => {
+  if (node !== undefined && !unread.has(node)) return;
+  while (read < tape.length) { const [parent, c] = tape[read]; tape[read++] = undefined; unread.delete(c); bring(parent, c); if (c === node) break; }
+  for (const item of untilRead.splice(0)) if (unread.has(item[0])) untilRead.push(item); else later(item[1]);
+  host.runJobs();
+};
+const whenRead = (s, f) => { const e = placeOf(s); if (unread.has(e)) untilRead.push([e, f]); else f(); };
+/** A script that holds up the reading, until it is here and has run. */
+const holds = (s) => kindOf(s) === "classic" && (!has(s, "nomodule") || host.noModules) && (has(s, "src") ? !has(s, "async") && !has(s, "defer") : childText(s) !== "");
+const askFor = (s) => { host.started.set(s, true); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); } };
+/** How much of the tape and of the queue the script that runs has written itself. `undefined`: none may. */
+let ahead;
+const whileReading = (f) => { ahead = info.ready === "loading" ? { nodes: 0, scripts: 0 } : undefined; try { f(); } finally { ahead = undefined; } };
+/** After a script from elsewhere, what is written waits like the rest of the page. */
+const keepBack = (f, parent) => {
+  const all = host.query(f, "script", true).filter(holds), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => has(s, "src")); if (from < 0) return;
+  const scripts = all.slice(from); scripts.forEach(askFor); const rest = cut(f, scripts, isPast, parent);
+  tape.splice(read + ahead.nodes, 0, ...rest); ahead.nodes += rest.length; queue.splice(ahead.scripts, 0, ...scripts); ahead.scripts += scripts.length;
+};
+/** Style sheets are asked for before the page is read up to them. */
+const early = new Set();
+
 /** Runs the page: its scripts in their order, then the events that say it is there. */
 const start = () => {
   host.setTarget(info.url);
-  for (const e of host.query(document, "link, iframe, img", true)) host.onInsert(e);
+  for (const e of host.query(document, "link", true)) { loadStyle(e); early.add(e); }
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
-  const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [], texts = new Map();
+  const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [];
   for (const s of all) {
     const kind = kindOf(s); if (kind === "importmap") { host.started.set(s, true); host.importMap(childText(s)); continue; }
     if (kind === "data" || (kind === "classic" && has(s, "nomodule") && !host.noModules)) { host.started.set(s, true); continue; }
     if (kind === "module") { host.started.set(s, true); if (has(s, "async")) { runModule(s); continue; } host.prepareModule(s); deferred.push(s); continue; }
-    if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => { finish(s, text, url); pendingLoad(-1); }); continue; }
-    (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); }
+    if (!has(s, "src") && childText(s) === "") continue;
+    if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => whenRead(s, () => { finish(s, text, url); pendingLoad(-1); })); continue; }
+    (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); askFor(s);
   }
+  tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
+  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
   // One after the other. A promise would let page code that patches Promise see this, so it steps by hand.
-  const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
+  const interactive = () => { if (info.ready !== "loading") return; readTo(); info.ready = "interactive"; host.fire(document, "readystatechange", {}); };
+  queue.push(...blocking, ...deferred); const isLate = new Set(deferred), step = () => {
+    while (queue.length) {
+      const s = queue.shift(), waits = texts.get(s); if (s === deferred[0]) interactive(); else readTo(placeOf(s));
+      if (kindOf(s) === "module") { runModule(s, step); return; }
+      if (!host.isConnected(s) && !isLate.has(s)) continue;
+      if (waits === undefined) { whileReading(() => runScript(s, source(s), info.url, true)); continue; }
+      texts.delete(s); waits.then(([text, url]) => { whileReading(() => finish(s, text, url)); later(step); }); return;
+    }
+    interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0);
+  };
   step();
 };
 /** Who the browser is, and who a client wants it to be. */

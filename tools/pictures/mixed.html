@@ -1,0 +1,11 @@
+<!doctype html><style>body{margin:0;width:600px;background:#dfe}section{height:100px}div{float:left;width:50px;height:40px;margin:5px;background-color:#c63;background-image:linear-gradient(90deg,#fff,#06c),linear-gradient(#0a0,#ff0)}canvas{display:block;clear:both}</style><body><section id="s"></section><canvas id="c" width="600" height="280"></canvas><script>
+for (const m of ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "saturation", "color", "luminosity", "multiply, normal", "normal, difference"]) { const d = document.createElement("div"); d.style.backgroundBlendMode = m; s.append(d); }
+const x = c.getContext("2d");
+["none", "blur(4px)", "grayscale(1)", "sepia(.8) contrast(1.5)", "drop-shadow(6px 6px 3px red)", "hue-rotate(90deg)", "invert(1)", "brightness(.5) blur(1px)"].forEach((f, i) => {
+  const X = 10 + i % 4 * 145, Y = 10 + (i >> 2) * 85; x.filter = f; x.fillStyle = "#2a7de1"; x.fillRect(X, Y, 60, 60); x.fillStyle = "#e0a020"; x.beginPath(); x.arc(X + 90, Y + 30, 28, 0, 7); x.fill();
+});
+x.filter = "blur(2px)"; x.shadowColor = "rgba(0,0,0,.6)"; x.shadowOffsetX = x.shadowOffsetY = 10; x.fillStyle = "green"; x.fillRect(10, 190, 80, 60); x.shadowColor = "transparent";
+x.save(); x.beginPath(); x.rect(140, 185, 50, 80); x.clip(); x.fillStyle = "purple"; x.fillRect(130, 195, 100, 50); x.restore();
+x.globalAlpha = .5; x.filter = "saturate(3)"; const g = x.createLinearGradient(260, 0, 380, 0); g.addColorStop(0, "#a66"); g.addColorStop(1, "#66a"); x.fillStyle = g; x.fillRect(260, 190, 120, 60);
+x.globalAlpha = 1; x.filter = "invert(1)"; x.drawImage(c, 0, 0, 150, 75, 420, 190, 150, 75);
+</script>

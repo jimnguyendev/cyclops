@@ -10,18 +10,19 @@ fn Layout.word(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -
 fn Layout.color_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: u32) -> cyclops.css.Color {
     let v = l.styles.specified(doc, node, name)
     if s.colors.lookup(v) is .Some(known) { return known }
-    let text = l.styles.words.text(v)
+    let text = l.styles.words.text(v).clone()
+    let is_double = text.starts_with("light-dark(")
+    if is_double {
+        let both = cyclops.css.split(text[11..text.len() - 1], ',')
+        if both.len() == 2 { text = both[if l.styles.is_dark(doc, node) { 1u64 } else { 0 }].trim().clone() }
+    }
     if cyclops.html.lower(text) == "currentcolor" {
         if name != P_COLOR { return l.color_of(doc, mut s, node, P_COLOR) }
         let above = doc.above(node)
         return if above == NIL { cyclops.css.BLACK } else { l.color_of(doc, mut s, above, P_COLOR) }
     }
-    if text.starts_with("light-dark(") && l.styles.is_dark(doc, node) {
-        let both = cyclops.css.split(text[11..text.len() - 1], ',')
-        return if both.len() == 2 { cyclops.css.color(both[1].trim()) ?? cyclops.css.CLEAR } else { cyclops.css.CLEAR }
-    }
     let color = cyclops.css.color(text) ?? (if name == P_COLOR { cyclops.css.BLACK } else { cyclops.css.CLEAR })
-    s.colors.insert(v, color)
+    if !is_double { s.colors.insert(v, color) }
     color
 }
 
@@ -92,11 +93,21 @@ fn Layout.paint_frame(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
         if is_text_only { s.veiled.push(node) }
         if !is_text_only {
             let color = l.color_of(doc, mut s, node, P_BACKGROUND_COLOR)
+            // The layers mix with each other, but not with what is under the box.
+            let is_mixed = !(l.own_word(doc, node, "background-blend-mode") is "" | "normal" | "initial")
+            if is_mixed {
+                s.canvas.clip(given(r), SHARP, s.m)
+                s.canvas.open_layer(1.0)
+            }
             if color.a > 0.0 {
                 let room = l.room_of(doc, node, r, l.background_box(doc, node, 0, "background-clip"))
                 s.fill_with(room, if room.width == r.width && room.height == r.height { corners } else { corners.inside(room.x - r.x) }, .Plain(color))
             }
             l.paint_images(doc, mut s, node, r, corners)
+            if is_mixed {
+                s.canvas.close_layer()
+                s.canvas.unclip()
+            }
         }
     }
     if shadows != V_NONE { l.paint_shadows(doc, mut s, node, l.styles.words.text(shadows), r, corners, true) }

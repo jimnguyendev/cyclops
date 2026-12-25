@@ -5,12 +5,12 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
-        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
+        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
@@ -243,6 +243,10 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
         .UnmovedAt => {
             let at = vm.layout.unmoved(vm.document, node, (vm.to_number(b)?, vm.to_number(c)?))
             vm.array([.Number(at.0), .Number(at.1)])
+        },
+        .StuckBy => {
+            let by = vm.layout.stuck_by(vm.document, node, vm.node_of(b) ?? cyclops.dom.NIL)
+            vm.array([.Number(by.0), .Number(by.1)])
         },
         .ContentOf => {
             let size = vm.layout.content_size(vm.document, node)

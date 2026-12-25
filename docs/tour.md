@@ -193,6 +193,8 @@ The prelude is 600 KB, and running it takes 18 ms. So the build runs it once, V8
 
 Scripts run in the order of the document, then come `DOMContentLoaded` and `load`. An error ends one script and not the page.
 
+A script sees the page only as far as it has been read. In the head there is no `document.body` yet, and `body.append()` puts something before what follows. We parse the whole file at once, so everything after the first such script is taken out of the tree again and kept on a tape (`70_window.js`). Before each script the tape comes back up to that script. What a script writes with `document.write` goes to the front of the tape, and a script from elsewhere in it is waited for.
+
 For `cyclops fetch` the page has a clock of its own. When nothing is left to do but wait for a timer, the clock jumps to it. A page that waits five seconds is done at once. With `cyclops serve` the clock follows real time.
 
 ## 10. The debugger's protocol

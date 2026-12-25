@@ -12,6 +12,7 @@
 // The tests want to be at http://web-platform.test:8000 and a few more names, which no machine knows.
 // So this program is the server and the proxy in front of it in one, and nothing has to be set up.
 // Left out is what needs https, a program on the server (`.py`) or a person, and what is no standard yet.
+import { setMaxListeners } from "node:events";
 import { createServer } from "node:http";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
@@ -113,14 +114,19 @@ const results = from ? JSON.parse(readFileSync(from, "utf8")) : {}, queue = from
 const keep = () => { if (save) writeFileSync(save, JSON.stringify(results)); };
 /** Works on the tests of `queue` in some tabs of one browser. If it falls, each of them is a suspect. */
 async function work(queue, tabs, isSure) {
-  let b, c, opening; const open = async () => { b = await start("--proxy", `http://127.0.0.1:${server.address().port}`); b.child.stderr.resume(); const { child } = b; process.on("exit", () => child.kill()); c = await connect(b.url); };
-  await open(); await Promise.all(Array.from({ length: tabs }, async () => {
+  let b, c, opening; const open = async () => { b = await start("--proxy", `http://127.0.0.1:${server.address().port}`); b.child.stderr.resume(); const { child } = b; process.on("exit", () => child.kill()); c = await connect(b.url); setMaxListeners(0, c.ws); };
+  // A test that only waits needs no processor. After a second, another one begins beside it.
+  const lanes = new Set(); let waiting = 0; const lane = () => { const l = run().finally(() => lanes.delete(l)); lanes.add(l); };
+  const run = async () => {
     for (let path; (path = queue.shift()) !== undefined;) {
-      const mine = b, r = await Promise.race([runOne(c, path).catch((e) => ({ status: 9, message: String(e), tests: [] })), mine.ended.then((code) => ({ status: 9, message: `the browser has ended with ${code}`, tests: [], isEnd: true }))]);
-      if (r.isEnd) { if (isSure) { fallen++; console.log(`CRASHED ${path}: ${r.message}`); results[path] = r; } else suspects.push(path); if (b === mine) opening ??= open().finally(() => { opening = undefined; }); await opening; continue; }
+      let isSlow = false; const timer = setTimeout(() => { if (tabs > 1 && waiting < 24 && queue.length) { isSlow = true; waiting++; lane(); } }, 1000);
+      const mine = b, r = await Promise.race([runOne(c, path).catch((e) => ({ status: 9, message: String(e), tests: [] })), mine.ended.then((code) => ({ status: 9, message: `the browser has ended with ${code}`, tests: [], isEnd: true }))]).finally(() => { clearTimeout(timer); if (isSlow) waiting--; });
+      if (r.isEnd) { if (isSure) { fallen++; console.log(`CRASHED ${path}: ${r.message}`); results[path] = r; } else suspects.push(path); if (b === mine) opening ??= open().finally(() => { opening = undefined; }); await opening; if (isSlow) return; continue; }
       results[path] = r; if (++over % 500 === 0) { console.error(`${over}/${tests.length} in ${((Date.now() - begun) / 1000).toFixed(0)} s`); keep(); }
+      if (isSlow) return;
     }
-  }));
+  };
+  await open(); for (let i = 0; i < tabs; i++) lane(); while (lanes.size) await Promise.all(lanes);
   c.close(); b.child.kill(); await b.ended;
 }
 await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, () => work(queue, TABS, false))); if (suspects.length) await work(suspects, 1, true);

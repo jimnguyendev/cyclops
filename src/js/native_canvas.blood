@@ -251,10 +251,13 @@ fn Vm.matrix(vm: Vm, value: Value) -> cyclops.paint.Matrix needs { Engine } {
 fn nth(list: Vec<Value>, i: u64) -> Value { if i < list.len() { list[i] } else { .Undefined } }
 
 /// The settings of a context: how solid, how it meets what is there, blur, offsets and colour of
-/// the shadow, and then whether pictures are smoothed.
+/// the shadow, then whether pictures are smoothed, and filters with the size of the font.
 fn Vm.look(mut vm: Vm, value: Value) -> (cyclops.paint.Look, bool) needs { Engine } fails { Throw } {
     let l = vm.list_of(value)
+    let filters = vm.to_utf8(nth(l, 7))?
+    let size = vm.to_number(nth(l, 8))?
     let look = cyclops.paint.Look {
+        filters: if filters == "none" { [] } else { vm.layout.styles.filters(vm.document, filters, size, 1.0, cyclops.css.BLACK) }
         alpha: vm.to_number(nth(l, 0))?, how: cyclops.paint.blend_named(vm.to_utf8(nth(l, 1))?), blur: sane(vm.to_number(nth(l, 2))?)
         dx: sane(vm.to_number(nth(l, 3))?), dy: sane(vm.to_number(nth(l, 4))?), shadow: cyclops.css.color(vm.to_utf8(nth(l, 5))?) ?? cyclops.css.CLEAR
     }

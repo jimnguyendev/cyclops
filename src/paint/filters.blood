@@ -72,6 +72,29 @@ pub fn Canvas.filter_layer(mut c: Canvas, filters: Vec<Filter>) {
     c.put_back(area, s, .None)
 }
 
+/// Fills a shape on a sheet of its own, changes that, and paints it.
+fn Canvas.draw_filtered(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Look) {
+    let plain = Look { alpha: look.alpha, how: look.how, shadow: look.shadow, blur: look.blur, dx: look.dx, dy: look.dy }
+    let area = c.area()
+    // Paint from outside the canvas may come into it.
+    let more = std.f64.min(std.f64.ceil(reach_of(look.filters)), 2000.0) + 1.0
+    let far = more + std.f64.min(std.f64.ceil(std.f64.max(std.f64.abs(look.dx), std.f64.abs(look.dy)) + look.blur * 2.0), 2000.0)
+    let cover = cover_of(p, Rect { x: area.x - far, y: area.y - far, width: area.width + far * 2.0, height: area.height + far * 2.0 }, even_odd) ?? return c.draw(p, ink, even_odd, plain)
+    let (left, top) = (cover.left - more.to_i64(), cover.top - more.to_i64())
+    let (width, height) = (cover.width + more.to_u64() * 2, cover.height + more.to_u64() * 2)
+    let s = Cutting { width, height, pixels: Vec.with_capacity(width * height) }
+    for y in top..top + height.to_i64() { for x in left..left + width.to_i64() {
+        let k = cover.on(x, y)
+        s.pixels.push(if k <= 0.002 { 0 } else { dimmed(ink.at(x.to_f64() + 0.5, y.to_f64() + 0.5), (std.f32.min(k, 1.0) * 256.0 + 0.5).to_u32()) })
+    } }
+    for one in look.filters { s.change(one) }
+    let sheet = Picture { width, height, pixels: s.pixels.clone() }
+    let place = moved(left.to_f64(), top.to_f64())
+    let around = Path.new()
+    around.rect(Rect { x: left.to_f64(), y: top.to_f64(), width: width.to_f64(), height: height.to_f64() }, Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, false, 0.3)
+    c.draw(around, .Picture(Pattern { picture: sheet, back: place.inverse() ?? return, repeats_x: false, repeats_y: false, is_sharp: true }), false, plain)
+}
+
 /// Changes what is on the canvas under a shape already.
 pub fn Canvas.filter_under(mut c: Canvas, shape: Path, filters: Vec<Filter>) {
     let cover = cover_of(shape, c.area(), false) ?? return

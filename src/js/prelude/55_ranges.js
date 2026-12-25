@@ -99,7 +99,10 @@ class Range extends AbstractRange {
   getClientRects() {
     host.layOut(); const out = [], s = stateOf(this), common = commonOf(s), isEmpty = this.collapsed;
     const walk = (n) => {
-      if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity; for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at) - t.at, b = Math.min(end, t.at + t.length) - t.at; if (b < a || (b === a && !isEmpty)) continue; const each = t.width / Math.max(1, t.length); out.push(host.seenRect(n, t.x + a * each, t.y, (b - a) * each, t.height)); } return; }
+      if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity, box = host.parentElement(n);
+        // Text of a drawing has no lines, only the box of the element that it is in.
+        if (box instanceof SVGElement && host.space(box) !== 0) { const r = host.rectOf(box), each = r.width / Math.max(1, host.data(n).length); if (r.width > 0) out.push(new DOMRect(r.x + from * each, r.y, (Math.min(end, host.data(n).length) - from) * each, r.height)); return; }
+        for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at) - t.at, b = Math.min(end, t.at + t.length) - t.at; if (b < a || (b === a && !isEmpty)) continue; const each = t.width / Math.max(1, t.length); out.push(host.seenRect(n, t.x + a * each, t.y, (b - a) * each, t.height)); } return; }
       for (const c of childrenOf(n)) { if (n === common && (n === s.a && indexOf(c) < s.i || n === s.b && indexOf(c) >= s.j)) continue; if (host.kind(c) === ELEMENT && !holds(c, s.a) && !holds(c, s.b) && host.hasBox(c) && touches(s, c)) out.push(host.rectOf(c)); else walk(c); }
     };
     walk(common); return out;

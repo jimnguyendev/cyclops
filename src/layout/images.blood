@@ -130,8 +130,8 @@ fn Layout.position(mut l: Layout, doc: cyclops.dom.Document, text: str, width: f
 }
 
 /// Pictures behind a box, or the ones that say which parts of it show: a list of pictures, what
-/// the shorthand says besides, and sizes, places and repetitions.
-struct Pictures { all: Vec<str>, rest: str, sizes: str, places: str, repeats: str }
+/// the shorthand says besides, sizes, places, repetitions, and how they mix.
+struct Pictures { all: Vec<str>, rest: str, sizes: str, places: str, repeats: str, mixes: str = "" }
 
 fn Layout.masks(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<Pictures> {
     let one = l.styles.specified(doc, node, V_MASK_IMAGE)
@@ -153,13 +153,13 @@ fn Layout.paint_images(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
     if value == V_NONE || r.width <= 0.0 || r.height <= 0.0 { return }
     let pictures = Pictures {
         all: layers(l.styles.words.text(value)), rest: l.styles.words.text(l.styles.specified(doc, node, P_BACKGROUND_REST))
-        sizes: l.word(doc, node, "background-size"), places: l.word(doc, node, "background-position"), repeats: l.word(doc, node, "background-repeat")
+        sizes: l.word(doc, node, "background-size"), places: l.word(doc, node, "background-position"), repeats: l.word(doc, node, "background-repeat"), mixes: l.own_word(doc, node, "background-blend-mode")
     }
     l.paint_pictures(doc, mut s, node, pictures, r, corners)
 }
 
 fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, given_: Pictures, r: Rect, corners: cyclops.paint.Corners) {
-    let Pictures { all, rest, sizes, places, repeats } = given_
+    let Pictures { all, rest, sizes, places, repeats, mixes } = given_
     let look = l.look(doc, node)
     let inner = Rect { x: r.x + look.border.left, y: r.y + look.border.top, width: r.width - look.border.left - look.border.right, height: r.height - look.border.top - look.border.bottom }
     let is_round = !corners.is_sharp() || !s.m.is_upright()
@@ -185,10 +185,13 @@ fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
         let first = Rect { x: inner.x + x, y: inner.y + y, width, height }
         let (across, down) = (repeat != "no-repeat" && repeat != "repeat-y" && !repeat.starts_with("no-repeat "), repeat != "no-repeat" && repeat != "repeat-x" && !repeat.ends_with(" no-repeat"))
         let area = Rect { x: if across { r.x } else { first.x }, y: if down { r.y } else { first.y }, width: if across { r.width } else { width }, height: if down { r.height } else { height } }
+        let how = if mixes.is_empty() { cyclops.paint.Blend.Over } else { cyclops.paint.blend_named(pick(mixes, i)) }
         s.canvas.clip(given(edge), SHARP, s.m)
+        if how != cyclops.paint.Blend.Over { s.canvas.open_layer(1.0) }
         if url_of(all[i]) is .Some(url) {
             if l.photos.get_view(url) is .Some(photo) { s.lay(photo.picture, first, area, across, down, is_sharp) }
         } else { l.paint_gradient(doc, mut s, node, all[i], first, area, across, down) }
+        if how != cyclops.paint.Blend.Over { s.canvas.blend_layer(how) }
         s.canvas.unclip()
     }
     if is_round { s.canvas.unclip() }

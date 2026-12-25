@@ -183,36 +183,95 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
   const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
-  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.body : parent), nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
-  for (const x of host.query(f, "script", true)) host.started.drop(x); for (const n of nodes) host.put(parent, n, before);
+  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
+  if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
+  const nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
+  for (const n of nodes) host.put(parent, n, before);
 };
 const runInFrame = (doc, text) => { const w = host.infoOf(doc).window; try { new Function("window", "self", "document", "location", "parent", "top", text)(w, w, doc, w.location, window, window); } catch (e) { host.report(e); } };
 const WRITTEN = field(), WRITING = field();
 /** `document.open()` empties the page, unless the page is still being read. */
-host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); if (doc === document) { info.ready = "loading"; isLoaded = false; } };
+host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); if (doc === document) { read = tape.length; unread.clear(); info.ready = "loading"; isLoaded = false; } };
 /** `document.close()`: what was written is the whole page now, and it says so once more. */
 host.closeDocument = (doc) => { if (!WRITING.has(doc)) return; WRITING.drop(doc); if (doc !== document) return; later(() => { ready("interactive"); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); finishLoad(); }); };
 const ready = (state) => { info.ready = state; host.fire(document, "readystatechange", {}); };
 const finishLoad = () => { if (isLoaded || loadBlockers > 0) return; isLoaded = true; ready("complete"); ask("loaded", {}); host.fire(window, "load", {}); host.fire(window, "pageshow", { persisted: false }, window.PageTransitionEvent); ask("afterLoad", {}); };
+/*
+ * The page came in one piece, but a script must see it as read up to its own end. So what comes after
+ * the first script that holds up the reading is taken out and kept on a tape, and comes back in the
+ * order of the page, up to the next script each time.
+ */
+const tape = [], unread = new Set(), untilRead = [], queue = [], texts = new Map(); let read = 0;
+/** What stands for a script in the page itself: the script, or the element in whose shadow it is. */
+const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(s)) s = h; return s; };
+/** Takes out what comes after the first of `scripts` below `top`, in order: [the node it belongs in, itself]. `isPast` takes all. */
+const cut = (top, scripts, isPast, into = top) => {
+  const ends = new Set(scripts.map(placeOf)), ways = new Set(), out = [];
+  for (const e of ends) for (let n = host.parent(e); n !== null && !ways.has(n); n = host.parent(n)) ways.add(n);
+  const walk = (parent) => { for (const c of host.childrenOf(parent)) {
+    if (isPast) { host.detach(c); out.push([parent === top ? into : parent, c]); unread.add(c); } else if (ends.has(c)) { isPast = true; continue; }
+    if (ways.has(c) && !ends.has(c)) walk(c);
+  } };
+  if (isPast || ends.size > 0) walk(top);
+  return out;
+};
+/** Observers hear of each node by itself, as when a page comes in slowly. */
+const bring = (parent, node) => { const kids = host.isWatched() && host.kind(node) === 1 && host.name(node) !== "script" ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); host.place(parent, node, null); for (const c of kids) bring(node, c); };
+/** Reads on until `node` is there, or to the end. */
+const readTo = (node) => {
+  if (node !== undefined && !unread.has(node)) return;
+  while (read < tape.length) { const [parent, c] = tape[read]; tape[read++] = undefined; unread.delete(c); bring(parent, c); if (c === node) break; }
+  for (const item of untilRead.splice(0)) if (unread.has(item[0])) untilRead.push(item); else later(item[1]);
+  host.runJobs();
+};
+const whenRead = (s, f) => { const e = placeOf(s); if (unread.has(e)) untilRead.push([e, f]); else f(); };
+/** A script that holds up the reading, until it is here and has run. */
+const holds = (s) => kindOf(s) === "classic" && (!has(s, "nomodule") || host.noModules) && (has(s, "src") ? !has(s, "async") && !has(s, "defer") : childText(s) !== "");
+const askFor = (s) => { host.started.set(s, true); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); } };
+/** How much of the tape and of the queue the script that runs has written itself. `undefined`: none may. */
+let ahead;
+const whileReading = (f) => { ahead = info.ready === "loading" ? { nodes: 0, scripts: 0 } : undefined; try { f(); } finally { ahead = undefined; } };
+/** After a script from elsewhere, what is written waits like the rest of the page. */
+const keepBack = (f, parent) => {
+  const all = host.query(f, "script", true).filter(holds), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => has(s, "src")); if (from < 0) return;
+  const scripts = all.slice(from); scripts.forEach(askFor); const rest = cut(f, scripts, isPast, parent);
+  tape.splice(read + ahead.nodes, 0, ...rest); ahead.nodes += rest.length; queue.splice(ahead.scripts, 0, ...scripts); ahead.scripts += scripts.length;
+};
+/** Style sheets are asked for before the page is read up to them. */
+const early = new Set();
+
 /** Runs the page: its scripts in their order, then the events that say it is there. */
 const start = () => {
   host.setTarget(info.url);
-  for (const e of host.query(document, "link, iframe, img", true)) host.onInsert(e);
+  for (const e of host.query(document, "link", true)) { loadStyle(e); early.add(e); }
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
-  const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [], texts = new Map();
+  const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [];
   for (const s of all) {
     const kind = kindOf(s); if (kind === "importmap") { host.started.set(s, true); host.importMap(childText(s)); continue; }
     if (kind === "data" || (kind === "classic" && has(s, "nomodule") && !host.noModules)) { host.started.set(s, true); continue; }
     if (kind === "module") { host.started.set(s, true); if (has(s, "async")) { runModule(s); continue; } host.prepareModule(s); deferred.push(s); continue; }
-    if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => { finish(s, text, url); pendingLoad(-1); }); continue; }
-    (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); }
+    if (!has(s, "src") && childText(s) === "") continue;
+    if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => whenRead(s, () => { finish(s, text, url); pendingLoad(-1); })); continue; }
+    (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); askFor(s);
   }
+  tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
+  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
   // One after the other. A promise would let page code that patches Promise see this, so it steps by hand.
-  const queue = [...blocking, ...deferred], step = () => { while (queue.length) { const s = queue.shift(), waits = texts.get(s); if (deferred.length && s === deferred[0] && info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } if (kindOf(s) === "module") { runModule(s, step); return; } if (waits === undefined) { if (host.started.has(s) || !host.isConnected(s)) continue; host.started.set(s, true); runScript(s, source(s), info.url, true); continue; } waits.then(([text, url]) => { if (!host.started.has(s)) { host.started.set(s, true); finish(s, text, url); } later(step); }); return; } if (info.ready === "loading") { info.ready = "interactive"; host.fire(document, "readystatechange", {}); } host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0); };
+  const interactive = () => { if (info.ready !== "loading") return; readTo(); info.ready = "interactive"; host.fire(document, "readystatechange", {}); };
+  queue.push(...blocking, ...deferred); const isLate = new Set(deferred), step = () => {
+    while (queue.length) {
+      const s = queue.shift(), waits = texts.get(s); if (s === deferred[0]) interactive(); else readTo(placeOf(s));
+      if (kindOf(s) === "module") { runModule(s, step); return; }
+      if (!host.isConnected(s) && !isLate.has(s)) continue;
+      if (waits === undefined) { whileReading(() => runScript(s, source(s), info.url, true)); continue; }
+      texts.delete(s); waits.then(([text, url]) => { whileReading(() => finish(s, text, url)); later(step); }); return;
+    }
+    interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0);
+  };
   step();
 };
 /** Who the browser is, and who a client wants it to be. */

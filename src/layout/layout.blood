@@ -153,6 +153,8 @@ pub struct Layout {
     has_fixed: bool
     /// What is `position: sticky`, as it was laid out. The outer ones come first.
     sticky: Vec<u64>
+    /// How far each of them has moved.
+    stuck: Map<u64, (f64, f64)>
     /// Letters that end in "…", because lines that follow are not shown, and how far the line reaches.
     dotted: Vec<(u64, u64, f64)>
     /// For each side of a cell whose border is shared: the element and side that give its looks, and whether it is at the edge of the table.
@@ -176,7 +178,7 @@ pub struct Layout {
 
 pub fn Layout.new() -> Layout {
     Layout {
-        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, sticky: [], dotted: [], edges: Map.new(), is_counting: false, scroll: (0.0, 0.0)
+        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, sticky: [], stuck: Map.new(), dotted: [], edges: Map.new(), is_counting: false, scroll: (0.0, 0.0)
         scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], stamp: (NIL, 0, 0)
     }
 }
@@ -218,6 +220,7 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
     l.spots = []
     l.has_fixed = false
     l.sticky = []
+    l.stuck = Map.new()
     l.dotted = []
     l.is_counting = false
     l.gauges = Map.new()
@@ -485,7 +488,22 @@ fn Layout.stick(mut l: Layout, doc: cyclops.dom.Document) {
         let dx = held_back(r.x, r.width, window.x + left, window.x + window.width - right, around.x + m.left, around.x + around.width - m.right)
         let dy = held_back(r.y, r.height, window.y + top, window.y + window.height - bottom, around.y + m.top, around.y + around.height - m.bottom)
         l.move_by(doc, e, dx, dy, 0)
+        l.stuck.insert(e, (dx, dy))
     }
+}
+
+/// How far `node` has moved inside `until` because it, or something around it, is sticky.
+pub fn Layout.stuck_by(l: Layout, doc: cyclops.dom.Document, node: u64, until: u64) -> (f64, f64) {
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    let at = if l.stuck.is_empty() { NIL } else { node }
+    while at != NIL && at != until {
+        if l.stuck.lookup(at) is .Some((dx, dy)) {
+            x += dx
+            y += dy
+        }
+        at = doc.above(at)
+    }
+    (x, y)
 }
 
 /// How far something from `at` on goes so that it lies between `low` and `high`, if those are known,

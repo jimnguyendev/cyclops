@@ -44,7 +44,7 @@ const circle = host.circle = () => {
     *[Symbol.iterator]() { for (const r of refs) { const w = r.deref(); if (w === undefined) refs.delete(r); else yield w; } },
   };
 };
-const watchers = circle(), full = new Set(); // the second: those with something to tell
+const watchers = circle(), full = new Set(); host.isWatched = () => watchers.size > 0; // the second: those with something to tell
 const deliver = () => { const all = [...full].sort((a, b) => a.number - b.number); full.clear(); for (const w of all) w.flush(); };
 /** Tells the observers whose target contains `node`. `make` builds the record, only if needed. */
 const record = host.record = (type, node, make) => {
@@ -146,7 +146,9 @@ const childrenOf = host.children;
 const canHold = (p) => { const k = host.kind(p); return k === ELEMENT || k === DOCUMENT || k === FRAGMENT; };
 const customs = new Map(); // name -> definition
 /** What an element does by itself once it is in the document: scripts run, styles "load". */
-const inserted = (node) => { for (const e of host.special(node)) { if (host.name(e).includes("-")) { upgrade(e); react(e, "connectedCallback"); } else host.onInsert?.(e); } };
+const inserted = (node) => {
+  for (const e of host.special(node)) { const isOwn = host.name(e).includes("-"); if (isOwn || customs.size > 0 && host.attr(e, "is") !== null) { upgrade(e); react(e, "connectedCallback"); } if (!isOwn) host.onInsert?.(e); }
+};
 const removed = (node) => { if (customs.size > 0) for (const e of host.special(node)) react(e, "disconnectedCallback"); host.onRemove?.(node); };
 const leavers = new Set();
 /** `f` hears of every node that leaves the page. Listening costs time, so it only begins when somebody must know. */
@@ -217,7 +219,7 @@ const insert = host.put = (parent, child, before, method = "insertBefore") => {
   return place(parent, child, before === child ? host.next(child) : before);
 };
 /** Puts a node where it may go. */
-const place = (parent, child, before, isQuiet = false) => {
+const place = host.place = (parent, child, before, isQuiet = false) => {
   const isMany = host.kind(child) === FRAGMENT, nodes = isMany ? childrenOf(child) : [child];
   if (isMany && nodes.length > 0 && (ranges.size > 0 || iterators.size > 0)) for (const n of nodes) left(child, n);
   if (isMany && nodes.length && watchers.size) record("childList", child, () => ({ removedNodes: list(nodes) }));
@@ -541,7 +543,7 @@ class Element extends Node {
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
   get scrollTop() { return SCROLL.get(this)?.[1] ?? 0; } set scrollTop(v) { host.scrollElement(this, undefined, +v || 0); } get scrollLeft() { return SCROLL.get(this)?.[0] ?? 0; } set scrollLeft(v) { host.scrollElement(this, +v || 0, undefined); }
   scroll(...a) { this.scrollTo(...a); } scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollElement(this, x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); } scrollBy(x, y) { if (isObject(x)) { y = x.top ?? 0; x = x.left ?? 0; } this.scrollTo(this.scrollLeft + x, this.scrollTop + y); }
-  scrollIntoView(how = undefined) { const o = isObject(how) ? how : {}, at = (v, usual) => /^(start|center|end|nearest)$/.test(v) ? v : usual; host.reveal(this, how === false ? "end" : at(o.block, "start"), at(o.inline, "nearest")); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
+  scrollIntoView(how = undefined) { const o = isObject(how) ? how : {}, at = (v, usual) => /^(start|center|end|nearest)$/.test(v) ? v : usual; host.reveal(this, how === false ? "end" : at(o.block, "start"), at(o.inline, "nearest"), true); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
   requestFullscreen() { return Promise.resolve(); } requestPointerLock() {} setPointerCapture() {} releasePointerCapture() {} hasPointerCapture() { return false; }
   animate(frames, options) { return host.animation(this, options); } getAnimations() { return []; }
 }

@@ -309,28 +309,32 @@ fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
 /// What an element itself says about a property that is seldom used.
 fn Layout.own_word(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -> str { if l.styles.words.ids.get_view(name).is_none() { "" } else { l.word(doc, node, name) } }
 
-/// The filters of `filter: blur(4px) sepia(50%)`, lengths in pixels of the canvas.
+/// The filters that a property of an element asks for.
 fn Layout.filters_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, name: str) -> Vec<cyclops.paint.Filter> {
-    let out: Vec<cyclops.paint.Filter> = []
     let text = l.own_word(doc, node, name)
-    if text is "" | "none" | "initial" { return out }
-    let em = l.look(doc, node).size
-    let size = s.m.size()
+    if text is "" | "none" | "initial" { return [] }
+    let ink = l.color_of(doc, mut s, node, P_COLOR)
+    l.styles.filters(doc, text, l.look(doc, node).size, s.m.size(), ink)
+}
+
+/// The filters of `blur(4px) sepia(50%)`. A length is `size` times as long on the canvas.
+pub fn Styles.filters(mut styles: Styles, doc: cyclops.dom.Document, text: str, em: f64, size: f64, ink: cyclops.css.Color) -> Vec<cyclops.paint.Filter> {
+    let out: Vec<cyclops.paint.Filter> = []
     for one in cyclops.css.split(text, ' ') {
         let open = one.find("(") ?? continue
         if !one.ends_with(")") { continue }
         let inner = one[open + 1..one.len() - 1].trim().clone()
         match cyclops.html.lower(one[0..open]) {
             "blur" => {
-                let by = either(l.styles.length_of(doc, inner, 0.0, em), 0.0) * size
+                let by = either(styles.length_of(doc, inner, 0.0, em), 0.0) * size
                 if by > 0.0 { out.push(.Blur(by)) }
             },
             "drop-shadow" => {
                 let numbers: Vec<f64> = []
-                let color = l.color_of(doc, mut s, node, P_COLOR)
+                let color = ink
                 for part in cyclops.css.split(inner, ' ') {
                     if cyclops.css.color(part) is .Some(given) { color = given } else {
-                        let n = l.styles.length_of(doc, part, UNKNOWN, em)
+                        let n = styles.length_of(doc, part, UNKNOWN, em)
                         if is_known(n) { numbers.push(n * size) }
                     }
                 }

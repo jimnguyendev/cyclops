@@ -275,13 +275,13 @@ const STATE_OF = {
   lineCap: ["butt", oneOf("butt", "round", "square")], lineJoin: ["miter", oneOf("round", "bevel", "miter")],
   globalCompositeOperation: ["source-over", oneOf("source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity")],
   font: ["10px sans-serif", font], textAlign: ["start", oneOf("start", "end", "left", "right", "center")], textBaseline: ["alphabetic", oneOf("top", "hanging", "middle", "alphabetic", "ideographic", "bottom")],
-  direction: ["inherit", oneOf("ltr", "rtl", "inherit")], filter: ["none", text], letterSpacing: ["0px", text], wordSpacing: ["0px", text], fontKerning: ["auto", oneOf("auto", "normal", "none")],
+  direction: ["inherit", oneOf("ltr", "rtl", "inherit")], filter: ["none", (v) => host.declares("filter", v = String(v)) && !/^\s*(inherit|initial|unset|revert(-layer)?)?\s*$/i.test(v) ? v : undefined], letterSpacing: ["0px", text], wordSpacing: ["0px", text], fontKerning: ["auto", oneOf("auto", "normal", "none")],
   imageSmoothingEnabled: [true, (v) => !!v], imageSmoothingQuality: ["low", oneOf("low", "medium", "high")],
 };
 const FIRST = {}; for (const k in STATE_OF) FIRST[k] = STATE_OF[k][0];
 /** `look` and `pencil` are what the natives take, worked out again after a change. `clips` counts the clips of the surface. */
 const fresh = () => ({ values: { ...FIRST }, m: STILL, dash: [], clips: 1, look: undefined, pencil: undefined });
-const lookOf = (s) => { const v = s.values; return s.look ??= [v.globalAlpha, v.globalCompositeOperation, v.shadowBlur, v.shadowOffsetX, v.shadowOffsetY, v.shadowColor, v.imageSmoothingEnabled]; };
+const lookOf = (s) => { const v = s.values; return s.look ??= [v.globalAlpha, v.globalCompositeOperation, v.shadowBlur, v.shadowOffsetX, v.shadowOffsetY, v.shadowColor, v.imageSmoothingEnabled, v.filter, v.filter === "none" ? 0 : sizeOf(v.font)]; };
 const pencilOf = (s) => { const v = s.values; return s.pencil ??= [v.lineWidth, ["miter", "round", "bevel"].indexOf(v.lineJoin), ["butt", "round", "square"].indexOf(v.lineCap), v.miterLimit, v.lineDashOffset, ...(s.dash.some((n) => n > 0) ? s.dash : [])]; };
 /** A colour or a list for the natives. A pattern of pixels that may not be read taints the canvas. */
 const inkOf = (c, v) => { if (typeof v === "string") return v; const ink = INK.get(v); if (ink.tainted) c.hold.tainted = true; return ink.list; };
