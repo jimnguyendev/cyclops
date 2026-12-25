@@ -5,6 +5,7 @@
 // stands for an object by its place, an object for a value that JSON does not have.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { isObject } = host;
 const { defineProperty } = Object;
 const freeze = host.freeze = (value, ports = []) => {

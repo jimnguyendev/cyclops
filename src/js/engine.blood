@@ -20,6 +20,8 @@ pub shareable extern service Engine {
     fn write_image(path: std.ffi.CStr) -> bool = "cyv8_write_image"
     // Giving up what a page must not have, see `src/v8/fence.c`
     fn gate(path: [u8], is_written: bool) -> bool = "cyv8_gate"
+    fn only_gates() = "cyv8_only_gates"
+    fn may_open(path: [u8]) -> bool = "cyv8_may_open"
     fn fence(may_read: bool) = "cyv8_fence"
     fn fence_up() -> u32 = "cyv8_fence_up"
     fn own_folder(mut out: [u8]) -> u64 = "cyv8_own_folder"
@@ -136,4 +138,5 @@ pub fn start_engine() needs { Engine } {
     for (_, text) in EXTRACT_TOOLS { Engine.share(text) }
     for (_, text) in PICTURE_TOOLS { Engine.share(text) }
     for (_, text) in DEBUG_TOOLS { Engine.share(text) }
+    for (_, text) in AGENT_TOOLS { Engine.share(text) }
 }

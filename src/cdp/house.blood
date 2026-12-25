@@ -30,9 +30,10 @@ pub enum Down {
 /// From a house to the kernel.
 pub enum Up {
     Say(Vec<(u64, str)>)
-    Tabs { house: u64, tabs: Vec<Listed>, sessions: Vec<Session>, opened: u64 }
+    /// `order` is the ticket and the tab of an `Open`. They come together: else a tab that was asked for
+    /// would look like a window that a page has opened.
+    Tabs { house: u64, tabs: Vec<Listed>, sessions: Vec<Session>, opened: u64, order: Option<(u64, u64)> }
     Done { ticket: u64, house: u64 }
-    Opened { ticket: u64, tab: u64 }
     News { house: u64, what: Stored }
     Work { maker: cyclops.page.Maker, is_for_worker: bool, errand: Errand }
 }
@@ -121,7 +122,7 @@ priv fn live(move lease: Lease)
 }
 
 /// Tells the kernel what is new. `known` is the list of tabs it has; answers the one it has now.
-priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, opened: u64) -> str {
+priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, opened: u64, order: Option<(u64, u64)> = .None) -> str {
     for message in move std.mem.take(mut b.abroad) { let _ = up.send(move message) }
     let key = "${opened}"
     let tabs: Vec<Listed> = []
@@ -134,7 +135,7 @@ priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, ope
     }
     for s in b.sessions { if s.tab != 0 { key.push(s.id) } }
     // The list goes first, so that whoever hears of a tab can ask for it.
-    if key != known { let _ = up.send(.Tabs { house: b.house, tabs, sessions: [s.clone() for s in b.sessions if s.tab != 0], opened }) }
+    if key != known { let _ = up.send(.Tabs { house: b.house, tabs, sessions: [s.clone() for s in b.sessions if s.tab != 0], opened, order }) }
     if !b.outbox.is_empty() { let _ = up.send(.Say(std.mem.take(mut b.outbox))) }
     key
 }
@@ -159,8 +160,7 @@ priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
             let id = tab.id
             b.open(move tab, cyclops.page.Visit { url: address_of(url) })
             b.collect()
-            let _ = b.report_to(up, "", 0)
-            let _ = up.send(.Opened { ticket, tab: id })
+            let _ = b.report_to(up, "", 0, .Some((ticket, id)))
         },
         .Shut { tab } => {
             b.shut(tab)

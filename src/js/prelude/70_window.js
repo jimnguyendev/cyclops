@@ -2,6 +2,7 @@
 // order in which a page's scripts run.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose, view, isHtml, ask } = host;
 const { EventTarget, Event, document } = window;
 const { defineProperty, setPrototypeOf } = Object;
@@ -77,7 +78,7 @@ def(window, {
   reportError(e) { host.report(e); },
 });
 /** Nobody is there to answer. The debugger is told, and may say in advance what the answer is. */
-const answers = []; host.setHook("dialogAnswer", (accept, text) => { answers.push({ accept, text }); });
+const answers = []; host.answerDialog = (accept, text) => { answers.push({ accept, text }); }; host.setHook("dialogAnswer", host.answerDialog);
 host.dialog = (type, message, preset = "") => { const a = answers.shift(); ask("dialog", { type, message, defaultPrompt: preset, handled: a !== undefined }); if (type === "alert") return undefined; return type === "confirm" ? a?.accept ?? false : a?.accept ? a.text ?? preset : null; };
 
 // What the window looks like

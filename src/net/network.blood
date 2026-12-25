@@ -36,6 +36,8 @@ pub struct Request {
     pub is_socket: bool = false
     /// It is for something that `cache.blood` may keep.
     pub may_keep: bool = false
+    /// Whoever leads the page wants to be asked for names and passwords, see `EventKind.Login`.
+    pub asks_login: bool = false
     /// Asks only whether what was kept is still good.
     is_check: bool = false
 }
@@ -54,6 +56,8 @@ pub enum EventKind {
     /// where it is kept, if it is.
     End { body: Vec<u8>, packed: Option<Packed>, place: str },
     Fail(str),
+    /// The server, or the proxy, wants a name and a password. Goes on with `Network.log_in`.
+    Login { is_proxy: bool, asker: str, realm: str, url: str, method: str },
     Message { is_text: bool, data: Vec<u8> },
     Closed { code: u64, reason: str, is_clean: bool },
 }
@@ -76,6 +80,8 @@ priv enum Wire {
     Plain(std.os.Fd),
     Shaking(tls.io.Handshake),
     Secure(tls.io.Stream),
+    /// A proxy is making a tunnel, see `proxy.blood`.
+    Asking { fd: std.os.Fd, talk: Tunnel },
     /// TLS 1.2, from the greeting to the end.
     Older { fd: std.os.Fd, talk: Tls12 },
 }
@@ -88,6 +94,11 @@ priv struct Conn {
     fd: i32 = -1
     /// `https://host:443`: what else can use it.
     origin: str = ""
+    way: Way = Way {}
+    /// The proxy that has to make a tunnel first, and to which host.
+    tunnel: Option<(Proxy, str)> = .None
+    /// The proxy has refused for want of a password: who, and what it said.
+    challenge: Option<(str, str)> = .None
     phase: Phase = .Idle
     request: Option<Request> = .None
     out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -134,6 +145,8 @@ pub struct Network {
     /// The socket of each connection. A free place is `Gone`, and the next connection takes it.
     priv wires: Vec<Wire>
     priv queue: Vec<(Request, u64)>
+    /// Requests that wait for a name and a password, and for whom.
+    priv strangers: Vec<(Request, u64, str)>
     priv events: Vec<Event>
     /// What a server has allowed, see `Request.wish`, and until when that holds.
     priv allowed: Map<str, u64>
@@ -148,7 +161,7 @@ pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: s
     Network {
         cache, files
         poller: move poller, commons: move commons, user_agent: user_agent.clone()
-        conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Map.new(), next: FIRST_TOKEN, slept: 0, worked: 0
+        conns: [], wires: std.Vec.new_linear(), queue: [], strangers: [], events: [], allowed: Map.new(), next: FIRST_TOKEN, slept: 0, worked: 0
     }
 }
 
@@ -167,9 +180,10 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
     for i in 0..r.url.path.len() { if r.url.path.byte(i) <= 32 { return n.tell(r, .Fail("net::ERR_INVALID_URL")) } }
     if n.answer_from_cache(mut r, hops) { return }
     let origin = origin_of(r.url)
+    let way = if n.proxy_for(r) is .Some(p) { p.way(n.needs_tunnel(p, r)) } else { Way {} }
     let count: u64 = 0
     for i in 0..n.conns.len() {
-        if n.conns[i].origin != origin { continue }
+        if n.conns[i].origin != origin || n.conns[i].way.key != way.key { continue }
         if n.conns[i].phase == Phase.Idle && !r.is_socket {
             n.conns[i].hops = hops
             n.begin(i, move r)
@@ -177,7 +191,7 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
         }
         if n.conns[i].phase != Phase.Socket { count += 1 }
     }
-    if !r.is_socket && n.adopt(origin) is .Some(i) {
+    if !r.is_socket && n.adopt(origin, way) is .Some(i) {
         n.conns[i].hops = hops
         n.begin(i, move r)
         return n.step(i)
@@ -190,14 +204,14 @@ priv fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
 }
 
 /// Takes over a connection that somebody has left, if there is one that still works.
-priv fn Network.adopt(mut n: Network, origin: str) -> Option<u64>
+priv fn Network.adopt(mut n: Network, origin: str, way: Way) -> Option<u64>
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     loop {
-        let found = n.commons.with_mutex { mut c => c.unpark(origin) }
+        let found = n.commons.with_mutex { mut c => c.unpark(origin, way.key) }
         let .Some(p) = move found else { return .None }
         let Parked { wire, fd, until, .. } = move p
         let i = n.free_place()
-        n.conns[i] = Conn { token: n.next, fd, origin: origin.clone(), deadline: until, is_used: true }
+        n.conns[i] = Conn { token: n.next, fd, origin: origin.clone(), way: way.clone(), deadline: until, is_used: true }
         n.next += 1
         n.set_wire(i, move wire)
         let _ = try std.sys.Poll.register(mut n.poller, fd, std.sys.Token { raw: n.conns[i].token }, std.sys.Interest.of(.Readable))
@@ -213,7 +227,7 @@ priv fn Network.share_idle(mut n: Network) needs { std.sys.Net, std.sys.Poll } {
     for i in 0..n.conns.len() {
         if n.conns[i].phase != Phase.Idle || (n.wires[i] is .Gone) { continue }
         let _ = try std.sys.Poll.deregister(mut n.poller, n.conns[i].fd)
-        let p = Parked { origin: n.conns[i].origin.clone(), wire: std.mem.replace(mut n.wires[i], .Gone), fd: n.conns[i].fd, until: n.conns[i].deadline }
+        let p = Parked { origin: n.conns[i].origin.clone(), way: n.conns[i].way.key.clone(), wire: std.mem.replace(mut n.wires[i], .Gone), fd: n.conns[i].fd, until: n.conns[i].deadline }
         n.conns[i].fd = -1
         n.conns[i].origin = ""
         n.conns[i].deadline = 0
@@ -237,12 +251,12 @@ pub fn Network.sweep(n: Network) needs { std.sys.Net, std.sys.Clock } {
     }
 }
 
-priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns, std.sys.Clock } {
-    let key = "${url.host}:${url.port}"
+priv fn Network.lookup(mut n: Network, name: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns, std.sys.Clock } {
+    let key = "${name}:${port}"
     let now = std.sys.Clock.now()
     let known: Option<(u64, Vec<std.sys.SocketAddr>)> = n.commons.with_mutex { mut c => c.names.lookup(key) }
     if known is .Some(k) { if k.0 > now { return k.1 } }
-    let host = if url.host.starts_with("[") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
+    let host = if name.starts_with("[") { name[1..name.len() - 1].clone() } else { name.clone() }
     let texts: Result<Vec<str>, std.sys.DnsError> = try std.sys.Dns.resolve(host)
     let out: Vec<std.sys.SocketAddr> = []
     let later: Vec<std.sys.SocketAddr> = []
@@ -250,11 +264,11 @@ priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.Sock
         for text in all {
             let v4: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(text)
             if v4 is .Ok(ip) {
-                out.push(std.sys.SocketAddr.v4(ip, url.port))
+                out.push(std.sys.SocketAddr.v4(ip, port))
                 continue
             }
             let v6: Result<std.sys.Ipv6Addr, std.Malformed> = try std.sys.Ipv6Addr.parse(text)
-            if v6 is .Ok(ip) { later.push(std.sys.SocketAddr.V6 { ip, port: url.port }) }
+            if v6 is .Ok(ip) { later.push(std.sys.SocketAddr.V6 { ip, port }) }
         }
     }
     // Machines without IPv6 are common, and a dead route takes long to notice.
@@ -265,22 +279,49 @@ priv fn Network.lookup(mut n: Network, url: cyclops.url.Url) -> Vec<std.sys.Sock
 
 priv fn Network.dial(mut n: Network, move r: Request, hops: u64)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
-    let addresses = n.lookup(r.url)
-    if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_NAME_NOT_RESOLVED")) }
-    let is_walled = n.commons.with_mutex { mut c => c.is_walled }
-    let own_port = n.commons.with_mutex { mut c => c.own_port }
-    if own_port != 0 && r.url.port == own_port && addresses.any({ a => is_loopback(a) }) { return n.tell(r, .Fail("net::ERR_UNSAFE_PORT")) }
+    let proxy = n.proxy_for(r)
+    let (is_walled, own_port) = n.commons.with_mutex { mut c => (c.is_walled, c.own_port) }
+    // Behind the wall the address counts, so it is looked up here even if a proxy goes there.
+    let addresses: Vec<std.sys.SocketAddr> = if proxy.is_none() || is_walled { n.lookup(r.url.host, r.url.port) } else { [] }
+    if addresses.is_empty() && (proxy.is_none() || is_walled) { return n.tell(r, .Fail("net::ERR_NAME_NOT_RESOLVED")) }
+    if own_port != 0 && r.url.port == own_port && (addresses.any({ a => is_loopback(a) }) || n.is_here(r.url)) { return n.tell(r, .Fail("net::ERR_UNSAFE_PORT")) }
     if is_walled {
         let own = n.commons.with_mutex { mut c => c.own.clone() }
         addresses.retain { a => is_open(a, own) }
         if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS")) }
     }
-    let conn = Conn { token: n.next, origin: origin_of(r.url), deadline: std.sys.Clock.now() + TIMEOUT_NS, addresses, hops }
+    let conn = Conn { token: n.next, origin: origin_of(r.url), deadline: std.sys.Clock.now() + TIMEOUT_NS, hops }
+    if proxy is .Some(p) {
+        let is_tunnel = n.needs_tunnel(p, r)
+        conn.way = p.way(is_tunnel)
+        if is_tunnel { conn.tunnel = .Some((p.clone(), if is_walled { written(addresses[0]) } else { r.url.host.clone() })) }
+        addresses = n.lookup(p.host, p.port)
+        if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_PROXY_CONNECTION_FAILED")) }
+    }
+    conn.addresses = addresses
     n.next += 1
     let i = n.free_place()
     n.conns[i] = move conn
     n.begin(i, move r)
     n.connect_next(i)
+}
+
+/// The proxy that a request has to take.
+priv fn Network.proxy_for(mut n: Network, r: Request) -> Option<Proxy> needs { std.sys.Dns, std.sys.Clock } {
+    let has_any = n.commons.with_mutex { mut c => c.has_proxy() }
+    if !has_any { return .None }
+    let is_own = n.is_here(r.url)
+    n.commons.with_mutex { mut c => c.proxy_for(r.jar, r.url, is_own) }
+}
+
+/// Whether an address says by itself that it is this machine. Asks no name server.
+priv fn Network.is_here(mut n: Network, url: cyclops.url.Url) -> bool needs { std.sys.Dns, std.sys.Clock } {
+    is_own_name(url.host) || (is_number(url.host) && n.lookup(url.host, url.port).any({ a => is_loopback(a) }))
+}
+
+/// Behind the wall a proxy gets the address that was looked at and no name, which only a tunnel can do.
+priv fn Network.needs_tunnel(n: Network, p: Proxy, r: Request) -> bool {
+    p.kind == ProxyKind.Socks || r.url.scheme != "http" || n.commons.with_mutex { mut c => c.is_walled }
 }
 
 /// A place for one more connection.
@@ -308,7 +349,7 @@ priv fn Network.connect_next(mut n: Network, i: u64)
             },
         }
     }
-    n.lose(i, "net::ERR_CONNECTION_REFUSED")
+    n.lose(i, if n.conns[i].way.key.is_empty() { "net::ERR_CONNECTION_REFUSED" } else { "net::ERR_PROXY_CONNECTION_FAILED" })
 }
 
 /// Puts a request on a connection.
@@ -320,22 +361,30 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
     n.conns[i].body = []
     n.conns[i].is_closing = false
     let text = ""
+    let target = r.url.path.clone()
+    let greeting = ""
+    if n.conns[i].way.greeting is .Some(line) {
+        target = r.url.to_text()
+        greeting = line
+    }
     if r.needs_preflight && !r.cors.is_empty() && (n.allowed.get(r.wish()) ?? 0) <= std.sys.Clock.now() {
         let names = r.unusual()
-        text = "OPTIONS ${r.url.path} HTTP/1.1\r\nHost: ${r.url.authority()}\r\nUser-Agent: ${n.user_agent}\r\nAccept: */*\r\nOrigin: ${r.cors}\r\nAccess-Control-Request-Method: ${r.method}\r\n"
+        text = "OPTIONS ${target} HTTP/1.1\r\nHost: ${r.url.authority()}\r\n${greeting}User-Agent: ${n.user_agent}\r\nAccept: */*\r\nOrigin: ${r.cors}\r\nAccess-Control-Request-Method: ${r.method}\r\n"
         if !names.is_empty() { text.push("Access-Control-Request-Headers: ${names}\r\n") }
         text.push("\r\n")
         n.conns[i].phase = .Preflight
         n.conns[i].out.push_bytes(std.bytes.of_str(text))
     } else {
-        text = "${r.method} ${r.url.path} HTTP/1.1\r\nHost: ${r.url.authority()}\r\n"
+        text = "${r.method} ${target} HTTP/1.1\r\nHost: ${r.url.authority()}\r\n${greeting}"
         let has_agent = false
         let has_language = false
+        let has_login = false
         for h in r.headers {
             let name = cyclops.html.lower(h.0)
             if (name is "host" | "connection" | "content-length" | "transfer-encoding" | "cookie" | "accept-encoding") || !is_clean(h) { continue }
             if name == "user-agent" { has_agent = true }
             if name == "accept-language" { has_language = true }
+            if name == "authorization" { has_login = true }
             text.push("${h.0}: ${h.1}\r\n")
         }
         if !has_agent { text.push("User-Agent: ${n.user_agent}\r\n") }
@@ -348,6 +397,8 @@ priv fn Network.begin(mut n: Network, i: u64, move r: Request) needs { std.sys.C
             let is_own = r.site.is_empty() || site_of(r.site) == site_of(r.url.host)
             let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, if is_own { .Same } else if r.is_visit && r.method == "GET" { .Visit } else { .Other }, false) }
             if !cookies.is_empty() { text.push("Cookie: ${cookies}\r\n") }
+            let login = n.commons.with_mutex { mut c => c.login(r.jar, origin_of(r.url)) }
+            if !login.is_empty() && !has_login { text.push("Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(login), .Standard)}\r\n") }
         }
         if !r.body.is_empty() || r.method is "POST" | "PUT" | "PATCH" { text.push("Content-Length: ${r.body.len()}\r\n") }
         text.push("\r\n")
@@ -363,6 +414,7 @@ pub fn wall_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64
 /// Stops a request. Nothing more is told about it.
 pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, std.sys.Poll } {
     n.queue.retain { q => q.0.owner != owner || q.0.id != id }
+    n.strangers.retain { q => q.0.owner != owner || q.0.id != id }
     n.events.retain { e => e.owner != owner || e.id != id }
     for i in 0..n.conns.len() {
         if n.conns[i].request is .Some(r) { if r.owner == owner && r.id == id { n.hang_up(i) } }
@@ -372,19 +424,42 @@ pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, st
 /// Stops everything a page asked for.
 pub fn Network.stop_all(mut n: Network, owner: u64) needs { std.sys.Net, std.sys.Poll } {
     n.queue.retain { q => q.0.owner != owner }
+    n.strangers.retain { q => q.0.owner != owner }
     n.events.retain { e => e.owner != owner }
     for i in 0..n.conns.len() {
         if n.conns[i].request is .Some(r) { if r.owner == owner { n.hang_up(i) } }
     }
 }
 
-/// How many requests of a page are still on their way. WebSockets do not count.
-pub fn Network.open_count(n: Network, owner: u64) -> u64 {
-    let count: u64 = 0
-    for q in n.queue { if q.0.owner == owner { count += 1 } }
-    for c in n.conns { if c.request is .Some(r) { if r.owner == owner && !r.is_socket { count += 1 } } }
-    for e in n.events { if e.owner == owner { count += 1 } }
-    count
+/// The requests of a page that are still on their way. WebSockets do not count.
+pub fn Network.open_requests(n: Network, owner: u64) -> Vec<u64> {
+    let open: Vec<u64> = []
+    for q in n.queue { if q.0.owner == owner { open.push(q.0.id) } }
+    for q in n.strangers { if q.0.owner == owner { open.push(q.0.id) } }
+    for c in n.conns { if c.request is .Some(r) { if r.owner == owner && !r.is_socket { open.push(r.id) } } }
+    for e in n.events { if e.owner == owner { open.push(e.id) } }
+    open
+}
+pub fn Network.open_count(n: Network, owner: u64) -> u64 { n.open_requests(owner).len() }
+
+/// Keeps a request until somebody says who asks.
+priv fn Network.ask_login(mut n: Network, move r: Request, hops: u64, is_proxy: bool, asker: str, realm: str) {
+    n.tell(r, .Login { is_proxy, asker: asker.clone(), realm: realm.clone(), url: r.url.to_text(), method: r.method.clone() })
+    n.strangers.push((move r, hops, asker.clone()))
+}
+
+/// The requests of a page that wait for a name and a password.
+pub fn Network.unanswered(n: Network, owner: u64) -> Vec<u64> { [q.0.id for q in n.strangers if q.0.owner == owner] }
+
+/// Goes on with a request that waits for `name:password`. Without one the answer is what an unknown gets.
+pub fn Network.log_in(mut n: Network, owner: u64, id: u64, login: Option<str>)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    for i in 0..n.strangers.len() {
+        if n.strangers[i].0.owner != owner || n.strangers[i].0.id != id { continue }
+        let (r, hops, asker) = n.strangers.try_remove(i) ?? return
+        if login is .Some(l) { n.commons.with_mutex { mut c => c.learn_login(r.jar, asker, l) } } else { r.asks_login = false }
+        return n.start_hop(move r, hops)
+    }
 }
 
 /// Sends a WebSocket message.
@@ -499,6 +574,7 @@ priv fn close(move wire: Wire) needs { std.sys.Net } {
         .Shaking(hs) => tls.io.Handshake.close(move hs),
         .Secure(stream) => tls.io.Stream.close(move stream),
         .Older { fd, talk: _ } => std.sys.Net.close_quiet(move fd),
+        .Asking { fd, talk: _ } => std.sys.Net.close_quiet(move fd),
     }
 }
 
@@ -509,8 +585,10 @@ priv fn Network.lose(mut n: Network, i: u64, why: str)
     let phase = n.conns[i].phase
     let was_old = n.conns[i].is_used && n.conns[i].input.is_empty() && (phase == Phase.Head || phase == Phase.Preflight)
     let hops = n.conns[i].hops
+    let challenge = n.conns[i].challenge.take()
     n.hang_up(i)
     let .Some(r) = move request else { return }
+    if challenge is .Some(c) && r.asks_login && !r.is_socket && basic_realm(c.1) is .Some(realm) { return n.ask_login(move r, hops, true, c.0, realm) }
     // The server closed a kept connection just as it was used again.
     if was_old { return n.dial(move r, hops) }
     n.tell(r, if phase == Phase.Socket { .Closed { code: 1006, reason: "", is_clean: false } } else { .Fail(why.clone()) })
@@ -550,7 +628,7 @@ priv fn Network.step(mut n: Network, i: u64)
 /// Asks the poller for what the connection waits for.
 priv fn Network.watch(mut n: Network, i: u64) needs { std.sys.Poll } {
     let has_more = n.conns[i].sent < n.conns[i].out.len()
-    let wants_write = match n.wires[i] { .Gone => return, .Connecting(_) => true, .Plain(_) => has_more, .Shaking(hs) => hs.wants_write(), .Secure(s) => s.wants_write() || has_more, .Older { fd: _, talk } => !talk.out.is_empty() || (talk.is_open() && has_more) }
+    let wants_write = match n.wires[i] { .Gone => return, .Connecting(_) => true, .Plain(_) => has_more, .Shaking(hs) => hs.wants_write(), .Secure(s) => s.wants_write() || has_more, .Asking { fd: _, talk } => !talk.out.is_empty(), .Older { fd: _, talk } => !talk.out.is_empty() || (talk.is_open() && has_more) }
     let interest = std.sys.Interest.of(.Readable)
     if n.wires[i] is .Connecting(_) { interest = std.sys.Interest.of(.Writable) } else if wants_write { interest = interest.with(.Writable) }
     let _ = try std.sys.Poll.modify(mut n.poller, n.conns[i].fd, std.sys.Token { raw: n.conns[i].token }, interest)
@@ -571,19 +649,19 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
                 n.connect_next(i)
                 return .Blocked
             }
-            if !n.conns[i].origin.starts_with("https") {
-                n.set_wire(i, .Plain(move fd))
+            if n.conns[i].tunnel is .Some(t) {
+                let port = std.num.parse_u64(n.conns[i].origin[(n.conns[i].origin.rfind(":") ?? 0) + 1..n.conns[i].origin.len()]) ?? 0
+                n.set_wire(i, .Asking { fd: move fd, talk: Tunnel.new(t.0, t.1, port.to_u16(), n.user_agent) })
                 return .Progress
             }
-            let is_old = n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
-            if is_old || n.conns[i].is_older { return n.greet_older(i, move fd) }
-            match n.start_tls(i, move fd) {
-                .Some(hs) => {
-                    n.set_wire(i, .Shaking(move hs))
-                    .Progress
-                },
-                .None => .Broken,
-            }
+            n.speak(i, move fd)
+        },
+        .Asking { fd, talk } => {
+            let t = talk
+            let moved = n.move_tunnel(i, fd, mut t)
+            if t.is_open() { return n.speak(i, move fd) }
+            n.set_wire(i, .Asking { fd: move fd, talk: t })
+            moved
         },
         .Shaking(hs) => {
             let drive: Result<tls.io.Drive, tls.Error> = try tls.io.Handshake.advance(move hs)
@@ -627,6 +705,51 @@ priv fn Network.move_bytes(mut n: Network, i: u64) -> Moved
             n.set_wire(i, .Older { fd: move fd, talk: t })
             moved
         },
+    }
+}
+
+/// There is a way to the server now, and what is said next goes to it.
+priv fn Network.speak(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    if !n.conns[i].origin.starts_with("https") {
+        n.set_wire(i, .Plain(move fd))
+        return .Progress
+    }
+    let is_old = n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
+    if is_old || n.conns[i].is_older { return n.greet_older(i, move fd) }
+    match n.start_tls(i, move fd) {
+        .Some(hs) => {
+            n.set_wire(i, .Shaking(move hs))
+            .Progress
+        },
+        .None => .Broken,
+    }
+}
+
+/// Goes on with the talk that makes a tunnel.
+priv fn Network.move_tunnel(mut n: Network, i: u64, fd: std.os.Fd, mut talk: Tunnel) -> Moved needs { std.sys.Net } {
+    if !talk.out.is_empty() {
+        let result: Result<u64, std.sys.IoError> = try std.sys.Net.send_from(fd, talk.out, 0)
+        match result {
+            .Ok(count) => talk.out.consume(count),
+            .Err(e) => if !would_block(e) { return .Broken },
+        }
+    }
+    let bytes = std.bytes.Bytes.new()
+    let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut bytes, 65536)
+    match got {
+        .Ok(0) => {
+            n.conns[i].trouble = if talk.kind == ProxyKind.Http { TUNNEL_FAILED } else { SOCKS_FAILED }
+            .Broken
+        },
+        .Ok(_) => {
+            let taken: Result<(), Closed> = try talk.take(bytes.view_of())
+            let .Err(e) = taken else { return .Progress }
+            n.conns[i].trouble = e.why.clone()
+            if talk.challenge is .Some(said) { if n.conns[i].tunnel is .Some(t) { n.conns[i].challenge = .Some((t.0.address(), said.clone())) } }
+            .Broken
+        },
+        .Err(e) => if would_block(e) { .Blocked } else { .Broken },
     }
 }
 
@@ -874,6 +997,14 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
     if r.has_cookies {
         let now_ms = wall_ms()
         for h in headers { if h.0 == "set-cookie" { n.commons.with_mutex { mut c => c.jars[r.jar].set(r.url, h.1, now_ms, false) } } }
+    }
+    let is_from_proxy = status == 407 && n.conns[i].way.greeting.is_some()
+    if r.asks_login && !r.is_socket && (is_from_proxy || (status == 401 && r.has_cookies)) && basic_realm(header(headers, if is_from_proxy { "proxy-authenticate" } else { "www-authenticate" }) ?? "") is .Some(realm) {
+        let asker = if !is_from_proxy { origin_of(r.url) } else if n.proxy_for(r) is .Some(p) { p.address() } else { "" }
+        let hops = n.conns[i].hops
+        n.hang_up(i)
+        n.ask_login(move r, hops, is_from_proxy, asker, realm)
+        return false
     }
     if status == 101 && r.is_socket {
         n.conns[i].phase = .Socket

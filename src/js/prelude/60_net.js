@@ -6,6 +6,7 @@
 // "head", "data", "end" or "fail".
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose } = host;
 const { Event, EventTarget, document, URL, URLSearchParams } = window;
 const { defineProperty, setPrototypeOf } = Object;

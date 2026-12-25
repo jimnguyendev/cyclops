@@ -12,6 +12,10 @@ const PRELUDE: [(str, str); 21] = [
 "use strict";
 const { defineProperty, getOwnPropertyDescriptor, setPrototypeOf, create, freeze } = Object;
 const { ownKeys, construct } = Reflect;
+// A name that `host` lacks must not be looked up in `Object.prototype`, where a page can wait for it.
+setPrototypeOf(host, null);
+/** For the browser's own messages, whatever a page puts in the place of `JSON.parse`. */
+host.JSON = freeze({ __proto__: null, parse: JSON.parse, stringify: JSON.stringify });
 const getter = (o, name) => getOwnPropertyDescriptor(o, name).get;
 
 /** `call(f, self, ...args)`, whatever a page has done to `f.call`. */
@@ -135,6 +139,7 @@ delete window.SharedArrayBuffer;
     ("30_events.js", r#"// Events, timers, the console, text encoding, crypto and other things every script expects.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { def, constant, tag, expose, isObject, call, toInteger, needFunction: need } = host;
 const { defineProperty, getPrototypeOf, setPrototypeOf, getOwnPropertyDescriptor } = Object;
 const isArray = Array.isArray;
@@ -626,6 +631,7 @@ host.STATE = STATE;
     ("35_crypto.js", r#"// Random numbers, hashes, ciphers and keys: `crypto`.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { fault, isObject, expose, platform, bytesOf, STATE } = host;
 const illegal = () => { throw new TypeError("Illegal constructor"); };
 
@@ -1062,6 +1068,7 @@ Object.defineProperty(window, "webkitURL", { enumerable: false });
 // use; `host.first(node)`, `host.attr(node, name)` and so on read the tree.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey, iteratorClass } = host;
 const { defineProperty, setPrototypeOf, getPrototypeOf } = Object;
 const EventTarget = window.EventTarget;
@@ -2134,6 +2141,7 @@ Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optio
     ("52_style.js", r##"// CSS as scripts see it: `element.style`, style sheets, `getComputedStyle` and `matchMedia`.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, changeAttr: setAttr, dropAttr: removeAttr, expose, isObject, call } = host;
 const { defineProperty } = Object;
 const { document, Element } = window;
@@ -3791,6 +3799,7 @@ def(WebAssembly, {
 // stands for an object by its place, an object for a value that JSON does not have.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { isObject } = host;
 const { defineProperty } = Object;
 const freeze = host.freeze = (value, ports = []) => {
@@ -3879,6 +3888,7 @@ host.fromBytes = (packed) => {
 // "head", "data", "end" or "fail".
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose } = host;
 const { Event, EventTarget, document, URL, URLSearchParams } = window;
 const { defineProperty, setPrototypeOf } = Object;
@@ -4203,6 +4213,7 @@ Object.assign(host, { encode, decode, base64, binary, originOf2: originOf, sameO
 // run, is up to V8, which knows each of them by a number.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { document, TypeError, SyntaxError } = window;
 
 // Addresses
@@ -4301,6 +4312,7 @@ host.onModules(bring, (meta, number) => { const m = numbered[number]; meta.url =
 // is over before any timer that the page sets.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, isObject, call, field, expose } = host;
 const { Event, EventTarget } = window;
 const { defineProperty } = Object;
@@ -5219,6 +5231,7 @@ host.lazy(["caches", "Cache", "CacheStorage"], build);
 // order in which a page's scripts run.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose, view, isHtml, ask } = host;
 const { EventTarget, Event, document } = window;
 const { defineProperty, setPrototypeOf } = Object;
@@ -5294,7 +5307,7 @@ def(window, {
   reportError(e) { host.report(e); },
 });
 /** Nobody is there to answer. The debugger is told, and may say in advance what the answer is. */
-const answers = []; host.setHook("dialogAnswer", (accept, text) => { answers.push({ accept, text }); });
+const answers = []; host.answerDialog = (accept, text) => { answers.push({ accept, text }); }; host.setHook("dialogAnswer", host.answerDialog);
 host.dialog = (type, message, preset = "") => { const a = answers.shift(); ask("dialog", { type, message, defaultPrompt: preset, handled: a !== undefined }); if (type === "alert") return undefined; return type === "confirm" ? a?.accept ?? false : a?.accept ? a.text ?? preset : null; };
 
 // What the window looks like
@@ -5431,6 +5444,7 @@ expose({ PerformanceNavigation: class PerformanceNavigation {}, webkitURL: windo
 // frame turns into a second document in this machine ("near"), whose scripts do not run.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { fault, field, isObject, ask, view, freeze, thaw } = host;
 const { EventTarget, MessagePort, document } = window;
 const { defineProperty } = Object;
@@ -5743,7 +5757,8 @@ host.a11y = { roleOf, nameOf, isHidden };
 
 const SKIP = /^(script|style|template|noscript|head|svg|canvas|iframe|object|video|audio)$/;
 const escape = (t) => t.replace(/([\\`*_[\]])/g, "\\$1");
-const markdown = (root) => {
+/** `mark` may say what stands for an element instead of what would. */
+const markdown = host.markdown = (root, mark) => {
   const out = []; let line = "";
   const flush = (gap) => { const t = line.replace(/[ \t]+/g, " ").trim(); line = ""; if (t !== "") out.push(t); if (gap && out.length && out[out.length - 1] !== "") out.push(""); };
   const inline = (e) => { const keep = line; line = ""; const n = out.length; walkAll(e); const extra = out.splice(n); const t = [...extra, line].filter((x) => x !== "").join(" ").replace(/\s+/g, " ").trim(); line = keep; return t; };
@@ -5752,7 +5767,8 @@ const markdown = (root) => {
   const table = (e) => { const rows = [...e.querySelectorAll("tr")].map((r) => host.childrenOf(r).filter((c) => isHtml(c, "td", "th")).map((c) => inline(c).replace(/\|/g, "\\|"))).filter((r) => r.length); if (rows.length === 0) return; const wide = Math.max(...rows.map((r) => r.length)); if (wide === 1 || e.querySelector("table") !== null) { walkAll(e); flush(true); return; } flush(true); rows.forEach((r, i) => { while (r.length < wide) r.push(""); out.push(`| ${r.join(" | ")} |`); if (i === 0) out.push(`|${" --- |".repeat(wide)}`); }); out.push(""); };
   const walk = (n) => {
     if (host.kind(n) === 3) { line += escape(host.data(n).replace(/\s+/g, " ")); return; }
-    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name)) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name) && !(mark !== undefined && name === "iframe")) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
       case "br": flush(false); return;
@@ -5776,13 +5792,14 @@ const markdown = (root) => {
   walk(root); flush(false);
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 };
-host.setHook("extract", (what) => {
+const extract = host.extract = (what) => {
   const body = document.body ?? document.documentElement; if (body === null) return "";
   if (what === "markdown") { const m = markdown(body); return document.title && !m.startsWith("# ") ? `# ${squash(document.title)}\n\n${m}` : m; }
   if (what === "text") return body.innerText.replace(/\n{3,}/g, "\n\n").trim();
   if (what === "links") return host.query(document, "a[href], area[href]", true).map((a) => `${a.href}\t${squash(a.textContent || attr(a, "aria-label") || "")}`).filter((x, i, all) => all.indexOf(x) === i).join("\n");
   return host.outer(document);
-});
+};
+host.setHook("extract", extract);
 })
 "##),
 ]
@@ -5793,7 +5810,7 @@ pub const PICTURE_TOOLS: [(str, str); 1] = [
 // paints it, once a request of the kind "paint" is acted on. Loaded when somebody asks.
 (function (host, window) {
 "use strict";
-const { ask, attr, isHtml } = host;
+const { ask, attr, isHtml, JSON } = host;
 const { document } = window;
 /** How long images may take, all together. */
 const PATIENCE = 5000;
@@ -5939,7 +5956,8 @@ host.a11y = { roleOf, nameOf, isHidden };
 
 const SKIP = /^(script|style|template|noscript|head|svg|canvas|iframe|object|video|audio)$/;
 const escape = (t) => t.replace(/([\\`*_[\]])/g, "\\$1");
-const markdown = (root) => {
+/** `mark` may say what stands for an element instead of what would. */
+const markdown = host.markdown = (root, mark) => {
   const out = []; let line = "";
   const flush = (gap) => { const t = line.replace(/[ \t]+/g, " ").trim(); line = ""; if (t !== "") out.push(t); if (gap && out.length && out[out.length - 1] !== "") out.push(""); };
   const inline = (e) => { const keep = line; line = ""; const n = out.length; walkAll(e); const extra = out.splice(n); const t = [...extra, line].filter((x) => x !== "").join(" ").replace(/\s+/g, " ").trim(); line = keep; return t; };
@@ -5948,7 +5966,8 @@ const markdown = (root) => {
   const table = (e) => { const rows = [...e.querySelectorAll("tr")].map((r) => host.childrenOf(r).filter((c) => isHtml(c, "td", "th")).map((c) => inline(c).replace(/\|/g, "\\|"))).filter((r) => r.length); if (rows.length === 0) return; const wide = Math.max(...rows.map((r) => r.length)); if (wide === 1 || e.querySelector("table") !== null) { walkAll(e); flush(true); return; } flush(true); rows.forEach((r, i) => { while (r.length < wide) r.push(""); out.push(`| ${r.join(" | ")} |`); if (i === 0) out.push(`|${" --- |".repeat(wide)}`); }); out.push(""); };
   const walk = (n) => {
     if (host.kind(n) === 3) { line += escape(host.data(n).replace(/\s+/g, " ")); return; }
-    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name)) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name) && !(mark !== undefined && name === "iframe")) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
       case "br": flush(false); return;
@@ -5972,20 +5991,21 @@ const markdown = (root) => {
   walk(root); flush(false);
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 };
-host.setHook("extract", (what) => {
+const extract = host.extract = (what) => {
   const body = document.body ?? document.documentElement; if (body === null) return "";
   if (what === "markdown") { const m = markdown(body); return document.title && !m.startsWith("# ") ? `# ${squash(document.title)}\n\n${m}` : m; }
   if (what === "text") return body.innerText.replace(/\n{3,}/g, "\n\n").trim();
   if (what === "links") return host.query(document, "a[href], area[href]", true).map((a) => `${a.href}\t${squash(a.textContent || attr(a, "aria-label") || "")}`).filter((x, i, all) => all.indexOf(x) === i).join("\n");
   return host.outer(document);
-});
+};
+host.setHook("extract", extract);
 })
 "##),
     ("picture.js", r##"// A picture of the page. The page brings its images here and says what is wanted; `src/layout`
 // paints it, once a request of the kind "paint" is acted on. Loaded when somebody asks.
 (function (host, window) {
 "use strict";
-const { ask, attr, isHtml } = host;
+const { ask, attr, isHtml, JSON } = host;
 const { document } = window;
 /** How long images may take, all together. */
 const PATIENCE = 5000;
@@ -6098,7 +6118,8 @@ host.setHook("picture", (json) => { host.takePicture(JSON.parse(json), 0); });
 (function (host, window) {
 "use strict";
 const { ask, attr, isHtml, parentElement: above } = host;
-const { document, Error, JSON, Map, Object, Promise, Reflect, String, Array } = window;
+const { JSON } = host;
+const { document, Error, Map, Object, Promise, Reflect, String, Array } = window;
 const { getPrototypeOf, getOwnPropertyDescriptor } = Object;
 const then = Promise.prototype.then, call = Reflect.apply;
 const setup = { generation: "0" };
@@ -6399,14 +6420,16 @@ const input = {
 };
 const isField = (e) => isHtml(e, "textarea") || isHtml(e, "input") && !/^(hidden|submit|image|reset|button|checkbox|radio|file|color|range)$/.test(e.type);
 const announce = (e, type, inputType, data) => host.dispatch(e, host.trust(new window.InputEvent(type, { bubbles: true, cancelable: type === "beforeinput", composed: true, inputType, data })));
+/** What stands in a field. On the way to 1.5 a field for numbers holds "1.", which is no number, and its `value` is empty. */
+const textOf = (e) => (isHtml(e, "input") && e.type === "number" && host.VALUE.has(e) ? host.VALUE.get(e) : e.value);
 /** Changes a field between two places, as typing does. */
 const edit = (e, from, to, text, inputType) => {
-  if (e.readOnly || e.disabled) return; const v = e.value; if (from === to && text === "") return;
+  if (e.readOnly || e.disabled) return; const v = textOf(e); if (isHtml(e, "input") && e.type === "number") text = text.replace(/[^0-9eE.+-]/g, ""); if (from === to && text === "") return;
   if (!announce(e, "beforeinput", inputType, text === "" ? null : text)) return;
   const most = e.maxLength; if (most >= 0) text = text.slice(0, Math.max(0, most - (v.length - (to - from))));
   const next = v.slice(0, from) + text + v.slice(to); host.VALUE.set(e, next); const at = from + text.length; host.caret.set(e, [at, at, "none"]); host.typed.set(e, true); announce(e, "input", inputType, text === "" ? null : text);
 };
-const spanOf = (e) => { const n = e.value.length, c = host.caret.get(e); return c ? [Math.min(c[0], n), Math.min(c[1], n)] : [n, n]; };
+const spanOf = (e) => { const n = textOf(e).length, c = host.caret.get(e); return c ? [Math.min(c[0], n), Math.min(c[1], n)] : [n, n]; };
 const insertText = (e, text) => {
   if (e === null) return; if (isField(e)) { const [a, b] = spanOf(e); edit(e, a, b, isHtml(e, "input") ? text.replace(/[\r\n]/g, "") : text.replace(/\r\n?/g, "\n"), "insertText"); return; }
   const box = isEditable(e); if (box === null) return;
@@ -6418,7 +6441,7 @@ const insertText = (e, text) => {
 /** The selection, inside an editable element. */
 const place = (box) => { const s = window.getSelection(); if (s.rangeCount === 0 || !host.holds(box, s.anchorNode)) { s.selectAllChildren(box); s.collapseToEnd(); } return s; };
 const erase = (e, by) => {
-  if (isField(e)) { let [a, b] = spanOf(e); if (a === b) { if (by < 0) a = Math.max(0, a - 1); else b = Math.min(e.value.length, b + 1); } edit(e, a, b, "", by < 0 ? "deleteContentBackward" : "deleteContentForward"); return; }
+  if (isField(e)) { let [a, b] = spanOf(e); if (a === b) { if (by < 0) a = Math.max(0, a - 1); else b = Math.min(textOf(e).length, b + 1); } edit(e, a, b, "", by < 0 ? "deleteContentBackward" : "deleteContentForward"); return; }
   const box = isEditable(e); if (box === null) return; const type = by < 0 ? "deleteContentBackward" : "deleteContentForward"; if (!announce(e, "beforeinput", type, null)) return;
   const s = place(box), r = s.getRangeAt(0); if (!r.collapsed) { r.deleteContents(); } else { let n = r.startContainer, at = r.startOffset; if (host.kind(n) !== 3) { n = by < 0 ? n.childNodes[at - 1] : n.childNodes[at]; at = by < 0 ? n?.data?.length ?? 0 : 0; } if (n && host.kind(n) === 3) { const from = by < 0 ? at - 1 : at; if (from >= 0 && from < n.data.length) { n.deleteData(from, 1); s.collapse(n, from); } } else n?.remove(); }
   announce(e, "input", type, null);
@@ -6431,10 +6454,10 @@ const enter = (e, init) => {
   const r = place(box).getRangeAt(0); r.deleteContents(); const br = document.createElement("br"); r.insertNode(br); r.setStartAfter(br); r.collapse(true); announce(e, "input", type, null);
 };
 const command = (e, name) => {
-  if (name === "selectAll") { if (isField(e)) host.caret.set(e, [0, e.value.length, "none"]); else window.getSelection().selectAllChildren(isEditable(e) ?? document.body); }
+  if (name === "selectAll") { if (isField(e)) host.caret.set(e, [0, textOf(e).length, "none"]); else window.getSelection().selectAllChildren(isEditable(e) ?? document.body); }
   else if (name === "deleteBackward") erase(e, -1); else if (name === "deleteForward") erase(e, 1); else if (name === "insertNewline") enter(e, {});
 };
-const walkCaret = (e, step, init) => { if (!isField(e)) return; const [a, b] = spanOf(e), n = e.value.length; if (init.shiftKey) { const end = Math.max(0, Math.min(n, b + step)); host.caret.set(e, [Math.min(a, end), Math.max(a, end), "none"]); return; } const at = a !== b && Math.abs(step) === 1 ? (step < 0 ? a : b) : Math.max(0, Math.min(n, (step < 0 ? a : b) + step)); host.caret.set(e, [at, at, "none"]); };
+const walkCaret = (e, step, init) => { if (!isField(e)) return; const [a, b] = spanOf(e), n = textOf(e).length; if (init.shiftKey) { const end = Math.max(0, Math.min(n, b + step)); host.caret.set(e, [Math.min(a, end), Math.max(a, end), "none"]); return; } const at = a !== b && Math.abs(step) === 1 ? (step < 0 ? a : b) : Math.max(0, Math.min(n, (step < 0 ? a : b) + step)); host.caret.set(e, [at, at, "none"]); };
 const arrows = (e, by) => { if (isHtml(e, "select")) { const next = e.selectedIndex + by; if (next >= 0 && next < e.options.length) { e.selectedIndex = next; host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); } } else if (isHtml(e, "input") && e.type === "number") { by < 0 ? e.stepUp() : e.stepDown(); host.fire(e, "input", { bubbles: true }); } };
 const EDITS = Object.assign(Object.create(null), {
   Backspace: (e) => erase(e, -1), Delete: (e) => erase(e, 1), ArrowLeft: (e, i) => walkCaret(e, -1, i), ArrowRight: (e, i) => walkCaret(e, 1, i), Home: (e, i) => walkCaret(e, -Infinity, i), End: (e, i) => walkCaret(e, Infinity, i), ArrowUp: (e) => arrows(e, -1), ArrowDown: (e) => arrows(e, 1),
@@ -6485,6 +6508,8 @@ const passOn = (method, p) => {
 };
 
 const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessibility);
+// For agent.js, which adds its own.
+host.commands = COMMANDS; host.Refused = Refused;
 host.setHook("command", (method, json, ticket) => {
   const run = COMMANDS[method]; if (run === undefined) return null;
   try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
@@ -6494,6 +6519,171 @@ host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); });
 /** Finds the file input a debugger names, so that Blood can hand files to it. */
 host.setHook("fileInput", (json) => { try { const n = nodeOf(JSON.parse(json)); return isHtml(n, "input") && n.type === "file" ? n : null; } catch { return null; } });
 host.onUncaught = (error) => { ask("exception", failure(error, { preview: true })); };
+})
+"##),
+]
+
+/// For a page that an agent reads and works with. Wants DEBUG_TOOLS first.
+pub const AGENT_TOOLS: [(str, str); 1] = [
+    ("agent.js", r##"// What an agent does with a page: reads it, presses and fills in what it has read about, and hears
+// what is new after that. Loaded after the debugger's half, before the first script of the page.
+//
+// Links, buttons and fields carry a mark such as {e12} in the Markdown. The mark stays with its
+// element for as long as the document is there, and no later document of the tab uses its number: an
+// agent that has read one page must not press something on the next one that it has never seen.
+(function (host, window) {
+"use strict";
+const { attr, isHtml, parentElement: above, commands, Refused, JSON } = host;
+const { document, Array, DOMException, Error, Map, Object, Promise, Set, String } = window;
+const { roleOf, nameOf, isHidden } = host.a11y;
+const refuse = (message) => { throw new Refused(message); };
+const squash = (t) => String(t).replace(/\s+/g, " ").trim();
+const short = (t, most) => t.length > most ? `${t.slice(0, most - 1)}\u2026` : t;
+
+// Marks
+
+const NUMBER = host.weakKey(), byNumber = new Map(); let last = 0;
+const markOf = (e) => { let n = host.weakGet(e, NUMBER); if (n === undefined) { n = ++last; host.weakSet(e, NUMBER, n); } byNumber.set(n, e); return `e${n}`; };
+const find = (target) => {
+  const m = /^\s*\{?e(\d+)\}?\s*$/.exec(target);
+  if (m !== null) { const e = byNumber.get(+m[1]); return e !== undefined && host.isConnected(e) ? e : refuse(e === undefined ? `There is no e${m[1]} on this page. Read it to see what there is.` : `e${m[1]} is gone from the page. Read it again.`); }
+  let all; try { all = host.query(document, target, true); } catch { refuse(`"${target}" is neither a mark such as e12 nor a CSS selector.`); }
+  return all.find((e) => !isHidden(e)) ?? all[0] ?? refuse(`Nothing on the page matches ${target}.`);
+};
+const nameNode = (e) => { const id = attr(e, "id"), c = squash(attr(e, "class") ?? "").split(" ")[0]; return `<${host.name(e)}${id ? `#${id}` : ""}${c ? `.${c}` : ""}>`; };
+const called = (e) => { const n = short(squash(nameOf(e)), 60); return n ? `"${n}"` : nameNode(e); };
+
+// Reading
+
+const ACTIVE = /^(button|checkbox|combobox|link|menuitem|menuitemcheckbox|menuitemradio|option|radio|slider|spinbutton|switch|tab|textbox|searchbox|treeitem)$/;
+const INSIDE = "a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [role=option], [contenteditable]";
+const isOff = (e) => e.disabled === true || attr(e, "aria-disabled") === "true";
+/** Addresses on the same server without its name: they are long, and there are many of them. */
+const near = (href) => { const here = document.location.href.split("#")[0]; if (href.startsWith(`${here}#`)) return href.slice(here.length); const o = document.location.origin; return o !== "null" && href.startsWith(`${o}/`) ? href.slice(o.length) : short(href, 300); };
+let seen = null;
+const note = (e, kind, name) => { const m = markOf(e); if (seen !== null) seen.push(`${m} ${kind}${name ? ` "${short(name, 120)}"` : ""}`); return `{${m}}`; };
+/** What stands in the text for an element that one can do something with. Nothing for the others. */
+const mark = (e, style, inline) => {
+  const name = host.name(e);
+  if (name === "a" && host.hasAttr(e, "href")) { const t = inline(e) || squash(nameOf(e)); if (!t) return ""; const href = e.href, to = /^javascript:/i.test(href) ? "" : near(href); return `[${t}](${to})${note(e, "link", squash(t) + (to ? ` ${to}` : ""))} `; }
+  if (name === "input") {
+    const type = e.type; if (type === "hidden") return "";
+    if (type === "checkbox" || type === "radio") return `${e.checked ? "[x]" : "[ ]"}${isOff(e) ? "(off)" : note(e, type + (e.checked ? ", checked" : ""), squash(nameOf(e)))} `;
+    if (/^(button|submit|reset|image)$/.test(type)) { const t = squash(nameOf(e)) || type; return ` [${t}]${isOff(e) ? "(off)" : note(e, "button", t)} `; }
+  }
+  if (name === "input" || name === "textarea" || name === "select") {
+    const label = squash(nameOf(e)) || attr(e, "name") || host.name(e), v = name === "select" ? [...e.selectedOptions].map((o) => squash(o.textContent)).join(", ") : e.type === "password" ? "\u2022".repeat(Math.min(8, e.value.length)) : squash(e.value);
+    return ` [${short(label, 80)}: ${short(v, 200)}]${isOff(e) ? "(off)" : note(e, name === "select" ? "choice" : "field", `${label}: ${v}`)} `;
+  }
+  if (name === "img") { const alt = squash(attr(e, "alt") ?? ""); return alt ? `(image: ${short(alt, 200)}) ` : ""; }
+  if (name === "iframe") { const src = attr(e, "src"); return src && !isHidden(e) && host.rectOf(e).width > 1 ? ` [frame](${near(e.src)}) ` : ""; }
+  if (attr(e, "contenteditable") !== null && attr(e, "contenteditable") !== "false") { const t = inline(e); return ` [${squash(nameOf(e)) || "text"}: ${t}]${note(e, "field", t)} `; }
+  const role = roleOf(e), parent = above(e), looks = ACTIVE.test(role ?? "") || isHtml(e, "button", "summary") || style.cursor === "pointer" && parent !== null && window.getComputedStyle(parent).cursor !== "pointer" && !isHtml(e, "label");
+  if (!looks || host.query(e, INSIDE, true).length > 0) return undefined;
+  const t = inline(e) || squash(nameOf(e)); if (!t && !ACTIVE.test(role ?? "")) return undefined;
+  const state = ["checked", "selected", "expanded", "pressed"].filter((k) => attr(e, `aria-${k}`) === "true").join(", ");
+  return ` [${t || nameNode(e)}${state ? ` (${state})` : ""}]${isOff(e) ? "(off)" : note(e, role && ACTIVE.test(role) ? role : "button", squash(t) + (state ? ` (${state})` : ""))} `;
+};
+const forget = () => { for (const [n, e] of byNumber) if (!host.isConnected(e)) byNumber.delete(n); };
+const markdown = () => { const body = document.body ?? document.documentElement; return body === null ? "" : host.markdown(body, mark); };
+const readAs = (what) => {
+  forget();
+  if (what === "text" || what === "links") return host.extract(what);
+  if (what === "controls") { seen = []; try { markdown(); return [...new Set(seen)].join("\n"); } finally { seen = null; } }
+  return markdown();
+};
+
+// Doing
+
+/** The page asks something (`confirm`) or says it (`alert`): nobody sits in front of it, so this is told. */
+const said = []; let accepts = false; const dialog = host.dialog;
+host.dialog = (type, message, preset) => {
+  if (accepts) host.answerDialog(true, preset);
+  const answer = dialog(type, message, preset); if (said.length < 10) said.push(type === "alert" ? `The page says: ${short(message, 500)}` : `The page asks: ${short(message, 500)} (${accepts ? "answered yes" : "answered no; to say yes, do it again with accept"})`); return answer;
+};
+const holds = (e, inner) => { for (let p = inner; p !== null && p !== undefined; p = above(p)) if (p === e) return true; return false; };
+/** A place on the element where a mouse would meet it. */
+const placeOn = (e) => {
+  host.scrollTo(e); const r = host.rectOf(e); if (r.width === 0 || r.height === 0) return undefined;
+  const { width, height } = host.view, left = Math.max(0, r.left), right = Math.min(width, r.right), top = Math.max(0, r.top), bottom = Math.min(height, r.bottom); let first;
+  for (const [a, b] of [[0.5, 0.5], [0.1, 0.5], [0.9, 0.5], [0.5, 0.15], [0.5, 0.85], [0.1, 0.15], [0.9, 0.85]]) {
+    const x = left + (right - left) * a, y = top + (bottom - top) * b, hit = host.elementsAt(document, x, y)[0]; if (hit === undefined) continue;
+    first ??= hit; if (holds(e, hit) || (e.labels && [...e.labels].some((l) => holds(l, hit)))) return { x, y };
+  }
+  if (first !== undefined) refuse(`${called(e)} is covered by ${nameNode(first)}${squash(nameOf(first)) ? ` (${called(first)})` : ""}. Close that first.`);
+};
+const press = (e) => {
+  if (isOff(e)) refuse(`${called(e)} is switched off.`);
+  // Pretty checkboxes hide the real one and show its label.
+  let on = e, at = placeOn(e); if (at === undefined && e.labels?.length) { on = e.labels[0]; at = placeOn(on); }
+  if (at === undefined) { if (isHidden(e)) refuse(`${called(e)} cannot be seen.`); on.click(); return; }
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) commands["Input.dispatchMouseEvent"]({ type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+};
+const key = (key, code, text) => { const p = { key, code: key.length === 1 ? "" : key, windowsVirtualKeyCode: code, ...(text !== undefined && { text }) }; commands["Input.dispatchKeyEvent"]({ ...p, type: "keyDown" }); commands["Input.dispatchKeyEvent"]({ ...p, type: "keyUp" }); };
+const changed = (e) => { host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); };
+/** More than this comes as if it was pasted. */
+const TYPED = 300;
+const fill = (e, text) => {
+  if (isOff(e)) refuse(`${called(e)} is switched off.`);
+  if (isHtml(e, "select")) {
+    const options = [...e.options], low = squash(text).toLowerCase(), names = options.map((o) => squash(o.textContent)), found = [options.findIndex((o) => o.value === text), names.findIndex((n) => n.toLowerCase() === low), names.findIndex((n) => low !== "" && n.toLowerCase().includes(low))].find((i) => i >= 0);
+    if (found === undefined) refuse(`${called(e)} has no "${text}". It has: ${names.slice(0, 40).join(" | ")}${names.length > 40 ? ` and ${names.length - 40} more` : ""}`);
+    e.focus(); if (e.multiple) options[found].selected = true; else e.selectedIndex = found; changed(e); return;
+  }
+  if (isHtml(e, "input") && /^(checkbox|radio|button|submit|reset|image)$/.test(e.type)) refuse(`${called(e)} is not a field. Click it.`);
+  if (isHtml(e, "input") && e.type === "file") refuse("Files cannot be handed over here.");
+  const isText = isHtml(e, "input", "textarea"), isRich = e.isContentEditable === true || attr(e, "contenteditable") !== null; if (!isText && !isRich) refuse(`${called(e)} is not a field.`);
+  if (e.readOnly === true) refuse(`${called(e)} can only be read.`);
+  if (isText && /^(date|time|month|week|datetime-local|color|range)$/.test(e.type)) { const was = e.value; e.focus(); host.VALUE.set(e, text); if (e.value === "" && text !== "") { host.VALUE.set(e, was); refuse(`${called(e)} does not take "${text}": it is a field for a ${e.type}.`); } changed(e); return; }
+  if (host.focusedElement() !== e) press(e); if (host.focusedElement() !== e && !holds(e, host.focusedElement())) e.focus();
+  commands["Input.dispatchKeyEvent"]({ type: "keyDown", key: "a", code: "KeyA", commands: ["selectAll"] });
+  if (text === "") key("Backspace", 8); else if (text.length > TYPED || /[\r\n]/.test(text)) commands["Input.insertText"]({ text }); else for (const c of text) key(c, c.toUpperCase().codePointAt(0), c);
+  if (isText && e.type === "number" && e.value === "" && text !== "") refuse(`${called(e)} does not take "${text}": it is a field for a number.`);
+};
+
+const show = (v) => { if (typeof v === "string") return v; if (v === undefined) return "undefined"; if (typeof v === "function" || typeof v === "symbol" || typeof v === "bigint") return String(v); if (host.isNode(v)) return host.kind(v) === 1 ? host.outer(v) : String(v.textContent); if (host.isClass(v, "Error")) return String(v.stack ?? v); if (v instanceof DOMException) return `${v.name}: ${v.message}`; try { return JSON.stringify(v, null, 1) ?? String(v); } catch { return String(v); } };
+const run = (text) => {
+  const act = doing; let value;
+  const over = (text, isBad) => { act.value = text; act.isBad = isBad; act.isDone = true; };
+  // An expression, statements, or the body of a function, with `return` or `await`. What V8 can read is
+  // run, and only once: a script that fails halfway has already done the first half. In a block its
+  // `const` is gone afterwards, so that the same script works a second time.
+  const way = [`(${text}\n)`, `{${text}\n}`, `(async () => (${text}\n))()`, `(async () => {${text}\n})()`].find((t) => host.parses(t)) ?? text;
+  try { value = host.load(way, ""); } catch (e) { return over(show(e), true); }
+  if (typeof value?.then !== "function") return over(show(value), false);
+  act.isDone = false; new Promise((yes) => yes(value)).then((v) => over(show(v), false), (e) => over(show(e), true));
+};
+
+/** What is under way, and how the page read before it. */
+let doing = null;
+const lines = (text) => text.split("\n").filter((l) => l.trim() !== "");
+const DEEDS = { click: (p) => press(find(p.target)), type: (p) => { const e = find(p.target); fill(e, p.text); if (p.enter) key("Enter", 13, "\r"); }, run: (p) => run(p.script) };
+commands["Cyclops.begin"] = (p) => {
+  if (p.marks > last) last = p.marks;
+  said.length = 0; accepts = !!p.accept; const deed = DEEDS[p.do];
+  doing = { isDone: true, before: p.do === "click" || p.do === "type" ? lines(markdown()) : undefined };
+  if (deed !== undefined) deed(p); return { marks: last };
+};
+/** A part of `text` that ends with a line, if it can. */
+const cut = (text, from, most) => {
+  if (from >= text.length && from > 0) return `The page ends at ${text.length}.`;
+  let to = Math.min(text.length, from + most); if (to < text.length) { const line = text.lastIndexOf("\n", to); if (line > from + most / 2) to = line; }
+  return text.slice(from, to) + (to < text.length ? `\n\n(${text.length - to} more characters: read on with from=${to})` : "");
+};
+/** What there is to say once the page has come to rest. Nothing if its script is still busy. */
+commands["Cyclops.end"] = (p) => {
+  if (p.marks > last) last = p.marks;
+  if (doing !== null && !doing.isDone && !p.isLast) return { isBusy: true };
+  const act = doing, most = p.most ?? 20000, told = said.splice(0); doing = null; accepts = false; const out = { said: told };
+  if (p.do === "run" && act !== null) { out.text = act.isDone ? cut(act.value, 0, most) : "The script is not done yet, and its promise is still open."; out.isBad = act.isBad === true; }
+  else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectOf(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
+  else if (act !== null && act.before !== undefined) {
+    const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
+    const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
+    out.text = fresh.length ? `New on the page:\n\n${cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+  } else out.text = cut(readAs(p.as), p.from ?? 0, most);
+  out.marks = last; return out;
+};
 })
 "##),
 ]

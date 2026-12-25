@@ -2,7 +2,7 @@
 // paints it, once a request of the kind "paint" is acted on. Loaded when somebody asks.
 (function (host, window) {
 "use strict";
-const { ask, attr, isHtml } = host;
+const { ask, attr, isHtml, JSON } = host;
 const { document } = window;
 /** How long images may take, all together. */
 const PATIENCE = 5000;

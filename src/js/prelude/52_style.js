@@ -1,6 +1,7 @@
 // CSS as scripts see it: `element.style`, style sheets, `getComputedStyle` and `matchMedia`.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, field, changeAttr: setAttr, dropAttr: removeAttr, expose, isObject, call } = host;
 const { defineProperty } = Object;
 const { document, Element } = window;

@@ -4,6 +4,7 @@
 // use; `host.first(node)`, `host.attr(node, name)` and so on read the tree.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey, iteratorClass } = host;
 const { defineProperty, setPrototypeOf, getPrototypeOf } = Object;
 const EventTarget = window.EventTarget;

@@ -2,6 +2,7 @@
 // run, is up to V8, which knows each of them by a number.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { document, TypeError, SyntaxError } = window;
 
 // Addresses

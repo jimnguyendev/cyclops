@@ -39,6 +39,8 @@ pub fn parse(text: view str) -> Url fails { BadUrl } {
     let colon = authority.find_from(":", bracket) ?? authority.len()
     let host = cyclops.html.lower(authority[0..colon])
     if host.is_empty() { fail move bad }
+    // It goes into the head of a request as it is, so nothing in it may end a line or a word.
+    for b in std.bytes.of_str(host) { if b <= 32 || b == 127 || b is '\\' | '<' | '>' | '^' | '|' { fail move bad } }
     let port = default_port(scheme)
     if colon + 1 < authority.len() {
         let number = try { std.num.parse_u64(authority[colon + 1..authority.len()])? } catch { _ => fail move bad }

@@ -22,5 +22,6 @@ const tools = new URL("../src/js/tools/", import.meta.url);
 embed("EXTRACT_TOOLS", tools, ["extract.js"], "Text, links and Markdown.", true);
 embed("PICTURE_TOOLS", tools, ["picture.js"], "Pictures of the page.", true);
 embed("DEBUG_TOOLS", tools, ["extract.js", "picture.js", "debug.js"], "For a page with a debugger.", true);
+embed("AGENT_TOOLS", tools, ["agent.js"], "For a page that an agent reads and works with. Wants DEBUG_TOOLS first.", true);
 if (process.argv.includes("--check")) { if (readFileSync(target, "utf8") !== out) { console.error("src/js/prelude.blood is out of date: node tools/embed_prelude.mjs"); process.exit(1); } }
 else writeFileSync(target, out);

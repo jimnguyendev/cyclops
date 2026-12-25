@@ -19,20 +19,21 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
-| `src/url` | Addresses | 143 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 3,111 |
+| `src/url` | Addresses | 145 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 3,615 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
 | `src/html` | Bytes to a tree | 2,098 |
 | `src/dom` | The tree | 655 |
 | `src/css` | Style sheets and selectors | 932 |
 | `src/layout` | The cascade, the boxes, and what is painted in which order | 7,674 |
 | `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,340 |
-| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot | 2,700 |
-| `src/js` | A page's machine: what scripts can ask the browser for | 2,345 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 5,678 |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot | 2,726 |
+| `src/js` | A page's machine: what scripts can ask the browser for | 2,348 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 5,692 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,738 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,044 |
+| `src/page` | Loading, history, timers | 1,782 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,263 |
+| `src/mcp` | The Model Context Protocol, for agents | 505 |
 
 The web APIs are in `src/js/prelude/*.js`. The build makes `src/js/prelude.blood` out of them, so do not edit that one.
 
@@ -57,9 +58,11 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
 | `origins.mjs` | What a page must not see of another site |
 | `tls.mjs` | Servers that speak TLS in all kinds of ways, and somebody in between |
+| `proxies.mjs` | The web through proxies, with and without a password |
 | `hostile.mjs` | Pages that try to crash the browser |
 | `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
 | `houses.mjs` | Tabs on threads that must look like one browser |
+| `mcp.mjs` | The tools for agents, on a small site |
 | `profiles.mjs` | What must still be there after a restart |
 | `files.mjs` | What lies in files to save memory must come back as it was |
 | `shots.mjs` | Pictures of pages with frames, and PDFs |
@@ -67,6 +70,8 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
 | `bench.mjs`, `measure.mjs` | How fast it is, and what a page costs while it is open |
 | `gauge.mjs OLD NEW` | Whether a change made pages faster or smaller, and nothing else worse |
+| `pack.mjs VERSION` | Makes the packages for Homebrew and npm out of a published version, and publishes nothing. `packaging/` has the Dockerfile |
+| `follow_v8.mjs` | Whether there is a newer V8, and what it would change here. With a version it takes that one, builds, and runs every check |
 | `profile.mjs` | Which functions of a page its scripts spend their time in |
 
 A change that should make pages faster or smaller needs a number: `node tools/gauge.mjs OLD NEW`, with two binaries from `tools/dev.sh release`. A test that has never failed proves little, so let it fail once without your change.

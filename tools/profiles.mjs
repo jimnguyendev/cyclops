@@ -162,7 +162,7 @@ const cases = {
   },
 };
 /** `fetch` in a process of its own, while this one serves. */
-const spawnFetch = async (args) => { const { spawn } = await import("node:child_process"), child = spawn(BIN, ["fetch", ...args]); let out = ""; child.stdout.on("data", (x) => (out += x)); child.stderr.on("data", (x) => (out += x)); await new Promise((d) => child.on("exit", d)); return out; };
+const spawnFetch = async (args) => { const { spawn } = await import("node:child_process"), child = spawn(BIN, ["fetch", ...args]); let out = ""; child.stdout.on("data", (x) => (out += x)); child.stderr.on("data", (x) => (out += x)); await new Promise((d) => child.on("close", d)); return out; };
 
 let bad = 0;
 await Promise.all(Object.entries(cases).filter(([name]) => name.includes(only)).map(async ([name, f]) => {

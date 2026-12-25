@@ -8,7 +8,7 @@ pub struct Store { pub context: u64, pub origin: str, pub pairs: Vec<(str, str)>
 
 /// A connection between two requests. It belongs to nobody, so the next page that wants the same
 /// server gets it, in whichever house.
-linear struct Parked { origin: str, wire: Wire, fd: i32, until: u64 }
+linear struct Parked { origin: str, way: str, wire: Wire, fd: i32, until: u64 }
 
 /// How long to believe what a name server has said.
 priv const NAME_NS: u64 = 60_000_000_000
@@ -20,6 +20,7 @@ pub struct Setup {
     pub is_walled: bool
     /// Certificates to trust beside those of the system.
     pub trusted: Vec<Vec<u8>> = []
+    pub route: Route = Route {}
 }
 
 pub linear struct Commons {
@@ -28,6 +29,11 @@ pub linear struct Commons {
     /// Browser contexts beside the default one, by the number of their jar.
     pub contexts: Vec<u64>
     pub stores: Vec<Store>
+    /// How the web is reached, and by which contexts in another way.
+    pub route: Route
+    pub routes: Map<u64, Route>
+    /// Names and passwords that a client has given, by context and by who asked for them.
+    priv logins: Map<str, str>
     /// What outlives a page, and with a directory the browser.
     pub profile: Profile
     /// Pages may only reach the open internet, see `addresses.blood`.
@@ -46,9 +52,9 @@ pub linear struct Commons {
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
-    let Setup { profile, is_walled, trusted } = setup
+    let Setup { profile, is_walled, trusted, route } = setup
     let jar = profile.jar(wall_ms())
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], route, routes: Map.new(), logins: Map.new(), profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
 }
 
 /// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.
@@ -123,6 +129,7 @@ pub fn Commons.save(mut c: Commons) -> str needs { std.sys.Fs } {
 pub fn Commons.forget(mut c: Commons, context: u64) needs { std.sys.Fs } {
     c.jars[context] = Jar { changes: c.jars[context].changes + 1 }
     c.stores.retain { x => x.context != context }
+    c.logins.retain { k, _ => !k.starts_with("${context} ") }
     c.profile.remove_all(context, "", "")
 }
 
@@ -137,6 +144,24 @@ pub fn put_pair(mut pairs: Vec<(str, str)>, name: Option<str>, value: Option<str
     if value is .Some(v) { pairs.push((k.clone(), v.clone())) }
 }
 
+/// Remembers `name:password` for a proxy or a server, by its address.
+fn Commons.learn_login(mut c: Commons, context: u64, asker: str, login: str) { c.logins.insert("${context} ${asker}", login.clone()) }
+fn Commons.login(c: Commons, context: u64, asker: str) -> str { if c.logins.is_empty() { "" } else { c.logins.get("${context} ${asker}") ?? "" } }
+
+fn Commons.has_proxy(c: Commons) -> bool { c.route.proxy.is_some() || !c.routes.is_empty() }
+
+/// The proxy that a page of this context takes to an address.
+fn Commons.proxy_for(c: Commons, context: u64, url: cyclops.url.Url, is_own: bool) -> Option<Proxy> {
+    let route = c.routes.get(context) ?? c.route
+    let found = route.proxy_for(url, is_own)
+    if found is .Some(p) {
+        let known = c.login(context, p.address())
+        if known.is_empty() { return .Some(p) }
+        return .Some(Proxy { kind: p.kind, host: p.host.clone(), port: p.port, login: known })
+    }
+    .None
+}
+
 // Connections
 
 /// Leaves a connection to whoever comes next. Answers one that has to go for it.
@@ -146,10 +171,10 @@ fn Commons.park(mut c: Commons, move p: Parked) -> Option<Parked> {
 }
 
 /// The connection to a server that was used last.
-fn Commons.unpark(mut c: Commons, origin: str) -> Option<Parked> {
+fn Commons.unpark(mut c: Commons, origin: str, way: str) -> Option<Parked> {
     for back in 1..c.parked.len() + 1 {
         let i = c.parked.len() - back
-        if c.parked[i].origin == origin { return c.parked.try_remove(i) }
+        if c.parked[i].origin == origin && c.parked[i].way == way { return c.parked.try_remove(i) }
     }
     .None
 }

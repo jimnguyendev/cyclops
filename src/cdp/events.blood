@@ -54,6 +54,7 @@ pub fn Browser.collect(mut b: Browser)
                 // This is about the last page that was asked for. The ones before gave way to it.
                 let last: u64 = 0
                 for j in b.journeys { if j.tab == id { last = std.num.max(last, j.document) } }
+                b.hear_trouble(id, why)
                 b.end_journeys(id, last, why)
                 b.emit(id, .Page, "Page.frameStoppedLoading", "{\"frameId\":${q(page_name(id))}}")
             }
@@ -223,6 +224,10 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
                 b.emit(tab, .Fetch, "Fetch.requestPaused", json)
                 break
             }
+        },
+        .Stranger { id, is_proxy, asker, realm, url, method, kind } => {
+            let challenge = "{\"source\":${q(if is_proxy { "Proxy" } else { "Server" })},\"origin\":${q(asker)},\"scheme\":\"basic\",\"realm\":${q(realm)}}"
+            b.emit(tab, .Fetch, "Fetch.authRequired", "{\"requestId\":${q(id)},\"request\":${request_json(url, method, [], [])},\"frameId\":${frame},\"resourceType\":${q(kind)},\"authChallenge\":${challenge}}")
         },
         .Open { url, window, has_opener } => {
             b.emit(tab, .Page, "Page.windowOpen", "{\"url\":${q(url)},\"windowName\":\"\",\"windowFeatures\":[],\"userGesture\":true}")

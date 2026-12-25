@@ -77,6 +77,7 @@ pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.jso
 priv fn does_without_page(method: str, params: std.json.Cursor) -> bool {
     match method {
         "Page.navigate" => !cyclops.page.text(params, "url").starts_with("about:"),
+        "Cyclops.act" => cyclops.page.text(params, "do") == "open" && !cyclops.page.text(params, "url").starts_with("about:"),
         "Page.addScriptToEvaluateOnNewDocument" => !cyclops.page.flag(params, "runImmediately"),
         "Page.enable" | "Page.setLifecycleEventsEnabled" | "Page.getFrameTree" | "Page.createIsolatedWorld" | "Runtime.enable" | "Runtime.runIfWaitingForDebugger"
             | "Network.enable" | "Network.setCacheDisabled" | "Network.setExtraHTTPHeaders" | "Log.enable" | "Performance.enable" | "Security.enable" => true,
@@ -184,9 +185,18 @@ priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.jso
         },
         "Target.activateTarget" => DONE,
         "Target.createBrowserContext" => {
+            let route: Option<cyclops.net.Route> = .None
+            if cyclops.page.maybe(params, "proxyServer") is .Some(address) {
+                let read: Result<Option<cyclops.net.Proxy>, cyclops.net.BadProxy> = try cyclops.net.read_proxy(address)
+                match read {
+                    .Ok(proxy) => route = .Some(cyclops.net.Route { proxy, around: cyclops.net.read_around(cyclops.page.text(params, "proxyBypassList"), false) }),
+                    .Err(e) => fail Refused { code: BAD_PARAMS, message: "proxyServer: ${e.why}" },
+                }
+            }
             let context = b.shared.net.commons.with_mutex { mut c =>
                 c.jars.push(cyclops.net.Jar {})
                 c.contexts.push(c.jars.len() - 1)
+                if route is .Some(way) { c.routes.insert(c.jars.len() - 1, way) }
                 c.jars.len() - 1
             }
             "{\"browserContextId\":${q(context_name(context))}}"
@@ -402,6 +412,11 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             if b.inquire(s, i, id, "memory", page.clone(), "", []) { return .Later }
             return .Yes(findings("memory", page, "", []))
         },
+        // Our own: a whole step of an agent, see `agent.blood`.
+        "Cyclops.act" => {
+            b.start_deed(s, i, id, json_of(params))?
+            return .Later
+        },
         // Our own: how long this thread slept and how long it was busy with the network, in milliseconds.
         "Cyclops.getTimes" => return .Yes("{\"slept\":${b.shared.net.slept / 1_000_000},\"network\":${b.shared.net.worked / 1_000_000}}"),
         "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
@@ -420,7 +435,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let node = match found { .Ok(.Node(n)) => cyclops.js.Value.Node(n), _ => fail Refused { code: SERVER, message: "Node is not a file input element" } }
             let parts: Vec<str> = []
             for path in cyclops.page.strings(params, "files") {
-                let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+                let read = cyclops.page.read_file(path)
                 let bytes = match move read {
                     .Ok(all) => all,
                     .Err(e) => fail Refused { code: SERVER, message: if e.kind is .Denied { "The sandbox does not let us read ${path}, see --files" } else { "Cannot read ${path}" } },
@@ -571,6 +586,7 @@ priv fn object_pairs(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
 fn forget_context(mut all: cyclops.net.Commons, context: u64) needs { std.sys.Fs } {
     all.contexts.retain { c => c != context }
     all.forget(context)
+    let _ = all.routes.remove(context)
 }
 
 priv fn Browser.cookies(b: Browser, context: u64) -> Vec<cyclops.net.Cookie> { b.shared.net.commons.with_mutex { mut c => c.jars[context].cookies.clone() } }
@@ -640,17 +656,15 @@ priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: s
             }
             if traps.is_empty() { traps.push(("*", "")) }
             b.targets[i].tab.traps = traps
+            b.targets[i].tab.asks_login = cyclops.page.flag(params, "handleAuthRequests")
             b.sessions[s].has_fetch = true
             return .Yes(DONE)
         },
         "Fetch.disable" => {
-            b.targets[i].tab.traps.clear()
             b.sessions[s].has_fetch = false
-            let names: Vec<str> = [h.id.clone() for h in b.targets[i].tab.held]
-            for name in names { let _ = b.targets[i].tab.let_go(mut b.shared, name, .None, .None, .None, .None) }
+            b.targets[i].tab.set_free(mut b.shared)
             return .Yes(DONE)
         },
-        "Fetch.continueWithAuth" => return .Yes(DONE),
         "Fetch.getResponseBody" => return .Yes(b.body_json(need(params, "requestId")?)?),
         _ => {},
     }
@@ -665,6 +679,12 @@ priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: s
             let status = cyclops.page.number(params, "responseCode")
             let phrase = cyclops.page.text(params, "responsePhrase")
             b.targets[i].tab.fulfill(mut b.shared, name, status, if phrase.is_empty() && status == 200 { "OK" } else { phrase }, entries(params, "responseHeaders"), plain(cyclops.page.text(params, "body")))
+        },
+        "Fetch.continueWithAuth" => {
+            let answer = sub(params, "authChallengeResponse")
+            let login: Option<str> = .None
+            if answer is .Some(a) { if cyclops.page.text(a, "response") == "ProvideCredentials" { login = .Some("${cyclops.page.text(a, "username")}:${cyclops.page.text(a, "password")}") } }
+            b.targets[i].tab.log_in(mut b.shared, name, login)
         },
         "Fetch.failRequest" => b.targets[i].tab.fail_held(name, error_name(cyclops.page.text(params, "errorReason"))),
         _ => return .Unknown,

@@ -1,6 +1,7 @@
 // Events, timers, the console, text encoding, crypto and other things every script expects.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { def, constant, tag, expose, isObject, call, toInteger, needFunction: need } = host;
 const { defineProperty, getPrototypeOf, setPrototypeOf, getOwnPropertyDescriptor } = Object;
 const isArray = Array.isArray;

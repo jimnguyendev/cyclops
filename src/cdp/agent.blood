@@ -1,0 +1,185 @@
+/// Whole steps for an agent: go somewhere, press or fill in something, run a script. Each is one
+/// command, `Cyclops.act`, and its answer comes when the page has nothing more to do.
+///
+/// A client of the protocol has to guess when that is, and most of them sleep for a while. Here the
+/// browser knows what is on its way, and its clock can run ahead: a timer of the page that is due in
+/// half a second is due now.
+namespace cyclops.cdp
+
+/// Timers up to so many milliseconds ahead are run before the answer.
+priv const AHEAD_MS: f64 = 1000.0
+/// A script may wait for a timer that is further away, up to this.
+priv const FAR_AHEAD_MS: f64 = 60_000.0
+/// How long, on the real clock, requests may go on once the page is there. Some never end.
+priv const LATE_NS: u64 = 5_000_000_000
+/// How long the workers of a page get to answer it.
+priv const WORKERS_NS: u64 = 300_000_000
+/// How long a step may take in all, if nobody says otherwise.
+priv const LIMIT_MS: u64 = 30_000
+
+struct Deed {
+    client: u64
+    session: str
+    command: i64
+    tab: u64
+    what: str
+    /// The document and the requests that were open in it before: those are not our doing.
+    document: u64
+    before: Vec<u64>
+    began: u64
+    ends: u64
+    /// When the document was seen to be all there, and when loaded, with its pictures and scripts.
+    ready_at: u64
+    loaded_at: u64
+    /// How far the clock has run ahead since everything was in.
+    ahead: f64
+    trouble: str
+    /// The clock was moved, so there is something to do at once.
+    is_hasty: bool
+    /// How many lines the console had.
+    lines: u64
+    /// It has led to another document.
+    is_moved: bool
+}
+
+fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    fails { Refused } {
+    let bytes = std.bytes.of_str(what)
+    let params = std.json.Cursor.new(bytes)
+    if !b.targets[i].tab.is_for_agent {
+        b.targets[i].tab.is_for_agent = true
+        if !b.targets[i].tab.is_bare { b.targets[i].tab.vm.load_tools(cyclops.js.AGENT_TOOLS) }
+    }
+    let now = std.sys.Clock.now()
+    let limit = cyclops.page.number(params, "limit")
+    let tab = b.targets[i].tab.id
+    let deed = Deed {
+        client: b.sessions[s].client, session: b.sessions[s].id.clone(), command: id, tab, what: what.clone(), document: b.targets[i].tab.number, before: b.shared.net.open_requests(tab)
+        began: now, ends: now + (if limit == 0 { LIMIT_MS } else { limit }) * 1_000_000, ready_at: 0, loaded_at: 0, ahead: 0.0, trouble: "", is_hasty: true, lines: b.targets[i].tab.vm.console.len(), is_moved: false
+    }
+    if cyclops.page.text(params, "do") == "open" {
+        let url = address_of(cyclops.page.text(params, "url"))
+        if url.starts_with("javascript:") { fail Refused { code: SERVER, message: "Cannot open a javascript: address" } }
+        // Nothing is fetched for the blank page.
+        if url != "about:blank" || !b.targets[i].tab.url.starts_with("about:") { let _ = b.targets[i].tab.visit(mut b.shared, cyclops.page.Visit { url }) }
+        deed.lines = 0
+    } else { b.count_marks(i, b.ask_agent(i, "Cyclops.begin", what, "")?) }
+    b.deeds.push(move deed)
+}
+
+/// More elements than this get no numbers of their own at once. The page says how many there were, and
+/// a page that lies must not use all numbers up.
+priv const MOST_MARKS: u64 = 1_000_000
+
+priv fn Browser.count_marks(mut b: Browser, i: u64, answer: str) {
+    let bytes = std.bytes.of_str(answer)
+    let marks = cyclops.page.number(std.json.Cursor.new(bytes), "marks")
+    let before = b.targets[i].tab.marks
+    if marks > before { b.targets[i].tab.marks = std.num.min(marks, before + MOST_MARKS) }
+}
+
+/// Asks the page's half in js/tools/agent.js, which never answers later. `params` is an object, and
+/// `more` goes into it.
+priv fn Browser.ask_agent(mut b: Browser, i: u64, method: str, params: str, more: str) -> str needs { cyclops.js.Engine } fails { Refused } {
+    let _ = b.targets[i].tab.vm.was_stopped()
+    let said = b.targets[i].tab.vm.obey(method, "${params[0..params.len() - 1]}${more},\"marks\":${b.targets[i].tab.marks}}", 0)
+    let .Some(json) = said else { fail Refused { code: SERVER, message: if b.targets[i].tab.vm.was_stopped() { "A script of the page ran for too long and was stopped" } else { "The page does not answer" } } }
+    // It comes out of the page, and goes into an answer with things that the page has no say in.
+    if !is_whole(json) { fail Refused { code: SERVER, message: "The page does not answer" } }
+    if json.starts_with("{\"result\":") { return json[10..json.len() - 1].clone() }
+    let bytes = std.bytes.of_str(json)
+    let error = try { std.json.Cursor.new(bytes).field("error")? } catch { _ => fail Refused { code: SERVER, message: "Internal error" } }
+    fail Refused { code: SERVER, message: cyclops.page.text(error, "message") }
+}
+
+/// The page that a tab was to show did not come.
+fn Browser.hear_trouble(mut b: Browser, tab: u64, why: str) { for d in 0..b.deeds.len() { if b.deeds[d].tab == tab { b.deeds[d].trouble = why.clone() } } }
+
+/// How long the loop may sleep for the sake of agents, in milliseconds. The network wakes it anyway.
+fn Browser.deeds_wait_ms(b: Browser) -> f64 {
+    let wait: f64 = 1000.0
+    for d in b.deeds { wait = std.f64.min(wait, if d.is_hasty { 0.0 } else { 50.0 }) }
+    wait
+}
+
+/// Ends the steps whose pages have come to rest, and moves the clocks of the others.
+fn Browser.tend_deeds(mut b: Browser)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    if b.deeds.is_empty() { return }
+    let open: Vec<Deed> = []
+    for d in move std.mem.take(mut b.deeds) {
+        let deed = d
+        let answer: Result<Option<str>, Refused> = try b.tend(mut deed)
+        match answer {
+            .Ok(.None) => open.push(move deed),
+            .Ok(.Some(json)) => b.send(deed.client, deed.session, "\"id\":${deed.command},\"result\":${json}"),
+            .Err(Refused { code, message }) => b.send(deed.client, deed.session, "\"id\":${deed.command},\"error\":{\"code\":${code},\"message\":${q(message)}}"),
+        }
+    }
+    b.deeds.append_move(move open)
+}
+
+priv fn Browser.tend(mut b: Browser, mut d: Deed) -> Option<str>
+    needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } fails { Refused } {
+    let .Some(i) = b.target(d.tab) else { fail Refused { code: SERVER, message: "The page has closed itself" } }
+    d.is_hasty = false
+    if !d.trouble.is_empty() && !b.targets[i].tab.is_travelling() { fail Refused { code: SERVER, message: d.trouble.clone() } }
+    let now = std.sys.Clock.now()
+    if b.targets[i].tab.number != d.document {
+        d.is_moved = true
+        d.document = b.targets[i].tab.number
+        d.before = []
+        d.ready_at = 0
+        d.loaded_at = 0
+        d.ahead = 0.0
+        d.lines = 0
+    }
+    // A page that is still on its way is worth waiting for longer than what comes after it.
+    if b.targets[i].tab.is_loaded && !b.targets[i].tab.is_travelling() { if d.loaded_at == 0 { d.loaded_at = now } } else { d.loaded_at = 0 }
+    if b.targets[i].tab.is_ready && !b.targets[i].tab.is_travelling() { if d.ready_at == 0 { d.ready_at = now } } else { d.ready_at = 0 }
+    // What was not loaded before the step will not be for its sake.
+    let is_old = !d.is_moved && cyclops.page.text(std.json.Cursor.new(std.bytes.of_str(d.what)), "do") != "open" && !b.targets[i].tab.is_travelling()
+    let is_late = now >= d.ends || (d.ready_at != 0 && now > std.num.max(d.ready_at, d.loaded_at) + LATE_NS) || (is_old && now > d.began + LATE_NS)
+    let is_calm = (d.loaded_at != 0 || is_old) && b.is_mail_done()
+    let family: Vec<u64> = [k for k in 0..b.targets.len() if b.top_of(k) == d.tab]
+    let due: Option<f64> = .None
+    for k in family {
+        let t: view cyclops.page.Tab = b.targets[k].tab
+        is_calm = is_calm && !t.is_travelling() && b.shared.net.open_requests(t.id).all({ r => t.id == d.tab && d.before.contains(r) }) && t.vm.requests.is_empty()
+        if t.next_due() is .Some(at) { due = .Some(std.f64.min(due ?? at - t.vm.now_ms, at - t.vm.now_ms)) }
+    }
+    // Workers live elsewhere, and nobody here sees whether they are busy.
+    if b.hired.any({ m => m.top == d.tab }) && now < std.num.max(d.began, d.loaded_at) + WORKERS_NS { is_calm = false }
+    if !is_calm && !is_late { return .None }
+    let wait = std.f64.max(0.0, due ?? 1.0e12)
+    if !is_late && d.ahead + wait <= AHEAD_MS { return b.hurry(mut d, family, wait) }
+    // A blank page has nothing to say, but it may be asked.
+    b.rouse(i)
+    // Without a timer and without a request only somebody else can end its script: a socket or a worker.
+    let is_last = now >= d.ends || (is_calm && d.ahead + wait > FAR_AHEAD_MS && now > d.began + LATE_NS)
+    let json = b.ask_agent(i, "Cyclops.end", d.what, ",\"isLast\":${is_last}")?
+    if json == "{\"isBusy\":true}" && !is_last { return if is_calm && d.ahead + wait <= FAR_AHEAD_MS { b.hurry(mut d, family, wait) } else { .None } }
+    b.count_marks(i, json)
+    let tab: view cyclops.page.Tab = b.targets[i].tab
+    let errors: Vec<str> = []
+    for n in d.lines..tab.vm.console.len() { if tab.vm.console[n].kind == "error" { errors.push(q(tab.vm.console[n].text)) } }
+    .Some("{\"url\":${q(tab.url)},\"title\":${q(tab.title())},\"status\":${tab.status},\"isNew\":${d.is_moved},\"isLate\":${!is_calm || d.loaded_at == 0},\"errors\":[${std.text.join(errors, ",")}],\"page\":${json}}")
+}
+
+priv fn is_whole(json: str) -> bool {
+    let bytes = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        c.skip_value()?
+        c.at_end()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Lets the clocks of a page and its frames run ahead to the next timer.
+priv fn Browser.hurry(mut b: Browser, mut d: Deed, family: Vec<u64>, ms: f64) -> Option<str> {
+    for k in family { b.targets[k].tab.skip(ms) }
+    d.ahead += ms
+    d.is_hasty = true
+    .None
+}

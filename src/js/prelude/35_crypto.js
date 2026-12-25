@@ -1,6 +1,7 @@
 // Random numbers, hashes, ciphers and keys: `crypto`.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { fault, isObject, expose, platform, bytesOf, STATE } = host;
 const illegal = () => { throw new TypeError("Illegal constructor"); };
 

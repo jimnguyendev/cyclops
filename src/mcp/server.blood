@@ -1,0 +1,404 @@
+/// A server for agents: the Model Context Protocol on standard input and output, one message a line.
+///
+/// It is a client of the kernel in `src/cdp` like any other, only that it lives in the same process:
+/// there is no port that somebody else could knock at. A page of an agent, p1, is a tab with one
+/// client. A tool is one command to it, `Cyclops.act`, and the agent gets the answer as text.
+///
+/// The protocol has two ways to begin. Since 2026-07-28 each request says for itself which version it
+/// speaks. Before that there was a handshake, `initialize`. Both work here, side by side.
+namespace cyclops.mcp
+
+priv const MODERN: str = "2026-07-28"
+priv const OLDER: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const ABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+
+priv const BAD_REQUEST: i64 = -32600
+priv const NO_SUCH: i64 = -32601
+priv const BAD_PARAMS: i64 = -32602
+priv const BAD_JSON: i64 = -32700
+priv const BAD_VERSION: i64 = -32022
+
+priv const MAX_PAGES: u64 = 50
+/// A page gives itself half a minute. If it says nothing for so long, it is lost.
+priv const PATIENCE_NS: u64 = 75_000_000_000
+/// Who sends a few lines through a pipe and hangs up still wants the answers.
+priv const FAREWELL_NS: u64 = 10_000_000_000
+/// Models see no more than this anyway, and a side of 8,000 is too much for some of them.
+priv const LONGEST: f64 = 7_500.0
+priv const MAX_LINE: u64 = 64_000_000
+
+priv enum Heard { Line(str), End }
+
+/// A tool at work. `id` is JSON.
+priv struct Call { id: str, is_modern: bool, tool: str, deed: str, until: u64, heading: str, is_full: bool }
+
+/// `number` is the n of pn, and also names the client that talks to the tab.
+priv struct Page { number: u64, tab: u64, calls: Vec<Call>, is_busy: bool, asked: u64 }
+
+priv struct Desk {
+    pages: Vec<Page>
+    made: u64
+    /// Whether there was a handshake.
+    is_older: bool
+    /// One of the older versions lets a client send several messages in one line.
+    has_batches: bool
+    out: str
+    /// Pages that pages have opened, and nobody was told of: number and tab.
+    newcomers: Vec<(u64, u64)>
+    /// Tabs that are shut and may not have gone yet.
+    shut: Vec<u64>
+}
+
+/// Reads until whoever has started us hangs up.
+priv fn listen(to: std.sync.Sink<Heard>, bell: std.sys.Waker) needs { std.sys.Stdio } {
+    let input = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    loop {
+        let got: Result<u64, std.sys.IoError> = try std.sys.Stdio.read_in(mut input)
+        if (got.ok() ?? 0) == 0 || input.len() > MAX_LINE {
+            // The last line may lack its end.
+            if !input.is_empty() && input.len() <= MAX_LINE { let _ = to.send(.Line(std.text.from_utf8_lossy(input.view_of()[0..input.len()]))) }
+            break
+        }
+        while seen < input.len() {
+            if input.view_of()[seen] != 10 {
+                seen += 1
+                continue
+            }
+            let _ = to.send(.Line(std.text.from_utf8_lossy(input.view_of()[0..seen])))
+            input.consume(seen + 1)
+            seen = 0
+        }
+        bell.wake()
+    }
+    let _ = to.send(.End)
+    bell.wake()
+}
+
+/// Serves until standard input ends.
+pub fn serve(move setup: cyclops.net.Setup)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, cyclops.js.Engine }
+    fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: cyclops.cdp.WAKER })?
+    let ear = bell.share()
+    defer ear.release()
+    let leases: std.sync.Channel<cyclops.cdp.Lease> = std.sync.Channel.new(0)
+    defer std.sync.Channel.close_drain(move leases) { move l => cyclops.cdp.tear_up(move l) }
+    let kernel = cyclops.cdp.Kernel.new(move poller, move bell, leases.sink(), setup)
+    defer kernel.close()
+    let heard: std.sync.Channel<Heard> = std.sync.Channel.new(0)
+    defer heard.release()
+    let mouth = heard.sink()
+    defer mouth.release()
+    let desk = Desk { pages: [], made: 0, is_older: false, has_batches: false, out: "", newcomers: [], shut: [] }
+    let ends: u64 = 0
+    scope {
+        let threads: Vec<std.tasks.Task<(), std.tasks.NoError>> = std.Vec.new_linear()
+        threads.push_linear(fork { listen(mouth, ear) })
+        loop {
+            while heard.try_recv() is .Ok(message) {
+                match message {
+                    .Line(line) => if !line.trim().is_empty() { desk.take(mut kernel, line) },
+                    .End => ends = std.sys.Clock.now() + FAREWELL_NS,
+                }
+            }
+            kernel.turn()
+            desk.settle(mut kernel)
+            while kernel.unmanned > 0 {
+                kernel.unmanned -= 1
+                threads.push_linear(fork { cyclops.cdp.move_in(leases) })
+            }
+            if ends != 0 && std.sys.Clock.now() > ends { desk.give_up() }
+            if !desk.out.is_empty() {
+                let written: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(desk.out)
+                desk.out = ""
+                // Nobody reads any more.
+                if written.is_err() { break }
+            }
+            if ends != 0 && (desk.pages.all({ p => p.calls.is_empty() }) || std.sys.Clock.now() > ends) { break }
+            let ready: Vec<u64> = []
+            let _ = kernel.desk.shared.net.poll(kernel.wait_ns(std.sys.Clock.now()), mut ready)
+        }
+        kernel.stop()
+        kernel.save()
+        kernel.go()
+        std.Vec.drain_with(move threads) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+// Messages
+
+priv fn Desk.say(mut d: Desk, line: str) {
+    d.out.push(line)
+    d.out.push("\n")
+}
+
+priv fn Desk.reply(mut d: Desk, id: str, is_modern: bool, fields: str) {
+    d.say("{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":{${if is_modern { "\"resultType\":\"complete\"${if fields.is_empty() { "" } else { "," }}" } else { "" }}${fields}}}")
+}
+
+priv fn Desk.refuse(mut d: Desk, id: str, code: i64, message: str, data: str) {
+    d.say("{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${q(message)}${if data.is_empty() { "" } else { ",\"data\":${data}" }}}}")
+}
+
+/// The answer of a tool. What went wrong in it is for the agent, who can do something about it.
+priv fn Desk.answer(mut d: Desk, call: Call, text: str, is_bad: bool, picture: str = "") {
+    let content = "{\"type\":\"text\",\"text\":${q(text)}}${picture}"
+    d.reply(call.id, call.is_modern, "\"content\":[${content}]${if is_bad { ",\"isError\":true" } else { "" }}")
+}
+
+priv fn me() -> str { "{\"name\":\"cyclops\",\"title\":\"Cyclops\",\"version\":\"${cyclops.VERSION}\"}" }
+
+priv fn inner(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> { try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None } }
+
+/// A number or a string as it stands there; else nothing.
+priv fn id_of(root: std.json.Cursor) -> Option<str> {
+    let .Some(id) = inner(root, "id") else { return .None }
+    try {
+        match id.kind()? { .Number | .Str => .Some(std.text.from_utf8_lossy(id.raw()?)), _ => .None }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The messages of a batch, each as it stands there. A batch in a batch is none.
+priv fn parts_of(root: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = root
+    try {
+        if !(list.kind()? is .Array) { return [] }
+        while list.next_elem()? is .Some(one) { out.push(if one.kind()? is .Array { "0" } else { std.text.from_utf8_lossy(one.raw()?) }) }
+    } catch { std.json.Bad { .. } => return [] }
+    out
+}
+
+/// Nobody is there any more to wait for what is still at work, but whoever reads may want to know.
+priv fn Desk.give_up(mut d: Desk) {
+    for i in 0..d.pages.len() { for call in std.mem.take(mut d.pages[i].calls) { if !call.id.is_empty() { d.answer(call, "The input has ended, and this was not done yet.", true) } } }
+}
+
+/// Works on one message of the client.
+priv fn Desk.take(mut d: Desk, mut kernel: cyclops.cdp.Kernel, line: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let bytes = std.bytes.of_str(line)
+    let root = std.json.Cursor.new(bytes)
+    let is_sound = try {
+        let whole = root
+        whole.skip_value()?
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !is_sound { return d.refuse("null", BAD_JSON, "Parse error", "") }
+    let is_object = try { root.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_object {
+        let messages: Vec<str> = if d.has_batches { parts_of(root) } else { [] }
+        if messages.is_empty() { return d.refuse("null", BAD_REQUEST, "One message a line, and no batches", "") }
+        for message in messages { d.take(mut kernel, message) }
+        return
+    }
+    let method = cyclops.page.text(root, "method")
+    let none = std.bytes.of_str("{}")
+    let params = inner(root, "params") ?? std.json.Cursor.new(none)
+    let .Some(id) = id_of(root) else {
+        if method == "notifications/cancelled" && id_in(params) is .Some(gone) { d.cancel(gone) } else if inner(root, "id").is_some() { d.refuse("null", BAD_REQUEST, "The id must be a string or a number", "") }
+        return
+    }
+    // An answer to a question that we never ask.
+    if method.is_empty() { return if inner(root, "result").is_none() && inner(root, "error").is_none() { d.refuse(id, BAD_REQUEST, "There is no method", "") } }
+    let meta = inner(params, "_meta") ?? std.json.Cursor.new(none)
+    let version = cyclops.page.maybe(meta, VERSION_KEY)
+    if method == "initialize" {
+        d.is_older = true
+        let wanted = cyclops.page.text(params, "protocolVersion")
+        d.has_batches = wanted == "2025-03-26"
+        let spoken = if OLDER.any({ v => v == wanted }) { wanted } else { OLDER[0].clone() }
+        return d.reply(id, false, "\"protocolVersion\":${q(spoken)},\"capabilities\":{\"tools\":{}},\"serverInfo\":${me()},\"instructions\":${q(ADVICE)}")
+    }
+    let is_modern = version.is_some()
+    if version is .Some(v) {
+        if v != MODERN { return d.refuse(id, BAD_VERSION, "Unsupported protocol version", "{\"supported\":[\"${MODERN}\"],\"requested\":${q(v)}}") }
+        if inner(meta, ABILITIES_KEY).is_none() { return d.refuse(id, BAD_PARAMS, "_meta lacks ${ABILITIES_KEY}", "") }
+    } else if !d.is_older && method != "ping" { return d.refuse(id, BAD_PARAMS, "_meta lacks ${VERSION_KEY}, and there was no initialize", "") }
+    let kept = if is_modern { ",\"ttlMs\":3600000,\"cacheScope\":\"public\"" } else { "" }
+    match method {
+        "server/discover" if is_modern => d.reply(id, true, "\"supportedVersions\":[\"${MODERN}\"],\"capabilities\":{\"tools\":{}},\"instructions\":${q(ADVICE)}${kept},\"_meta\":{\"io.modelcontextprotocol/serverInfo\":${me()}}"),
+        "ping" if !is_modern => d.reply(id, false, ""),
+        "tools/list" => d.reply(id, is_modern, "\"tools\":${tools_json()}${kept}"),
+        "tools/call" => d.call(mut kernel, id, is_modern, params),
+        _ => d.refuse(id, NO_SUCH, "Method not found: ${method}", ""),
+    }
+}
+
+priv fn id_in(params: std.json.Cursor) -> Option<str> {
+    let .Some(id) = inner(params, "requestId") else { return .None }
+    try { .Some(std.text.from_utf8_lossy(id.raw()?)) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The client does not wait for a call any more. The page may finish what it is at, but nobody is told.
+priv fn Desk.cancel(mut d: Desk, id: str) {
+    for p in 0..d.pages.len() {
+        for c in 0..d.pages[p].calls.len() {
+            if d.pages[p].calls[c].id != id { continue }
+            if c == 0 && d.pages[p].is_busy { d.pages[p].calls[c].id = "" } else { let _ = d.pages[p].calls.try_remove(c) }
+            return
+        }
+    }
+}
+
+// Tools
+
+priv fn Desk.names(d: Desk) -> str {
+    let names: Vec<str> = ["p${p.number}" for p in d.pages]
+    if names.is_empty() { "No page is open." } else { "Open: ${std.text.join(names, ", ")}." }
+}
+
+priv fn Desk.at(d: Desk, number: u64) -> Option<u64> {
+    for i in 0..d.pages.len() { if d.pages[i].number == number { return .Some(i) } }
+    .None
+}
+
+priv fn Desk.page(d: Desk, name: str) -> Option<u64> {
+    // Whoever has only one page need not name it.
+    if name.trim().is_empty() && d.pages.len() == 1 { return .Some(0) }
+    for i in 0..d.pages.len() { if "p${d.pages[i].number}" == name.trim() { return .Some(i) } }
+    .None
+}
+
+priv fn Desk.call(mut d: Desk, mut kernel: cyclops.cdp.Kernel, id: str, is_modern: bool, params: std.json.Cursor)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let tool = cyclops.page.text(params, "name")
+    if !has_tool(tool) { return d.refuse(id, BAD_PARAMS, "Unknown tool: ${tool}", "") }
+    let none = std.bytes.of_str("{}")
+    let args = inner(params, "arguments") ?? std.json.Cursor.new(none)
+    let call = Call { id: id.clone(), is_modern, tool: tool.clone(), deed: deed_json(tool, args), until: std.sys.Clock.now() + PATIENCE_NS, heading: "", is_full: cyclops.page.flag(args, "full") }
+    let trouble = trouble_in(tool, args)
+    if !trouble.is_empty() { return d.answer(call, trouble, true) }
+    let name = cyclops.page.text(args, "page")
+    if tool == "open" && name.trim().is_empty() {
+        if d.pages.len() >= MAX_PAGES { return d.answer(call, "There are ${MAX_PAGES} pages already. Close one first. ${d.names()}", true) }
+        d.made += 1
+        kernel.open("about:blank", d.made)
+        return d.pages.push(Page { number: d.made, tab: 0, calls: [call], is_busy: false, asked: 0 })
+    }
+    let .Some(i) = d.page(name) else { return d.answer(call, "There is no page \"${name}\". ${d.names()}", true) }
+    if tool != "close" { return d.pages[i].calls.push(call) }
+    let number = d.pages[i].number
+    d.drop(mut kernel, i, "p${number} was closed.")
+    d.answer(call, "p${number} is closed. ${d.names()}", false)
+}
+
+/// Forgets a page. Who waits for it hears why it is gone.
+priv fn Desk.drop(mut d: Desk, mut kernel: cyclops.cdp.Kernel, i: u64, why: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let .Some(page) = d.pages.try_remove(i) else { return }
+    d.newcomers.retain { n => n.0 != page.number }
+    for call in page.calls { if !call.id.is_empty() { d.answer(call, why, true) } }
+    if page.tab != 0 {
+        d.shut.push(page.tab)
+        kernel.shut(page.tab)
+    }
+    kernel.goodbye(page.number)
+}
+
+/// Passes on what the pages have to say, and gives them what they are to do next.
+priv fn Desk.settle(mut d: Desk, mut kernel: cyclops.cdp.Kernel)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    for order in kernel.orders.clone() {
+        if order.2 == 0 { continue }
+        let owner = d.at(order.1)
+        if owner is .Some(i) {
+            d.pages[i].tab = order.2
+            let _ = kernel.welcome(order.1, order.2)
+        } else { kernel.shut(order.2) }
+    }
+    kernel.orders.retain { o => o.2 == 0 }
+    d.adopt(mut kernel)
+    for (client, text) in move std.mem.take(mut kernel.desk.outbox) { if d.at(client) is .Some(i) { d.hear(mut kernel, i, text) } }
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < d.pages.len() {
+        // Only the first is at work, unless the page is still to come.
+        if d.pages[i].calls.any({ c => now > c.until }) && (d.pages[i].tab == 0 || (d.pages[i].is_busy && now > d.pages[i].calls[0].until)) {
+            d.drop(mut kernel, i, "p${d.pages[i].number} did not answer and was closed.")
+            continue
+        }
+        if !d.pages[i].is_busy && d.pages[i].tab != 0 && !d.pages[i].calls.is_empty() {
+            d.pages[i].is_busy = true
+            // The time in the queue does not count.
+            d.pages[i].calls[0].until = now + PATIENCE_NS
+            d.ask(mut kernel, i, "Cyclops.act", d.pages[i].calls[0].deed.clone())
+        }
+        i += 1
+    }
+}
+
+priv fn Desk.ask(mut d: Desk, mut kernel: cyclops.cdp.Kernel, i: u64, method: str, params: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    d.pages[i].asked += 1
+    kernel.command(d.pages[i].number, "{\"id\":${d.pages[i].asked},\"method\":\"${method}\",\"params\":${params}}")
+}
+
+/// Windows that pages have opened become pages of the agent, and those that have closed themselves are gone.
+priv fn Desk.adopt(mut d: Desk, mut kernel: cyclops.cdp.Kernel) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let tabs = kernel.tabs()
+    d.shut.retain { s => tabs.any({ t => t.tab == s }) }
+    for t in tabs {
+        if d.shut.contains(t.tab) { continue }
+        if d.pages.any({ p => p.tab == t.tab }) { continue }
+        // A page must not take all the room there is.
+        if d.pages.len() >= MAX_PAGES / 2 {
+            kernel.shut(t.tab)
+            continue
+        }
+        d.made += 1
+        d.pages.push(Page { number: d.made, tab: t.tab, calls: [], is_busy: false, asked: 0 })
+        d.newcomers.push((d.made, t.tab))
+        let _ = kernel.welcome(d.made, t.tab)
+    }
+    let i: u64 = 0
+    while i < d.pages.len() { if d.pages[i].is_busy || d.pages[i].tab == 0 || tabs.any({ t => t.tab == d.pages[i].tab }) { i += 1 } else { d.drop(mut kernel, i, "p${d.pages[i].number} has closed itself.") } }
+}
+
+/// Works on a message from a page.
+priv fn Desk.hear(mut d: Desk, mut kernel: cyclops.cdp.Kernel, i: u64, text: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes)
+    if cyclops.page.text(root, "method") is "Inspector.targetCrashed" | "Inspector.detached" { return d.drop(mut kernel, i, "p${d.pages[i].number} has crashed and is gone. Open the address again.") }
+    if !d.pages[i].is_busy || cyclops.page.number(root, "id") != d.pages[i].asked || d.pages[i].calls.is_empty() { return }
+    let name = "p${d.pages[i].number}"
+    let call = d.pages[i].calls[0].clone()
+    if inner(root, "error") is .Some(error) {
+        d.finish(i, "${name}: ${cyclops.page.text(error, "message")}", true, "")
+        return
+    }
+    let .Some(result) = inner(root, "result") else { return }
+    if !call.heading.is_empty() {
+        let kind = if call.is_full { "jpeg" } else { "png" }
+        return d.finish(i, call.heading, false, ",{\"type\":\"image\",\"data\":${q(cyclops.page.text(result, "data"))},\"mimeType\":\"image/${kind}\"}")
+    }
+    let page = inner(result, "page") ?? result
+    if call.tool == "look" && inner(page, "clip") is .Some(clip) {
+        let height = real(clip, "height")
+        let heading = told(name, result)
+        if height > LONGEST { heading.push("\n(The upper ${LONGEST} of ${height} pixels.)") }
+        d.pages[i].calls[0].heading = heading
+        let area = "{\"x\":${real(clip, "x")},\"y\":${real(clip, "y")},\"width\":${std.f64.min(real(clip, "width"), LONGEST)},\"height\":${std.f64.min(height, LONGEST)},\"scale\":1}"
+        return d.ask(mut kernel, i, "Page.captureScreenshot", "{\"format\":\"${if call.is_full { "jpeg" } else { "png" }}\",\"captureBeyondViewport\":true,\"clip\":${area}}")
+    }
+    d.finish(i, told(name, result), cyclops.page.flag(page, "isBad"), "")
+}
+
+priv fn real(c: std.json.Cursor, name: str) -> f64 { try { c.f64_or(name, 0.0)? } catch { std.json.Bad { .. } => 0.0 } }
+
+/// Ends the call that page `i` was busy with.
+priv fn Desk.finish(mut d: Desk, i: u64, text: str, is_bad: bool, picture: str) {
+    d.pages[i].is_busy = false
+    let .Some(call) = d.pages[i].calls.try_remove(0) else { return }
+    if call.id.is_empty() { return }
+    let whole = text.clone()
+    // Several agents may share this server. A window lives in the house of the page that has opened it.
+    let house = d.pages[i].tab / cyclops.page.HOUSE_SIZE
+    for n in d.newcomers { if n.1 / cyclops.page.HOUSE_SIZE == house { whole.push("\n\nThe page has opened another one: p${n.0}. Read it with read.") } }
+    d.newcomers.retain { n => n.1 / cyclops.page.HOUSE_SIZE != house }
+    d.answer(call, whole, is_bad, picture)
+}

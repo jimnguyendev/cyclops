@@ -6,7 +6,8 @@
 (function (host, window) {
 "use strict";
 const { ask, attr, isHtml, parentElement: above } = host;
-const { document, Error, JSON, Map, Object, Promise, Reflect, String, Array } = window;
+const { JSON } = host;
+const { document, Error, Map, Object, Promise, Reflect, String, Array } = window;
 const { getPrototypeOf, getOwnPropertyDescriptor } = Object;
 const then = Promise.prototype.then, call = Reflect.apply;
 const setup = { generation: "0" };
@@ -307,14 +308,16 @@ const input = {
 };
 const isField = (e) => isHtml(e, "textarea") || isHtml(e, "input") && !/^(hidden|submit|image|reset|button|checkbox|radio|file|color|range)$/.test(e.type);
 const announce = (e, type, inputType, data) => host.dispatch(e, host.trust(new window.InputEvent(type, { bubbles: true, cancelable: type === "beforeinput", composed: true, inputType, data })));
+/** What stands in a field. On the way to 1.5 a field for numbers holds "1.", which is no number, and its `value` is empty. */
+const textOf = (e) => (isHtml(e, "input") && e.type === "number" && host.VALUE.has(e) ? host.VALUE.get(e) : e.value);
 /** Changes a field between two places, as typing does. */
 const edit = (e, from, to, text, inputType) => {
-  if (e.readOnly || e.disabled) return; const v = e.value; if (from === to && text === "") return;
+  if (e.readOnly || e.disabled) return; const v = textOf(e); if (isHtml(e, "input") && e.type === "number") text = text.replace(/[^0-9eE.+-]/g, ""); if (from === to && text === "") return;
   if (!announce(e, "beforeinput", inputType, text === "" ? null : text)) return;
   const most = e.maxLength; if (most >= 0) text = text.slice(0, Math.max(0, most - (v.length - (to - from))));
   const next = v.slice(0, from) + text + v.slice(to); host.VALUE.set(e, next); const at = from + text.length; host.caret.set(e, [at, at, "none"]); host.typed.set(e, true); announce(e, "input", inputType, text === "" ? null : text);
 };
-const spanOf = (e) => { const n = e.value.length, c = host.caret.get(e); return c ? [Math.min(c[0], n), Math.min(c[1], n)] : [n, n]; };
+const spanOf = (e) => { const n = textOf(e).length, c = host.caret.get(e); return c ? [Math.min(c[0], n), Math.min(c[1], n)] : [n, n]; };
 const insertText = (e, text) => {
   if (e === null) return; if (isField(e)) { const [a, b] = spanOf(e); edit(e, a, b, isHtml(e, "input") ? text.replace(/[\r\n]/g, "") : text.replace(/\r\n?/g, "\n"), "insertText"); return; }
   const box = isEditable(e); if (box === null) return;
@@ -326,7 +329,7 @@ const insertText = (e, text) => {
 /** The selection, inside an editable element. */
 const place = (box) => { const s = window.getSelection(); if (s.rangeCount === 0 || !host.holds(box, s.anchorNode)) { s.selectAllChildren(box); s.collapseToEnd(); } return s; };
 const erase = (e, by) => {
-  if (isField(e)) { let [a, b] = spanOf(e); if (a === b) { if (by < 0) a = Math.max(0, a - 1); else b = Math.min(e.value.length, b + 1); } edit(e, a, b, "", by < 0 ? "deleteContentBackward" : "deleteContentForward"); return; }
+  if (isField(e)) { let [a, b] = spanOf(e); if (a === b) { if (by < 0) a = Math.max(0, a - 1); else b = Math.min(textOf(e).length, b + 1); } edit(e, a, b, "", by < 0 ? "deleteContentBackward" : "deleteContentForward"); return; }
   const box = isEditable(e); if (box === null) return; const type = by < 0 ? "deleteContentBackward" : "deleteContentForward"; if (!announce(e, "beforeinput", type, null)) return;
   const s = place(box), r = s.getRangeAt(0); if (!r.collapsed) { r.deleteContents(); } else { let n = r.startContainer, at = r.startOffset; if (host.kind(n) !== 3) { n = by < 0 ? n.childNodes[at - 1] : n.childNodes[at]; at = by < 0 ? n?.data?.length ?? 0 : 0; } if (n && host.kind(n) === 3) { const from = by < 0 ? at - 1 : at; if (from >= 0 && from < n.data.length) { n.deleteData(from, 1); s.collapse(n, from); } } else n?.remove(); }
   announce(e, "input", type, null);
@@ -339,10 +342,10 @@ const enter = (e, init) => {
   const r = place(box).getRangeAt(0); r.deleteContents(); const br = document.createElement("br"); r.insertNode(br); r.setStartAfter(br); r.collapse(true); announce(e, "input", type, null);
 };
 const command = (e, name) => {
-  if (name === "selectAll") { if (isField(e)) host.caret.set(e, [0, e.value.length, "none"]); else window.getSelection().selectAllChildren(isEditable(e) ?? document.body); }
+  if (name === "selectAll") { if (isField(e)) host.caret.set(e, [0, textOf(e).length, "none"]); else window.getSelection().selectAllChildren(isEditable(e) ?? document.body); }
   else if (name === "deleteBackward") erase(e, -1); else if (name === "deleteForward") erase(e, 1); else if (name === "insertNewline") enter(e, {});
 };
-const walkCaret = (e, step, init) => { if (!isField(e)) return; const [a, b] = spanOf(e), n = e.value.length; if (init.shiftKey) { const end = Math.max(0, Math.min(n, b + step)); host.caret.set(e, [Math.min(a, end), Math.max(a, end), "none"]); return; } const at = a !== b && Math.abs(step) === 1 ? (step < 0 ? a : b) : Math.max(0, Math.min(n, (step < 0 ? a : b) + step)); host.caret.set(e, [at, at, "none"]); };
+const walkCaret = (e, step, init) => { if (!isField(e)) return; const [a, b] = spanOf(e), n = textOf(e).length; if (init.shiftKey) { const end = Math.max(0, Math.min(n, b + step)); host.caret.set(e, [Math.min(a, end), Math.max(a, end), "none"]); return; } const at = a !== b && Math.abs(step) === 1 ? (step < 0 ? a : b) : Math.max(0, Math.min(n, (step < 0 ? a : b) + step)); host.caret.set(e, [at, at, "none"]); };
 const arrows = (e, by) => { if (isHtml(e, "select")) { const next = e.selectedIndex + by; if (next >= 0 && next < e.options.length) { e.selectedIndex = next; host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); } } else if (isHtml(e, "input") && e.type === "number") { by < 0 ? e.stepUp() : e.stepDown(); host.fire(e, "input", { bubbles: true }); } };
 const EDITS = Object.assign(Object.create(null), {
   Backspace: (e) => erase(e, -1), Delete: (e) => erase(e, 1), ArrowLeft: (e, i) => walkCaret(e, -1, i), ArrowRight: (e, i) => walkCaret(e, 1, i), Home: (e, i) => walkCaret(e, -Infinity, i), End: (e, i) => walkCaret(e, Infinity, i), ArrowUp: (e) => arrows(e, -1), ArrowDown: (e) => arrows(e, 1),
@@ -393,6 +396,8 @@ const passOn = (method, p) => {
 };
 
 const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessibility);
+// For agent.js, which adds its own.
+host.commands = COMMANDS; host.Refused = Refused;
 host.setHook("command", (method, json, ticket) => {
   const run = COMMANDS[method]; if (run === undefined) return null;
   try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }

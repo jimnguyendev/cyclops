@@ -56,6 +56,12 @@ fn path_in(url: str) -> Option<str> {
     if text.contains("/../") || text.ends_with("/..") { .None } else { .Some(text) }
 }
 
+/// Reads a file that a page or a client has named, if it is where they may read, see `--files`.
+pub fn read_file(path: str) -> Result<Vec<u8>, std.sys.IoError> needs { std.sys.Fs, cyclops.js.Engine } {
+    if !cyclops.js.Engine.may_open(path) { return .Err(std.sys.IoError { kind: .Denied, path: path.clone() }) }
+    try std.sys.Fs.read(path)
+}
+
 /// Whether a file lies in the folder of the page, or deeper.
 fn is_beside(page: str, url: str) -> bool {
     if !page.starts_with("file:") || !url.starts_with("file:") { return false }
@@ -143,7 +149,7 @@ priv fn Tab.fetch_file(mut tab: Tab, key: u64, url: str, kind: str, mode: str) n
     let is_code = kind == "Script" && is_beside(tab.url, url) && type is "text/javascript" | "text/css" | "application/json"
     let path = path_in(url) ?? ""
     let may_load = tab.url.starts_with("file:") && !path.is_empty() && !(kind is "Fetch" | "XHR" | "EventSource" | "Ping") && (is_code || !(mode is "cors" | "same-origin") || kind == "Font")
-    let read: Result<Vec<u8>, std.sys.IoError> = if may_load { try std.sys.Fs.read(path) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
+    let read: Result<Vec<u8>, std.sys.IoError> = if may_load { read_file(path) } else { .Err(std.sys.IoError { kind: .NotFound, path: "" }) }
     let .Ok(content) = move read else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FILE_NOT_FOUND\"}", .None) }
     let is_open = is_code || kind == "Stylesheet" && type == "text/css" || kind == "Font" && is_font(content)
     tab.look_for_canvas(content)

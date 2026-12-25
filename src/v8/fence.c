@@ -54,6 +54,23 @@ bool cyv8_gate(const char *name, size_t len, bool is_written) {
   return true;
 }
 
+/* With `--files` the folders named there are all that a page or a client may name. The fence alone lets
+ * more through, since the system wants to read its own files, and `--no-sandbox` has no fence. */
+static bool only_gates;
+void cyv8_only_gates(void) { only_gates = true; }
+bool cyv8_may_open(const char *name, size_t len) {
+  char path[PATH_MAX], real[PATH_MAX];
+  if (!only_gates) return true;
+  if (len >= sizeof path) return false;
+  memcpy(path, name, len); path[len] = 0;
+  if (!realpath(path, real)) return false;
+  for (int i = 0; i < count; i++) {
+    size_t n = strlen(gates[i].path);
+    if (!gates[i].is_written && !strncmp(real, gates[i].path, n) && (!real[n] || real[n] == '/' || gates[i].path[n - 1] == '/')) return true;
+  }
+  return false;
+}
+
 /* Homes, where keys and tokens lie in files whose names begin with a dot. The user's own may be in two
  * places: `HOME` says one thing in a service or under `sudo`, and the list of users another. */
 #ifdef __APPLE__

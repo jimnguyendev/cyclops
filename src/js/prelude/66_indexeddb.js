@@ -6,6 +6,7 @@
 // is over before any timer that the page sets.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { platform, fault, isObject, call, field, expose } = host;
 const { Event, EventTarget } = window;
 const { defineProperty } = Object;

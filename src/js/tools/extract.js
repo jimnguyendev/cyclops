@@ -35,7 +35,8 @@ host.a11y = { roleOf, nameOf, isHidden };
 
 const SKIP = /^(script|style|template|noscript|head|svg|canvas|iframe|object|video|audio)$/;
 const escape = (t) => t.replace(/([\\`*_[\]])/g, "\\$1");
-const markdown = (root) => {
+/** `mark` may say what stands for an element instead of what would. */
+const markdown = host.markdown = (root, mark) => {
   const out = []; let line = "";
   const flush = (gap) => { const t = line.replace(/[ \t]+/g, " ").trim(); line = ""; if (t !== "") out.push(t); if (gap && out.length && out[out.length - 1] !== "") out.push(""); };
   const inline = (e) => { const keep = line; line = ""; const n = out.length; walkAll(e); const extra = out.splice(n); const t = [...extra, line].filter((x) => x !== "").join(" ").replace(/\s+/g, " ").trim(); line = keep; return t; };
@@ -44,7 +45,8 @@ const markdown = (root) => {
   const table = (e) => { const rows = [...e.querySelectorAll("tr")].map((r) => host.childrenOf(r).filter((c) => isHtml(c, "td", "th")).map((c) => inline(c).replace(/\|/g, "\\|"))).filter((r) => r.length); if (rows.length === 0) return; const wide = Math.max(...rows.map((r) => r.length)); if (wide === 1 || e.querySelector("table") !== null) { walkAll(e); flush(true); return; } flush(true); rows.forEach((r, i) => { while (r.length < wide) r.push(""); out.push(`| ${r.join(" | ")} |`); if (i === 0) out.push(`|${" --- |".repeat(wide)}`); }); out.push(""); };
   const walk = (n) => {
     if (host.kind(n) === 3) { line += escape(host.data(n).replace(/\s+/g, " ")); return; }
-    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name)) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (host.kind(n) !== 1) return; const name = host.name(n); if (SKIP.test(name) && !(mark !== undefined && name === "iframe")) return; const style = window.getComputedStyle(n); if (style.display === "none" || style.visibility === "hidden") return;
+    if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
       case "br": flush(false); return;
@@ -68,11 +70,12 @@ const markdown = (root) => {
   walk(root); flush(false);
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 };
-host.setHook("extract", (what) => {
+const extract = host.extract = (what) => {
   const body = document.body ?? document.documentElement; if (body === null) return "";
   if (what === "markdown") { const m = markdown(body); return document.title && !m.startsWith("# ") ? `# ${squash(document.title)}\n\n${m}` : m; }
   if (what === "text") return body.innerText.replace(/\n{3,}/g, "\n\n").trim();
   if (what === "links") return host.query(document, "a[href], area[href]", true).map((a) => `${a.href}\t${squash(a.textContent || attr(a, "aria-label") || "")}`).filter((x, i, all) => all.indexOf(x) === i).join("\n");
   return host.outer(document);
-});
+};
+host.setHook("extract", extract);
 })

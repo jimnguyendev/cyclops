@@ -17,6 +17,7 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
 
 - **Small and quick.** It prints a small page in 23 ms, where headless Chrome takes 544.
 - **It paints.** Real screenshots and PDFs, with fonts, images, gradients and shadows, and no Chrome installed.
+- **Speaks to agents.** `cyclops mcp` gives Claude Code, Codex, Cursor and others a browser with seven tools.
 - **Works with what you have.** Puppeteer and Playwright connect to it as they do to Chrome.
 - **Behind a fence.** Pages run inside a sandbox of the operating system, on macOS and Linux.
 
@@ -48,6 +49,36 @@ cyclops fetch https://example.com --text --console        # console and script e
 ```
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default).
+
+### Give it to an agent
+
+> [!NOTE]
+> New, and not in 0.7.2: it comes with the next release. Until then [build it yourself](CONTRIBUTING.md#building).
+
+`cyclops mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input and output. It comes with 0.7.3; until that is out, build it [from source](CONTRIBUTING.md). For Claude Code:
+
+```sh
+claude mcp add cyclops -- cyclops mcp
+```
+
+Most other clients want the same as JSON:
+
+```json
+{ "mcpServers": { "cyclops": { "command": "cyclops", "args": ["mcp"] } } }
+```
+
+| Tool | |
+| --- | --- |
+| `open` | Opens an address and returns the page as Markdown |
+| `read` | Returns it again, as Markdown, text, links, or only what can be clicked and filled in |
+| `click`, `type` | Work with what was read, and return what is new on the page |
+| `look` | A picture of the window, one element or the whole page |
+| `run` | A script, for the rest |
+| `close` | Closes a page |
+
+Links, buttons and fields carry a mark in the Markdown, `[Sign in](/login){e9}`, and `click` takes `e9`. So an agent neither guesses selectors nor needs a picture to find a button. Nor does it wait: every answer comes when the page has come to rest, and the page's clock runs ahead to its next timer. Several agents can share one server, since every call names its page.
+
+It opens no port. Pages read no files unless `--files DIR` names a folder, and `--profile-dir`, `--block-private-networks` and `--ca-file` work [as with `serve`](#drive-it-with-puppeteer-or-playwright). There is a [skill](skills/cyclops/SKILL.md) that tells an agent when to use which command: copy the folder `skills/cyclops` to where your agent looks for skills, such as `~/.claude/skills`.
 
 ### Drive it with Puppeteer or Playwright
 
@@ -86,6 +117,7 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 | `--block-private-networks` | Pages reach the open internet only. For agents that open addresses from strangers |
 | `--with-key` | Only who knows the address of the port can connect |
 | `--files ./uploads` | Files for pages come only from `./uploads` |
+| `--proxy http://name:password@host:3128` | Reaches the web through a proxy, `socks5://` works too. `--no-proxy .company.com,10.0.0.5` names what is reached without. In 0.7.3 and later |
 | `--ca-file company.pem` | Also trusts the certificates in this file |
 
 ## Benchmarks
@@ -120,7 +152,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 
 ## What does not work
 
-- Proxies, HTTP/2 and HTTP/3, and servers that only know ciphers from before AES-GCM.
+- HTTP/2 and HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
 - In screenshots, AVIF images and filters. In a PDF, headers, footers and `@page` rules.
@@ -133,7 +165,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 
 ## Security
 
-`fetch` and `serve` give up what they do not need before the first page is loaded: Seatbelt on macOS, Landlock and seccomp on Linux. Pages of different sites are kept apart as in other browsers. Three limits matter most:
+`fetch`, `serve` and `mcp` give up what they do not need before the first page is loaded: Seatbelt on macOS, Landlock and seccomp on Linux. Pages of different sites are kept apart as in other browsers. Three limits matter most:
 
 - All tabs share one process, so a hole in V8 reaches every tab and the profile.
 - Nobody has audited the TLS code.

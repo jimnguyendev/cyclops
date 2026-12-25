@@ -1,0 +1,348 @@
+/// Reaching the web through somebody else: a proxy that speaks HTTP, or SOCKS5.
+///
+/// A plain address goes to an HTTP proxy as a request that names the whole of it. For everything
+/// else the proxy is asked for a tunnel first, and what then goes through it is as private as
+/// without one: the page's server proves who it is, not the proxy.
+namespace cyclops.net
+
+@derive(Copy, Eq)
+pub enum ProxyKind { Http, Socks }
+
+pub struct Proxy {
+    pub kind: ProxyKind
+    pub host: str
+    pub port: u16
+    /// `name:password`, or "".
+    login: str
+}
+
+/// Which way requests go.
+pub struct Route {
+    pub proxy: Option<Proxy> = .None
+    /// Hosts that are reached without it.
+    pub around: Vec<str> = []
+}
+
+pub struct BadProxy { pub why: str }
+
+/// Reads `http://name:password@host:port`, `socks5://host`, or `host:port`. `direct` stands for no proxy.
+pub fn read_proxy(text: str) -> Option<Proxy> fails { BadProxy } {
+    let rest = text.trim().clone()
+    if rest is "" | "direct" | "direct://" { return .None }
+    let kind: ProxyKind = .Http
+    if rest.contains("://") {
+        let at = rest.find("://") ?? 0
+        kind = match cyclops.html.lower(rest[0..at]) {
+            "http" => .Http,
+            "socks5" | "socks5h" | "socks" => .Socks,
+            "https" => fail BadProxy { why: "a proxy is spoken to without TLS, so its address begins with http:// or socks5://" },
+            _ => fail BadProxy { why: "the address of a proxy begins with http:// or socks5://" },
+        }
+        rest = rest[at + 3..rest.len()].clone()
+    }
+    rest = rest[0..rest.find("/") ?? rest.len()].clone()
+    let login = ""
+    if rest.contains("@") {
+        let at = rest.rfind("@") ?? 0
+        login = std.text.from_utf8_lossy(cyclops.page.unescape(rest[0..at]))
+        if !login.contains(":") { login.push(":") }
+        rest = rest[at + 1..rest.len()].clone()
+    }
+    // The rules for hosts are those of addresses: names in small letters, all ways to write a number.
+    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse("http://${rest}/")
+    let .Ok(url) = parsed else { fail BadProxy { why: "this is not the address of a proxy" } }
+    let has_port = rest.ends_with(":${url.port}")
+    .Some(Proxy { kind, host: url.host.clone(), port: if has_port { url.port } else if kind == ProxyKind.Socks { 1080 } else { 80 }, login })
+}
+
+/// Reads a list like `localhost, .example.com, *.test, 10.0.0.1`, divided by commas or semicolons.
+/// In Chrome's lists `example.com` is that host alone. By the custom of `no_proxy` it stands for every
+/// name below it too (`has_below`), with a dot in front or without.
+pub fn read_around(text: str, has_below: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.replace(";", ",").split(",") {
+        let one = cyclops.html.lower(part.trim())
+        if one.is_empty() { continue }
+        if !has_below || one == "*" || one.starts_with("<") || one.contains("://") {
+            out.push(one)
+            continue
+        }
+        if one.starts_with("*.") { one = one[1..one.len()].clone() }
+        if one.starts_with(".") { one = one[1..one.len()].clone() }
+        out.push(".${one}")
+        out.push(one)
+    }
+    out
+}
+
+/// The proxy for an address, if it takes one. This machine (`is_own`) is reached without, as in
+/// Chrome, unless the list says `<-loopback>`.
+fn Route.proxy_for(route: Route, url: cyclops.url.Url, is_own: bool) -> Option<Proxy> {
+    if route.proxy.is_none() || (is_own && !route.around.contains("<-loopback>")) { return .None }
+    for one in route.around { if is_named(url, one) { return .None } }
+    route.proxy.clone()
+}
+
+/// Whether a host is a number in any way of writing it, such as `127.1`, `0x7f000001` or `[::1]`. To
+/// look such a one up asks nobody.
+fn is_number(host: str) -> bool {
+    if host.starts_with("[") { return true }
+    let from = host.rfind(".") ?? 0
+    let last = host[from..host.len()].clone().replace(".", "")
+    !last.is_empty() && (last.starts_with("0x") || are_digits(last))
+}
+priv fn are_digits(digits: str) -> bool {
+    for i in 0..digits.len() { if digits.byte(i) < '0' || digits.byte(i) > '9' { return false } }
+    true
+}
+
+fn is_own_name(host: str) -> bool { host == "localhost" || host.ends_with(".localhost") }
+
+priv fn is_named(url: cyclops.url.Url, rule: str) -> bool {
+    if rule == "*" { return true }
+    if rule == "<local>" { return !url.host.contains(".") && !url.host.starts_with("[") }
+    let name = rule.clone()
+    if name.contains("://") {
+        let at = name.find("://") ?? 0
+        if name[0..at] != url.scheme { return false }
+        name = name[at + 3..name.len()].clone()
+    }
+    if name.ends_with(":${url.port}") { name = name[0..name.len() - ":${url.port}".len()].clone() }
+    if name.starts_with("*") { name = name[1..name.len()].clone() }
+    if name.starts_with(".") { url.host.ends_with(name) && !is_number(url.host) } else { url.host == name }
+}
+
+fn Proxy.address(p: Proxy) -> str { "${if p.kind == ProxyKind.Socks { "socks5" } else { "http" }}://${p.host}:${p.port}" }
+
+/// How a connection reaches its server.
+struct Way {
+    /// Two connections with the same are as good as each other. Empty without a proxy.
+    key: str = ""
+    /// Requests go to the proxy itself and name the whole address. This header goes with them.
+    greeting: Option<str> = .None
+}
+
+/// Only plain addresses can do without a tunnel.
+fn Proxy.way(p: Proxy, is_tunnel: bool) -> Way { Way { key: "${p.address()} ${p.login} ${is_tunnel}", greeting: if is_tunnel { .None } else { .Some(login_header(p.login)) } } }
+
+/// The realm of a server or proxy that asks for a name and a password in the plain way (RFC 7617).
+fn basic_realm(challenge: str) -> Option<str> {
+    let small = cyclops.html.lower(challenge)
+    if small != "basic" && !small.starts_with("basic ") { return .None }
+    let at = small.find("realm=") ?? return .Some("")
+    let rest = challenge[at + 6..challenge.len()].clone()
+    if !rest.starts_with("\"") { return .Some(rest[0..rest.find(",") ?? rest.len()].trim().clone()) }
+    let end = rest.find_from("\"", 1) ?? rest.len()
+    .Some(rest[1..end].clone())
+}
+
+/// An address as a proxy wants to read it.
+fn written(address: std.sys.SocketAddr) -> str {
+    match address {
+        .V4 { ip, .. } => "${ip.bits() >> 24}.${(ip.bits() >> 16) & 255}.${(ip.bits() >> 8) & 255}.${ip.bits() & 255}",
+        .V6 { ip, .. } => {
+            let b = ip.octets()
+            let parts: Vec<str> = []
+            for i in 0..8u64 { parts.push(hex_of(b[i * 2].to_u64() * 256 + b[i * 2 + 1].to_u64())) }
+            "[${std.text.join(parts, ":")}]"
+        },
+    }
+}
+priv fn hex_of(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = if n > 15 { hex_of(n / 16) } else { "" }
+    out.push(digits[n % 16..n % 16 + 1])
+    out
+}
+
+/// The header that says who asks, or "".
+fn login_header(login: str) -> str { if login.is_empty() { "" } else { "Proxy-Authorization: Basic ${std.enc.base64_str(std.bytes.of_str(login), .Standard)}\r\n" } }
+
+/// The talk with a proxy until it has made a tunnel.
+struct Tunnel {
+    kind: ProxyKind
+    host: str
+    port: u16
+    login: str
+    /// What it should hear next.
+    out: std.bytes.Bytes
+    input: Vec<u8> = []
+    step: Step = .Greeting
+    /// The proxy wants to know who asks: its header `Proxy-Authenticate`.
+    challenge: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+priv enum Step { Greeting, Login, Asked, Open }
+
+struct Closed { why: str }
+
+/// `host` is a name, or an address if it has been looked up here.
+fn Tunnel.new(p: Proxy, host: str, port: u16, user_agent: str) -> Tunnel {
+    let t = Tunnel { kind: p.kind, host: host.clone(), port, login: p.login.clone(), out: std.bytes.Bytes.new() }
+    if p.kind == ProxyKind.Http {
+        t.step = .Asked
+        t.out.push_bytes(std.bytes.of_str("CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\nUser-Agent: ${user_agent}\r\nProxy-Connection: keep-alive\r\n${login_header(p.login)}\r\n"))
+    } else {
+        let hello: Vec<u8> = if p.login.is_empty() { [5, 1, 0] } else { [5, 2, 0, 2] }
+        t.out.push_bytes(hello)
+    }
+    t
+}
+
+fn Tunnel.is_open(t: Tunnel) -> bool { t.step == Step.Open }
+
+/// Takes what the proxy has said.
+fn Tunnel.take(mut t: Tunnel, bytes: [u8]) fails { Closed } {
+    t.input.push_bytes(bytes)
+    if t.kind == ProxyKind.Http { return t.take_http()? }
+    while t.step != Step.Open {
+        let used = t.take_socks()?
+        if used == 0 { return }
+        t.input.consume(used)
+    }
+    if !t.input.is_empty() { fail Closed { why: SOCKS_FAILED } }
+}
+
+const SOCKS_FAILED: str = "net::ERR_SOCKS_CONNECTION_FAILED"
+const TUNNEL_FAILED: str = "net::ERR_TUNNEL_CONNECTION_FAILED"
+
+priv fn Tunnel.take_http(mut t: Tunnel) fails { Closed } {
+    let end = head_end(t.input) ?? {
+        if t.input.len() > 65536 { fail Closed { why: TUNNEL_FAILED } }
+        return
+    }
+    let head = latin1(t.input.view_of()[0..end])
+    let .Some((status, _)) = status_line(head) else { fail Closed { why: TUNNEL_FAILED } }
+    if status == 407 { t.challenge = .Some(header(parse_headers(head), "proxy-authenticate") ?? "") }
+    // Nobody at the other end speaks before it is spoken to, so more than this is not from there.
+    if status < 200 || status > 299 || t.input.len() > end { fail Closed { why: if status == 407 { "net::ERR_INVALID_AUTH_CREDENTIALS" } else { TUNNEL_FAILED } } }
+    t.step = .Open
+}
+
+/// One answer of a SOCKS5 proxy (RFC 1928 and 1929). Answers how long it was, or 0 if some is missing.
+priv fn Tunnel.take_socks(mut t: Tunnel) -> u64 fails { Closed } {
+    let size = t.input.len()
+    match t.step {
+        .Greeting => {
+            if size < 2 { return 0 }
+            if t.input[0] != 5 { fail Closed { why: SOCKS_FAILED } }
+            match t.input[1] {
+                0 => t.ask_socks()?,
+                2 if !t.login.is_empty() => {
+                    let at = t.login.find(":") ?? t.login.len()
+                    let (name, word) = (t.login[0..at].clone(), t.login[std.num.min(at + 1, t.login.len())..t.login.len()].clone())
+                    if name.len() > 255 || word.len() > 255 { fail Closed { why: SOCKS_FAILED } }
+                    t.out.push_bytes([1, name.len().to_u8()])
+                    t.out.push_bytes(std.bytes.of_str(name))
+                    t.out.push_bytes([word.len().to_u8()])
+                    t.out.push_bytes(std.bytes.of_str(word))
+                    t.step = .Login
+                },
+                _ => fail Closed { why: SOCKS_FAILED },
+            }
+            2
+        },
+        .Login => {
+            if size < 2 { return 0 }
+            if t.input[1] != 0 { fail Closed { why: SOCKS_FAILED } }
+            t.ask_socks()?
+            2
+        },
+        .Asked => {
+            if size < 5 { return 0 }
+            if t.input[0] != 5 { fail Closed { why: SOCKS_FAILED } }
+            if t.input[1] != 0 { fail Closed { why: if t.input[1] is 3 | 4 { "net::ERR_SOCKS_CONNECTION_HOST_UNREACHABLE" } else { SOCKS_FAILED } } }
+            let whole: u64 = match t.input[3] { 1 => 10, 4 => 22, 3 => 7 + t.input[4].to_u64(), _ => fail Closed { why: SOCKS_FAILED } }
+            if size < whole { return 0 }
+            t.step = .Open
+            whole
+        },
+        .Open => 0,
+    }
+}
+
+priv fn Tunnel.ask_socks(mut t: Tunnel) fails { Closed } {
+    let ask: Vec<u8> = [5, 1, 0]
+    let v4: Result<std.sys.Ipv4Addr, std.Malformed> = try std.sys.Ipv4Addr.parse(t.host)
+    if v4 is .Ok(ip) {
+        ask.push(1)
+        for i in 0..4u64 { ask.push(((ip.bits() >> (24 - i * 8).to_u32()) & 255).to_u8()) }
+    } else if t.host.starts_with("[") {
+        let v6: Result<std.sys.Ipv6Addr, std.Malformed> = try std.sys.Ipv6Addr.parse(t.host[1..t.host.len() - 1])
+        let .Ok(ip) = v6 else { fail Closed { why: SOCKS_FAILED } }
+        ask.push(4)
+        for b in ip.octets() { ask.push(b) }
+    } else {
+        // The proxy looks the name up, so nobody near here learns it.
+        if t.host.len() > 255 { fail Closed { why: SOCKS_FAILED } }
+        ask.push(3)
+        ask.push(t.host.len().to_u8())
+        ask.push_bytes(std.bytes.of_str(t.host))
+    }
+    ask.push((t.port / 256).to_u8())
+    ask.push((t.port % 256).to_u8())
+    t.out.push_bytes(ask)
+    t.step = .Asked
+}
+
+test "the address of a proxy" {
+    let one = read_proxy("http://me:p%40ss@Proxy.Example:3128/")? ?? fail BadProxy { why: "none" }
+    assert one.kind == ProxyKind.Http && one.host == "proxy.example" && one.port == 3128 && one.login == "me:p@ss"
+    let two = read_proxy("socks5://[::1]")? ?? fail BadProxy { why: "none" }
+    assert two.kind == ProxyKind.Socks && two.host == "[::1]" && two.port == 1080 && two.login == ""
+    let three = read_proxy("10.0.0.1:80")? ?? fail BadProxy { why: "none" }
+    assert three.host == "10.0.0.1" && three.port == 80
+    assert read_proxy("direct")?.is_none()
+    for text in ["https://a:1", "ftp://a", "http://", "http://a:99999", "http://a b"] {
+        let read: Result<Option<Proxy>, BadProxy> = try read_proxy(text)
+        assert read.is_err()
+    }
+}
+
+test "what goes around a proxy" {
+    let route = Route { proxy: read_proxy("p:1")?, around: read_around("example.com; .test, *.one.org,10.0.0.1,two.org:8080,https://three.org", true) }
+    for (text, is_around) in [
+        ("http://example.com/", true), ("http://www.example.com/", true), ("http://badexample.com/", false), ("http://a.test/", true), ("http://test/", true)
+        ("http://a.one.org/", true), ("http://10.0.0.1/", true), ("http://110.0.0.1/", false), ("http://two.org/", false), ("http://two.org:8080/", true)
+        ("https://three.org/", true), ("http://three.org/", false)
+    ] { assert route.proxy_for(cyclops.url.parse(text)?, false).is_none() == is_around }
+    let strict = Route { proxy: read_proxy("p:1")?, around: read_around("example.com;*.test;<local>", false) }
+    for (text, is_around) in [("http://example.com/", true), ("http://www.example.com/", false), ("http://a.test/", true), ("http://test/", true), ("http://a.b/", false), ("http://[::2]/", false)] { assert strict.proxy_for(cyclops.url.parse(text)?, false).is_none() == is_around }
+    let own = cyclops.url.parse("http://localhost/")?
+    assert route.proxy_for(own, true).is_none()
+    assert (Route { proxy: route.proxy.clone(), around: ["<-loopback>"] }).proxy_for(own, true).is_some()
+    for text in ["127.1", "0x7f000001", "[::1]", "2130706433", "127.0.0.1"] { assert is_number(text) }
+    for text in ["a1", "1.com", "x.0a", "localhost"] { assert !is_number(text) }
+}
+
+test "a proxy that answers in pieces, wrongly, or too much" {
+    let socks = read_proxy("socks5://u:p@h")? ?? fail BadProxy { why: "none" }
+    let whole: Vec<u8> = [5, 2, 1, 0, 5, 0, 0, 1, 1, 2, 3, 4, 0, 80]
+    let t = Tunnel.new(socks, "example.com", 443, "")
+    for b in whole {
+        assert !t.is_open()
+        t.take([b])?
+    }
+    assert t.is_open()
+    assert t.out.view_of() == [5, 2, 0, 2, 1, 1, 117, 1, 112, 5, 1, 0, 3, 11, 101, 120, 97, 109, 112, 108, 101, 46, 99, 111, 109, 1, 187]
+    let wrong: Vec<Vec<u8>> = [[4], [4, 0], [5, 255], [5, 2, 1, 1], [5, 2, 1, 0, 5, 1, 0, 1, 0], [5, 2, 1, 0, 5, 0, 0, 9, 0], [5, 2, 1, 0, 5, 0, 0, 1, 1, 2, 3, 4, 0, 80, 7]]
+    for i in 0..wrong.len() {
+        let t = Tunnel.new(socks, "example.com", 443, "")
+        let taken: Result<(), Closed> = try t.take(wrong[i])
+        assert taken.is_err() == (i > 0)
+    }
+    let http = read_proxy("h:1")? ?? fail BadProxy { why: "none" }
+    for (text, is_open) in [("HTTP/1.1 200 OK\r\n\r\n", true), ("HTTP/1.1 200 OK\r\n\r\nmore", false), ("HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=x\r\n\r\n", false), ("hello\r\n\r\n", false), ("HTTP/1.1 302 Go\r\n\r\n", false)] {
+        let t = Tunnel.new(http, "example.com", 443, "me")
+        let taken: Result<(), Closed> = try t.take(std.bytes.of_str(text))
+        assert taken.is_ok() == is_open && t.is_open() == is_open
+    }
+}
+
+test "who asks for a password" {
+    for (challenge, realm) in [("Basic realm=\"a, b\", charset=\"UTF-8\"", "a, b"), ("basic", ""), ("Basic realm=x, y=z", "x"), ("Basic realm=\"open", "open"), ("Basic realm=", "")] { assert (basic_realm(challenge) ?? "none") == realm }
+    for challenge in ["Digest realm=\"a\"", "", "Basically"] { assert basic_realm(challenge).is_none() }
+    assert written(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse("203.0.114.7")?, 1)) == "203.0.114.7"
+    assert written(std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr.parse("2001:db8::10:0")?, port: 1 }) == "[2001:db8:0:0:0:0:10:0]"
+}

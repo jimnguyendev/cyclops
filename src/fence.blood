@@ -9,7 +9,8 @@ priv const WHOLE: u32 = 3
 
 /// Whether pages and clients may name any file but those that hold secrets.
 priv fn may_read_most(args: Vec<str>) -> bool {
-    if args.contains("--files") { return false }
+    // An agent does what pages talk it into, so it gets no files unless somebody says which.
+    if args.contains("--files") || args[0] == "mcp" { return false }
     // Nobody can hand a file to a page of `fetch`, unless the page is a file itself.
     args[0] != "fetch" || (args.len() > 1 && cyclops.cdp.address_of(args[1]).starts_with("file:"))
 }
@@ -29,14 +30,15 @@ priv fn own_folder() -> str needs { cyclops.js.Engine } {
 /// Answers false if a folder that was asked for is not there.
 fn fence_in(args: Vec<str>, mut setup: cyclops.net.Setup) -> bool needs { std.sys.Stdio, cyclops.js.Engine } {
     if setup.profile.files.is_empty() { setup.profile.files = own_folder() }
-    if args.contains("--no-sandbox") { return true }
     if option(args, "--profile-dir") is .Some(dir) { let _ = cyclops.js.Engine.gate(dir, true) }
     if !setup.profile.files.is_empty() { let _ = cyclops.js.Engine.gate(setup.profile.files, true) }
+    if args.contains("--files") || args[0] == "mcp" { cyclops.js.Engine.only_gates() }
     for i in 1..args.len() {
         if args[i - 1] != "--files" || cyclops.js.Engine.gate(args[i], false) { continue }
         std.sys.Stdio.eprintln("cyclops: there is no ${args[i]}")
         return false
     }
+    if args.contains("--no-sandbox") { return true }
     let may_read = may_read_most(args)
     // Whoever starts us in a folder, or names a file as the page, means what is there.
     if may_read {
@@ -69,7 +71,7 @@ priv fn wait_for_fence(args: Vec<str>) needs { std.sys.Stdio, cyclops.js.Engine 
 }
 
 /// For the tests: each step is a letter and a path, see `cyv8_try`. Says which of them were possible.
-fn try_steps(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, cyclops.js.Engine } {
+fn try_steps(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.TlsRoots, cyclops.js.Engine } {
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     if !fence_in(args, mut setup) { return 1 }

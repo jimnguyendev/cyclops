@@ -15,17 +15,15 @@ In this order, what comes first counts most:
 
 ## Next
 
-1. **Easy to try.** One line installs it now. Still missing: Homebrew, a Docker image and an npm package, a skill that teaches an agent when to use which command, and `cyclops mcp`, so that an agent can open, read, click and look at a page without a library in between. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
-2. **Proxies.** HTTP and SOCKS5, for the whole browser and for one context. Many machines reach the web in no other way.
-3. **A way to follow V8.** The version is pinned, and holes in V8 become public every few weeks. A script should fetch the next one, build it and run all checks.
-4. **The shared tests for DOM and CSS.** First the numbers, then the group that fails most.
-5. **HTTP/2.** Pages with a hundred small files load faster, and a few servers want nothing else. Blood's `pkg/http` has the frames and the compression of headers.
-6. **Events of animations.** Pictures show where an animation ends. A page that waits for `animationend` or `transitionend` waits forever.
-7. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
-8. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
-9. **Layout of what changed.** Every change lays the whole page out again. The app of the [benchmarks](benchmarks.md) takes nearly twice as long as in Lightpanda, and this is the first suspect.
-10. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
-11. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
+1. **Easy to try.** One line installs it now. `cyclops mcp` lets an agent open, read, click and look at a page without a library in between, and a [skill](../skills/cyclops/SKILL.md) says when to use what. A [Dockerfile](../packaging/Dockerfile) and a script that makes the packages for Homebrew and npm are here, and nothing is published there yet. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
+2. **The shared tests for DOM and CSS.** First the numbers, then the group that fails most.
+3. **HTTP/2.** Pages with a hundred small files load faster, and a few servers want nothing else. Blood's `pkg/http` has the frames and the compression of headers.
+4. **Events of animations.** Pictures show where an animation ends. A page that waits for `animationend` or `transitionend` waits forever.
+5. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
+6. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
+7. **Layout of what changed.** Every change lays the whole page out again. The app of the [benchmarks](benchmarks.md) takes nearly twice as long as in Lightpanda, and this is the first suspect.
+8. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
+9. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
 
 ## Later
 

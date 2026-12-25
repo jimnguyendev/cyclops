@@ -6,6 +6,7 @@
 // frame turns into a second document in this machine ("near"), whose scripts do not run.
 (function (host, window) {
 "use strict";
+const { JSON } = host; // not the page's
 const { fault, field, isObject, ask, view, freeze, thaw } = host;
 const { EventTarget, MessagePort, document } = window;
 const { defineProperty } = Object;

@@ -106,6 +106,10 @@ pub struct Tab {
     priv session: Vec<(str, Vec<(str, str)>)> = []
     /// Whether a debugger listens.
     pub is_watched: bool = false
+    /// Whether an agent works with its pages, see `cdp/agent.blood`.
+    pub is_for_agent: bool = false
+    /// The highest number that an element of any document here has had, see js/tools/agent.js.
+    pub marks: u64 = 0
     /// Whether somebody wants to know where the time of its scripts goes, see `js/profile.blood`.
     pub is_profiled: bool = false
     /// Whether to keep the accounts of `js/times.blood`.
@@ -130,6 +134,8 @@ pub struct Tab {
     /// Requests that match one of these wait in `held`: a URL pattern and a kind, or "".
     pub traps: Vec<(str, str)> = []
     pub held: Vec<Held> = []
+    /// The debugger wants to be asked when a server or a proxy wants a password.
+    pub asks_login: bool = false
     /// What each request on its way is for, as the debugger calls it.
     priv kinds: Vec<(u64, str)> = []
     /// What scripts have asked for and may not have yet, see `asked.blood`.
@@ -172,6 +178,8 @@ pub enum Notice {
     Failed { id: str, why: str, kind: str, is_canceled: bool }
     /// Waits for the debugger.
     Trapped { id: str }
+    /// Waits for a name and a password, see `EventKind.Login`.
+    Stranger { id: str, is_proxy: bool, asker: str, realm: str, url: str, method: str, kind: str }
     /// A page that is not there yet has begun to load.
     Started
     /// The tab shows another document.
@@ -308,7 +316,7 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
         } else if url.starts_with("file:") {
             let path: Vec<u8> = try { unescape(cyclops.url.parse(url)?.path) } catch { _ => [] }
             let plain = std.text.from_utf8_lossy(path)
-            let read: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(plain[0..plain.find("?") ?? plain.len()])
+            let read = read_file(plain[0..plain.find("?") ?? plain.len()].clone())
             match move read {
                 .Ok(body) => arrival.body = body,
                 .Err(_) => {
@@ -411,6 +419,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     if tab.is_watched {
         tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
         tab.introduce()
+        if tab.is_for_agent { tab.vm.load_tools(cyclops.js.AGENT_TOOLS) }
     }
     tab.tell(.Committed)
     let origin = tab.origin()
@@ -812,6 +821,7 @@ priv fn Tab.dress(tab: Tab, mut headers: Vec<(str, str)>) {
 fn Tab.send(mut tab: Tab, mut shared: Shared, move request: cyclops.net.Request, kind: str)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.dress(mut request.headers)
+    request.asks_login = tab.asks_login
     let url = request.url.to_text()
     let name = tab.name_of(request.id)
     if tab.is_watched {
@@ -912,6 +922,27 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
     true
 }
 
+/// Says who asks, as `name:password`, or that nobody will say.
+pub fn Tab.log_in(mut tab: Tab, mut shared: Shared, id: str, login: Option<str>) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    for key in shared.net.unanswered(tab.id) {
+        if tab.name_of(key) != id { continue }
+        shared.net.log_in(tab.id, key, login)
+        return true
+    }
+    false
+}
+
+/// Nobody decides about requests any more, so those that wait go on.
+pub fn Tab.set_free(mut tab: Tab, mut shared: Shared)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    tab.traps.clear()
+    tab.asks_login = false
+    let names: Vec<str> = [h.id.clone() for h in tab.held]
+    for name in names { let _ = tab.let_go(mut shared, name, .None, .None, .None, .None) }
+    for key in shared.net.unanswered(tab.id) { shared.net.log_in(tab.id, key, .None) }
+}
+
 pub fn Tab.fail_held(mut tab: Tab, id: str, why: str) -> bool needs { cyclops.js.Engine } {
     let .Some(held) = tab.release(id) else { return false }
     tab.refuse(held.request.id, held.kind, why)
@@ -984,6 +1015,10 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             tab.look_for_canvas(bytes)
             tab.answer_end(key, move bytes)
         },
+        .Login { is_proxy, asker, realm, url, method } => {
+            // Whoever wanted to be asked may be gone since.
+            if tab.asks_login { tab.notices.push(.Stranger { id: name, is_proxy, asker, realm, url, method, kind }) } else { shared.net.log_in(tab.id, key, .None) }
+        },
         .Fail(why) => {
             shared.drawer.forget(name)
             if why.contains("CORS") && !is_page { tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: why.clone(), at_ms: cyclops.net.wall_ms() }) }
@@ -1016,6 +1051,9 @@ pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
 pub fn Tab.wind(mut tab: Tab, now: u64) needs { cyclops.js.Engine } {
     tab.vm.set_clock(std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6))
 }
+
+/// Lets the clock of the page run ahead, so that nobody has to wait for its timers.
+pub fn Tab.skip(mut tab: Tab, ms: f64) { tab.started -= std.num.min(tab.started, (ms * 1.0e6).to_u64()) }
 
 /// Throws away what nobody needs once the page has done nothing much for a while. Answers whether
 /// it did.

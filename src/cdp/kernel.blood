@@ -239,7 +239,8 @@ priv fn Kernel.spread_last_session(k: Kernel) {
     for i in 0..k.houses.len() { if !k.houses[i].is_workshop { k.pass(i, .Joined(k.desk.sessions[k.desk.sessions.len() - 1].clone())) } }
 }
 
-pub fn Kernel.goodbye(mut k: Kernel, client: u64) needs { std.sys.Net, std.sys.Poll } {
+pub fn Kernel.goodbye(mut k: Kernel, client: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     k.desk.goodbye(client)
     k.guests.retain { g => g.0 != client }
     k.rounds.retain { r => r.client != client }
@@ -388,16 +389,16 @@ pub fn Kernel.turn(mut k: Kernel)
     while k.up.try_recv() is .Ok(message) {
         match message {
             .Say(lines) => k.desk.outbox.append_move(move lines),
-            .Tabs { house, tabs, sessions, opened } => if k.at(house) is .Some(i) {
+            .Tabs { house, tabs, sessions, opened, order } => if k.at(house) is .Some(i) {
                 k.houses[i].tabs = tabs
                 k.houses[i].sessions = sessions
                 while k.houses[i].opened < opened {
                     k.houses[i].opened += 1
                     let _ = k.houses[i].wishes.try_remove(0)
                 }
+                if order is .Some((ticket, tab)) { for o in 0..k.orders.len() { if k.orders[o].0 == ticket { k.orders[o].2 = tab } } }
             },
             .Done { ticket, house } => for r in 0..k.rounds.len() { if k.rounds[r].number == ticket { k.rounds[r].waits_for.retain { h => h != house } } },
-            .Opened { ticket, tab } => for o in 0..k.orders.len() { if k.orders[o].0 == ticket { k.orders[o].2 = tab } },
             .News { house, what } => k.spread(what, house),
             .Work { maker, is_for_worker, errand } => k.carry(maker, is_for_worker, move errand),
         }

@@ -10,19 +10,26 @@ priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
                | --screenshot FILE [--full] | --pdf FILE] [--console]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
-              [--ca-file FILE] [--no-sandbox]
+              [--proxy URL] [--no-proxy HOSTS] [--ca-file FILE] [--no-sandbox]
     load a page, run its scripts, print it
 cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE]
-              [--with-key] [--files DIR]... [--no-sandbox] [URL]
+              [--proxy URL] [--no-proxy HOSTS] [--with-key] [--files DIR]... [--no-sandbox] [URL]
     open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
 
 --profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
 --block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
+--proxy reaches the web through http://[NAME:PASSWORD@]HOST:PORT or socks5://HOST:PORT, except for this
+    machine and the HOSTS of --no-proxy, divided by commas. Without it the variables HTTPS_PROXY,
+    ALL_PROXY, HTTP_PROXY and NO_PROXY count. `--proxy direct` uses none.
 --ca-file also trusts the certificates in FILE (PEM), beside those that the system trusts.
 --with-key puts a secret into the address of the port, so that only who sees the address gets in.
 --files says that files for pages (uploads and file: addresses) come only from DIR. Without it they
     come from everywhere but hidden files in your home, ~/Library and /run/secrets.
 --no-sandbox leaves out the sandbox, for systems where it gets in the way.
+cyclops mcp [--profile-dir DIR] [--block-private-networks] [--proxy URL] [--no-proxy HOSTS]
+            [--ca-file FILE] [--files DIR]... [--no-sandbox]
+    be a Model Context Protocol server on standard input and output, for an agent that opens, reads and
+    works with pages. Pages cannot come from files unless --files names their folder.
 cyclops js [--records] [--console] FILE...
     run scripts, each in a page of its own (A.js+B.js share one)
 cyclops page --html=FILE STEPS
@@ -33,12 +40,13 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } { provide { cyclops.js.Engine, System, Witness } {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
-        if command is "fetch" | "serve" { start_again() }
+        if command is "fetch" | "serve" | "mcp" { start_again() }
         // These two start the engine themselves, behind the fence.
-        if !(command is "fetch" | "serve" | "try" | "trust") { cyclops.js.start_engine() }
+        if !(command is "fetch" | "serve" | "mcp" | "try" | "trust") { cyclops.js.start_engine() }
         match command {
             "fetch" if args.len() > 1 => fetch(args),
             "serve" => serve(args),
+            "mcp" => serve_agent(args),
             "try" => try_steps(args),
             "trust" => tell_trust(),
             "js" => run_files(args),
@@ -63,7 +71,7 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 /// What `fetch` and `serve` have in common, or none if the profile cannot be had.
-fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio } {
+fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let is_walled = args.contains("--block-private-networks")
     let trusted: Vec<Vec<u8>> = []
     if option(args, "--ca-file") is .Some(path) {
@@ -74,11 +82,37 @@ fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std
             return .None
         }
     }
-    let .Some(dir) = option(args, "--profile-dir") else { return .Some(cyclops.net.Setup { profile: cyclops.net.no_profile(), is_walled, trusted }) }
-    try { .Some(cyclops.net.Setup { profile: cyclops.net.open_profile(dir)?, is_walled, trusted }) } catch { std.sys.IoError { kind, .. } => {
+    let .Some(route) = route_of(args) else { return .None }
+    let .Some(dir) = option(args, "--profile-dir") else { return .Some(cyclops.net.Setup { profile: cyclops.net.no_profile(), is_walled, trusted, route }) }
+    try { .Some(cyclops.net.Setup { profile: cyclops.net.open_profile(dir)?, is_walled, trusted, route }) } catch { std.sys.IoError { kind, .. } => {
         std.sys.Stdio.eprintln(if kind is .WouldBlock { "cyclops: another browser uses the profile ${dir}" } else { "cyclops: cannot use the profile ${dir}: ${kind.message()}" })
         .None
     } }
+}
+
+/// The proxy of the command line, or of the environment as `curl` and most programs read it. One stands
+/// for all kinds of addresses.
+priv fn route_of(args: Vec<str>) -> Option<cyclops.net.Route> needs { std.sys.Stdio, std.sys.Env } {
+    let (name, address) = ("--proxy".clone(), option(args, "--proxy") ?? "")
+    if address.is_empty() {
+        for one in ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"] {
+            address = std.os.env(one) ?? ""
+            name = one.clone()
+            if !address.is_empty() { break }
+        }
+    }
+    let read: Result<Option<cyclops.net.Proxy>, cyclops.net.BadProxy> = try cyclops.net.read_proxy(address)
+    match read {
+        .Ok(proxy) => {
+            let around = option(args, "--no-proxy") ?? std.os.env("no_proxy") ?? std.os.env("NO_PROXY") ?? ""
+            .Some(cyclops.net.Route { proxy, around: cyclops.net.read_around(around, true) })
+        },
+        .Err(e) => {
+            // The address may hold a password, so it is not repeated.
+            std.sys.Stdio.eprintln("cyclops: ${name}: ${e.why}")
+            .None
+        },
+    }
 }
 
 priv fn place_for(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
@@ -86,7 +120,7 @@ priv fn place_for(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
 }
 
 priv fn fetch(args: Vec<str>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     // Behind the fence nothing can be made here any more, so the file is opened now.
@@ -109,7 +143,7 @@ priv fn fetch(args: Vec<str>) -> u8
 
 /// Loads the page and prints what was asked for, or writes it into `picture`.
 priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.os.Fd>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
     let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone(setup)
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
@@ -165,7 +199,7 @@ priv fn replace(file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { st
 
 /// Writes the picture or the PDF that the page was asked for.
 priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, path: str) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
     if picture_of(mut browser) is .Some(picture) && to is .Some(file) {
         let done: Result<(), std.sys.IoError> = try replace(file, picture)
         if done.is_ok() { return 0 }
@@ -175,14 +209,14 @@ priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, p
 }
 
 priv fn serve(args: Vec<str>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
     let port = std.num.parse_u64(option(args, "--port") ?? "9222") ?? 65536
     if port > 65535 {
         std.sys.Stdio.eprintln("cyclops: bad port")
         return 2
     }
     let first = "about:blank"
-    for i in 1..args.len() { if !args[i].starts_with("--") && !(args[i - 1] is "--port" | "--profile-dir" | "--ca-file" | "--files") { first = args[i].clone() } }
+    for i in 1..args.len() { if !args[i].starts_with("--") && !(args[i - 1] is "--port" | "--profile-dir" | "--ca-file" | "--files" | "--proxy" | "--no-proxy") { first = args[i].clone() } }
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     if !fence_in(args, mut setup) { return 1 }
@@ -200,6 +234,21 @@ priv fn serve(args: Vec<str>) -> u8
         0
     } catch { std.sys.IoError { kind, .. } => {
         std.sys.Stdio.eprintln("cyclops: cannot serve: ${kind.message()}")
+        1
+    } }
+}
+
+priv fn serve_agent(args: Vec<str>) -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
+    let .Some(found) = setup_of(args) else { return 1 }
+    let setup = found
+    if !fence_in(args, mut setup) { return 1 }
+    start_behind_fence(args, false)
+    try {
+        cyclops.mcp.serve(setup)?
+        0
+    } catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("cyclops: cannot start: ${kind.message()}")
         1
     } }
 }

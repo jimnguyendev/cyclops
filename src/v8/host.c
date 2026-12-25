@@ -81,6 +81,15 @@ static void load(Page *p, const X *info) {
   if (v && !is_file) answer(info, v);
 }
 
+/* parses(text) tells whether V8 can read it as a script, and runs nothing. */
+static void parses(Page *p, const X *info) {
+  uint64_t tried[16], source[64]; const X *text = v8__Value__ToString(v8__FunctionCallbackInfo__Get(info, 0), p->context), *script = 0;
+  v8__TryCatch__CONSTRUCT(tried, p->isolate);
+  if (text) { source_of(p, source, text, text_of(p, "", 0), false); script = v8__ScriptCompiler__Compile(p->context, source, 0, 0); v8__ScriptCompiler__Source__DESTRUCT(source); }
+  v8__TryCatch__DESTRUCT(tried);
+  answer(info, v8__Boolean__New(p->isolate, script != 0));
+}
+
 /* Modules: finding and fetching them is up to 65_modules.js. Here they have numbers. */
 
 void forget_modules(Page *p) {
@@ -259,7 +268,7 @@ static void park(Page *p, const X *info) {
 
 typedef void (*Own)(Page *, const X *);
 static const struct { const char *name; Own f; } OWN[] = {
-  { "load", load }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
+  { "load", load }, { "parses", parses }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
   { "moduleSpace", module_space }, { "onModules", on_modules }, { "isClass", is_class }, { "promiseState", promise_state }, { "sourceName", source_name },
   { "canMove", can_move }, { "moduleBytes", module_bytes }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
 };

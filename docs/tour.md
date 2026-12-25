@@ -16,7 +16,7 @@ Try: write a test for `resolve("//cdn.example/x", ...)` before reading how it is
 
 ## 2. The network
 
-`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`, `tls12.blood`
+`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`, `tls12.blood`, `proxy.blood`
 
 HTTP/1.1 is text: a few header lines out, header lines and a body back. A body ends in one of three ways: after `Content-Length` bytes, after the last chunk, or when the server hangs up. `http.blood` decides which.
 
@@ -25,6 +25,8 @@ One loop serves every connection of a tab. It asks the system which sockets are 
 A connection between two requests belongs to nobody. It goes into the shared `commons.blood`, and the next page that wants the same server gets it, on whichever thread it runs. Before that, every new tab paid 240 ms for a greeting that another tab had already done.
 
 Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `tls12.blood` is for them. It has fewer than 500 lines, because the hard parts are borrowed: hashes, AES-GCM, curves and certificates. What is left is the order of the messages and how both sides make the same keys. A server is asked for 1.3 first, and once more for 1.2 if it refuses. That opens a door: somebody in between could throw away the first greeting so that both use the older one. A server that knows 1.3 therefore writes `DOWNGRD` into its random number when it answers in 1.2, and the client hangs up when it reads that.
+
+Some machines reach the web only through a proxy. A plain address goes to it as a request that names the whole address. For `https` it is asked to join two wires, and after its `200` the greeting of TLS goes through as if nobody stood in between. `proxy.blood` has both that and SOCKS5, which says the same in fewer bytes. Which proxy it is belongs to the name of a connection, so that a context never gets a wire that another one has opened elsewhere.
 
 Try: take the check for `DOWNGRD` out and run `node tools/tls.mjs`.
 
@@ -202,7 +204,21 @@ A house can also fall. Blood stops the program at a wrong index or a sum that do
 
 Try: `node tools/houses.mjs`, then set `MAX_HOUSES` to 1 and see which cases fail.
 
-## 12. What stays
+## 12. An agent
+
+`src/mcp`, `src/cdp/agent.blood`, `src/js/tools/agent.js`
+
+A model that uses a browser pays for every word it reads and for every step it takes. Clients of the DevTools protocol are made for programs: to press a button takes a selector, three events and a guess how long to wait. `cyclops mcp` makes that one step.
+
+It is a client of the kernel like the others, only in the same process. A tool becomes one command, `Cyclops.act`, and the house of the page does all of it: press, wait, say what is new. The house can do the waiting better than anybody outside. It sees which requests are on their way, and when only timers are left it moves the clock of the page to the next one (`Browser.tend`). A button that shows something after 700 ms has shown it within a millisecond.
+
+When is a page at rest? Not when all requests are over, since some never end. What was on its way before a click does not count for that click, and five seconds after the page is there nobody waits any longer.
+
+The page's half reads the document with the same code as `fetch --markdown`, but asks `mark` what stands for a link or a button. The number in `{e12}` belongs to the element and not to the reading, so it still fits after the next one. No later document of the tab uses it again (`count_marks`): at first every page began with 1, and an agent that had read "Show balance" as `{e2}` could press "Send all money" on a page that had come in between. What is new after a click is the difference between two readings, line by line.
+
+Try: `node tools/mcp.mjs`, then set `AHEAD_MS` to 0 and see which cases notice.
+
+## 13. What stays
 
 `src/net/profile.blood`, `src/js/prelude/66_indexeddb.js`, `67_caches.js`, `59_packing.js`
 
