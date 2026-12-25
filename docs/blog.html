@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Building a browser with one eye</title>
-<meta name="description" content="How Cyclops, a headless browser written from scratch in Blood, came together: the tests, the speed, and three times we fooled ourselves.">
+<title>I wrote a JavaScript engine and threw it away</title>
+<meta name="description" content="Cyclops, a headless browser written in Blood, had a JavaScript engine of its own that passed 97% of the official tests. Why V8 took its place, and what the engine was good for.">
 <meta name="theme-color" content="#140504">
-<meta property="og:title" content="Building a browser with one eye">
-<meta property="og:description" content="How a headless browser written from scratch in Blood came together, including the parts that went wrong.">
+<meta property="og:title" content="I wrote a JavaScript engine and threw it away">
+<meta property="og:description" content="It passed 97% of the official tests, and no page noticed how fast it was. Why V8 took its place.">
 <meta property="og:type" content="article">
 <meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -47,78 +47,83 @@ th:first-child, td:first-child { text-align: left; padding-left: 0; white-space:
 th, b { color: var(--ink); }
 th { font-weight: 600; border-color: var(--ink); }
 td b { color: var(--ruby); }
+@media (max-width: 600px) { table { font-size: .9rem; } th, td { padding: .6rem .4rem; } th:first-child, td:first-child { min-width: 8rem; } }
 </style>
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
 <nav><a href="./" translate="no">← Cyclops</a></nav>
 <article>
-<h1>Building a browser with one eye</h1>
-<p class="by">24 December 2026 · <a href="https://github.com/jimnguyendev/cyclops">Cyclops on GitHub</a></p>
+<h1>I wrote a JavaScript engine and threw it away</h1>
+<p class="by">25 December 2026 · <a href="https://github.com/jimnguyendev/cyclops">Cyclops on GitHub</a></p>
 
-<p class="lead">Cyclops is a headless browser written from scratch in Blood, a language that is still at version 0.0.21. It parses HTML, runs JavaScript, matches CSS, lays pages out and speaks the DevTools protocol. It is one file of 5 MB. This is how it came together, including the parts that went wrong.</p>
+<p class="lead">Cyclops is a headless browser written in Blood, a language that is still at version 0.0.22. Until this week it had a JavaScript engine of its own, with a compiler to machine code. It passed 97% of the official tests. Then I replaced it with V8. This is why, and what the engine was good for.</p>
 
-<p>I wanted two things: a light browser for my agents, and to understand how a browser works. The second one set the rule. No engine from somewhere else, only Blood's own TLS package. Claude, an AI model, wrote most of the code. I set the goals, chose the trade-offs and sent things back.</p>
+<p>I wanted two things: a light browser for my agents, and to understand how a browser works. The second one set the first rule. Nothing from somewhere else, except Blood's own TLS package. Claude, an AI model, wrote most of the code. I set the goals, chose the trade-offs and sent things back.</p>
 
 <h2>Start with the ends</h2>
-<p>The first version could fetch a page, build a tree and answer <code>document.title</code> over the DevTools protocol. It walked the syntax tree to run scripts and knew almost no web APIs. But Puppeteer could connect to it, so from then on every new piece could be tried by a real client.</p>
-<p>The web APIs are written in JavaScript, about 5,400 lines that run in every page before the page's own scripts. That was quick to write and easy to compare with Node. It also became the main cost of opening a page, as you will see.</p>
+<p>The first version could fetch a page, build a tree and answer <code>document.title</code> over the DevTools protocol. It knew almost no web APIs. But Puppeteer could connect to it, so from then on a real client could try every new piece.</p>
+<p>Then came the middle, layer by layer: HTML, selectors, layout, a painter that turns letters into lines and lines into pixels, storage that survives a crash. Most of it stood still once it was right. The JavaScript engine never did.</p>
 
-<h2>Let others write the tests</h2>
-<p>You cannot check a JavaScript engine by reading it. Four things did the work:</p>
-<ul>
-<li>test262, the official suite. The first full run that counted passed 84.8%. Now it is 96.0% of 38,644 tests, with 9,351 more skipped for features that are missing.</li>
-<li>Random programs, run in Cyclops and in Node, and compared line by line. They found mistakes in sealed objects and proxies that no one would think of testing.</li>
-<li>Pages that try to kill the browser: 200,000 nested proxies, endless redirects, a loop without end.</li>
-<li>Twenty-four real sites, compared with the words Chrome shows.</li>
-</ul>
-<p>Each found things the others missed. The real sites were the harshest.</p>
+<h2>The engine</h2>
+<p>It began by walking the syntax tree. Then scripts became bytecode for a stack machine, and objects with the same properties shared one description of their layout. The most common pairs of instructions were fused into one. The official suite, test262, went from 84.8% on its first full run to 97.1%.</p>
+<p>It was still an interpreter, so the next step was machine code. The compiler followed hot bytecode one straight run at a time and learned on the way what kind of value was in each place. That idea is called lazy basic block versioning, and it fits in a small program. Loops ran seven times faster.</p>
+<p>Then I opened a real page. It was no faster at all.</p>
 
-<h2>Where the speed came from</h2>
-<p>There is no compiler to machine code, so the engine had to win elsewhere. Four changes mattered most.</p>
-<h3>Bytecode, then shapes</h3>
-<p>Scripts became bytecode for a stack machine. Objects with the same properties share one description of their layout, so a lookup that worked once is a number the next time. The most common pairs of instructions were fused into one.</p>
-<h3>Ship the prelude compiled</h3>
-<p>Reading and compiling those web APIs took two thirds of the start of a page, with the same result every time. The build now runs the browser once, saves the bytecode and builds again with it inside. Together with starting one page instead of two, that took a cold start from 45 to 18 ms.</p>
-<h3>Remember where you were</h3>
-<p>Reversing 2,000 rows took 754 ms, because <code>children[i]</code> built the whole list again after every move. Remembering the last position brought it to 5 ms.</p>
-<h3>Move styles out of JavaScript</h3>
-<p>The site of the Blood language itself kept Cyclops busy for 54 seconds. Rules and layout were in the JavaScript part, and every change to the page threw all of it away. Keeping what had not changed brought that to 14 seconds. Writing it again in Blood brought it to 2.</p>
+<h2>What a page does all day</h2>
+<p>A page does not run one loop a million times. It runs thousands of functions, a few times each. Machine code pays when code is hot, and most of a page is lukewarm.</p>
+<p>So the work moved to that case: short functions, strings, objects, garbage. Each round won a little. Small programs still took 3 to 19 times as long as in Node, and the compiler wrote instructions for ARM processors only.</p>
+<p>That left a simple question. If it is slower than Node, why would anyone use it? The good answers were all about the browser around the engine: it is small, it starts at once, a tab costs little. None of them needed the engine to be mine. V8 has had many people for many years, and it gets better every few weeks without me.</p>
+
+<h2>Putting V8 in</h2>
+<p>The change removed 32,000 lines and added 2,900. It was not a swap of one box for another. V8 has opinions, and three of them took most of the time.</p>
+<h3>It wants to know where the stack is</h3>
+<p>In a worker, <code>importScripts</code> has to stop in the middle of a script until the network has answered, while other tabs use the same thread. The old engine kept its calls in lists and could lay them aside. V8 cannot. So every page got a stack of its own, and waiting means going to another stack. But V8 knows of one stack for each thread, and stops the whole program when it finds itself elsewhere. Now it is told that the stack is as large as the memory, and hears the truth just before it looks for garbage.</p>
+<h3>It throws away what it does not need</h3>
+<p>A script that never ends is stopped from outside: V8 checks for that at the end of each round of a loop. One small loop could not be stopped. An optimization had unrolled it and dropped the check on the way. That optimization is off now.</p>
+<h3>It only counts its own memory</h3>
+<p>To V8, a canvas is a tiny object. The megabytes of pixels behind it belong to the browser, so V8 saw no reason to clean up. Nodes were worse: the tree in Blood and the objects in V8 kept each other alive, and neither side could see the whole circle. The browser now tells V8 what things weigh, and looks for forgotten trees itself.</p>
+
+<h2>What it brought</h2>
+<div class="wide"><table>
+<tr><th></th><th>My engine</th><th>V8</th></tr>
+<tr><td>Opening nextjs.org/docs, processor time</td><td>1,630 ms</td><td><b>1,060 ms</b></td></tr>
+<tr><td>The same page, memory when quiet</td><td>102 MB</td><td><b>59 MB</b></td></tr>
+<tr><td>App that renders 2,000 rows</td><td>258 ms</td><td><b>135 ms</b></td></tr>
+<tr><td>JavaScript computation</td><td>115 ms</td><td><b>35 ms</b></td></tr>
+<tr><td>Start and print a small page</td><td><b>11.8 ms</b></td><td>17.8 ms</td></tr>
+<tr><td>Size of the program</td><td><b>9.4 MB</b></td><td>49.5 MB</td></tr>
+</table></div>
+<p class="by">The better of each row is red. The first two rows are from the last build with my engine, the others from version 0.4.0.</p>
+<p>The start got slower and the file five times as large. Everything a page does got faster.</p>
+<p>The web APIs are 600 KB of JavaScript that every page needs before its first script. Running them took 18 ms. V8 can write a whole page down and read it back, so the build now runs them once and the program carries the result. Opening another page takes 2 ms. It was 4 with my engine, which used the same trick.</p>
+
+<h2>What was not wasted</h2>
+<h3>The tests</h3>
+<p>Random programs compared with Node, pages that try to kill the browser, 24 real sites compared with the words that Chrome shows. None of them cared whose engine it was. All of them ran against V8 on the first day, and they found the three problems above.</p>
+<p>They have holes too. On the last evening every suite was green and vuejs.org said "Page not found". Loading a module later, with <code>import()</code>, did not work in pages that begin as copies. No test had asked. Now one does.</p>
+<h3>The kernel</h3>
+<p>For a long time one thread did everything. A quiet tab waited 4.9 seconds for the answer to <code>1+1</code> while another one computed. So the browser got what an operating system has: every tab lives on a thread of its own, and a small kernel in front passes messages and never runs a script. The quiet tab now waits 0.3 ms. That part did not change with V8.</p>
+<h3>Knowing where to look</h3>
+<p>Where a stack begins, when garbage is worth looking for, how a loop is told to stop: the old engine had to answer all of these first. That made it much easier to see what V8 was asking for.</p>
 
 <h2>Three times we fooled ourselves</h2>
 <h3>300 out of 300, of nothing</h3>
-<p>To check the new layout, a script made 300 random pages and compared every box with the old layout. All 300 matched at once, which was suspicious. The random generator was broken and most pages were nearly empty. With real pages there were differences, and two of them were bugs in the old version.</p>
-<h3>A page that was already done</h3>
-<p>The BBC's site printed nothing after exactly five seconds. The server had not answered, which was not our fault. What came next was: a new tab counted as loaded because its blank page was, so a slow server was taken for a finished page, and reading the text hit an empty machine and crashed. It now says <code>ERR_TIMED_OUT</code>.</p>
-<h3>Half of the memory was packing material</h3>
-<p>A blank page held 23,389 objects. Only 12,343 were in use. The rest were small descriptions made while setting up classes, thrown away at once and never collected, since the collector waits for 48 MB. There was also a copy of the prelude's source in every tab. Without both, and without a machine for blank tabs nobody uses, one open large page went from 45 to 25 MB.</p>
-
-<h2>One tab must not stop another</h2>
-<p>For a long time one thread did everything, and I was proud of how simple that was. Then I measured what a quiet tab feels while another one computes for four seconds. It waited 4.9 seconds for the answer to <code>1+1</code>.</p>
-<p>So the browser got what an operating system has. Every tab lives in a house of its own, on its own thread, with its frames and the windows it opens. In front sits a small kernel that never runs a script. It only passes messages, and the number of a tab says which house to pass them to. The quiet tab now waits 0.3 ms.</p>
-<p>It was not free. Ten open pages take 15 MB more. And at first every new tab was slower, because each house looked up names and greeted servers that another house already knew. A connection with nothing to do now belongs to nobody, and whoever needs it next takes it.</p>
-
-<h2>Where it stands</h2>
-<div class="wide"><table>
-<tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
-<tr><td>Install size</td><td><b>9.4 MB</b></td><td>142.8 MB</td><td>108.0 MB</td><td>791.4 MB</td></tr>
-<tr><td>Start and print a small page</td><td><b>11.8 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>544 ms</td></tr>
-<tr><td>App that renders 2,000 rows</td><td><b>258 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>667 ms</td></tr>
-<tr><td>JavaScript computation</td><td>115 ms</td><td><b>37 ms</b></td><td>45 ms</td><td>548 ms</td></tr>
-<tr><td>10 large pages open</td><td>148 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>704 MB</td></tr>
-</table></div>
-<p class="by">The best of each row is red.</p>
-<p>V8 wins wherever a script computes for long, and Cyclops still needs too much memory for each page. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> have the method and every loss.</p>
-<p>On 18 of 24 sites it prints at least 97% of the words Chrome does. It takes screenshots and prints PDFs, drawn by its own rasterizer, and has no HTTP/2 yet. Sites that check for bots show it the check, and it will not pretend to be somebody else.</p>
+<p>To check a new layout, a script made 300 random pages and compared every box with the old one. All 300 matched at once. The generator was broken, and most pages were nearly empty. With real pages there were differences, and two of them were bugs in the old version.</p>
+<h3>Seven times faster, at nothing</h3>
+<p>That was the machine code. The number was true, and no page noticed.</p>
+<h3>Ten seconds that were not theirs</h3>
+<p>A comparison said Cyclops was four times faster than another browser. Their number had a wait of ten seconds in it, and ours did not.</p>
 
 <h2>What I would tell someone starting</h2>
 <ul>
 <li>Connect a real client on the first day.</li>
 <li>Compare with something that is right, not with what you expect.</li>
 <li>Do not trust a test that passes the first time. Break something and see it fail.</li>
-<li>Measure before you move code to the faster language. Most of the time went to doing the same work again, in any language.</li>
+<li>Before you make something faster, find out how much a user could notice. If the best case is under 5%, stop.</li>
+<li>Write the engine if you want to know how engines work. Then be willing to delete it.</li>
 </ul>
-<p>The source is meant to be read. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">tour</a> goes through it in the order a page does.</p>
+<p>The old engine is in the tag <a href="https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js">v0.6.0</a>, still meant to be read. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">tour</a> goes through what is there now, in the order a page does.</p>
 </article>
 </body>
 </html>

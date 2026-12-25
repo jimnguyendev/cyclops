@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cyclops: a headless browser written in Blood</title>
-<meta name="description" content="A small headless browser for agents. Its own HTML parser, CSS, JavaScript engine and network stack, written in Blood. No Chromium, no V8.">
+<meta name="description" content="A small headless browser for agents. HTML, CSS, layout, painting and the network written from scratch in Blood, with V8 for the scripts. One file, no Chromium.">
 <meta name="theme-color" content="#140504">
 <meta property="og:title" content="Cyclops">
-<meta property="og:description" content="A headless browser for agents, written from scratch in Blood. No Chromium, no V8.">
+<meta property="og:description" content="A headless browser for agents, written in Blood. One file, no Chromium.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -74,6 +74,15 @@ pre { font-size: .8125rem; line-height: 1.9; overflow-x: auto; tab-size: 2; }
 pre b { font-weight: 600; color: #fff; }
 pre i { font-style: normal; color: var(--code-dim); }
 
+.wide { overflow-x: auto; margin: clamp(2rem, 4vw, 3.5rem) 0; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th, td { text-align: right; padding: .9rem clamp(.75rem, 2vw, 1.5rem); border-bottom: 1px solid var(--line); }
+th:last-child, td:last-child { padding-right: 0; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; min-width: 9rem; }
+th { font-weight: 600; color: var(--ink); border-color: var(--ink); }
+td:nth-child(2) { color: var(--ink); font-weight: 700; }
+td b { color: var(--ruby); }
+
 /* Each layer is a beam, as long as its code. */
 .beams { list-style: none; padding: 0; margin-top: clamp(2.5rem, 5vw, 4.5rem); }
 .beams li { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); align-items: center; gap: .3rem 1.5rem; padding: .7rem 0; }
@@ -111,18 +120,21 @@ footer { padding: 3rem var(--gutter); color: var(--dim); display: flex; flex-wra
   .beams p { grid-column: 1; }
   .beam::before { width: calc(var(--n) * 68%); }
   .term { padding: 1.1rem 1.2rem; }
+  table { font-size: .875rem; }
+  th, td { padding: .7rem .3rem; }
+  th:first-child, td:first-child { min-width: 6rem; }
   pre { font-size: .72rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 </style>
 </head>
 <body>
-<a class="skip" href="#inside">Skip to the content</a>
+<a class="skip" href="#what">Skip to the content</a>
 <div class="top">
   <div class="view" role="group" aria-label="Show this page as">
     <button type="button" aria-pressed="true" data-view="human">Human</button>
     <button type="button" aria-pressed="false" data-view="agent">Agent</button>
   </div>
-  <nav><a href="#inside">Inside</a><a href="#run">Run it</a><a href="blog.html">Story</a><a href="https://github.com/jimnguyendev/cyclops">GitHub</a></nav>
+  <nav><a href="#speed">Speed</a><a href="#inside">Inside</a><a href="#run">Run it</a><a href="blog.html">Story</a><a href="https://github.com/jimnguyendev/cyclops">GitHub</a></nav>
 </div>
 
 <main id="human">
@@ -130,15 +142,15 @@ footer { padding: 3rem var(--gutter); color: var(--dim); display: flex; flex-wra
   <canvas id="sky" aria-hidden="true"></canvas>
   <div class="pitch">
     <h1 translate="no">Cyclops</h1>
-    <p>A headless browser for agents, written in Blood.</p>
+    <p>A headless browser for agents. One file, written in Blood, with V8 for the scripts.</p>
     <a class="get" href="https://github.com/jimnguyendev/cyclops">Get it on GitHub</a>
   </div>
 </header>
 
-<section class="read">
+<section class="read" id="what">
   <div>
     <h2>Headless. One eye on the DOM.</h2>
-    <p class="lead">It loads the page, runs its scripts and hands your agent what is left when nobody has to look at it: Markdown, text, links or a DevTools port.</p>
+    <p class="lead">It loads a page, runs its scripts and gives your agent what it came for: Markdown, text, links, a picture or a PDF. Or it opens a DevTools port, and Puppeteer and Playwright drive it as they drive Chrome.</p>
   </div>
   <pre class="term"><b>$ cyclops fetch https://example.com --markdown</b>
 # Example Domain
@@ -152,9 +164,32 @@ avoid relying on it for testing and monitoring purposes.
 [Learn more](https://iana.org/help/example-domains)</pre>
 </section>
 
+<section id="speed">
+  <h2>Small pages in 18&nbsp;ms, apps in 135</h2>
+  <p>Median of seven runs on an Apple M1 Max. The best of each row is red.</p>
+  <div class="wide"><table>
+    <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
+    <tr><td>Start and print a small page</td><td><b>17.8 ms</b></td><td>18.4 ms</td><td>31.0 ms</td><td>522 ms</td></tr>
+    <tr><td>Page with 5,000 elements</td><td><b>35 ms</b></td><td>40 ms</td><td>91 ms</td><td>609 ms</td></tr>
+    <tr><td>App that renders 2,000 rows</td><td><b>135 ms</b></td><td>2,377 ms</td><td>291 ms</td><td>604 ms</td></tr>
+    <tr><td>First answer over DevTools</td><td>23 ms</td><td><b>20 ms</b></td><td>32 ms</td><td>414 ms</td></tr>
+    <tr><td>10 large pages open</td><td>97 MB</td><td>129 MB</td><td><b>88 MB</b></td><td>674 MB</td></tr>
+    <tr><td>On the disk</td><td><b>50 MB</b></td><td>143 MB</td><td>108 MB</td><td>791 MB</td></tr>
+  </table></div>
+  <p>A few milliseconds are noise. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> say how it was measured, and where Cyclops loses.</p>
+</section>
+
+<section class="score">
+  <strong>2&nbsp;ms</strong>
+  <div class="words">
+    <h2>to open another page</h2>
+    <p>The web APIs are 600 KB of JavaScript. They ran once, when the program was built, and every page begins as a copy of what came of it. Each tab has a thread of its own, so one that computes does not hold up the others.</p>
+  </div>
+</section>
+
 <section id="inside">
   <h2>No Chromium inside</h2>
-  <p>V8 runs the scripts, and Blood's own package speaks TLS. Every other layer is in the repo and written from scratch. Lines of code, layer by layer:</p>
+  <p>V8 runs the scripts, and Blood's own package speaks TLS. Everything else was written from scratch and is short enough to read. Lines of code, layer by layer:</p>
   <ul class="beams">
     <li><h3>Layout</h3><div class="beam" style="--n:1.0000">7,472</div><p>The cascade, blocks, text, flexbox, grid, and what is painted when</p></li>
     <li><h3>Web APIs</h3><div class="beam" style="--n:0.7363">5,502</div><p>DOM classes, events, fetch, storage, canvas. In JavaScript</p></li>
@@ -170,23 +205,15 @@ avoid relying on it for testing and monitoring purposes.
   </ul>
 </section>
 
-<section class="score">
-  <strong>99.3%</strong>
-  <div class="words">
-    <h2>of the JavaScript conformance tests it runs</h2>
-    <p>40,368 of 40,660 tests from test262, the official suite for the language. Another 7,335 are skipped: Temporal, proposals that no browser has yet, and what needs a special test hook.</p>
-  </div>
-</section>
-
 <section id="run">
   <h2>Point your agent at it</h2>
   <div class="run">
     <div>
       <h3>From the command line</h3>
       <pre class="term">cyclops fetch URL --markdown
-cyclops fetch URL --text
-cyclops fetch URL --links
-cyclops fetch URL --eval "document.title"</pre>
+cyclops fetch URL --eval "document.title"
+cyclops fetch URL --screenshot page.png
+cyclops fetch URL --pdf page.pdf</pre>
     </div>
     <div>
       <h3>From Puppeteer</h3>
@@ -203,11 +230,12 @@ await page.goto("https://example.com");</pre>
 <section>
   <h2>Its blind spots</h2>
   <ul class="limits">
-    <li>No filters or AVIF images in screenshots.</li>
+    <li>No servers that only offer TLS 1.2, and no HTTP/2.</li>
     <li>No WebGL, audio or video.</li>
-    <li>No servers that only offer TLS 1.2.</li>
-    <li>No hiding. <code>navigator.webdriver</code> is true and stays true.</li>
     <li>No moving animations. An element is shown as it is at the end.</li>
+    <li>No filters or AVIF images in screenshots.</li>
+    <li>No hiding. <code>navigator.webdriver</code> is true and stays true, so a bot check will stop it.</li>
+    <li>No audit. Do not use it for accounts you care about.</li>
   </ul>
 </section>
 
@@ -388,6 +416,7 @@ const blocks = (e) => {
     case "p": case "strong": return [squash(e.textContent)];
     case "a": return [`[${squash(e.textContent)}](${e.href})`];
     case "pre": return ["```\n" + e.textContent.trim() + "\n```"];
+    case "table": { const rows = [...e.rows].map((r) => "| " + [...r.cells].map((c) => squash(c.textContent)).join(" | ") + " |"); return [[rows[0], "|" + " --- |".repeat(e.rows[0].cells.length), ...rows.slice(1)].join("\n")]; }
     case "ul": return [[...e.children].map((li) => "- " + (li.querySelector("h3") ? [...li.children].map((c) => squash(c.textContent)).join(": ") : squash(li.textContent))).join("\n")];
     default: return [...e.children].flatMap(blocks);
   }

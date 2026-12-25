@@ -126,7 +126,7 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 
 ## Reading the code
 
-Cyclops was written to learn how a browser works, so it is meant to be read. [docs/tour.md](docs/tour.md) goes through it in the order a page does. [docs/blood.md](docs/blood.md) collects what was learned about the language. [How it was built](https://jimnguyendev.github.io/cyclops/blog.html) tells the story, mistakes included.
+Cyclops was written to learn how a browser works, so it is meant to be read. [docs/tour.md](docs/tour.md) goes through it in the order a page does. [docs/blood.md](docs/blood.md) collects what was learned about the language. [The story](https://jimnguyendev.github.io/cyclops/blog.html) tells how it was built, and why its own JavaScript engine had to go.
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
