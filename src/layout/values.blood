@@ -417,7 +417,9 @@ fn Styles.pixels(mut s: Styles, doc: cyclops.dom.Document, value: u32, whole: f6
         .Call => {
             let text = s.words.text(value)
             let at: u64 = 0
-            s.term(doc, text, mut at, whole, size, 0)
+            let n = s.term(doc, text, mut at, whole, size, 0)
+            // As far as browsers go: `calc(infinity * 1px)` is how some sheets say "round all over".
+            if is_known(n) { std.f64.clamp(n, 0.0 - FARTHEST, FARTHEST) } else { UNKNOWN }
         },
         _ => UNKNOWN,
     }
@@ -440,6 +442,8 @@ pub fn Styles.length_of(mut s: Styles, doc: cyclops.dom.Document, text: str, who
     let id = s.words.id(text)
     s.pixels(doc, id, whole, size)
 }
+
+const FARTHEST: f64 = 33554428.0
 
 fn skip(src: [u8], mut at: u64) { while at < src.len && (src[at] is ' ' | '\t' | '\n' | '\r') { at += 1 } }
 
@@ -472,7 +476,8 @@ fn Styles.product(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u
     v
 }
 
-/// A number with its unit, something in brackets, or `calc()`, `min()`, `max()`, `clamp()`.
+/// A number with its unit, a constant, something in brackets, or a call such as `calc()` or `round()`.
+/// Angles come in radians and times in seconds.
 fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64, whole: f64, size: f64, depth: u64) -> f64 {
     if depth > 30 { return UNKNOWN }
     let src: [u8] = text
@@ -483,12 +488,16 @@ fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64,
         let digits = at
         while at < src.len && (src[at] == '%' || cyclops.css.is_ident(src[at])) && src[at] != '-' { at += 1 }
         let n = read_number(text[from..digits].clone()) ?? return UNKNOWN
-        let of = unit(cyclops.html.lower(text[digits..at].clone())) ?? return UNKNOWN
+        let name = cyclops.html.lower(text[digits..at].clone())
+        if angle_or_time(name) is .Some(one) { return n * one }
+        let of = unit(name) ?? return UNKNOWN
         return s.in_pixels(doc, n * of.0, of.1, whole, size)
     }
     while at < src.len && (cyclops.css.is_ident(src[at])) { at += 1 }
     let name = cyclops.html.lower(text[from..at].clone())
-    if at >= src.len || src[at] != '(' { return UNKNOWN }
+    if at >= src.len || src[at] != '(' {
+        return match name { "pi" => std.f64.PI, "e" => std.f64.E, "infinity" => std.f64.INFINITY, "-infinity" => 0.0 - std.f64.INFINITY, _ => UNKNOWN }
+    }
     at += 1
     if name == "env" {
         // No notch and no rounded corners here, so what the names stand for is 0.
@@ -507,6 +516,7 @@ fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64,
         at += 1
         return if is_safe { 0.0 } else { otherwise }
     }
+    let way = if name == "round" { rounding(text, mut at) } else { 0 }
     let values: Vec<f64> = []
     while true {
         values.push(s.sum(doc, text, mut at, whole, size, depth + 1))
@@ -520,19 +530,71 @@ fn Styles.term(mut s: Styles, doc: cyclops.dom.Document, text: str, mut at: u64,
     if at >= src.len || src[at] != ')' { return UNKNOWN }
     at += 1
     for v in values { if !is_known(v) { return UNKNOWN } }
+    call(name, way, values)
+}
+
+/// What one of an angle or a time is, in radians or seconds.
+fn angle_or_time(name: str) -> Option<f64> {
+    .Some(match name { "deg" => std.f64.PI / 180.0, "rad" => 1.0, "grad" => std.f64.PI / 200.0, "turn" => std.f64.PI * 2.0, "s" => 1.0, "ms" => 0.001, _ => return .None })
+}
+
+/// The first word of `round(up, 7px, 5px)`, as a number; `nearest` if there is none.
+fn rounding(text: str, mut at: u64) -> u8 {
+    let src: [u8] = text
+    skip(src, mut at)
+    let end = at
+    while end < src.len && cyclops.css.is_ident(src[end]) { end += 1 }
+    let way: u8 = match cyclops.html.lower(text[at..end].clone()) { "nearest" => 0, "up" => 1, "down" => 2, "to-zero" => 3, _ => return 0 }
+    at = end
+    skip(src, mut at)
+    if at < src.len && src[at] == ',' { at += 1 }
+    way
+}
+
+fn call(name: str, way: u8, values: Vec<f64>) -> f64 {
+    let n = values.len()
+    if n == 0 { return UNKNOWN }
+    let a = values[0]
+    let b = if n > 1 { values[1] } else { 1.0 }
     match name {
-        "" | "calc" => if values.len() == 1 { values[0] } else { UNKNOWN },
+        "" | "calc" if n == 1 => a,
         "min" => {
-            let least = values[0]
+            let least = a
             for v in values { least = std.f64.min(least, v) }
             least
         },
         "max" => {
-            let most = values[0]
+            let most = a
             for v in values { most = std.f64.max(most, v) }
             most
         },
-        "clamp" => if values.len() == 3 { std.f64.max(values[0], std.f64.min(values[1], values[2])) } else { UNKNOWN },
+        "clamp" if n == 3 => std.f64.max(a, std.f64.min(values[1], values[2])),
+        "round" if n <= 2 && b != 0.0 => {
+            let step = std.f64.abs(b)
+            let low = std.f64.floor(a / step) * step
+            let high = if low == a { low } else { low + step }
+            match way { 1 => high, 2 => low, 3 => if a < 0.0 { high } else { low }, _ => if a - low < high - a { low } else { high } }
+        },
+        "mod" if n == 2 && b != 0.0 => a - b * std.f64.floor(a / b),
+        "rem" if n == 2 && b != 0.0 => a - b * std.f64.trunc(a / b),
+        "abs" if n == 1 => std.f64.abs(a),
+        "sign" if n == 1 => if a > 0.0 { 1.0 } else if a < 0.0 { 0.0 - 1.0 } else { a },
+        "sin" if n == 1 => std.f64.sin(a),
+        "cos" if n == 1 => std.f64.cos(a),
+        "tan" if n == 1 => std.f64.tan(a),
+        "asin" if n == 1 => std.f64.asin(a),
+        "acos" if n == 1 => std.f64.acos(a),
+        "atan" if n == 1 => std.f64.atan(a),
+        "atan2" if n == 2 => std.f64.atan2(a, b),
+        "pow" if n == 2 => std.f64.pow(a, b),
+        "sqrt" if n == 1 => std.f64.sqrt(a),
+        "hypot" => {
+            let sum = 0.0
+            for v in values { sum = std.f64.hypot(sum, v) }
+            sum
+        },
+        "exp" if n == 1 => std.f64.exp(a),
+        "log" if n <= 2 => if n == 1 { std.f64.ln(a) } else { std.f64.ln(a) / std.f64.ln(b) },
         _ => UNKNOWN,
     }
 }

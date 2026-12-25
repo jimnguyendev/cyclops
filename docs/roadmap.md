@@ -16,7 +16,7 @@ In this order, what comes first counts most:
 ## Next
 
 1. **Easy to try.** One line installs it now. `cyclops mcp` lets an agent open, read, click and look at a page without a library in between, and a [skill](../skills/cyclops/SKILL.md) says when to use what. A [Dockerfile](../packaging/Dockerfile) and a script that makes the packages for Homebrew and npm are here, and nothing is published there yet. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
-2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `html/semantics` and `dom/events` 70% pass. Next are the conditions of `@supports`, and values as `getComputedStyle` gives them.
+2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `html/semantics` and `dom/events` 70% pass. Conditions such as those of `@supports` are read properly now; of the eight folders of CSS that were looked at, 46% pass. Next there are keyword sizes such as `stretch`, `subgrid`, the static position in flex boxes, and animating more values.
 3. **Scripts in frames of the same origin.** Once a page reaches into such a frame, the scripts in it stop. It needs a second context in the same V8, and some 4,000 of the shared tests fail for this alone.
 4. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
 5. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
