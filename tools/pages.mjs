@@ -3,6 +3,7 @@
 //   CYCLOPS=./cyclops node tools/pages.mjs [part of a name]
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
+import { constants, createBrotliCompress, createGzip } from "node:zlib";
 
 /** Each page is loaded, then the script is run in it. `files` are what else the server has. */
 const PAGES = [
@@ -75,6 +76,11 @@ const PAGES = [
   { name: "pictures that are not there say so", html: `<img id="a" src="/none.png" onerror="window.attr = a.naturalWidth"><img id="b" src="/red.png"><script>var told = {}; for (const [n, src] of [["good", "/red.png"], ["gone", "/none.png"], ["text", "/one.js"]]) { const i = new Image(); i.onload = () => told[n] = i.naturalWidth; i.onerror = () => told[n] = "error"; i.src = src; } const d = new Image(); d.src = "/none.png"; d.decode().catch((e) => told.decode = e.name); b.addEventListener("load", () => told.b = b.naturalWidth)</script>`, ask: `[attr, told.good, told.gone, told.text, told.decode, told.b, a.complete]`, want: [0, 4, "error", "error", "EncodingError", 4, true] },
   { name: "an emoji on a canvas", html: `<canvas id="c" width="60" height="40"></canvas><script>const x = c.getContext("2d"); x.font = "30px Arial"; x.fillText("😀", 5, 30); const d = x.getImageData(5, 5, 30, 30).data; var n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 150 && d[i + 2] < 120) n++;</script>`, ask: `n > 200`, want: true },
 ];
+// The same page in parts, with a pause after each: what is here runs, and the end is as if it had come at once.
+const PARTS = [`<script>var log = [], ticks = 0; setInterval(() => ticks++, 10); addEventListener("DOMContentLoaded", () => log.push("read")); addEventListener("load", () => log.push("loaded"));</script>
+  <script defer src="/late.js"></script><div id="box"><p id="a" title="x>`, `y">fo</b>`, `o<template id="t"></template></p><script>log.push(document.querySelectorAll("p").length, a.title); box.append("own"); const was = ticks;</script><script>log.push(`,
+  `ticks > was)</script><b id="b">bold<i>both`, `</b>it</i></div><script>log.push(b.textContent + box.lastChild.textContent, document.readyState)</script><p>end`];
+for (const packing of ["", "gzip", "br"]) PAGES.push({ name: `a page in parts ${packing}`, parts: PARTS, packing, ask: `[...log, a.textContent, box.childNodes.length, document.querySelectorAll("p").length]`, want: [1, "x>y", true, "boldbothit", "loading", "late 2", "read", "loaded", "foo", 6, 2] });
 
 // Pages of another origin (the server also answers as "localhost"), for frames.
 const INNER = {
@@ -87,11 +93,16 @@ const INNER = {
 const RED = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==", "base64");
 const FILES = {
   "/worker.js": ["text/javascript", `postMessage("started"); importScripts("/one.js", "/two.js"); function onmessage(e) { postMessage(e.data + one + two); }`],
-  "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"], "/bad.js": ["text/javascript", "throw new Error('bad')"],
+  "/one.js": ["text/javascript", "var one = 1;"], "/two.js": ["text/javascript", "importScripts('/three.js'); const two = three * 7;"], "/three.js": ["text/javascript", "three = 3;"], "/late.js": ["text/javascript", `log.push("late " + document.querySelectorAll("p").length)`], "/bad.js": ["text/javascript", "throw new Error('bad')"],
   "/later.js": ["text/javascript", `onmessage = (e) => { let said; try { if (e.data[0] === "/") importScripts(e.data); said = globalThis.one + " " + (typeof two === "undefined" ? undefined : two); } catch (x) { said = x.name; } finally { said += ", finally"; } postMessage(e.data + ": " + said); };`],
   "/module.js": ["text/javascript", `import { what } from "/part.js"; onmessage = (e) => postMessage([e.data, what, typeof this]);`], "/part.js": ["text/javascript", `export const what = "imported";`],
   "/red.png": ["image/png", RED], "/open.png": ["image/png", RED], "/add.wasm": ["application/wasm", Buffer.from("0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b", "hex")] };
 const wanted = PAGES.filter((p) => p.name.includes(process.argv[2] ?? ""));
+const inParts = async (response, { parts, packing }) => {
+  response.setHeader("content-type", "text/html; charset=utf-8"); if (packing) response.setHeader("content-encoding", packing);
+  const out = packing === "gzip" ? createGzip() : packing === "br" ? createBrotliCompress() : response; if (packing) out.pipe(response);
+  out.write("<!doctype html><body>"); for (const part of parts) { out.write(part); if (packing) out.flush(packing === "br" ? constants.BROTLI_OPERATION_FLUSH : constants.Z_SYNC_FLUSH); await new Promise((f) => setTimeout(f, 150)); } out.end();
+};
 const server = createServer((request, response) => {
   const path = request.url.split("?")[0], n = /^\/page\/(\d+)$/.exec(path)?.[1], file = FILES[path];
   const port = server.address().port, inner = INNER[path];
@@ -100,6 +111,7 @@ const server = createServer((request, response) => {
   if (n === undefined && file === undefined) { response.statusCode = 404; response.end(); return; }
   if (path === "/open.png") response.setHeader("access-control-allow-origin", "*");
   response.setHeader("content-type", file?.[0] ?? "text/html");
+  if (wanted[n]?.parts) { inParts(response, wanted[n]); return; }
   response.end(file?.[1] ?? `<!doctype html><title>x</title><body>${wanted[n].html.replaceAll("PORT", port)}`);
 }).listen(0);
 await new Promise((done) => server.on("listening", done));

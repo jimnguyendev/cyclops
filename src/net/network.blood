@@ -482,13 +482,13 @@ pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, st
     }
 }
 
-/// Stops everything a page asked for.
-pub fn Network.stop_all(mut n: Network, owner: u64) needs { std.sys.Net, std.sys.Poll } {
+/// Stops everything a page asked for, but not `but`.
+pub fn Network.stop_all(mut n: Network, owner: u64, but: u64 = 0) needs { std.sys.Net, std.sys.Poll } {
     n.queue.retain { q => q.0.owner != owner }
     n.strangers.retain { q => q.0.owner != owner }
-    n.events.retain { e => e.owner != owner }
+    n.events.retain { e => e.owner != owner || e.id == but }
     for i in 0..n.conns.len() {
-        if n.conns[i].request is .Some(r) { if r.owner == owner { n.hang_up(i) } }
+        if n.conns[i].request is .Some(r) { if r.owner == owner && r.id != but { n.hang_up(i) } }
     }
 }
 
@@ -1266,6 +1266,44 @@ fn Network.read_body(mut n: Network, i: u64, is_over: bool)
     let place = if n.conns[i].request is .Some(r) { n.place_of(r) } else { "" }
     n.finish(i, .End { body: move body, packed: move packed, place })
     if n.conns[i].keeps && !is_over { n.rest(i) } else { n.hang_up(i) }
+}
+
+/// What has come of a body, unpacked, and how many bytes that were. `None` if it is still `seen` bytes.
+pub fn Network.so_far(n: Network, owner: u64, id: u64, seen: u64) -> Option<(Vec<u8>, u64)> {
+    for c in n.conns {
+        if !(c.request is .Some(r) && r.owner == owner && r.id == id) { continue }
+        if c.body.len() == seen { return .None }
+        return .Some((unpack_start(c.body, c.packing), c.body.len()))
+    }
+    .None
+}
+
+/// The beginning of a packed body, as far as it can be read already.
+priv fn unpack_start(body: Vec<u8>, how: str) -> Vec<u8> {
+    if how.is_empty() { return body.clone() }
+    if how == "br" { return cyclops.packing.unbrotli_start(body, MAX_BYTES) }
+    // Who sends a page in parts ends each of them at a whole byte, with an empty block. With one more
+    // of those, the last one, it is a body like any other.
+    let end = body.len()
+    while end >= 4 && !(body[end - 4] == 0 && body[end - 3] == 0 && body[end - 2] == 0xff && body[end - 1] == 0xff) { end -= 1 }
+    let start = start_of_gzip(body) ?? 2
+    if end < start + 4 { return [] }
+    let whole = body.view_of()[start..end].to_vec()
+    whole.push_bytes([1, 0, 0, 0xff, 0xff])
+    match (try std.compress.deflate.inflate(whole, std.compress.deflate.Options.default())) { .Ok(plain) => plain, .Err(_) => [] }
+}
+
+/// Where the data begins after the head of a gzip file.
+priv fn start_of_gzip(b: Vec<u8>) -> Option<u64> {
+    if b.len() < 10 || b[0] != 0x1f || b[1] != 0x8b { return .None }
+    let at: u64 = 10
+    if b[3] & 4 != 0 { at += if b.len() > 12 { 2 + b[10].to_u64() + b[11].to_u64() * 256 } else { 2 } }
+    // A name and a comment, each up to a zero.
+    for bit in [8u8, 16] { if b[3] & bit != 0 {
+        while at < b.len() && b[at] != 0 { at += 1 }
+        at += 1
+    } }
+    .Some(if b[3] & 2 != 0 { at + 2 } else { at })
 }
 
 /// A packed body as it is meant, or none if it is damaged.

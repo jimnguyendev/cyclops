@@ -29,13 +29,29 @@ fn empty_table() -> Table { Table { quick: [], counts: [0; 16], symbols: [], onl
 
 /// Unpacks everything, or nothing if the data is broken or has more than `most` bytes.
 pub fn unbrotli(d: [u8], most: u64) -> Option<Vec<u8>> {
-    let b = Low.new(0, d.len)
     let out: Vec<u8> = Vec.with_capacity(std.num.min(d.len * 4, most))
+    let sure: u64 = 0
+    unpack_into(d, most, mut out, mut sure)?
+    .Some(out)
+}
+
+/// The beginning of what is being unpacked, as far as the data that is there tells.
+pub fn unbrotli_start(d: [u8], most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sure: u64 = 0
+    if unpack_into(d, most, mut out, mut sure).is_none() { out.truncate(sure) }
+    out
+}
+
+/// `sure` is how much of `out` does not depend on bytes after the end.
+fn unpack_into(d: [u8], most: u64, mut out: Vec<u8>, mut sure: u64) -> Option<()> {
+    let b = Low.new(0, d.len)
     let window = (1u64 << window_bits(mut b, d)?) - 16
     let last: [u64; 4] = [4, 11, 15, 16]
     loop {
+        if !b.is_past() { sure = out.len() }
         let is_last = b.take(d, 1) == 1
-        if is_last && b.take(d, 1) == 1 { return .Some(out) }
+        if is_last && b.take(d, 1) == 1 { return .Some(()) }
         let nibbles = b.take(d, 2)
         if nibbles == 3 {
             if b.take(d, 1) != 0 { return .None }
@@ -44,20 +60,22 @@ pub fn unbrotli(d: [u8], most: u64) -> Option<Vec<u8>> {
             let at = b.whole_byte() + skip
             if at > d.len { return .None }
             b = Low.new(at, d.len)
-            if is_last { return .Some(out) }
+            if is_last { return .Some(()) }
             continue
         }
         let len = b.take(d, nibbles * 4 + 16) + 1
         if b.is_over || out.len() + len > most { return .None }
         if !is_last && b.take(d, 1) == 1 {
             let at = b.whole_byte()
+            if at > d.len { return .None }
+            out.append_copy(d[at..std.num.min(at + len, d.len)].to_vec())
+            sure = out.len()
             if at + len > d.len { return .None }
-            out.append_copy(d[at..at + len].to_vec())
             b = Low.new(at + len, d.len)
             continue
         }
-        read_block(mut b, d, mut out, out.len() + len, window, mut last)?
-        if is_last { return .Some(out) }
+        read_block(mut b, d, mut out, out.len() + len, window, mut last, mut sure)?
+        if is_last { return .Some(()) }
     }
 }
 
@@ -210,7 +228,7 @@ fn read_map(mut b: Low, d: [u8], size: u64) -> Option<(u64, Vec<u8>)> {
 /// 0 to 7 for a byte that is part of a number with a sign.
 fn sign_class(c: u64) -> u64 { if c == 0 { 0 } else if c < 16 { 1 } else if c < 64 { 2 } else if c < 128 { 3 } else if c < 192 { 4 } else if c < 240 { 5 } else if c < 255 { 6 } else { 7 } }
 
-fn read_block(mut b: Low, d: [u8], mut out: Vec<u8>, end: u64, window: u64, mut last: [u64; 4]) -> Option<()> {
+fn read_block(mut b: Low, d: [u8], mut out: Vec<u8>, end: u64, window: u64, mut last: [u64; 4], mut sure: u64) -> Option<()> {
     let letters = read_blocks(mut b, d)?
     let commands = read_blocks(mut b, d)?
     let distances = read_blocks(mut b, d)?
@@ -227,6 +245,7 @@ fn read_block(mut b: Low, d: [u8], mut out: Vec<u8>, end: u64, window: u64, mut 
     for _ in 0..distance_trees { distance_tables.push(read_codes(mut b, d, 16 + direct + (48u64 << tail))?) }
     while out.len() < end {
         if b.is_over { return .None }
+        if !b.is_past() { sure = out.len() }
         commands.step(mut b, d)
         let s = b.symbol(d, command_tables[commands.kind])
         let (insert_cell, copy_cell) = CELLS[s >> 6]

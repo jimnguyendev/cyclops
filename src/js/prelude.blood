@@ -6472,7 +6472,7 @@ host.write = (doc, text) => {
 const runInFrame = (doc, text) => { const w = host.infoOf(doc).window; try { new Function("window", "self", "document", "location", "parent", "top", text)(w, w, doc, w.location, window, window); } catch (e) { host.report(e); } };
 const WRITTEN = field(), WRITING = field(), OPENED = field();
 /** `document.open()` empties the page, unless the page is still being read. */
-host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); OPENED.set(doc, (OPENED.get(doc) ?? 0) + 1); if (doc === document) { read = tape.length; unread.clear(); info.ready = "loading"; isLoaded = false; } };
+host.openDocument = (doc) => { if (doc === document && info.ready !== "complete" && !WRITING.has(doc) && host.currentScript) return; for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); OPENED.set(doc, (OPENED.get(doc) ?? 0) + 1); if (doc === document) { read = tape.length; unread.clear(); isOpen = false; info.ready = "loading"; isLoaded = false; } };
 /** `document.close()`: what was written is the whole page now, and it says so once more. */
 host.closeDocument = (doc) => { if (!WRITING.has(doc)) return; WRITING.drop(doc); if (doc !== document) return; later(() => { ready("interactive"); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); finishLoad(); }); };
 const ready = (state) => { info.ready = state; host.fire(document, "readystatechange", {}); };
@@ -6522,12 +6522,20 @@ const keepBack = (f, parent) => {
 const early = new Set();
 
 /** Runs the page: its scripts in their order, then the events that say it is there. */
-const start = () => {
-  host.setTarget(info.url);
+const start = (isAll) => {
+  host.setTarget(info.url); isOpen = !isAll;
   for (const e of host.query(document, "link", true)) { loadStyle(e); early.add(e); } isStarted = true;
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
-  const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [];
-  for (const s of all) {
+  const blocking = sort(document);
+  tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
+  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
+  queue.push(...blocking); step();
+};
+/** Starts what does not hold up the reading below `top`, and answers with the scripts that do. */
+const sort = (top) => {
+  const blocking = [];
+  for (const s of host.query(top, "script", true)) {
+    if (host.started.has(s)) continue;
     const kind = kindOf(s); if (kind === "importmap") { host.started.set(s, true); host.importMap(childText(s)); continue; }
     if (kind === "data" || (kind === "classic" && has(s, "nomodule") && !host.noModules)) { host.started.set(s, true); continue; }
     if (kind === "module") { host.started.set(s, true); if (has(s, "async")) { runModule(s); continue; } host.prepareModule(s); deferred.push(s); continue; }
@@ -6535,23 +6543,36 @@ const start = () => {
     if (has(s, "src") && has(s, "async")) { host.started.set(s, true); pendingLoad(1); fetchScript(s, (text, url) => whenRead(s, () => { finish(s, text, url); pendingLoad(-1); })); continue; }
     (has(s, "src") && has(s, "defer") ? deferred : blocking).push(s); askFor(s);
   }
-  tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
-  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
-  // One after the other. A promise would let page code that patches Promise see this, so it steps by hand.
-  const interactive = () => { if (info.ready !== "loading") return; readTo(); info.ready = "interactive"; host.fire(document, "readystatechange", {}); };
-  queue.push(...blocking, ...deferred); const isLate = new Set(deferred), step = () => {
-    while (queue.length) {
-      const s = queue.shift(), waits = texts.get(s); if (s === deferred[0]) interactive(); else readTo(placeOf(s));
-      if (isUnstyled()) { queue.unshift(s); onStyled = step; return; }
-      if (kindOf(s) === "module") { runModule(s, step); return; }
-      if (!host.isConnected(s) && !isLate.has(s)) continue;
-      if (waits === undefined) { whileReading(() => runScript(s, source(s), info.url, true)); continue; }
-      texts.delete(s); waits.then(([text, url]) => { whileReading(() => finish(s, text, url)); later(step); }); return;
-    }
-    interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0);
-  };
-  step();
+  return blocking;
 };
+/** Scripts that wait for the end of the page. `isOpen`: that has not come yet. `isIdle`: all that is here is read. */
+const deferred = [], isLate = new Set(); let isOpen = false, isIdle = false;
+const interactive = () => { if (info.ready !== "loading") return; readTo(); info.ready = "interactive"; host.fire(document, "readystatechange", {}); };
+/** One script after the other. A promise would let page code that patches Promise see this, so it steps by hand. */
+const step = () => {
+  while (true) {
+    if (queue.length === 0) {
+      if (isOpen) { readTo(); isIdle = true; return; }
+      if (deferred.length === 0) break;
+      interactive(); for (const s of deferred) isLate.add(s); queue.push(...deferred.splice(0));
+    }
+    const s = queue.shift(), waits = texts.get(s); readTo(placeOf(s));
+    if (isUnstyled()) { queue.unshift(s); onStyled = step; return; }
+    if (kindOf(s) === "module") { runModule(s, step); return; }
+    if (!host.isConnected(s) && !isLate.has(s)) continue;
+    if (waits === undefined) { whileReading(() => runScript(s, source(s), info.url, true)); continue; }
+    texts.delete(s); waits.then(([text, url]) => { whileReading(() => finish(s, text, url)); later(step); }); return;
+  }
+  interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0);
+};
+/** More of the page has come: `part` belongs at the end of `parent`. */
+host.setHook("more", (parent, part) => {
+  if (!isOpen) return;
+  if (host.kind(parent) === 3) { host.setText(parent, host.data(parent) + part.textContent); return; }
+  isStarted = false; for (const e of host.query(part, "link", true)) { loadStyle(e); early.add(e); } isStarted = true;
+  const blocking = sort(part); tape.push(...cut(part, blocking, true, parent)); queue.push(...blocking);
+});
+host.setHook("read", (isAll) => { if (!isOpen) return; isOpen = !isAll; if (isIdle) { isIdle = false; step(); } });
 /** Who the browser is, and who a client wants it to be. */
 const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
 host.setHook("agent", (json) => introduce(JSON.parse(json)));

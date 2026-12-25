@@ -60,7 +60,16 @@ pub struct Maker {
 
 /// A page on its way.
 /// `fragment` is the end of the address that no server hears of.
-priv struct Arrival { number: u64, visit: Visit, url: str, fragment: str = "", status: u64, reason: str, headers: Vec<(str, str)>, is_done: bool, body: Vec<u8> }
+priv struct Arrival { number: u64, visit: Visit, url: str, fragment: str = "", status: u64, reason: str, headers: Vec<(str, str)>, is_done: bool, body: Vec<u8>
+    /// When its head came, or when somebody last looked how much there is.
+    seen_at: u64 = 0
+}
+
+/// The page that is shown, while more of it is on its way.
+priv struct Rest { key: u64, reader: cyclops.html.Reader, content_type: str, source: str, size: u64, read_at: u64 }
+
+/// A page that takes longer than this is shown as far as it is here, and read on as often.
+priv const PATIENT_NS: u64 = 50_000_000
 
 pub struct Stop { pub id: u64, pub url: str, pub title: str, pub number: u64 }
 
@@ -98,6 +107,7 @@ pub struct Tab {
     pub is_ready: bool = true
     pub is_loaded: bool = true
     priv arrival: Option<Arrival> = .None
+    priv rest: Option<Rest> = .None
     /// Why the last visit came to nothing.
     pub trouble: str = ""
     pub notices: Vec<Notice> = []
@@ -240,7 +250,7 @@ pub fn Tab.new(id: u64, context: u64) -> Tab needs { std.sys.Clock, cyclops.js.E
 /// Gives the blank page of a new tab its machine.
 pub fn Tab.wake(mut tab: Tab) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     if !tab.is_bare { return }
-    tab.vm = machine(BLANK, "about:blank")
+    tab.vm = machine(cyclops.html.parse(BLANK), "about:blank")
     tab.started = std.sys.Clock.now()
     tab.is_bare = false
     tab.show_agent()
@@ -253,9 +263,9 @@ priv fn Tab.who(tab: Tab) -> str { "\"userAgent\":${cyclops.js.quote(cyclops.USE
 /// Tells the page that is open who the browser is.
 pub fn Tab.show_agent(mut tab: Tab) needs { cyclops.js.Engine } { if !tab.is_bare { tab.hook("agent", ["{${tab.who()}}"]) } }
 
-priv fn machine(html: str, url: str, memory: u64 = cyclops.js.PAGE_MEMORY) -> cyclops.js.Vm needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
+priv fn machine(move page: cyclops.dom.Document, url: str, memory: u64 = cyclops.js.PAGE_MEMORY) -> cyclops.js.Vm needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
     let seed = try { std.sys.Random.bytes(32)? } catch { _ => std.Vec.filled(32u64, 0u8) }
-    cyclops.js.Vm.new(cyclops.html.parse(html), url, move seed, cyclops.net.wall_ms(), false, memory)
+    cyclops.js.Vm.new(move page, url, move seed, cyclops.net.wall_ms(), false, memory)
 }
 
 pub fn Tab.tell(mut tab: Tab, move notice: Notice) { if tab.is_watched { tab.notices.push(move notice) } }
@@ -381,7 +391,8 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     // What the old page says last still counts, but it must not go anywhere now.
     tab.vm.requests.retain { r => r.kind is "fetch" | "storage" | "cookie" }
     tab.pump(mut shared)
-    shared.net.stop_all(tab.id)
+    tab.rest = .None
+    shared.net.stop_all(tab.id, if arrival.is_done { 0 } else { key_of(arrival.number, 0) })
     tab.held.clear()
     tab.asked = Map.new()
     let referrer = arrival.visit.referrer.clone()
@@ -393,7 +404,12 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.vm.close()
     // XML is read as HTML at first. That stays if it turns out to be broken.
     let is_xml = mime == "application/xhtml+xml" && !tab.is_worker()
-    tab.vm = machine(if is_xml { "<!DOCTYPE html>${source}" } else { source.clone() }, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
+    let page = if arrival.is_done { cyclops.html.parse(if is_xml { "<!DOCTYPE html>${source}" } else { source.clone() }) } else {
+        let (start, reader) = cyclops.html.read_start(source)
+        tab.rest = .Some(Rest { key: key_of(arrival.number, 0), reader: move reader, content_type: kind.clone(), source: source.clone(), size: 0, read_at: std.sys.Clock.now() })
+        start
+    }
+    tab.vm = machine(move page, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
     tab.url = arrival.url.clone()
     if !tab.is_cache_off { tab.vm.keep_code("${tab.context} ${tab.site()}", tab.context, tab.context == 0 && shared.net.has_cache()) }
     if shared.ends != 0 { tab.vm.limit_time(std.num.min(cyclops.js.PATIENCE_MS, (shared.ends - std.num.min(shared.ends, std.sys.Clock.now())) / 1_000_000 + 40)) }
@@ -435,8 +451,74 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }
-    tab.vm.run_hook("run", [])
+    tab.vm.run_hook("run", [.Bool(arrival.is_done)])
 }
+
+/// Shows a page of which there is only a part, if the rest takes long, and reads on in the one that is shown.
+priv fn Tab.read_ahead(mut tab: Tab, mut shared: Shared)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    let now = std.sys.Clock.now()
+    let seen: Option<(u64, u64)> = .None
+    if tab.rest is .Some(r) && now >= r.read_at + PATIENT_NS { seen = .Some((r.key, r.size)) }
+    if seen is .Some((key, size)) && shared.net.so_far(tab.id, key, size) is .Some((bytes, new_size)) {
+        tab.read_on(whole_tags(bytes), new_size, false, now)
+    }
+    let a = tab.arrival.take() ?? return
+    if a.is_done || a.seen_at == 0 || now < a.seen_at + PATIENT_NS || tab.is_worker() {
+        tab.arrival = .Some(move a)
+        return
+    }
+    if shared.net.so_far(tab.id, key_of(a.number, 0), 0) is .Some((bytes, _)) {
+        let kind = cyclops.net.header(a.headers, "content-type") ?? ""
+        let body = whole_tags(bytes)
+        if cyclops.html.lower(kind).trim().starts_with("text/html") && is_utf8(body, kind) && cyclops.html.has_body(page_source("text/html", kind, body, a.url).0) {
+            a.body = move body
+            tab.commit(mut shared, a)
+            return tab.pump(mut shared)
+        }
+    }
+    a.seen_at = after_rest(now)
+    tab.arrival = .Some(move a)
+}
+
+/// Each look begins at the start of the page, so it must not take more than a tenth of the time. A
+/// server could send a long page byte by byte.
+priv fn after_rest(began: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    now + (now - std.num.min(now, began)) * 9
+}
+
+/// Up to the end of the last tag that is here in full.
+priv fn whole_tags(bytes: Vec<u8>) -> Vec<u8> {
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '>' { end -= 1 }
+    bytes[0..end].to_vec()
+}
+
+/// Gives the page that is shown what has come since. `body` is all there is of it.
+priv fn Tab.read_on(mut tab: Tab, body: Vec<u8>, size: u64, is_all: bool, began: u64) needs { std.sys.Clock, cyclops.js.Engine } {
+    let r = tab.rest.take() ?? return
+    r.source = page_source("text/html", r.content_type, body, tab.url).0
+    r.size = size
+    tab.read_source(move r, is_all, began)
+}
+
+priv fn Tab.read_source(mut tab: Tab, move r: Rest, is_all: bool, began: u64) needs { std.sys.Clock, cyclops.js.Engine } {
+    r.reader.read(r.source, is_all)
+    for (home, f) in r.reader.hand_over(mut tab.vm.document) {
+        let to = tab.vm.node(home)
+        let part = tab.vm.node(f)
+        tab.vm.run_hook("more", [to, part])
+    }
+    if !is_all {
+        r.read_at = after_rest(began)
+        tab.rest = .Some(move r)
+    }
+    tab.vm.run_hook("read", [.Bool(is_all)])
+}
+
+/// Whether there is more to come of the page that is shown.
+pub fn Tab.is_reading(tab: Tab) -> bool { tab.rest.is_some() }
 
 /// Runs the script of a worker.
 priv fn Tab.work(mut tab: Tab, move body: Vec<u8>) needs { cyclops.js.Engine } {
@@ -854,10 +936,12 @@ priv fn Tab.sent_headers(tab: Tab, request: cyclops.net.Request) -> Vec<(str, st
     out
 }
 
-priv fn Tab.refuse(mut tab: Tab, key: u64, kind: str, why: str) needs { cyclops.js.Engine } {
+priv fn Tab.refuse(mut tab: Tab, key: u64, kind: str, why: str) needs { std.sys.Clock, cyclops.js.Engine } {
     tab.tell(.Failed { id: tab.name_of(key), why: why.clone(), kind: kind.clone(), is_canceled: false })
     let _ = tab.asked.remove(key)
     if key % KEYS == 0 {
+        // What there is of a page is the page, if the rest does not come.
+        if tab.rest is .Some(r) && r.key == key { if tab.rest.take() is .Some(rest) { return tab.read_source(move rest, true, 0) } }
         tab.arrival = .None
         tab.trouble = why.clone()
         return
@@ -948,7 +1032,7 @@ pub fn Tab.set_free(mut tab: Tab, mut shared: Shared)
     for key in shared.net.unanswered(tab.id) { shared.net.log_in(tab.id, key, .None) }
 }
 
-pub fn Tab.fail_held(mut tab: Tab, id: str, why: str) -> bool needs { cyclops.js.Engine } {
+pub fn Tab.fail_held(mut tab: Tab, id: str, why: str) -> bool needs { std.sys.Clock, cyclops.js.Engine } {
     let .Some(held) = tab.release(id) else { return false }
     tab.refuse(held.request.id, held.kind, why)
     true
@@ -990,6 +1074,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                     x.reason = reason
                     x.headers = headers
                     x.url = "${url}${x.fragment}"
+                    x.seen_at = std.sys.Clock.now()
                     tab.arrival = .Some(move x)
                 }
                 return
@@ -1009,6 +1094,10 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                 tab.notices.push(.Done { id: name, size: bytes.len() })
             }
             if is_page {
+                if tab.rest is .Some(r) && r.key == key {
+                    tab.look_for_canvas(bytes)
+                    return tab.read_on(bytes, bytes.len(), true, 0)
+                }
                 let a = tab.arrival.take()
                 if move a is .Some(x) {
                     x.body = move bytes
@@ -1122,7 +1211,7 @@ pub fn Tab.memory_parts(tab: Tab) -> Vec<(str, u64, u64)> needs { cyclops.js.Eng
 /// Shows the page that has arrived, if one has.
 pub fn Tab.settle_arrival(mut tab: Tab, mut shared: Shared)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
-    if !tab.has_arrived() { return }
+    if !tab.has_arrived() { return tab.read_ahead(mut shared) }
     if tab.arrival.take() is .Some(arrival) {
         tab.commit(mut shared, arrival)
         tab.pump(mut shared)
@@ -1154,6 +1243,7 @@ pub fn Tab.wait_ms(tab: Tab, now: u64) -> f64 {
     if tab.has_arrived() { return 0.0 }
     let time = std.f64.max(tab.vm.now_ms, (std.num.max(now, tab.started) - tab.started).to_f64() / 1.0e6)
     let wait: f64 = if tab.is_quiet_told || tab.quiet_since.is_none() { 1000.0 } else { std.f64.max(0.0, (tab.quiet_since ?? 0.0) + QUIET_MS - time) }
+    if tab.rest.is_some() || (tab.arrival is .Some(a) && a.seen_at != 0) { wait = std.f64.min(wait, 25.0) }
     if tab.next_due() is .Some(due) { wait = std.f64.min(wait, std.f64.max(0.0, due - time)) }
     wait
 }

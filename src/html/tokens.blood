@@ -67,6 +67,13 @@ fn Tokenizer.next(mut z: Tokenizer, s: str) -> Token {
     z.odd_comment(s, z.at + 2)
 }
 
+/// Whether the end of a script or a style sheet that begins with `t` is missing. Half of one is of no use.
+fn Tokenizer.breaks_off(z: Tokenizer, s: str, t: Token) -> bool {
+    if t.kind != TokenKind.Start || t.closes_itself || !(t.tag is .Script | .Style) { return false }
+    let end = if t.tag == Tag.Script { end_of_script(s, z.at) } else { find_end_tag(s, z.at, t.name) }
+    find(s, end, ">") >= s.len()
+}
+
 /// Everything up to the next `<` that begins something. `</>` is nothing and does not end a text.
 fn Tokenizer.text(mut z: Tokenizer, s: str) -> Token {
     let out = ""

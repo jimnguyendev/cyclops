@@ -76,7 +76,7 @@ test "misnested formatting and what is lost in a table" {
 
 test "entities with and without an end" {
     assert decode_entities("&notit; &notin; &NotEqualTilde; &#150;") == "\u{ac}it; \u{2209} \u{2242}\u{338} \u{2013}"
-    assert body_of("<a href='?a=1&copy=2&lt'>x</a>") == "<a href=\"?a=1&amp;copy=2<\">x</a>"
+    assert body_of("<a href='?a=1&copy=2&lt'>x</a>") == "<a href=\"?a=1&amp;copy=2&lt;\">x</a>"
 }
 
 test "comments around the page stay where they were" {
@@ -95,4 +95,38 @@ test "very deep pages end up flat" {
         deepest += 1
     }
     assert deepest < 600
+}
+
+/// The page after it came in two parts, the first of them `cut` bytes long.
+fn in_two(source: str, cut: u64) -> str {
+    let (page, r) = read_start(source[0..cut].clone())
+    for is_all in [false, true] {
+        r.read(source, is_all)
+        for (home, f) in r.hand_over(mut page) {
+            if page.nodes[home].kind == cyclops.dom.Kind.Text { page.nodes[home].text.push(page.text_content(f)) } else { for c in page.children(f) { let _ = page.append(home, c) } }
+        }
+    }
+    page.inner_html(cyclops.dom.ROOT)
+}
+
+test "a page in parts is the same page" {
+    let pages = [
+        "<!doctype html><title>a &amp; b</title><p id=a class='x>y'>one<p>two</b>three<!-- a > b --><ul><li>1<li>2</ul>end"
+        "<head><meta charset=utf-8><style>p > a { color: red }</style><script>if (a > b) '<p>'</script></head><body class=b><script src=x></script><p>x</body></html><!-- after -->"
+        "<div><b>bold<i>both</i></b> rest</div><pre>\n\nx</pre><textarea>\na<b></textarea><select><option>1<option>2</select>"
+        "<table><caption>c</caption><tr><td>1<td>2<tbody><tr><th>3</table>tail<template><p>1</p><td>2</td></template><p>x"
+        "<svg viewBox='0 0 1 1'><path d='M0 0'/><title>t</title><style>a>b</style><script>1>2</script></svg><math><mi>x</mi></math>"
+        "text\r\nand <br> more\r\n<p>x</p>\r\n\r\n<noscript><p>no</p></noscript><iframe><p></iframe>"
+        "<form><p><input name=a><button>go</button></form><h1>h<h2>i</h2><dl><dt>a<dd>b</dl><a href=1>x<p>y</p></a>z"
+    ]
+    let trouble = ""
+    for source in pages {
+        let whole = parse(source)
+        let want = whole.inner_html(cyclops.dom.ROOT)
+        for cut in 0..source.len() {
+            let got = in_two(source, cut)
+            if got != want { trouble.push("cut at ${cut}: ${source[0..cut]}\n  want ${want}\n  got  ${got}\n") }
+        }
+    }
+    assert trouble == ""
 }

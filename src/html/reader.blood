@@ -1,0 +1,90 @@
+/// A page that is read while it still arrives.
+///
+/// Scripts change the page as soon as there is some of it, so what comes later cannot be parsed into
+/// the page itself: the parser would trip over what is gone. It has a tree of its own that no script
+/// sees, and new nodes are copied from there to the page.
+namespace cyclops.html
+
+pub struct Reader {
+    priv b: Builder
+    priv document: cyclops.dom.Document
+    /// For each node that was handed over, which one it is in the page.
+    priv names: Vec<u64>
+}
+
+/// Reads the beginning of a page: once for the page, and once for the reader who goes on from there.
+pub fn read_start(source: str) -> (cyclops.dom.Document, Reader) {
+    let page = Reader.new()
+    page.read(source, false)
+    let r = Reader.new()
+    r.read(source, false)
+    r.names = [i for i in 0..r.document.nodes.len()]
+    r.b.mark = r.names.len()
+    let Reader { document, .. } = move page
+    (move document, move r)
+}
+
+fn Reader.new() -> Reader { Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [] } }
+
+/// Whether the beginning of a page goes further than its head.
+pub fn has_body(source: str) -> bool {
+    let r = Reader.new()
+    r.read(source, false)
+    !(r.b.mode is .Initial | .BeforeHtml | .BeforeHead | .InHead | .InHeadNoscript | .AfterHead | .Text)
+}
+
+/// Reads on in `source`, which starts with all that was given before. What may go on in the part that
+/// is missing is left for the next time, unless this is all.
+pub fn Reader.read(mut r: Reader, source: str, is_all: bool) {
+    r.b.is_open = !is_all
+    r.b.run(source, mut r.document)
+}
+
+/// Copies what has been read since the last time to `page`. Each pair is a node of the page and a
+/// fragment with what comes at its end. For a text, that is the rest of it.
+pub fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let known = r.names.len()
+    let all = r.document.nodes.len()
+    for (id, size) in std.mem.take(mut r.b.grown) {
+        let text = r.document.nodes[id].text
+        let f = page.add(.Fragment, "", "")
+        let rest = page.create_text(text[size..text.len()])
+        let _ = page.append(f, rest)
+        out.push((r.names[id], f))
+    }
+    for id in known..all {
+        let n: view cyclops.dom.Node = r.document.nodes[id]
+        if n.parent == cyclops.dom.NIL && n.kind != cyclops.dom.Kind.Fragment {
+            r.names.push(cyclops.dom.NIL)
+            continue
+        }
+        let made = page.add(n.kind, n.name, n.text)
+        page.nodes[made].space = n.space
+        if !n.attrs.is_empty() { page.set_attrs(made, n.attrs.clone()) }
+        r.names.push(made)
+    }
+    let homes: Vec<u64> = []
+    for id in known..all {
+        let content = r.document.content(id)
+        if content != cyclops.dom.NIL { page.set_content(r.names[id], r.names[content]) }
+        let parent = r.document.nodes[id].parent
+        if parent != cyclops.dom.NIL && parent < known && !homes.contains(parent) { homes.push(parent) }
+        r.copy_children(mut page, id, r.names[id], known)
+    }
+    for home in homes {
+        let f = page.add(.Fragment, "", "")
+        r.copy_children(mut page, home, f, known)
+        out.push((r.names[home], f))
+    }
+    r.b.mark = all
+    out
+}
+
+fn Reader.copy_children(r: Reader, mut page: cyclops.dom.Document, id: u64, to: u64, known: u64) {
+    let at = r.document.nodes[id].first
+    while at != cyclops.dom.NIL {
+        if at >= known { let _ = page.append(to, r.names[at]) }
+        at = r.document.nodes[at].next
+    }
+}

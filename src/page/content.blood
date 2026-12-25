@@ -32,6 +32,13 @@ pub fn read_page(body: Vec<u8>, content_type: str, around: str) -> (str, str) {
     (std.text.from_utf8_lossy(body), if is_plain { "windows-1252" } else { "UTF-8" })
 }
 
+/// Whether the beginning of a page tells that all of it is UTF-8.
+pub fn is_utf8(start: Vec<u8>, content_type: str) -> bool {
+    let bytes = start[..]
+    if marked(bytes) is .Some((name, _)) { return name == "UTF-8" }
+    (charset_of(content_type) ?? declared(bytes[0..std.num.min(bytes.len, 8192)]) ?? "") == "UTF-8"
+}
+
 /// Pages that do not say what they are in are taken for this one, so it says little about what is around them.
 priv fn is_vague(name: str) -> bool { name.is_empty() || name == "windows-1252" }
 
