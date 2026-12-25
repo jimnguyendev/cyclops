@@ -151,7 +151,7 @@ pub fn Vm.class_name(vm: Vm, id: u32) -> str {
         let o = at.to_u64()
         if vm.own_value(o, A_CONSTRUCTOR) is .Some(.Object(c)) {
             let f = c.to_u64()
-            if vm.own_value(f, A_NAME) is .Some(.String(s)) && vm.strings[s.to_u64()].left == NONE { return vm.text(s).to_utf8() }
+            if vm.own_value(f, A_NAME) is .Some(.String(s)) && vm.strings[s.to_u64()].halves.left == NONE { return vm.text(s).to_utf8() }
             if vm.objects[f].class is .Function { code, .. } { return vm.atoms.text(vm.program.codes[code.to_u64()].name).to_utf8() }
         }
         at = vm.objects[o].proto
@@ -193,7 +193,10 @@ pub fn Vm.same_text(mut vm: Vm, a: u32, b: u32) -> bool {
     if vm.strings[x].atom != NONE && vm.strings[y].atom != NONE { return vm.strings[x].atom == vm.strings[y].atom }
     vm.flatten(a)
     vm.flatten(b)
-    vm.strings[x].text == vm.strings[y].text
+    if vm.strings[x].text != vm.strings[y].text { return false }
+    // The next one who asks needs not read them.
+    if vm.strings[x].atom == NONE { vm.strings[x].atom = vm.strings[y].atom } else { vm.strings[y].atom = vm.strings[x].atom }
+    true
 }
 
 /// `Object.is`; with `zeros` 0 and -0 count as the same, as in `includes` and `Map`.

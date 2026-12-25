@@ -31,7 +31,7 @@ fn Vm.empty(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, e
 
 /// The objects of the language, and what the prelude makes of them.
 fn Vm.setup(mut vm: Vm) needs { Cpu } {
-    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), left: NONE, right: NONE, len: 1, atom: NONE })) }
+    for i in 0..256u32 { vm.chars.push(vm.add_string(StringCell { text: .Narrow([i.to_u8()]), halves: WHOLE, len: 1, atom: NONE })) }
     let object_proto = vm.new_object(.Plain, NONE)
     let function_proto = vm.new_object(.Native(.Object(.Nothing)), object_proto)
     for i in 0..PROTO_COUNT { vm.protos.push(object_proto) }

@@ -144,9 +144,9 @@ priv fn Vm.mark_values(vm: Vm, mut m: Marks) {
         match value {
             .Object(id) => vm.mark_object(mut m, id.to_u64()),
             .Cell(id) => m.add(vm.cells[id.to_u64()]),
-            .String(id) => if vm.strings[id.to_u64()].left != NONE {
-                m.add(.String(vm.strings[id.to_u64()].left))
-                m.add(.String(vm.strings[id.to_u64()].right))
+            .String(id) => if vm.strings[id.to_u64()].halves.left != NONE {
+                m.add(.String(vm.strings[id.to_u64()].halves.left))
+                m.add(.String(vm.strings[id.to_u64()].halves.right))
             },
             _ => {},
         }
@@ -229,11 +229,11 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
     vm.free_strings = []
     for i in 0..vm.strings.len() {
         if m.strings[i] {
-            memory += STRING_BYTES + (if vm.strings[i].left == NONE { vm.strings[i].len.to_u64() } else { 0 })
+            memory += STRING_BYTES + (if vm.strings[i].halves.left == NONE { vm.strings[i].len.to_u64() } else { 0 })
             continue
         }
         if vm.strings[i].text.len() > 0 { vm.strings[i].text = .Narrow([]) }
-        vm.strings[i].left = NONE
+        vm.strings[i].halves.left = NONE
         vm.strings[i].atom = NONE
         vm.free_strings.push(i.to_u32())
     }

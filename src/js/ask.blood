@@ -34,10 +34,6 @@ enum What {
     Regex(u32),
     /// An operator on two values that are not objects.
     Binary(BinaryOp),
-    /// The length of the string `a`.
-    Length,
-    /// Whether the string `a` has any characters.
-    Truth,
     /// The character of `a` at `b`.
     Letter,
     /// The same as a number.
@@ -193,8 +189,6 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             let done: Result<Value, Throw> = try vm.binary(kind, a, b)
             match done { .Ok(value) => value, .Err(_) => return false }
         },
-        .Length => if a is .String(s) { .Number(vm.strings[s.to_u64()].len.to_f64()) } else { return false },
-        .Truth => .Bool(vm.truthy(a)),
         .Letter | .Unit => {
             let .String(s) = a else { return false }
             let .Number(n) = b else { return false }
@@ -314,8 +308,7 @@ fn Vm.grow_inherits(mut vm: Vm, mut g: Grow, next: u32) -> bool {
 
 /// The text `i` is not empty.
 fn Vm.grow_filled(vm: Vm, mut g: Grow, i: u64) -> Truth {
-    let r = g.int()
-    g.ask(.Truth, i, i, .Int(r))
+    let r = g.size_of(i)
     g.c.cmp_wi(r, 0)
     .When(cyclops.machine.NE)
 }
@@ -382,14 +375,12 @@ fn Vm.grow_letter(vm: Vm, mut g: Grow, text: u64, key: u64, is_number: bool) -> 
         if is_number || !g.x.items[key].is_number() || vm.has_numbered(vm.protos[PROTO_STRING]) { return .None }
         vm.grow_epoch(mut g)
         let index = g.index_of(key)
-        let size = g.int()
-        g.ask(.Length, text, text, .Int(size))
+        let size = g.size_of(text)
         if index.1 { g.c.cmp_x(index.0, size) } else { g.c.cmp_w(index.0, size) }
         g.turn(cyclops.machine.LO)
         return .Some(missing_item())
     }
-    let r = g.int()
-    g.ask(if is_number { .Unit } else { .Letter }, text, key, .Int(r))
+    let r = g.unit_of(text, key, is_number)
     .Some(item_of(if is_number { .Int } else { .Text }, .Int(r), .Unset))
 }
 

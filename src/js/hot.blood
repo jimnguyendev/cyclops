@@ -251,6 +251,8 @@ priv fn Vm.point(vm: Vm, mut m: Made, low: u64) needs { Cpu } {
     m.state[S_CELLS] = if vm.cells.is_empty() { 0 } else { Cpu.of_values(vm.cells[0..1], 0, 0) }
     m.state[S_MARKS] = if vm.marks.is_empty() { 0 } else { Cpu.of_bytes(vm.marks[0..1], 0, 0) }
     m.state[S_OBJECTS] = Cpu.of_names(vm.objects[0].names, 0, 0) - m.map.stride.to_u64()
+    m.state[S_STRINGS] = if vm.strings.is_empty() { 0 } else { Cpu.of_halves(vm.strings[0].halves, 0, 0) - m.map.text.stride.to_u64() }
+    m.state[S_CHARS] = if vm.chars.is_empty() { 0 } else { Cpu.of_numbers(vm.chars[0..1], 0, 0) }
     m.state[S_BUFFERS] = (Cpu.of_anchor(vm.buffers.anchor, 0, 0).to_i64() + m.map.buffers).to_u64()
 }
 

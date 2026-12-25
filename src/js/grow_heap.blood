@@ -262,8 +262,7 @@ fn Vm.grow_field(mut vm: Vm, mut g: Grow, i: u64, key: u32) -> Option<Item> {
     if item.kind == Kind.Text {
         if key == A_LENGTH {
             if item.is_constant() && item.hint is .String(s) { return .Some(whole_item(vm.strings[s.to_u64()].len.to_i64())) }
-            let r = g.int()
-            g.ask(.Length, i, i, .Int(r))
+            let r = g.size_of(i)
             return .Some(item_of(.Int, .Int(r), if item.hint is .String(s) { .Number(vm.strings[s.to_u64()].len.to_f64()) } else { .Unset }))
         }
         let proto = vm.protos[PROTO_STRING]

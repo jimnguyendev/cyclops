@@ -17,12 +17,19 @@ pub enum Value {
 
 pub const UNDEFINED: Value = .Undefined
 
+/// The two strings that one is joined from, or `NONE` when it is written out.
+/// Its layout is fixed, like that of `Names`.
+@repr(C)
+@derive(Copy)
+struct Halves { left: u32, right: u32 }
+
+const WHOLE: Halves = Halves { left: NONE, right: NONE }
+
 /// A string joined from two others is only written out when someone looks at it. That makes
 /// building a long text piece by piece cheap.
 pub struct StringCell {
     pub text: Text
-    left: u32
-    right: u32
+    halves: Halves
     len: u32
     /// The atom with the same text, once somebody asked for it.
     atom: u32
@@ -307,7 +314,7 @@ pub fn Vm.new_string(mut vm: Vm, move text: Text) -> u32 {
     let len = text.len()
     if len == 1 && text.at(0) < 256 && !vm.chars.is_empty() { return vm.chars[text.at(0).to_u64()] }
     vm.memory += STRING_BYTES + len
-    vm.add_string(StringCell { text: move text, left: NONE, right: NONE, len: len.to_u32(), atom: NONE })
+    vm.add_string(StringCell { text: move text, halves: WHOLE, len: len.to_u32(), atom: NONE })
 }
 
 fn Vm.add_string(mut vm: Vm, move cell: StringCell) -> u32 {
@@ -330,7 +337,7 @@ pub fn Vm.concat(mut vm: Vm, a: u32, b: u32) -> u32 fails { Throw } {
     if x.to_u64() + y.to_u64() > 0x1fff_ffff { fail vm.error(.RangeError, "Invalid string length") }
     if x + y >= ROPE_FROM {
         vm.memory += STRING_BYTES
-        return vm.add_string(StringCell { text: .Narrow([]), left: a, right: b, len: x + y, atom: NONE })
+        return vm.add_string(StringCell { text: .Narrow([]), halves: Halves { left: a, right: b }, len: x + y, atom: NONE })
     }
     vm.flatten(a)
     vm.flatten(b)
@@ -349,22 +356,22 @@ pub fn Vm.concat(mut vm: Vm, a: u32, b: u32) -> u32 fails { Throw } {
 /// Writes out a joined string. The pieces can be nested thousands deep, so this keeps its own list
 /// of what is left instead of calling itself.
 pub fn Vm.flatten(mut vm: Vm, id: u32) {
-    if vm.strings[id.to_u64()].left == NONE { return }
+    if vm.strings[id.to_u64()].halves.left == NONE { return }
     let out = Units.new()
     let left: Vec<u32> = [id]
     while !left.is_empty() {
         let at = left[left.len() - 1].to_u64()
         left.truncate(left.len() - 1)
-        if vm.strings[at].left == NONE { out.push_text(vm.strings[at].text) } else {
-            left.push(vm.strings[at].right)
-            left.push(vm.strings[at].left)
+        if vm.strings[at].halves.left == NONE { out.push_text(vm.strings[at].text) } else {
+            left.push(vm.strings[at].halves.right)
+            left.push(vm.strings[at].halves.left)
         }
     }
     let cell = id.to_u64()
     vm.memory += vm.strings[cell].len.to_u64()
     vm.strings[cell].text = out.take()
-    vm.strings[cell].left = NONE
-    vm.strings[cell].right = NONE
+    vm.strings[cell].halves.left = NONE
+    vm.strings[cell].halves.right = NONE
 }
 
 /// The text of a string that is written out. `to_string` only answers such strings.

@@ -37,6 +37,21 @@ pub struct HeapMap {
     /// Of a function.
     code: u32
     home: u32
+    text: TextMap
+}
+
+/// The parts of a `StringCell`. It is known by the address of its `halves`, less `stride`.
+@derive(Copy)
+pub struct TextMap {
+    stride: u32
+    left: u32
+    len: u32
+    atom: u32
+    /// The byte that says whether a character takes one byte or two, and what it is for one.
+    width: u32
+    narrow: u32
+    /// The address of the characters.
+    units: u32
 }
 
 /// What a `Vec` looks like: address, length, room.
@@ -89,6 +104,42 @@ priv fn number_at(bytes: Vec<u8>, at: u64, size: u64) -> u64 {
 /// its own, or else the compiler sees that nobody reads the bytes, and leaves them out.
 @inline(never)
 priv fn some_buffers() -> Vec<Buffers> { [Buffers { anchor: Anchor { mark: 0 }, at: [[1u8, 2, 3], [4u8], [5u8], [6u8], [7u8]] }] }
+
+priv const LONG_LEN: u32 = 0x5a1c_1d1e
+priv const ATOM: u32 = 0x5a1f_2021
+
+priv fn some_text(move text: Text, len: u32, atom: u32) -> StringCell { StringCell { text: move text, halves: WHOLE, len, atom } }
+
+priv fn measure_text() -> Option<TextMap> needs { Cpu } {
+    // All have five characters, so that the width is the only small number that is different.
+    let cells: Vec<StringCell> = [
+        some_text(.Narrow([1u8, 2, 3, 4, 5]), 1, 1), some_text(.Narrow([1u8, 2, 3, 4, 5]), LONG_LEN, ATOM), some_text(.Narrow([1u8, 2, 3, 4, 5]), 1, 1)
+        some_text(.Wide([1u16, 2, 3, 4, 5]), LONG_LEN, ATOM), some_text(.Narrow([1u8, 2, 3, 4, 5]), 1, 1)
+    ]
+    let first = Cpu.of_halves(cells[0].halves, 0, 0)
+    let stride = Cpu.of_halves(cells[1].halves, 0, 0) - first
+    if stride > 128 || Cpu.of_halves(cells[4].halves, 0, 0) != first + 4 * stride { return .None }
+    let .Narrow(units) = cells[1].text else { return .None }
+    let .Wide(wide_units) = cells[3].text else { return .None }
+    let narrow = bytes_at(first, 2 * stride)
+    let wide = bytes_at(first + 2 * stride, 2 * stride)
+    let at = find(narrow, 8, Cpu.of_bytes(units[..], 0, 0)) ?? return .None
+    let len = find(narrow, 4, LONG_LEN.to_u64()) ?? return .None
+    let atom = find(narrow, 4, ATOM.to_u64()) ?? return .None
+    if number_at(narrow, at.to_u64() + 8, 8) != 5 || number_at(wide, at.to_u64() + 8, 8) != 5 || wide_units.len() != 5 { return .None }
+    // The cell lies around these, so nothing further away can belong to it.
+    let low = std.num.min(std.num.min(at, len), std.num.min(atom, stride.to_u32())).to_u64()
+    let high = std.num.max(std.num.max(at + 24, len + 4), std.num.max(atom + 4, stride.to_u32() + 8)).to_u64()
+    let width: Option<u32> = .None
+    for i in std.u64.saturating_sub(high, stride)..std.num.min(low + stride, 2 * stride) {
+        // Next to it are bytes that nobody uses, and they can hold anything.
+        if (first + i) % 8 != 0 || (i >= at.to_u64() && i < at.to_u64() + VEC_BYTES) || narrow[i] == wide[i] { continue }
+        if width.is_some() { return .None }
+        width = .Some(i.to_u32())
+    }
+    let width_at = width ?? return .None
+    .Some(TextMap { stride: stride.to_u32(), units: at, width: width_at, narrow: narrow[width_at.to_u64()].to_u32(), left: stride.to_u32(), len, atom })
+}
 
 fn measure_heap() -> Option<HeapMap> needs { Cpu } {
     // Values are laid out as written, see `Value`. Look whether that is so.
@@ -186,7 +237,7 @@ fn measure_heap() -> Option<HeapMap> needs { Cpu } {
         stride: stride.to_u32(), shape: stride.to_u32(), proto, class: class_at, kind: kind ?? return .None, buffer, from, len
         item_flags: flags ?? return .None, is_extensible: extensible ?? return .None, is_parent: is_parent ?? return .None, is_finished: is_finished ?? return .None, slots, items, buffers: to_list ?? return .None
         plain: plain[class_at.to_u64()].to_u32(), array: array[class_at.to_u64()].to_u32(), typed: typed[class_at.to_u64()].to_u32()
-        function: function[class_at.to_u64()].to_u32(), code, home
+        function: function[class_at.to_u64()].to_u32(), code, home, text: measure_text() ?? return .None
     })
 }
 

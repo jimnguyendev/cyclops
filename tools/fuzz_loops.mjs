@@ -163,9 +163,20 @@ for (const seed of wrong.slice(0, Number(process.env.SHOW ?? 3))) {
 // Programs for what no chance would put together.
 for (const name of readdirSync(new URL("loops/", import.meta.url))) {
   const file = new URL(`loops/${name}`, import.meta.url).pathname;
-  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : error?.signal ? `crash: ${error.signal}` : out.split("\n")[0])));
+  const run = (command, args) => new Promise((done) => execFile(command, args, { timeout: 20000 }, (error, out) => done(error?.killed ? "took more than 20 s" : error?.signal ? `crash: ${error.signal}` : out.replace(/^=> undefined\n/m, "").trimEnd())));
   const [node, ...here] = await Promise.all([run(process.execPath, [file]), ...[["--eager"], ["--eager", "--cramped"], ["--interpret"]].map((how) => run(engine, ["js", ...how, "--console", file]))]);
-  for (const out of here) if (out !== node) { wrong.push(name); console.log(`${name}: here ${out.slice(0, 200)}, node ${node.slice(0, 200)}`); }
+  for (const out of here) if (out !== node) {
+    let at = 0; while (out[at] === node[at]) at++;
+    wrong.push(name); console.log(`${name}: here ${out.slice(at, at + 200)}, node ${node.slice(at, at + 200)}`);
+  }
+}
+// Without machine code everything above would come out right as well, only slowly. Where objects and
+// strings are in memory is measured, and what else is there differs from run to run, so look often.
+if (process.arch === "arm64") {
+  const file = join(folder, "turns.js"); writeFileSync(file, "let s = 0; for (let i = 0; i < 3e6; i++) s = s + i | 0; console.log(s);");
+  const time = (...how) => new Promise((done) => { const from = performance.now(); execFile(engine, ["js", ...how, file], () => done(performance.now() - from)); });
+  const slow = await time("--interpret"), times = []; for (let i = 0; i < 20; i++) times.push(await time());
+  if (Math.max(...times) > slow / 2) { wrong.push("turns"); console.log(`no machine code: a loop takes ${times.map(Math.round)} ms, and ${Math.round(slow)} in the interpreter`); }
 }
 rmSync(folder, { recursive: true });
 process.exit(wrong.length ? 1 : 0);
