@@ -52,6 +52,8 @@ pub struct Document {
     pub moods: Map<u64, u32>
     /// Those that a style sheet asks for. Others may change without a new look.
     pub watched: u32
+    /// Scripts after which the parser goes on with a `<b>` or its like that is not around them.
+    pub unsettled: Vec<u64>
     /// The names of custom elements that a script has defined.
     pub defined: Set<str>
     /// Open popovers and modal dialogs, which lie above everything else, the highest last.
@@ -84,7 +86,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, defined: std.Set.new(), raised: [], lively: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -682,7 +684,7 @@ fn enter(doc: Document, id: u64, mut out: str) {
 }
 
 fn leave(doc: Document, id: u64, mut out: str) {
-    if doc.nodes[id].kind != Kind.Element || is_void(doc.nodes[id].name) { return }
+    if doc.nodes[id].kind != Kind.Element || (doc.nodes[id].space == Space.Html && is_void(doc.nodes[id].name)) { return }
     out.push("</")
     out.push(doc.nodes[id].name)
     out.push(">")
