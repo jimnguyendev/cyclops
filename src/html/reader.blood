@@ -8,42 +8,137 @@ namespace cyclops.html
 pub struct Reader {
     priv b: Builder
     priv document: cyclops.dom.Document
-    /// For each node that was handed over, which one it is in the page.
+    /// For each node that was handed over, which one it is in the page. `NIL` if that has it in another form.
     priv names: Vec<u64>
+    /// The page as far as it is here, with all that scripts have written into it.
+    priv source: str
+    priv is_all: bool
+    /// What was written, and where in the source it went. Later places count what was written before.
+    priv written: Vec<(u64, str)>
+    /// The script that wrote last, by its number here, and where it goes on.
+    priv writer: u64
+    priv place: u64
 }
 
 /// Reads the beginning of a page: once for the page, and once for the reader who goes on from there.
 pub fn read_start(source: str) -> (cyclops.dom.Document, Reader) {
-    let page = Reader.new()
-    page.read(source, false)
-    let r = Reader.new()
-    r.read(source, false)
+    let page = Reader.of("", false)
+    page.read(source)
+    let r = Reader.of(source, false)
+    r.read(r.source)
     r.names = [i for i in 0..r.document.nodes.len()]
     r.b.mark = r.names.len()
     let Reader { document, .. } = move page
     (move document, move r)
 }
 
-fn Reader.new() -> Reader { Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [] } }
+/// A reader who has not begun. `source` is what the page was made of.
+pub fn Reader.of(source: str, is_all: bool) -> Reader {
+    Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [], source: one_line_end(source), is_all, written: [], writer: cyclops.dom.NIL, place: 0 }
+}
 
-/// Whether the beginning of a page goes further than its head.
-pub fn has_body(source: str) -> bool {
-    let r = Reader.new()
-    r.read(source, false)
-    !(r.b.mode is .Initial | .BeforeHtml | .BeforeHead | .InHead | .InHeadNoscript | .AfterHead | .Text)
+/// Whether there is something in the beginning of a page that shows or does something.
+pub fn is_worth_reading(source: str) -> bool {
+    let r = Reader.of("", false)
+    r.read(source)
+    let is_in_head = r.b.mode is .Initial | .BeforeHtml | .BeforeHead | .InHead | .InHeadNoscript | .AfterHead | .Text
+    !is_in_head || r.document.nodes.any({ n => n.name is "script" | "link" })
 }
 
 /// Reads on in `source`, which starts with all that was given before. What may go on in the part that
 /// is missing is left for the next time, unless this is all.
-pub fn Reader.read(mut r: Reader, source: str, is_all: bool) {
-    r.b.is_open = !is_all
+fn Reader.read(mut r: Reader, source: str) {
+    r.b.is_open = !r.is_all
     r.b.run(source, mut r.document)
 }
 
-/// Copies what has been read since the last time to `page`. Each pair is a node of the page and a
-/// fragment with what comes at its end. For a text, that is the rest of it.
-pub fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
+/// More of the page has come. `source` is all of it so far, as the server has sent it.
+pub fn Reader.take(mut r: Reader, source: str, is_all: bool) {
+    r.source = one_line_end(source)
+    for w in r.written { r.source = "${r.source[0..w.0]}${w.1}${r.source[w.0..r.source.len()]}" }
+    r.is_all = is_all
+}
+
+/// What is here is all there will be.
+pub fn Reader.end(mut r: Reader) { r.is_all = true }
+
+/// Reads what is here and adds it to `page`, see `hand_over`.
+pub fn Reader.read_on(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u64> {
+    r.read(r.source)
+    r.hand_over(mut page)
+}
+
+/// The script `script` of the page writes `text` behind itself, and what follows may end up in it. So
+/// the page is read once more from there. `before` is what the script has written already, and the page
+/// has. `size` is how many nodes the page had when it was new. Answers with what the text adds, or `None` if the script is not one of the source.
+pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, script: u64, before: str, text: str) -> Option<Vec<u64>> {
+    // Until somebody writes, the nodes of a page that came at once have the same numbers here.
+    let is_new = r.names.is_empty()
+    let number = if is_new { script } else { r.names.index_of(script) ?? return .None }
+    if r.writer != number {
+        let b = Builder.new(cyclops.dom.ROOT, .Initial, true)
+        let document = cyclops.dom.Document.new()
+        b.until = number
+        b.run(r.source, mut document)
+        if b.until != cyclops.dom.NIL { return .None }
+        r.place = b.z.at
+        r.b = move b
+        r.document = move document
+        let known = r.document.nodes.len()
+        let gone = if is_new { [i for i in known..std.num.max(known, size)] } else { r.names[std.num.min(known, r.names.len())..r.names.len()].to_vec() }
+        if is_new { r.names = [i for i in 0..known] } else { r.names.truncate(known) }
+        // A text that no table can hold stands before it, and so before the script.
+        let kept: Set<u64> = Set.new()
+        for n in r.names { kept.insert(n) }
+        for n in gone { if n != cyclops.dom.NIL && kept.contains(page.nodes[n].parent) { page.detach(n) } }
+        r.b.mark = known
+        r.writer = number
+        r.written.push((r.place, ""))
+        if !before.is_empty() {
+            r.put(before)
+            while r.names.len() < r.document.nodes.len() { r.names.push(cyclops.dom.NIL) }
+            r.b.mark = r.names.len()
+            r.b.grown = []
+        }
+    }
+    r.put(text)
+    .Some(r.hand_over(mut page))
+}
+
+/// The page has `old` where it was given `new`.
+pub fn Reader.rename(mut r: Reader, new: u64, old: u64) {
+    let i = r.names.index_of(new) ?? return
+    r.names[i] = old
+}
+
+priv fn Reader.put(mut r: Reader, text: str) {
+    let plain = one_line_end(text)
+    r.source = "${r.source[0..r.place]}${plain}${r.source[r.place..r.source.len()]}"
+    r.place += plain.len()
+    let last = r.written.len() - 1
+    r.written[last].1.push(plain)
+    r.b.is_open = true
+    r.b.run(r.source[0..r.place].clone(), mut r.document)
+}
+
+/// Whether what a script writes into `parent` ends all that it begins, and nothing else.
+pub fn is_whole(text: str, parent: str) -> bool {
+    let doc = cyclops.dom.Document.new()
+    let around = doc.create_element(parent)
+    let b = Builder.inside(doc, around, around)
+    b.is_open = true
+    let plain = one_line_end(text)
+    b.run(plain, mut doc)
+    let rest = plain[b.z.at..plain.len()]
+    let is_text = !rest.contains("<")
+    if parent == "head" && (b.shows || !rest.trim().is_empty()) { return false }
+    is_text && b.open.len() == 1 && !b.has_strays
+}
+
+/// Copies what has been read since the last time to `page`. Answers with pairs: a node of the page, and
+/// a fragment with what comes at its end. For a text, that is the rest of it.
+priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u64> {
+    let out: Vec<u64> = []
     let known = r.names.len()
     let all = r.document.nodes.len()
     for (id, size) in std.mem.take(mut r.b.grown) {
@@ -51,7 +146,8 @@ pub fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<(u
         let f = page.add(.Fragment, "", "")
         let rest = page.create_text(text[size..text.len()])
         let _ = page.append(f, rest)
-        out.push((r.names[id], f))
+        out.push(if r.names[id] != cyclops.dom.NIL { r.names[id] } else { r.home_of(r.document.nodes[id].parent) })
+        out.push(f)
     }
     for id in known..all {
         let n: view cyclops.dom.Node = r.document.nodes[id]
@@ -75,10 +171,18 @@ pub fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<(u
     for home in homes {
         let f = page.add(.Fragment, "", "")
         r.copy_children(mut page, home, f, known)
-        out.push((r.names[home], f))
+        out.push(r.home_of(home))
+        out.push(f)
     }
     r.b.mark = all
     out
+}
+
+/// The node of the page that stands for `id`, or the next one around it that the page has.
+fn Reader.home_of(r: Reader, id: u64) -> u64 {
+    let at = id
+    while at != cyclops.dom.NIL && r.names[at] == cyclops.dom.NIL { at = r.document.nodes[at].parent }
+    if at == cyclops.dom.NIL { cyclops.dom.ROOT } else { r.names[at] }
 }
 
 fn Reader.copy_children(r: Reader, mut page: cyclops.dom.Document, id: u64, to: u64, known: u64) {

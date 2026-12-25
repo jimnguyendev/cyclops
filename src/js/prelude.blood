@@ -6464,6 +6464,10 @@ host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (ho
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
   const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
+  if (ahead !== undefined && s === runner && host.isConnected(s)) {
+    if (lost !== undefined || !host.isWhole(parent, text)) { const parts = host.writeOn(s, wrote, text); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
+    wrote += text;
+  }
   const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
   if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
   const nodes = host.childrenOf(f); if (nodes.length === 0) return; if (s) WRITTEN.set(s, nodes[nodes.length - 1]);
@@ -6497,7 +6501,7 @@ const cut = (top, scripts, isPast, into = top) => {
   return out;
 };
 /** Observers hear of each node by itself, as when a page comes in slowly. */
-const bring = (parent, node) => { const kids = host.isWatched() && host.kind(node) === 1 && host.name(node) !== "script" ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); host.place(parent, node, null); for (const c of kids) bring(node, c); };
+const bring = (parent, node, put = host.place) => { const kids = host.isWatched() && host.kind(node) === 1 && host.name(node) !== "script" ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); put(parent, node, null); for (const c of kids) bring(node, c, put); };
 /** Reads on until `node` is there, or to the end. */
 const readTo = (node) => {
   if (node !== undefined && !unread.has(node)) return;
@@ -6511,7 +6515,44 @@ const holds = (s) => kindOf(s) === "classic" && (!has(s, "nomodule") || host.noM
 const askFor = (s) => { host.started.set(s, true); if (has(s, "src")) { const w = Promise.withResolvers(); texts.set(s, w.promise); fetchScript(s, (text, url) => w.resolve([text, url])); } };
 /** How much of the tape and of the queue the script that runs has written itself. `undefined`: none may. */
 let ahead;
-const whileReading = (f) => { ahead = info.ready === "loading" ? { nodes: 0, scripts: 0 } : undefined; try { f(); } finally { ahead = undefined; } };
+const whileReading = (s, f) => { ahead = info.ready === "loading" ? { nodes: 0, scripts: 0 } : undefined; runner = s; wrote = ""; try { f(); } finally { if (lost !== undefined) readAgain(); ahead = runner = undefined; } };
+/*
+ * A script may write `<div>` and leave it open, or close what it did not open. Then what follows is
+ * not where it was thought to be, and it is read once more (`src/html/reader.blood`). `runner` is the
+ * script that runs, `wrote` what it has written so far, and `lost` the scripts and links of what followed,
+ * in order. They have been asked for already and so take the places of those that are read now.
+ */
+let runner, wrote = "", lost;
+const each = (parts, f) => { for (let i = 0; i < parts.length; i += 2) f(parts[i], parts[i + 1]); };
+const takeTape = () => { const out = []; for (const [, c] of tape.splice(read + ahead.nodes)) { unread.delete(c); const n = host.kind(c) === 1 ? host.name(c) : ""; if (n === "script" || n === "link") out.push(c); else if (n !== "") out.push(...host.query(c, "script, link", true)); } return out; };
+const grow = (text, part) => { host.setText(text, host.data(text) + part.textContent); };
+const putWritten = (parent, part) => {
+  if (host.kind(parent) === 3) { grow(parent, part); return; }
+  keepBack(part, parent); for (const n of host.childrenOf(part)) bring(parent, n, host.put);
+};
+const likeness = (e) => [host.name(e), attr(e, "src") ?? attr(e, "href"), attr(e, "type"), attr(e, "rel"), childText(e)].join("\n");
+const readAgain = () => {
+  const old = lost, waiting = new Set(queue.splice(ahead.scripts)); lost = undefined;
+  each(host.readOn(), (parent, part) => {
+    if (host.kind(parent) === 3) { grow(parent, part); return; }
+    const all = [];
+    for (const e of host.query(part, "script, link", true)) {
+      const like = likeness(e), i = old.findIndex((o) => likeness(o) === like); if (i < 0) { all.push(e); continue; }
+      const o = old[i], p = host.parent(e), next = host.next(e); host.detach(e); host.place(p, o, next); host.standsFor(o, e); all.push(o); forget(old.splice(0, i + 1).slice(0, -1));
+    }
+    hold(parent, part, new Set(all.filter((e) => waiting.has(e))));
+  });
+  forget(old);
+};
+/** What a script has written may have put them into a comment. */
+const forget = (list) => { for (const e of list) { early.delete(e); styled(e); const i = deferred.indexOf(e); if (i >= 0) deferred.splice(i, 1); } };
+/** Puts `part` on the tape. `waiting`: scripts in it that are in turn already. */
+const hold = (parent, part, waiting) => {
+  isStarted = false; for (const e of host.query(part, "link", true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
+  for (const s of sort(part)) waiting.add(s);
+  const blocking = waiting.size === 0 ? [] : host.query(part, "script", true).filter((s) => waiting.has(s));
+  tape.push(...cut(part, blocking, true, parent)); queue.push(...blocking);
+};
 /** After a script from elsewhere, what is written waits like the rest of the page. */
 const keepBack = (f, parent) => {
   const all = host.query(f, "script", true).filter(holds), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => has(s, "src")); if (from < 0) return;
@@ -6560,19 +6601,17 @@ const step = () => {
     if (isUnstyled()) { queue.unshift(s); onStyled = step; return; }
     if (kindOf(s) === "module") { runModule(s, step); return; }
     if (!host.isConnected(s) && !isLate.has(s)) continue;
-    if (waits === undefined) { whileReading(() => runScript(s, source(s), info.url, true)); continue; }
-    texts.delete(s); waits.then(([text, url]) => { whileReading(() => finish(s, text, url)); later(step); }); return;
+    if (waits === undefined) { whileReading(s, () => runScript(s, source(s), info.url, true)); continue; }
+    texts.delete(s); waits.then(([text, url]) => { whileReading(s, () => finish(s, text, url)); later(step); }); return;
   }
   interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; pendingLoad(0);
 };
-/** More of the page has come: `part` belongs at the end of `parent`. */
-host.setHook("more", (parent, part) => {
+/** More of the page has come, or its end. */
+host.setHook("read", (isAll) => {
   if (!isOpen) return;
-  if (host.kind(parent) === 3) { host.setText(parent, host.data(parent) + part.textContent); return; }
-  isStarted = false; for (const e of host.query(part, "link", true)) { loadStyle(e); early.add(e); } isStarted = true;
-  const blocking = sort(part); tape.push(...cut(part, blocking, true, parent)); queue.push(...blocking);
+  each(host.readOn(), (parent, part) => { if (host.kind(parent) === 3) grow(parent, part); else hold(parent, part, new Set()); });
+  isOpen = !isAll; if (isIdle) { isIdle = false; step(); }
 });
-host.setHook("read", (isAll) => { if (!isOpen) return; isOpen = !isAll; if (isIdle) { isIdle = false; step(); } });
 /** Who the browser is, and who a client wants it to be. */
 const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
 host.setHook("agent", (json) => introduce(JSON.parse(json)));

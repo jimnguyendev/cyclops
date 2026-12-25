@@ -300,7 +300,7 @@ priv fn Network.lookup(mut n: Network, name: str, port: u16) -> Vec<std.sys.Sock
     let key = "${name}:${port}"
     let now = std.sys.Clock.now()
     let known: Option<(u64, Vec<std.sys.SocketAddr>)> = n.commons.with_mutex { mut c => c.names.lookup(key) }
-    if known is .Some(k) { if k.0 > now { return k.1 } }
+    if known is .Some(k) { if k.0 > now { return k.1.clone() } }
     let host = if name.starts_with("[") { name[1..name.len() - 1].clone() } else { name.clone() }
     let texts: Result<Vec<str>, std.sys.DnsError> = try std.sys.Dns.resolve(host)
     let out: Vec<std.sys.SocketAddr> = []
@@ -318,7 +318,9 @@ priv fn Network.lookup(mut n: Network, name: str, port: u16) -> Vec<std.sys.Sock
     }
     // Machines without IPv6 are common, and a dead route takes long to notice.
     for address in later { out.push(address) }
-    if !out.is_empty() { n.commons.with_mutex { mut c => c.names.insert(key, (now + NAME_NS, out.clone())) } }
+    // A name server that is away for a moment is no reason to forget where a host was.
+    if out.is_empty() { return if known is .Some(k) { k.1.clone() } else { out } }
+    n.commons.with_mutex { mut c => c.names.insert(key, (now + NAME_NS, out.clone())) }
     out
 }
 

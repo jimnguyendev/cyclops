@@ -97,14 +97,19 @@ test "very deep pages end up flat" {
     assert deepest < 600
 }
 
+fn add(mut page: cyclops.dom.Document, parts: Vec<u64>) {
+    for i in 0..parts.len() / 2 {
+        let (home, f) = (parts[i * 2], parts[i * 2 + 1])
+        if page.nodes[home].kind == cyclops.dom.Kind.Text { page.nodes[home].text.push(page.text_content(f)) } else { for c in page.children(f) { let _ = page.append(home, c) } }
+    }
+}
+
 /// The page after it came in two parts, the first of them `cut` bytes long.
 fn in_two(source: str, cut: u64) -> str {
     let (page, r) = read_start(source[0..cut].clone())
     for is_all in [false, true] {
-        r.read(source, is_all)
-        for (home, f) in r.hand_over(mut page) {
-            if page.nodes[home].kind == cyclops.dom.Kind.Text { page.nodes[home].text.push(page.text_content(f)) } else { for c in page.children(f) { let _ = page.append(home, c) } }
-        }
+        r.take(source, is_all)
+        add(mut page, r.read_on(mut page))
     }
     page.inner_html(cyclops.dom.ROOT)
 }
@@ -129,4 +134,12 @@ test "a page in parts is the same page" {
         }
     }
     assert trouble == ""
+}
+
+test "what ends all that it begins" {
+    let wrong: Vec<str> = []
+    for text in ["<b>x</b>", "x", "<img src=a><br>", "<script>if (a < b) '</div>'</script>", "<ul><li>1</li></ul>", ""] { if !is_whole(text, "div") { wrong.push(text.clone()) } }
+    for text in ["<div>", "</div>", "<b>x", "<!-- ", "<p>x", "<scr", "<div></div></div>", "<script>x"] { if is_whole(text, "div") { wrong.push("not ${text}") } }
+    assert std.text.join(wrong, " | ") == ""
+    assert is_whole("<link rel=x><style>a</style> ", "head") && !is_whole("<i>x</i>", "head") && !is_whole("x", "head")
 }

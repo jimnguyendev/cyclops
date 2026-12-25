@@ -47,6 +47,10 @@ pub struct Vm {
     surfaces: Vec<cyclops.paint.Canvas> = []
     free_surfaces: Vec<u32> = []
     pixel_bytes: u64 = 0
+    /// What the page was made of, until it has loaded, and who reads on in it if that is necessary.
+    pub source: str = ""
+    source_nodes: u64 = 0
+    pub reader: Option<cyclops.html.Reader> = .None
     /// What canvases write with. Read before the scripts run that will need it.
     pub fonts: cyclops.paint.Fonts
     /// Whether some script of the page mentions canvases.
@@ -91,7 +95,8 @@ pub const PATIENCE_MS: u64 = 15_000
 pub fn Vm.new(move document: cyclops.dom.Document, url: str, move seed: Vec<u8>, epoch_ms: f64, is_bare: bool = false, memory_limit: u64 = PAGE_MEMORY) -> Vm needs { Engine } {
     if !is_bare && Engine.is_time_for_image() { make_image() }
     let page = if is_bare { 0 } else { Engine.open(memory_limit, false) }
-    let vm = Vm { page, document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), epoch_ms, fonts: cyclops.paint.Fonts.new(), seed: move seed, memory_limit }
+    let source_nodes = document.nodes.len()
+    let vm = Vm { page, source_nodes, document: move document, layout: cyclops.layout.Layout.new(), url: url.clone(), epoch_ms, fonts: cyclops.paint.Fonts.new(), seed: move seed, memory_limit }
     if page == 0 { return vm }
     vm.limit_time(PATIENCE_MS)
     if !vm.thaw() { vm.load_prelude() }
@@ -243,6 +248,20 @@ fn Vm.report_unhandled(mut vm: Vm) needs { Engine } {
         if !(told is .Ok(.Bool(true))) { vm.console.push(ConsoleLine { kind: "error", text: "Uncaught (in promise) ${vm.error_text(reason)}", at_ms: vm.epoch_ms + vm.clock() }) }
         vm.run_jobs()
     }
+}
+
+/// More of the page has come. The prelude reads it with `host.readOn`.
+pub fn Vm.take_source(mut vm: Vm, source: str, is_all: bool) {
+    let r = vm.reader.take() ?? return
+    r.take(source, is_all)
+    vm.reader = .Some(move r)
+}
+
+/// There will be no more of the page.
+pub fn Vm.end_source(mut vm: Vm) {
+    let r = vm.reader.take() ?? return
+    r.end()
+    vm.reader = .Some(move r)
 }
 
 /// Calls a function of the prelude by name.

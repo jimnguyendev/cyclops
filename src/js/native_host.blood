@@ -262,7 +262,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, HasBase, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
+    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, StandsFor, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
@@ -271,7 +271,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
         ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
         ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("hasBase", .HasBase)
-        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
+        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("standsFor", .StandsFor), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
 
@@ -340,6 +340,13 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
             }
             return vm.node(id)
         },
+        // Nodes and fragments by turns: what belongs at the end of what.
+        .ReadOn => {
+            let r = vm.reader.take() ?? return vm.node_list([])
+            let parts = r.read_on(mut vm.document)
+            vm.reader = .Some(move r)
+            return vm.node_list(parts)
+        },
         .ParsePage => {
             let source = vm.to_utf8(a)?
             let root = vm.document.add(.Document, "", "")
@@ -372,6 +379,33 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
         .Prev => vm.node(vm.document.nodes[node].prev),
         .Content => vm.node(vm.document.content(node)),
         .Children => vm.node_list(vm.document.children(node)),
+        // parent, text
+        .IsWhole => {
+            let text = vm.to_utf8(b)?
+            .Bool(cyclops.html.is_whole(text, vm.document.nodes[node].name))
+        },
+        // the one in the page, the one that was read
+        .StandsFor => {
+            let new = vm.need_node(b)?
+            if vm.reader.take() is .Some(r) {
+                let reader = move r
+                reader.rename(new, node)
+                vm.reader = .Some(move reader)
+            }
+            .Undefined
+        },
+        // script, what it has written before, text
+        .WriteOn => {
+            let before = vm.to_utf8(b)?
+            let text = vm.to_utf8(vm.arg(args, 2))?
+            if vm.reader.is_none() && vm.source.is_empty() { return .Null }
+            let r = vm.reader.take() ?? cyclops.html.Reader.of(vm.source, true)
+            let parts = r.write(mut vm.document, vm.source_nodes, node, before, text)
+            if parts.is_none() && !vm.source.is_empty() { return .Null }
+            vm.reader = .Some(move r)
+            vm.source = ""
+            vm.node_list(parts ?? return .Null)
+        },
         // node, position, only elements?
         .ChildAt => {
             let index = vm.to_integer(b)?.to_u64()

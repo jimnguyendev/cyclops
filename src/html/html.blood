@@ -51,6 +51,12 @@ struct Builder {
     /// Texts below this number that have become longer, and how long they were.
     mark: u64
     grown: Vec<(u64, u64)>
+    /// The script after which to stop. `NIL` once that is done.
+    until: u64
+    /// Of a page that is not here in full: an end tag came for what was not open, and something came
+    /// that no head can hold.
+    has_strays: bool
+    shows: bool
 }
 
 /// Chrome does not nest elements deeper than this, and nobody misses it.
@@ -79,6 +85,12 @@ pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str, runs_sc
 pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
     let into = if doc.content(parent) != cyclops.dom.NIL { doc.content(parent) } else { parent }
     doc.clear_children(into)
+    let b = Builder.inside(doc, parent, into)
+    b.run(source, mut doc)
+}
+
+/// A builder for what is in `parent`. `into` gets it.
+fn Builder.inside(doc: cyclops.dom.Document, parent: u64, into: u64) -> Builder {
     let b = Builder.new(into, .InBody, true)
     let context = Open { id: parent, tag: tag_of(lower(doc.nodes[parent].name)), space: doc.nodes[parent].space }
     b.context = .Some(context)
@@ -99,21 +111,23 @@ pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
         if doc.nodes[at].name == "form" { b.form = at }
         at = doc.nodes[at].parent
     }
-    b.run(source, mut doc)
+    b
 }
 
 fn Builder.new(root: u64, mode: Mode, runs_scripts: bool) -> Builder {
     Builder {
         z: Tokenizer {}, root, open: [], formatting: [], mode, back_to: mode, templates: [], context: .None, head: cyclops.dom.NIL, form: cyclops.dom.NIL
-        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false, is_open: false, mark: 0, grown: []
+        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false, is_open: false, mark: 0, grown: [], until: cyclops.dom.NIL, has_strays: false, shows: false
     }
 }
 
 fn Builder.run(mut b: Builder, source: str, mut doc: cyclops.dom.Document) {
     // Every way to end a line becomes one.
-    if source.contains("\r") { return b.run_lines(source.replace("\r\n", "\n").replace("\r", "\n"), mut doc) }
+    if source.contains("\r") { return b.run_lines(one_line_end(source), mut doc) }
     b.run_lines(source, mut doc)
 }
+
+fn one_line_end(source: str) -> str { if source.contains("\r") { source.replace("\r\n", "\n").replace("\r", "\n") } else { source.clone() } }
 
 fn Builder.run_lines(mut b: Builder, source: str, mut doc: cyclops.dom.Document) {
     while true {
@@ -131,7 +145,20 @@ fn Builder.run_lines(mut b: Builder, source: str, mut doc: cyclops.dom.Document)
             if token.kind == TokenKind.Text && token.text.is_empty() { continue }
         }
         let is_last = token.kind == TokenKind.End_of_file
+        let is_end = token.kind == TokenKind.End
+        if b.is_open {
+            let tag = token.tag
+            let name = token.name
+            if is_end && !b.open.any({ e => e.tag == tag && (tag != Tag.Other || doc.nodes[e.id].name == name) }) { b.has_strays = true }
+            if token.kind == TokenKind.Start && !(tag is .Base | .Link | .Meta | .Script | .Style | .Title | .Template | .Noscript) { b.shows = true }
+            if token.kind == TokenKind.Text && b.mode != Mode.Text && !token.text.trim().is_empty() { b.shows = true }
+        }
+        let is_there = is_end && b.until != cyclops.dom.NIL && !b.open.is_empty() && b.open[b.open.len() - 1].id == b.until
         while b.step(mut doc, mut token) {}
+        if is_there {
+            b.until = cyclops.dom.NIL
+            return
+        }
         if is_last { return }
     }
 }

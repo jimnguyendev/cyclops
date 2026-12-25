@@ -197,6 +197,8 @@ A script sees the page only as far as it has been read. In the head there is no 
 
 A page that takes longer than 50 ms to arrive is shown before all of it is here. It cannot simply be parsed further, because scripts have changed it in the meantime. So the parser keeps a second tree that no script sees (`src/html/reader.blood`), reads on in that one, and copies what is new to the page. Nodes are numbered in the order in which they are made, and a number is never used again, so both sides know what belongs where. The test `a page in parts is the same page` cuts seven pages at every byte.
 
+The same reader helps when a script writes `<div>` with `document.write` and leaves it open. What follows was parsed already, as if that `<div>` were not there. So the text goes into the source behind the script, and the page is read once more from that place. Scripts that have been asked for keep their elements, so nothing is fetched or run twice.
+
 For `cyclops fetch` the page has a clock of its own. When nothing is left to do but wait for a timer, the clock jumps to it. A page that waits five seconds is done at once. With `cyclops serve` the clock follows real time.
 
 ## 10. The debugger's protocol
