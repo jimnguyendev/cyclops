@@ -1,5 +1,6 @@
 /* A page: an isolate of V8 with one context, and the stack its scripts run on. */
 #pragma once
+#include "attic.h"
 #include "fiber.h"
 #include "v8.h"
 
@@ -26,6 +27,10 @@ typedef struct { const X **at; uint32_t len, room; } List;
 /* A module, and the numbers of those that its requests stand for. */
 typedef struct { const X *module, *value; uint32_t *needs; int count; } Module;
 
+/* A memory of WebAssembly, see buffers.c. */
+typedef struct Memory { struct Memory *next; double id; char *at; bool is_there; Stored stored; } Memory;
+typedef struct Store Store;
+
 typedef struct Page {
   X *isolate, *buffers;
   const X *context, *template;
@@ -45,6 +50,8 @@ typedef struct Page {
   struct Page *next; uint64_t until, limit_ms, *leash, leash_name;
   volatile int is_stopped; int is_full, was_stopped;
   int64_t weight; /* see `weigh` */
+  uint64_t runs; /* how often scripts have begun */
+  Store *store; Memory *memories;
   bool is_copy; X *model; /* see image.c */
   X *profiler; char *profile;
 } Page;
@@ -67,7 +74,8 @@ void forget_modules(Page *p);
 void listen_for_modules(Page *p);
 void put(Page *p, const X *object, const char *name, const X *v);
 void fail_with(X *isolate, const char *text);
-X *new_buffers(void);
+X *new_buffers(Store **store);
+void forget_memories(Page *p);
 void on_native(const X *info);
 void on_own(const X *info);
 void mark_thing(const X *object, uintptr_t word);

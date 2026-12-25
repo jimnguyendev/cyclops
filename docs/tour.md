@@ -105,13 +105,15 @@ Try: let `before_collecting` in `page.c` do nothing and run `node tools/houses.m
 
 ### Memory at rest
 
-`src/js/memory.blood`, `src/page/drawer.blood`
+`src/js/memory.blood`, `src/page/drawer.blood`, `src/v8/attic.c`
 
 When a page has nothing to do, V8 is asked to collect garbage and to give memory back. The bodies that a client may ask for with `Network.getResponseBody` lie in a file without a name from the start.
 
 V8 counts its own objects only. The pixels of a canvas and the memory of a WebAssembly program belong to small objects that look cheap to it, so `weigh` tells it what they really take. Without that it would wait far too long to look for garbage.
 
-Try: `node tools/leaks.mjs`, then without `weigh`.
+Some memory is not garbage and still of no use for now. A worker that packs pictures with WebAssembly takes hundreds of megabytes, and such a memory can only grow. When no script has run for 20 seconds, buffers of 4 MB and more are written into a file without a name, and the file is mapped to the place where they were. Scripts and machine code notice nothing: a page of memory that somebody reads comes from the file, and one that somebody writes becomes a copy in memory. The system knows which pages are such copies, and the next time only these are written. Without that a page that is woken every minute for a trifle would write hundreds of gigabytes in a day.
+
+Try: `node tools/leaks.mjs`, then without `weigh`. And `Cyclops.getMemory` before and after `HeapProfiler.collectGarbage`, which does not wait for the 20 seconds.
 
 ## 8. The prelude
 

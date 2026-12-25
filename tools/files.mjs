@@ -1,8 +1,9 @@
 // What a browser puts into files to save memory must come back as it was: the bodies that a client may
-// ask for (src/page/drawer.blood). And a page that was tidied must be the same as before.
+// ask for (src/page/drawer.blood), and large buffers while a page sleeps (src/v8/attic.c). And a page that was tidied must be the same as before.
 //
 //   CYCLOPS=./cyclops node tools/files.mjs
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,9 @@ const server = createServer((q, r) => {
 await new Promise((d) => server.on("listening", d));
 const site = `http://127.0.0.1:${server.address().port}`;
 
+// In megabytes. What a file holds counts only while somebody looks at it.
+const memoryOf = (pid) => +execSync(`ps -o rss= -p ${pid}`) / 1024;
+
 const cases = {
   async "bodies come back"(c) {
     const p = await c.page(); await p.send("Network.enable"); await p.send("Page.navigate", { url: site + "/" }); await until(() => p.run("typeof what === 'function'"), "the script");
@@ -57,6 +61,26 @@ const cases = {
     await p.run("a = null; m.grow(1); 0"); await p.send("HeapProfiler.collectGarbage"); await p.send("HeapProfiler.collectGarbage"); await p.run("a = new Uint8Array(9e6).fill(7); 0");
     await p.send("HeapProfiler.collectGarbage"); same(await p.run("a.every((x) => x === 7) + ',' + m.buffer.byteLength"), `true,${402 * 65536}`, "the next one");
   },
+  // In a worker, as programs that pack pictures do it.
+  async "large buffers sleep in files"(c, b) {
+    const p = await c.page(site + "/"), size = 60_000_000, store = () => p.send("HeapProfiler.collectGarbage"), pause = (ms) => new Promise((d) => setTimeout(d, ms));
+    await p.run(`var w = new Worker(URL.createObjectURL(new Blob([\`
+      let a = new Uint8Array(${size}), m = new WebAssembly.Memory({ initial: 1 }); m.grow(900);
+      for (const b of [a, new Uint8Array(m.buffer)]) for (let i = 0; i < b.length; i += 8) b[i] = i >> 7;
+      const sum = (b) => { let s = 0; for (let i = 0; i < b.length; i += 8) s = (s * 31 + b[i]) | 0; return s; };
+      onmessage = ({ data }) => { if (data === "touch") a[5] = 1; if (data === "grow") m.grow(10); postMessage([data === "sum" ? sum(a) + "," + sum(new Uint8Array(m.buffer)) : "", m.buffer.byteLength]); };\`]))); 0`);
+    const ask = (what) => p.run(`new Promise((d) => { w.onmessage = (e) => d(e.data.join()); w.postMessage("${what}"); })`);
+    const before = await ask("sum"), high = memoryOf(b.child.pid);
+    // Without being asked, once nothing has run for a while.
+    await until(() => memoryOf(b.child.pid) < high - 90, "less memory", 40_000);
+    same(await ask("sum"), before, "after the first sleep"); await store();
+    // Who changes a byte must not have everything written again. Only Linux says it so simply.
+    const written = () => process.platform === "linux" ? +/^write_bytes: (\d+)/m.exec(readFileSync(`/proc/${b.child.pid}/io`, "utf8"))[1] : 0, disk = written();
+    for (let i = 0; i < 5; i++) { await ask("touch"); await store(); }
+    check(written() - disk < 10_000_000, `${written() - disk} bytes were written for nothing`); await store(); same(await ask("sum"), before, "after the second"); await store(); await store();
+    same(await ask("grow"), `,${911 * 65536}`, "larger"); await store(); same((await ask("sum")).split(",")[0], before.split(",")[0], "the buffer"); await store(); await pause(100);
+    same((await ask("sum")).split(",")[2], String(911 * 65536), "the memory");
+  },
   async "texts of scripts outlast tidying"(c) {
     const p = await c.page(site + "/"); await until(() => p.run("typeof what === 'function'"), "the script");
     const other = await c.page(site + "/"); await until(() => other.run("typeof what === 'function'"), "the other script"); const [where, what] = [await other.run("where()"), await other.run("what()")];
@@ -71,15 +95,16 @@ const cases = {
 
 let bad = 0;
 const dir = mkdtempSync(join(tmpdir(), "cyclops-files-"));
-for (const more of [[], ["--profile-dir", dir]]) {
+// Both sleep for a while, so they do it side by side.
+await Promise.all([[], ["--profile-dir", dir]].map(async (more) => {
   const b = await start(...more), c = await connect(b.url);
   for (const [name, run] of Object.entries(cases)) {
     const title = `${name}${more.length ? ", with a profile" : ""}`;
-    try { await run(c); console.log(`ok   ${title}`); } catch (e) { bad++; console.log(`BAD  ${title}: ${e.message.slice(0, 300)}`); }
+    try { await run(c, b); console.log(`ok   ${title}`); } catch (e) { bad++; console.log(`BAD  ${title}: ${e.message.slice(0, 300)}`); }
   }
   c.raw("Browser.close"); await b.ended;
-}
+}));
 // Nobody else may find them: they have no name.
-const left = [...readdirSync(dir), ...readdirSync(join(dir, "cache"))].filter((x) => x.endsWith(".tmp"));
+const left = [...readdirSync(dir), ...readdirSync(join(dir, "cache"))].filter((x) => x.endsWith(".tmp") || x.startsWith("cyclops-"));
 if (left.length) { bad++; console.log(`BAD  files are left: ${left}`); }
 rmSync(dir, { recursive: true }); server.close(); process.exit(bad ? 1 : 0);

@@ -146,6 +146,14 @@ pub struct Tab {
     priv tidied: u64 = 0
     /// How long to wait if nothing speaks for tidying.
     priv patience: u64 = 15_000_000_000
+    /// How often scripts had run when it was last looked at, and since when it is that many.
+    priv runs_seen: u64 = 0
+    priv asleep_since: u64 = 0
+    /// How long nothing must run before large buffers go into files, when they last did, and how much
+    /// had to be written.
+    priv nap: u64 = ASLEEP
+    priv stored_at: u64 = 0
+    priv written: u64 = 0
 }
 
 pub enum Notice {
@@ -987,10 +995,27 @@ pub fn Tab.wind(mut tab: Tab, now: u64) needs { cyclops.js.Engine } {
 
 /// Throws away what nobody needs once the page has done nothing much for a while. Answers whether
 /// it did.
-pub fn Tab.rest(mut tab: Tab, now: u64) -> bool needs { cyclops.js.Engine } {
+pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { cyclops.js.Engine } {
     if tab.is_bare || !tab.vm.is_idle() { return false }
+    if tab.runs_seen != tab.vm.runs() {
+        tab.runs_seen = tab.vm.runs()
+        tab.asleep_since = now
+        // Who is woken all the time and then changes much would have much written again and again.
+        if tab.stored_at != 0 { tab.nap = if tab.written > MUCH && now < tab.stored_at + SOUND { std.num.min(tab.nap * 2, LONGEST_NAP) } else { ASLEEP } }
+        tab.stored_at = 0
+    } else if now >= tab.asleep_since + tab.nap {
+        // Not again before something has run.
+        tab.asleep_since = std.u64.MAX - LONGEST_NAP
+        tab.written = tab.vm.store_buffers(dir)
+        tab.runs_seen = tab.vm.runs()
+        if tab.written > 0 {
+            tab.stored_at = now
+            return true
+        }
+    }
     if tab.vm.has_made_much() {
         tab.vm.tidy()
+        tab.runs_seen = tab.vm.runs()
         return true
     }
     let memory = tab.vm.memory()
@@ -1000,6 +1025,7 @@ pub fn Tab.rest(mut tab: Tab, now: u64) -> bool needs { cyclops.js.Engine } {
     }
     if now < tab.still_since + STILL || now < tab.tidied + (if tab.vm.is_worth_tidying() { BETWEEN } else { tab.patience }) { return false }
     tab.vm.tidy()
+    tab.runs_seen = tab.vm.runs()
     // What was let go of without anything new being made shows only in the looking.
     tab.patience = if tab.vm.memory() + memory / 10 < memory { BETWEEN } else { std.num.min(tab.patience * 2, LONGEST) }
     tab.memory_seen = tab.vm.memory()
@@ -1010,6 +1036,12 @@ pub fn Tab.rest(mut tab: Tab, now: u64) -> bool needs { cyclops.js.Engine } {
 /// How long the page must have been still, and the time from one time to the next.
 priv const STILL: u64 = 1_500_000_000
 priv const BETWEEN: u64 = 15_000_000_000
+/// How long no script must have run before large buffers go into files. Writing them takes a moment.
+priv const ASLEEP: u64 = 20_000_000_000
+/// If this many bytes were written, it was worth it if the page then slept for so long.
+priv const MUCH: u64 = 32_000_000
+priv const SOUND: u64 = 600_000_000_000
+priv const LONGEST_NAP: u64 = 3_600_000_000_000
 /// A page on which looking is of no use is looked through less and less often.
 priv const LONGEST: u64 = 600_000_000_000
 

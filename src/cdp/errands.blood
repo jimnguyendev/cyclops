@@ -18,7 +18,7 @@ pub enum Errand {
     Rules(Rules)
     /// The worker has written to its console: kinds and texts.
     Said(Vec<(str, str)>)
-    /// A debugger wants to know something of the page and its workers: "memory", "profile" or
+    /// A debugger wants to know something of the page and its workers: "memory", "put away", "profile" or
     /// "start profile", which has no answer. The number is for the answer.
     Ask { number: u64, what: str }
     Told { number: u64, text: str }
@@ -147,6 +147,11 @@ pub fn Browser.do_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worke
                     b.targets[i].tab.vm.start_profile()
                     return
                 },
+                "put away" => {
+                    b.put_away(i)
+                    let _ = std.mem.trim_heap()
+                    ""
+                },
                 _ => {
                     b.targets[i].tab.end_profile()
                     b.targets[i].tab.is_profiled = false
@@ -189,9 +194,17 @@ fn Browser.end_inquiries(mut b: Browser) needs { std.sys.Clock } {
     }
 }
 
+/// Throws away what nobody needs in tab `i`, and puts large buffers into files.
+fn Browser.put_away(mut b: Browser, i: u64) needs { cyclops.js.Engine } {
+    if !b.targets[i].tab.vm.is_idle() { return }
+    b.targets[i].tab.vm.tidy()
+    let _ = b.targets[i].tab.vm.store_buffers(b.shared.net.cache)
+}
+
 /// The answer to a question about a page and its workers.
 fn findings(what: str, page: str, before: str, parts: Vec<str>) -> str {
     let workers = std.text.join(parts, ",")
+    if what == "put away" { return "{}" }
     if what == "memory" { return "{\"pages\":[${page}${if parts.is_empty() { "" } else { "," }}${workers}]}" }
     "{\"profile\":${page},\"before\":[${before}],\"workers\":[${workers}]}"
 }

@@ -126,7 +126,6 @@ All four fetched the style sheet, the script and the JSON. Chrome also asked for
 
 1. **Memory with many pages.** Ten large pages take 97 MB against 88 MB for moli.
 2. **`serve` until the first page answers.** 23 ms against 20 ms for obscura.
-3. **Pages with many large pictures.** Their buffers stay in memory while the page is quiet, see the [roadmap](roadmap.md).
 
 ## Where it wins
 
@@ -142,7 +141,7 @@ Version 0.6.0 had a JavaScript engine of its own. `tools/gauge.mjs` on the last 
 | the same page, most memory | 169 MB | 150 MB |
 | the same page, quiet | 102 MB | 59 MB |
 | four photos packed by workers | 216 ms | 136 ms |
-| the page with the photos, quiet | 111 MB | 139 MB |
+| the page with the photos, quiet | 111 MB | 139 MB, 49 MB since large buffers sleep in files |
 | calls of small functions | 20 ms | 9 ms |
 | making objects | 37 ms | 4 ms |
 | building strings | 58 ms | 3 ms |

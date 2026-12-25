@@ -95,7 +95,7 @@ void answer(const X *info, const X *v) { uintptr_t *slot = v8__FunctionCallbackI
 
 static uint32_t turn(Page *p, Command c, Note *out) {
   /* The outermost command is watched, with all that it leads to. */
-  if (p->depth == 0) { p->is_stopped = p->is_full = 0; watch_begin(p); }
+  if (p->depth == 0) { p->is_stopped = p->is_full = 0; p->runs++; watch_begin(p); }
   p->command = c;
   fiber_go(&p->fiber);
   if (p->depth == 0) { watch_end(p); p->was_stopped |= p->is_stopped; if (p->is_stopped || p->is_full) v8__Isolate__CancelTerminateExecution(p->isolate); }
@@ -203,7 +203,7 @@ uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
   Page *p = calloc(1, sizeof *p);
   if (!fiber_open(&p->fiber, 2 * 1024 * 1024, life, p)) { free(p); return 0; }
   v8__Isolate__CreateParams__CONSTRUCT(params);
-  p->buffers = new_buffers();
+  p->buffers = new_buffers(&p->store);
   params[12] = (uint64_t)p->buffers;
   v8__ResourceConstraints__ConfigureDefaultsFromHeapSize(&params[1], 0, (most_memory + 0x1ffffff) & ~(uint64_t)0x1ffffff); /* V8 takes whole blocks only */
   if (inside) { v8__Isolate__Exit(inside->isolate); inside = 0; } /* a model enters its own */
@@ -232,7 +232,7 @@ static void let_go(List *l) { for (uint32_t i = 0; i < l->len; i++) if (l->at[i]
 void close_contents(Page *p) {
   end_profiler(p); free(p->profile);
   let_go(&p->globals); let_go(&p->things[0]); let_go(&p->things[1]); let_go(&p->unhandled);
-  forget_modules(p);
+  forget_modules(p); forget_memories(p);
   v8__Global__Reset(p->template);
   v8__Context__Exit(p->context); v8__Global__Reset(p->context);
   v8__HandleScope__DESTRUCT(p->scope);

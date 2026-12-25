@@ -44,6 +44,8 @@ cyclops serve --block-private-networks                    # pages reach the open
 
 With `--profile-dir`, cookies that have a date, `localStorage` and IndexedDB of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
 
+Large buffers of a page that sleeps, and bodies that a client may ask for, go into files without a name in the profile or in `/tmp`. They are gone when the browser ends.
+
 Use `--block-private-networks` when an agent opens addresses that others have written. Pages, redirects and WebSockets then cannot reach this machine, your local network or the metadata service of a cloud, whatever name they use for it.
 
 ### With Puppeteer

@@ -377,10 +377,9 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
         "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory()},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
         "HeapProfiler.collectGarbage" => {
-            if b.targets[i].tab.vm.is_idle() {
-                b.targets[i].tab.vm.tidy()
-            }
+            for k in b.with_workers(i) { b.put_away(k) }
             let _ = std.mem.trim_heap()
+            if b.inquire(s, i, id, "put away", "", "", []) { return .Later }
         },
         // Our own: where the memory is, in numbers only.
         "Cyclops.getMemory" => {

@@ -11,13 +11,20 @@ host.setHook("wasm", () => {
 for (const name of ["promising", "Suspending", "SuspendError"]) delete WebAssembly[name];
 const { Module, CompileError } = WebAssembly;
 // V8 does not count these memories among what may be garbage, and would wait far too long to look.
-const SIZES = new WeakMap(); let gone;
+const SIZES = new WeakMap(), LIVE = new Map(); let gone, last = 0;
+const bufferOf = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, "buffer").get;
 const count = (memory) => {
   let size = SIZES.get(memory);
-  if (size === undefined) { gone ??= new FinalizationRegistry((size) => host.weigh(-size.bytes)); SIZES.set(memory, size = { bytes: 0 }); gone.register(memory, size); }
+  if (size === undefined) { gone ??= new FinalizationRegistry((size) => { host.weigh(-size.bytes); LIVE.delete(size.id); }); SIZES.set(memory, size = { bytes: 0, id: ++last }); LIVE.set(last, new WeakRef(memory)); gone.register(memory, size); }
   const bytes = memory.buffer.byteLength;
   if (bytes !== size.bytes) { host.weigh(bytes - size.bytes); size.bytes = bytes; }
 };
+// What could go into a file while the page sleeps, see src/v8/attic.c: a number and the bytes, for each.
+host.setHook("memories", () => {
+  const all = []; let n = 0;
+  for (const [id, ref] of LIVE) { const memory = ref.deref(); if (memory !== undefined) { all[n++] = id; all[n++] = Reflect.apply(bufferOf, memory, []); } }
+  return all;
+});
 const counted = (name, look) => {
   const real = WebAssembly[name], mine = new Proxy(real, { construct(f, args, of) { const made = Reflect.construct(f, args, of === mine ? f : of); look(made); return made; } });
   def(real.prototype, { constructor: mine }); def(WebAssembly, { [name]: mine });

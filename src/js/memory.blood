@@ -54,6 +54,17 @@ pub fn Vm.has_made_much(vm: Vm) -> bool needs { Engine } {
     vm.memory() > vm.live * 2 + 200_000_000 || vm.document.nodes.len() > vm.live_nodes + 50_000 || vm.pixel_bytes > vm.live_pixels * 2 + 64_000_000
 }
 
+/// How often scripts have begun to run. If that stays the same, the page sleeps.
+pub fn Vm.runs(vm: Vm) -> u64 needs { Engine } { if vm.page == 0 { 0 } else { Engine.runs(vm.page) } }
+
+/// Puts the large buffers of a page that sleeps into files in `dir`, see `src/v8/attic.c`. Answers how
+/// many bytes had to be written.
+pub fn Vm.store_buffers(mut vm: Vm, dir: str) -> u64 needs { Engine } {
+    if !vm.is_idle() { return 0 }
+    let memories: Result<Value, Throw> = try vm.call_hook("memories", [])
+    Engine.store(vm.page, memories.ok() ?? .Undefined, dir)
+}
+
 /// Frees the pixels of canvases that no script can reach any more.
 fn Vm.bury(mut vm: Vm) needs { Engine } {
     let dead = [0u32; 64]
@@ -81,6 +92,7 @@ pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> needs { Engine } {
     parts.push(("objects in use", 0, n[0]))
     parts.push(("heap", 0, n[1]))
     parts.push(("buffers", 0, n[2]))
+    parts.push(("of them in files", 0, Engine.stored(vm.page)))
     let bytes: u64 = 0
     for s in vm.surfaces { bytes += s.pixels.cap() * 4 }
     parts.push(("canvases", vm.surfaces.len(), bytes))
