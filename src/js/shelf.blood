@@ -1,0 +1,86 @@
+/// The text of scripts, in a file while nobody reads it.
+///
+/// A function is compiled when it is called for the first time (`lazy.blood`), so the text of a
+/// script has to stay for as long as the page. On a large page that is tens of megabytes, once more
+/// in each worker that loads the same script, and after the page has started hardly any of it is
+/// read again.
+///
+/// So when the page rests, whoever may write files puts the texts into one, and the system shows
+/// that file as memory (`mmap`). Memory of this kind costs nothing: the system can take it away at
+/// any time, since it knows where to read it again. Whoever needs a text gets a copy, see
+/// `Program.fill_text`, and that goes again with the next rest.
+namespace cyclops.js
+
+/// Shorter texts stay where they are, in bytes.
+priv const HEAVY: u64 = 16_384
+/// Each text starts on a page of its own. No system has larger ones.
+pub const SHELF_STEP: u64 = 65536
+priv const READS: i32 = 1
+/// Changes are for nobody else, which is what a mapping has to say even if there are none.
+priv const PRIVATE_MAP: i32 = 2
+
+/// A file as memory.
+@derive(Copy)
+struct Shelf { at: u64, len: u64 }
+
+/// The scripts whose text could go into a file and is in none yet.
+pub fn Vm.loose_texts(vm: Vm) -> Vec<u64> {
+    let list: Vec<u64> = []
+    for i in 0..vm.program.sources.len() {
+        let s: view Source = vm.program.sources[i]
+        if s.kept_at == 0 && s.text.len() >= HEAVY && !s.is_own() { list.push(i) }
+    }
+    list
+}
+
+/// The texts of `list` are in `file`, each `SHELF_STEP` or a multiple of it after the one before.
+pub fn Vm.shelve(mut vm: Vm, list: Vec<u64>, file: i32, len: u64) needs { Cpu } {
+    let at = Cpu.map(0, len, READS, PRIVATE_MAP, file, 0)
+    if at == 0 || at == std.u64.MAX { return }
+    vm.program.shelves.push(Shelf { at, len })
+    for i in list {
+        vm.program.sources[i].kept_at = at
+        vm.program.sources[i].kept_len = vm.program.sources[i].text.len()
+        at += shelf_room(vm.program.sources[i].text.len())
+    }
+}
+
+pub fn shelf_room(len: u64) -> u64 { (len + SHELF_STEP - 1) / SHELF_STEP * SHELF_STEP }
+
+/// Lets go of every text that can be had again.
+pub fn Vm.put_texts_away(mut vm: Vm) {
+    for i in 0..vm.program.sources.len() {
+        if vm.program.sources[i].text.is_empty() || (vm.program.sources[i].kept_at == 0 && !vm.program.sources[i].is_own()) { continue }
+        // Messages say where something is in lines, and those who make them cannot read files.
+        vm.program.find_lines(i)
+        vm.program.sources[i].text = []
+    }
+}
+
+/// Whether it is a part of the browser itself.
+fn Source.is_own(s: Source) -> bool { s.url.starts_with("cyclops:") }
+
+/// Fetches the text of a script back, if it is not there.
+fn Program.fill_text(mut p: Program, source: u64) needs { Cpu } {
+    if !p.sources[source].text.is_empty() { return }
+    if p.sources[source].kept_at == 0 { return p.fill_own(source) }
+    let len = p.sources[source].kept_len
+    let text: Vec<u8> = Vec.filled(len, 0)
+    let _ = Cpu.read(mut text[..], p.sources[source].kept_at, len)
+    p.sources[source].text = move text
+}
+
+/// Finds out where each line of a script starts, if nobody has yet.
+fn Program.find_lines(mut p: Program, source: u64) {
+    if !p.sources[source].lines.is_empty() { return }
+    p.fill_own(source)
+    let lines: Vec<u32> = [0]
+    for i in 0..p.sources[source].text.len() { if p.sources[source].text[i] == '\n' { lines.push(i.to_u32() + 1) } }
+    p.sources[source].lines = move lines
+}
+
+fn Program.clear_shelves(mut p: Program) needs { Cpu } {
+    for s in p.shelves { let _ = Cpu.unmap(s.at, s.len) }
+    p.shelves = []
+    for i in 0..p.sources.len() { p.sources[i].kept_at = 0 }
+}

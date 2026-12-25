@@ -99,8 +99,8 @@ fn add_sources(mut sources: Vec<Source>, files: [(str, str)]) {
 }
 
 /// Fetches the text of a part of the prelude, for the few who ask: messages about errors in it.
-fn Program.fill_text(mut p: Program, source: u64) {
-    if !p.sources[source].text.is_empty() || !p.sources[source].url.starts_with("cyclops:") { return }
+fn Program.fill_own(mut p: Program, source: u64) {
+    if !p.sources[source].text.is_empty() || !p.sources[source].is_own() { return }
     let text: str = if source < PRELUDE.len { PRELUDE[source].1.clone() } else if source - PRELUDE.len < DEBUG_TOOLS.len { DEBUG_TOOLS[source - PRELUDE.len].1.clone() } else { "" }
     let bytes: [u8] = text
     p.sources[source].text = bytes.to_vec()

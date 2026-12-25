@@ -101,7 +101,7 @@ pub fn Browser.new(house: u64, move poller: std.sys.Poller, move commons: std.sy
     Browser { shared: cyclops.page.Shared { net: move net, fonts: cyclops.paint.Fonts.new(), is_live: house != 0 }, targets: [], sessions: [], house, abroad: [], hired: [], inquiries: [], outbox: [], mail: std.VecDeque.new(), tickets: [], journeys: [], worker_profiles: [], next: house * cyclops.page.HOUSE_SIZE + 1, is_closing: false, is_single: false }
 }
 
-pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu } {
+pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Poll, cyclops.js.Cpu, std.sys.Fs } {
     for i in 0..b.targets.len() { b.targets[i].tab.vm.drop_code() }
     let Browser { shared, .. } = move b
     shared.close()
@@ -434,7 +434,7 @@ pub fn Browser.turn(mut b: Browser, move events: Vec<cyclops.net.Event>)
     b.collect()
     b.end_inquiries()
     let has_rested = false
-    for i in 0..b.targets.len() { if b.targets[i].tab.rest(now) { has_rested = true } }
+    for i in 0..b.targets.len() { if b.targets[i].tab.rest(b.shared.net.cache, now) { has_rested = true } }
     // What was freed goes back to the system.
     if has_rested { let _ = std.mem.trim_heap() }
 }

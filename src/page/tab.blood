@@ -13,11 +13,14 @@ pub struct Shared {
     pub is_live: bool = false
     /// With this whoever owns the thread stops all scripts on it.
     pub leash: cyclops.js.Leash = cyclops.js.Leash {}
+    /// What came, by request, see `drawer.blood`.
+    pub drawer: Drawer = Drawer {}
 }
 
-pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll } {
-    let Shared { net, .. } = move s
+pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
+    let Shared { net, drawer, .. } = move s
     net.close()
+    drawer.close()
 }
 
 /// Where to go, and how.
@@ -120,10 +123,6 @@ pub struct Tab {
     /// Requests that match one of these wait in `held`: a URL pattern and a kind, or "".
     pub traps: Vec<(str, str)> = []
     pub held: Vec<Held> = []
-    /// What came, by request, for a debugger that asks for it later. Most never does, so it stays
-    /// packed as it came: that is a quarter of the size.
-    pub bodies: Vec<(str, cyclops.net.Packed)> = []
-    priv bodies_size: u64 = 0
     /// What each request on its way is for, as the debugger calls it.
     priv kinds: Vec<(u64, str)> = []
     /// Since when nothing is on its way, in milliseconds of the page.
@@ -201,7 +200,6 @@ pub enum Notice {
 pub struct Before { pub status: u64, pub reason: str, pub headers: Vec<(str, str)>, pub url: str }
 
 priv const QUIET_MS: f64 = 500.0
-priv const MAX_KEPT: u64 = 64_000_000
 
 /// What the scripts of a frame may use, in bytes.
 priv const FRAME_MEMORY: u64 = 200_000_000
@@ -645,6 +643,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, r: cyclops.js.Request)
             let name = tab.name_of(key_of(tab.number, number(about, "id")))
             shared.net.stop(tab.id, key_of(tab.number, number(about, "id")))
             tab.held.retain { h => h.id != name }
+            shared.drawer.forget(name)
             tab.tell(.Failed { id: name, why: "net::ERR_ABORTED", kind: "Fetch", is_canceled: true })
         },
         "navigate" => {
@@ -928,13 +927,14 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             for h in headers { if h.0 == "set-cookie" { return tab.show_cookies(shared) } }
         },
         .Data(bytes) => {
+            if tab.is_watched { shared.drawer.add(shared.net.cache, name, bytes) }
             tab.tell(.Chunk { id: name, size: bytes.len() })
             tab.answer(key, "data", "", .Some(bytes))
         },
         .End { body: bytes, packed, place } => {
             if tab.is_watched {
                 tab.kinds.retain { k => k.0 != key }
-                tab.keep_body(name, move if move packed is .Some(p) { p } else { cyclops.net.Packed { bytes: bytes.clone(), how: "" } })
+                if packed is .Some(p) { shared.drawer.end(shared.net.cache, name, p.how, p.bytes) } else { shared.drawer.end(shared.net.cache, name, "", bytes) }
                 tab.notices.push(.Done { id: name, size: bytes.len() })
             }
             if is_page {
@@ -951,6 +951,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             tab.answer(key, "end", "", .Some(bytes))
         },
         .Fail(why) => {
+            shared.drawer.forget(name)
             if why.contains("CORS") && !is_page { tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: why.clone(), at_ms: cyclops.net.wall_ms() }) }
             let short = why[0..why.find(" (") ?? why.len()].clone()
             tab.refuse(key, kind, short)
@@ -963,16 +964,6 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             tab.tell(.SocketClosed { id: name })
             tab.answer(key, if is_clean { "end" } else { "fail" }, "{\"code\":${code},\"reason\":${cyclops.js.quote(reason)},\"clean\":${is_clean}}", .None)
         },
-    }
-}
-
-priv fn Tab.keep_body(mut tab: Tab, name: str, move body: cyclops.net.Packed) {
-    if body.bytes.len() > MAX_KEPT / 4 { return }
-    tab.bodies_size += body.bytes.len()
-    tab.bodies.push((name.clone(), move body))
-    while tab.bodies_size > MAX_KEPT {
-        let .Some(old) = tab.bodies.try_remove(0) else { break }
-        tab.bodies_size -= old.1.bytes.len()
     }
 }
 
@@ -995,7 +986,7 @@ pub fn Tab.wind(mut tab: Tab, now: u64) needs { cyclops.js.Cpu } {
 
 /// Throws away what nobody needs once the page has done nothing much for a while. Answers whether
 /// it did.
-pub fn Tab.rest(mut tab: Tab, now: u64) -> bool needs { cyclops.js.Cpu } {
+pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { std.sys.Fs, cyclops.js.Cpu } {
     if tab.is_bare || !tab.vm.is_idle() { return false }
     let memory = tab.vm.memory
     if memory < tab.memory_seen || memory > tab.memory_seen + 500_000 {
@@ -1003,12 +994,35 @@ pub fn Tab.rest(mut tab: Tab, now: u64) -> bool needs { cyclops.js.Cpu } {
         tab.still_since = now
     }
     if now < tab.still_since + STILL || now < tab.tidied + (if tab.vm.is_worth_tidying() { BETWEEN } else { tab.patience }) { return false }
-    tab.vm.tidy()
+    tab.tidy(dir)
     // What was let go of without anything new being made shows only in the looking.
     tab.patience = if tab.vm.memory + memory / 10 < memory { BETWEEN } else { std.num.min(tab.patience * 2, LONGEST) }
     tab.memory_seen = tab.vm.memory
     tab.tidied = now
     true
+}
+
+/// Throws away what nobody needs, and puts into a file in `dir` what hardly anybody does.
+pub fn Tab.tidy(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } {
+    tab.vm.tidy()
+    // With no room for a file the texts stay.
+    let _ = try tab.shelve_texts(dir)
+    tab.vm.put_texts_away()
+}
+
+/// See `js/shelf.blood`.
+priv fn Tab.shelve_texts(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } fails { std.sys.IoError } {
+    let list = tab.vm.loose_texts()
+    if list.is_empty() { return }
+    let file = nameless(dir)?
+    defer std.sys.Fs.close_quiet(move file)
+    let at: u64 = 0
+    for i in list {
+        write_whole(file, at, tab.vm.program.sources[i].text)?
+        at += cyclops.js.shelf_room(tab.vm.program.sources[i].text.len())
+    }
+    std.sys.Fs.truncate(file, at)?
+    tab.vm.shelve(list, file.borrow().raw_fd(), at)
 }
 
 /// How long the page must have been still, and the time from one time to the next.
@@ -1019,9 +1033,7 @@ priv const LONGEST: u64 = 600_000_000_000
 
 /// What the page keeps in memory: name, number and bytes.
 pub fn Tab.memory_parts(tab: Tab) -> Vec<(str, u64, u64)> {
-    let parts = tab.vm.memory_parts()
-    parts.push(("answers for the debugger", tab.bodies.len(), tab.bodies_size))
-    parts
+    tab.vm.memory_parts()
 }
 
 /// Shows the page that has arrived, if one has.

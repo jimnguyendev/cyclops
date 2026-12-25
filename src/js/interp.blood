@@ -247,7 +247,7 @@ fn Vm.enter(mut vm: Vm, argc: u64, new_target: u32) -> bool needs { Cpu } fails 
 }
 
 /// Quotes the source in front of the call, because the value alone says little.
-fn Vm.not_a_function(mut vm: Vm, value: Value) -> Throw {
+fn Vm.not_a_function(mut vm: Vm, value: Value) -> Throw needs { Cpu } {
     let what = vm.describe(value)
     if vm.frames.is_empty() { return vm.type_error("${what} is not a function") }
     let code = vm.frames[vm.frames.len() - 1].code.to_u64()

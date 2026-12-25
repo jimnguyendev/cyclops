@@ -571,12 +571,7 @@ fn Vm.place(mut vm: Vm, source: u32, at: u32) -> str {
 fn Vm.line_and_column(mut vm: Vm, source: u32, at: u32) -> (u64, u32) {
     let s = source.to_u64()
     // Pages make errors by the thousand just to look at their stack.
-    if vm.program.sources[s].lines.is_empty() {
-        let lines: Vec<u32> = [0]
-        vm.program.fill_text(s)
-        for i in 0..vm.program.sources[s].text.len() { if vm.program.sources[s].text[i] == '\n' { lines.push(i.to_u32() + 1) } }
-        vm.program.sources[s].lines = move lines
-    }
+    vm.program.find_lines(s)
     let low: u64 = 0
     let high = vm.program.sources[s].lines.len()
     while high - low > 1 {

@@ -1,0 +1,140 @@
+/// What came from the network, for a debugger that asks for it later.
+///
+/// A client can ask for the body of any answer it was told about, long after the page is done with
+/// it. Hardly any ever does, and on a large page the bodies are tens of megabytes. So they lie in
+/// a file, packed as they came, and only where each of them is stays in memory.
+///
+/// The file is a ring: when it has reached its full size, the next body is written over the oldest
+/// ones. It has no name from the moment it is made, so nobody else can open it, and the system
+/// throws it away with the process, however that ends.
+namespace cyclops.page
+
+/// The full size of the file, in bytes.
+priv const ROOM: u64 = 64_000_000
+/// A larger body is not kept.
+priv const LARGEST: u64 = 16_000_000
+
+/// Where the body of a request is, and how it is packed. What a script reads as it comes arrives
+/// piece by piece, and other bodies can lie in between.
+priv struct Slip {
+    name: str
+    how: str
+    /// Where, and how much.
+    pieces: Vec<(u64, u64)> = []
+    size: u64 = 0
+    is_done: bool = false
+    /// It was too large, or a part of it is gone.
+    is_lost: bool = false
+}
+
+pub struct Drawer {
+    priv slips: Vec<Slip> = []
+    priv file: Option<std.os.Fd> = .None
+    /// There is no place for a file. Then nothing is kept.
+    priv is_stuck: bool = false
+    /// Where the next body goes.
+    priv next: u64 = 0
+}
+
+/// Keeps a part of a body. `dir` is where to make the file, or "".
+fn Drawer.add(mut d: Drawer, dir: str, name: str, bytes: Vec<u8>) needs { std.sys.Fs } {
+    if !d.has_file(dir) { return }
+    let k = d.slip_of(name)
+    if d.slips[k].is_lost || bytes.is_empty() { return }
+    d.slips[k].size += bytes.len()
+    if d.slips[k].size > LARGEST {
+        d.slips[k].is_lost = true
+        return
+    }
+    if d.next + bytes.len() > ROOM { d.next = 0 }
+    let at = d.next
+    d.give_up(at, at + bytes.len())
+    let .Some(file) = d.file else { return }
+    let done: Result<(), std.sys.IoError> = try write_whole(file, at, bytes)
+    k = d.slip_of(name)
+    // A full disk is no reason to bother anybody.
+    if done is .Err(_) { d.slips[k].is_lost = true }
+    d.slips[k].pieces.push((at, bytes.len()))
+    d.next = at + bytes.len()
+}
+
+/// The last part of a body, which for most is all of it.
+fn Drawer.end(mut d: Drawer, dir: str, name: str, how: str, bytes: Vec<u8>) needs { std.sys.Fs } {
+    d.add(dir, name, bytes)
+    if d.is_stuck { return }
+    let k = d.slip_of(name)
+    d.slips[k].how = how.clone()
+    d.slips[k].is_done = true
+    if d.slips[k].is_lost { d.forget(name) }
+}
+
+fn Drawer.forget(mut d: Drawer, name: str) { d.slips.retain { s => s.name != name } }
+
+/// The body of the request with this name, unpacked, if it is still there.
+pub fn Drawer.find(d: Drawer, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(file) = d.file else { return .None }
+    for slip in d.slips {
+        if slip.name != name || !slip.is_done { continue }
+        let bytes: Vec<u8> = Vec.with_capacity(slip.size)
+        for (at, size) in slip.pieces {
+            let got: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read_exact_at(file, at, size)
+            let .Ok(piece) = got else { return .None }
+            bytes.append_copy(piece)
+        }
+        return cyclops.net.unpack(bytes, slip.how)
+    }
+    .None
+}
+
+/// The number of the slip for this body, a new one if there is none. The newest are asked for most.
+priv fn Drawer.slip_of(mut d: Drawer, name: str) -> u64 {
+    let k = d.slips.len()
+    while k > 0 {
+        k -= 1
+        if d.slips[k].name == name { return k }
+    }
+    d.slips.push(Slip { name: name.clone(), how: "" })
+    d.slips.len() - 1
+}
+
+fn Drawer.close(move d: Drawer) needs { std.sys.Fs } {
+    let Drawer { file, .. } = move d
+    if move file is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+/// Forgets the bodies of which a part lies between `from` and `to`. In a ring those are the oldest.
+/// One that is still coming keeps its slip, so that the rest does not look like a whole.
+priv fn Drawer.give_up(mut d: Drawer, from: u64, to: u64) {
+    for i in 0..d.slips.len() { if d.slips[i].pieces.any({ p => p.0 < to && p.0 + p.1 > from }) { d.slips[i].is_lost = true } }
+    d.slips.retain { s => !(s.is_lost && s.is_done) }
+}
+
+priv fn Drawer.has_file(mut d: Drawer, dir: str) -> bool needs { std.sys.Fs } {
+    if d.file.is_some() || d.is_stuck { return !d.is_stuck }
+    let made: Result<std.os.Fd, std.sys.IoError> = try nameless(dir)
+    let .Ok(fd) = move made else {
+        d.is_stuck = true
+        return false
+    }
+    let old = std.mem.replace(mut d.file, .Some(move fd))
+    if move old is .Some(other) { std.sys.Fs.close_quiet(move other) }
+    true
+}
+
+/// Opens a new file that no directory lists. `dir` is where to make it, or "".
+fn nameless(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seed = std.sys.Fs.temp_seed("cyclops")
+    let path = "${if dir.is_empty() { "/tmp" } else { dir }}/cyclops-${seed.0}-${seed.1}.tmp"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 0o600)?
+    let gone: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+    if gone is .Err(e) {
+        std.sys.Fs.close_quiet(move fd)
+        fail e
+    }
+    move fd
+}
+
+fn write_whole(file: std.os.Fd, at: u64, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len() { done += std.sys.Fs.write_at(file, at + done, bytes[done..bytes.len()])? }
+}

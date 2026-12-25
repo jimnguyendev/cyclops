@@ -230,6 +230,7 @@ fn Vm.object_native(mut vm: Vm, f: ObjectFn, this_: Value, args: Args, new_targe
                 let source = vm.program.codes[c].source.to_u64()
                 // What the browser itself wrote in JavaScript is nobody's business.
                 if vm.program.sources[source].url.starts_with("cyclops:") { return vm.str_("function ${vm.atoms.text(vm.program.codes[c].name).to_utf8()}() { [native code] }") }
+                vm.program.fill_text(source)
                 let text = std.text.from_utf8_slice(vm.program.sources[source].text.view_of()[vm.program.codes[c].from.to_u64()..vm.program.codes[c].to.to_u64()]) ?? ""
                 return vm.str_(text)
             }

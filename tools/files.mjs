@@ -1,0 +1,73 @@
+// What a browser puts into files to save memory must come back as it was: the bodies that a client may
+// ask for (src/page/drawer.blood), and the text of scripts while a page rests (src/js/shelf.blood).
+//
+//   CYCLOPS=./cyclops node tools/files.mjs
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { check, connect, same, start, until } from "./client.mjs";
+
+// A script of some size, in which hardly anything is called at first.
+const script = [
+  "// Đầu trang: text that is not ASCII, so that places in bytes and in letters differ",
+  ...Array.from({ length: 3000 }, (_, i) => `function late${i}(x) { return "số ${i}: " + (x + ${i}); }`),
+  "function oh() {\n  return null.x;\n}",
+  "function none() { return window.nothing.at.all(); }",
+  "function where() { try { oh(); } catch (e) { return e.stack; } }",
+  "function what() { try { document.nothing(); } catch (e) { return e.message; } }",
+].join("\n");
+const picture = Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * 7) & 255));
+const large = (n) => Buffer.alloc(10_000_000, `body ${n} `);
+const server = createServer((q, r) => {
+  const kind = q.url.endsWith(".js") ? "text/javascript" : q.url.startsWith("/bytes") ? "image/x-none" : "text/html";
+  r.setHeader("content-type", kind);
+  if (q.url === "/a.js") { r.setHeader("content-encoding", "gzip"); r.setHeader("cache-control", "max-age=1000"); return r.end(gzipSync(script)); }
+  if (q.url === "/bytes") return r.end(picture);
+  if (q.url.startsWith("/large")) return r.end(large(q.url.slice(6)));
+  r.end(`<!doctype html><meta charset=utf-8><title>${q.url}</title><script src=/a.js></script>`);
+}).listen(0, "127.0.0.1");
+await new Promise((d) => server.on("listening", d));
+const site = `http://127.0.0.1:${server.address().port}`;
+
+const cases = {
+  async "bodies come back"(c) {
+    const p = await c.page(); await p.send("Network.enable"); await p.send("Page.navigate", { url: site + "/" }); await until(() => p.run("typeof what === 'function'"), "the script");
+    const id = (path) => c.events.findLast((e) => e.method === "Network.responseReceived" && e.params.response.url === site + path).params.requestId;
+    const body = async (path) => { const { body, base64Encoded } = await p.send("Network.getResponseBody", { requestId: id(path) }).catch((e) => { throw new Error(`${path}: ${e.message}`); }); return Buffer.from(body, base64Encoded ? "base64" : "utf8"); };
+    await p.run("fetch('/bytes').then((r) => r.arrayBuffer()).then((b) => b.byteLength)");
+    check((await body("/a.js")).equals(Buffer.from(script)), "the script"); check((await body("/bytes")).equals(picture), "the bytes"); check((await body("/")).includes("<title>/</title>"), "the page");
+    // More than there is room for: the oldest go, the others stay as they are.
+    for (let i = 0; i < 9; i++) same(await p.run(`fetch("/large${i}").then((r) => r.arrayBuffer()).then((b) => b.byteLength)`), 10_000_000, "the length");
+    for (let i = 4; i < 9; i++) check((await body(`/large${i}`)).equals(large(i)), `large body ${i}`);
+    check((await p.raw("Network.getResponseBody", { requestId: id("/large0") })).error, "the oldest is still there"); check((await p.raw("Network.getResponseBody", { requestId: "none" })).error, "a body for nobody");
+  },
+  async "texts of scripts come back"(c) {
+    const p = await c.page(site + "/"); await until(() => p.run("typeof what === 'function'"), "the script");
+    const sources = async () => (await p.send("Cyclops.getMemory")).pages[0].parts.find((x) => x.name === "sources").bytes;
+    const other = await c.page(site + "/"); await until(() => other.run("typeof what === 'function'"), "the other script"); const [where, what] = [await other.run("where()"), await other.run("what()")];
+    check((await sources()) > script.length, "the text is not there at first");
+    for (let round = 0; round < 3; round++) {
+      await p.send("HeapProfiler.collectGarbage"); check((await sources()) < script.length / 2, `round ${round}: ${await sources()} bytes of text at rest`);
+      same(await p.run(`late${round}(1)`), `số ${round}: ${1 + round}`, "a function that was never called"); same(await p.run(`String(late${900 + round})`), script.split("\n")[901 + round], "its text");
+    }
+    await p.send("HeapProfiler.collectGarbage"); same(await p.run("where()"), where, "the place of an error"); await p.send("HeapProfiler.collectGarbage"); same(await p.run("what()"), what, "what an error says");
+    await p.send("Page.navigate", { url: site + "/other" }); await until(() => p.run("document.title === '/other' && typeof late7 === 'function' && late7(1)"), "the next page");
+  },
+};
+
+let bad = 0;
+const dir = mkdtempSync(join(tmpdir(), "cyclops-files-"));
+for (const more of [[], ["--profile-dir", dir]]) {
+  const b = await start(...more), c = await connect(b.url);
+  for (const [name, run] of Object.entries(cases)) {
+    const title = `${name}${more.length ? ", with a profile" : ""}`;
+    try { await run(c); console.log(`ok   ${title}`); } catch (e) { bad++; console.log(`BAD  ${title}: ${e.message.slice(0, 300)}`); }
+  }
+  c.raw("Browser.close"); await b.ended;
+}
+// Nobody else may find them: they have no name.
+const left = [...readdirSync(dir), ...readdirSync(join(dir, "cache"))].filter((x) => x.endsWith(".tmp"));
+if (left.length) { bad++; console.log(`BAD  files are left: ${left}`); }
+rmSync(dir, { recursive: true }); server.close(); process.exit(bad ? 1 : 0);

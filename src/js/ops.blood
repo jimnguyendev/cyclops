@@ -349,6 +349,7 @@ pub struct Program {
     fixed_marks: Vec<Mark> = []
     pub sources: Vec<Source> = []
     pub evals: Vec<EvalSite> = []
+    shelves: Vec<Shelf> = []
 }
 
 /// How a variable that the code of `eval` sees relates to the function that calls it.
@@ -384,5 +385,6 @@ pub struct EvalSite {
 }
 
 /// `lines` is where each line starts, once somebody asked. The parts of the prelude have no text
-/// here: it is in the program, see `Program.fill_text`.
-pub struct Source { pub text: Vec<u8>, pub url: str, pub lines: Vec<u32> = [], notes: Notes = Notes {} }
+/// here: it is in the program, see `Program.fill_own`. Other texts can be at `kept_at` instead, see
+/// `shelf.blood`.
+pub struct Source { pub text: Vec<u8>, pub url: str, pub lines: Vec<u32> = [], notes: Notes = Notes {}, kept_at: u64 = 0, kept_len: u64 = 0 }

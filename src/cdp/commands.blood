@@ -377,7 +377,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
         "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
         "HeapProfiler.collectGarbage" => {
-            if b.targets[i].tab.vm.is_idle() { b.targets[i].tab.vm.tidy() }
+            if b.targets[i].tab.vm.is_idle() { b.targets[i].tab.tidy(b.shared.net.cache) }
             let _ = std.mem.trim_heap()
         },
         // Our own: where the memory is, in numbers only.
@@ -494,7 +494,7 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
         },
         "Network.getResponseBody" | "Network.getRequestPostData" => {
             let name = need(params, "requestId")?
-            return .Yes(b.body_json(i, name)?)
+            return .Yes(b.body_json(name)?)
         },
         "Network.getCookies" => {
             let urls = cyclops.page.strings(params, "urls")
@@ -544,14 +544,10 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
     .Yes(DONE)
 }
 
-priv fn Browser.body_json(b: Browser, i: u64, name: str) -> str fails { Refused } {
-    for kept in b.targets[i].tab.bodies {
-        if kept.0 != name { continue }
-        let .Some(bytes) = cyclops.net.unpack(kept.1.bytes, kept.1.how) else { break }
-        if std.bytes.is_valid_utf8(bytes) { return "{\"body\":${q(std.text.from_utf8_lossy(bytes))},\"base64Encoded\":false}" }
-        return "{\"body\":\"${std.enc.base64_str(bytes, .Standard)}\",\"base64Encoded\":true}"
-    }
-    fail Refused { code: SERVER, message: "No resource with given identifier found" }
+priv fn Browser.body_json(b: Browser, name: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let .Some(bytes) = b.shared.drawer.find(name) else { fail Refused { code: SERVER, message: "No resource with given identifier found" } }
+    if std.bytes.is_valid_utf8(bytes) { return "{\"body\":${q(std.text.from_utf8_lossy(bytes))},\"base64Encoded\":false}" }
+    "{\"body\":\"${std.enc.base64_str(bytes, .Standard)}\",\"base64Encoded\":true}"
 }
 
 /// `{"a": "b"}` as pairs.
@@ -648,7 +644,7 @@ priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: s
             return .Yes(DONE)
         },
         "Fetch.continueWithAuth" => return .Yes(DONE),
-        "Fetch.getResponseBody" => return .Yes(b.body_json(i, need(params, "requestId")?)?),
+        "Fetch.getResponseBody" => return .Yes(b.body_json(need(params, "requestId")?)?),
         _ => {},
     }
     let name = need(params, "requestId")?
