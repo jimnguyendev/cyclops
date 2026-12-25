@@ -22,7 +22,51 @@ pub fn Vm.is_idle(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 }
 /// Looks for garbage while nothing runs.
 pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
     vm.collect()
+    vm.shorten()
     vm.gc_at = next_look(vm.memory)
+}
+
+/// Gives back the room at the end of the lists that nothing in use needs. A list never gets shorter
+/// by itself, and one moment in which a script makes a million objects is enough to make it long.
+fn Vm.shorten(mut vm: Vm) {
+    let n = first_of_tail(vm.free_objects, vm.objects.len())
+    if n * 4 < vm.objects.cap() * 3 {
+        vm.objects.truncate(n)
+        fit(mut vm.objects)
+        vm.free_objects.retain { id => id.to_u64() < n }
+        fit(mut vm.free_objects)
+    }
+    n = first_of_tail(vm.free_strings, vm.strings.len())
+    if n * 4 < vm.strings.cap() * 3 {
+        vm.strings.truncate(n)
+        fit(mut vm.strings)
+        vm.free_strings.retain { id => id.to_u64() < n }
+        fit(mut vm.free_strings)
+    }
+    n = first_of_tail(vm.free_cells, vm.cells.len())
+    if n * 4 < vm.cells.cap() * 3 {
+        vm.cells.truncate(n)
+        fit(mut vm.cells)
+        vm.marks.truncate(n)
+        fit(mut vm.marks)
+        vm.free_cells.retain { id => id.to_u64() < n }
+        fit(mut vm.free_cells)
+    }
+}
+
+/// From where on all numbers up to `len` are free. `free` goes from the highest to the lowest.
+priv fn first_of_tail(free: Vec<u32>, len: u64) -> u64 {
+    let n = len
+    for id in free { if id.to_u64() + 1 == n { n -= 1 } else { break } }
+    n
+}
+
+/// Moves a list to where it has hardly more room than it needs.
+priv fn fit<T: std.Storable>(mut list: Vec<T>) {
+    let old = std.mem.take(mut list)
+    list = Vec.with_capacity(old.len() + old.len() / 16)
+    old.reverse()
+    while old.try_pop() is .Some(x) { list.push(move x) }
 }
 
 /// The parts of a page: name, how many there are, and about how many bytes they take, with the room
@@ -30,14 +74,17 @@ pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
 pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
     let parts: Vec<(str, u64, u64)> = []
     let (slots, items) = (0u64, 0u64)
+    let (named, numbered) = (0u64, 0u64)
     for o in vm.objects {
+        named += o.slots.len()
+        numbered += o.items.len()
         slots += o.slots.cap() * 16
         items += o.items.cap() * 16
     }
     parts.push(("objects", vm.objects.len(), vm.objects.cap() * std.mem.size_of<Object>()))
     parts.push(("free objects", vm.free_objects.len(), vm.free_objects.cap() * 4))
-    parts.push(("properties", 0, slots))
-    parts.push(("elements", 0, items))
+    parts.push(("properties", named, slots))
+    parts.push(("elements", numbered, items))
     let bytes: u64 = 0
     for s in vm.strings { bytes += s.text.room() }
     parts.push(("strings", vm.strings.len(), vm.strings.cap() * std.mem.size_of<StringCell>()))

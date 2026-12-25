@@ -315,6 +315,11 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
         }
         if !is_spent[i] { vm.free_objects.push(i.to_u32()) }
     }
+    // The next one made gets the lowest number. So the end of each list stays free, see `Vm.shorten`,
+    // and what is made together lies together.
+    vm.free_strings.reverse()
+    vm.free_cells.reverse()
+    vm.free_objects.reverse()
     vm.bulk = bulk
     vm.memory = memory + bulk + vm.sweep_wasm(m)
     vm.live = vm.memory
