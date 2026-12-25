@@ -1,24 +1,28 @@
-// Objects that machine code makes and fills: properties by the names that arrays and functions keep for
-// themselves, holes, objects that nothing may be added to, and `instanceof` while prototypes change.
-const out = [];
-function Big(n) { this.sign = n < 0; this.words = null; this.length = 0; if (n !== null) { this.words = new Array(3); for (let i = 0; i < 3; i++) this.words[i] = n + i; this.length = 3; } }
-Big.prototype.trim = function () { while (this.length > 1 && this.words[this.length - 1] % 4 === 0) this.length--; return this; };
-let a = 0; for (let i = 0; i < 6000; i++) { const b = new Big(i % 9 === 8 ? null : i); if (b.words) b.trim(); a = (a * 7 + b.length + (b.words ? b.words[1] : 5)) % 1000003; } out.push(a);
-// Arrays, functions and plain objects can all have a shape without names.
-const setLength = (o, n) => { o.length = n; return o.length; }; let l = 0; const f = function (x, y) {};
-for (let i = 0; i < 6000; i++) { const o = i % 5 === 3 ? [1, 2, 3, 4] : i % 11 === 10 ? f : {}; l += setLength(o, i % 3) + Object.keys(o).length * 10 + (Array.isArray(o) ? o.join("").length : 0); } out.push(l);
-const addName = (o, v) => { o.name = v; o.prototype = v; return o; }; let k = 0; for (let i = 0; i < 4000; i++) { const o = addName(i % 6 === 5 ? function g() {} : i % 7 === 6 ? [] : {}, i); k += String(o.name).length + (typeof o.prototype === "number" ? 1 : 0) + Object.keys(o).length; } out.push(k);
-// Nothing goes into these, or a setter wants to know.
-const add = (o, v) => { "use strict"; o.extra = v; return o.extra; }; let z = 0; const P = {};
-for (let i = 0; i < 6000; i++) { if (i === 4000) Object.defineProperty(P, "extra", { set(v) { z += v % 5; }, get() { return 3; }, configurable: true }); if (i === 5000) delete P.extra; if (i === 5500) Object.defineProperty(P, "extra", { value: 2, writable: false }); const o = Object.create(P); o.a = 1; if (i % 13 === 12) Object.preventExtensions(o); try { z += add(o, i); } catch (e) { z += e instanceof TypeError ? 10000 : 0; } } out.push(z);
-const many = (n) => { const o = {}; o.a = n; o.b = n + 1; o.c = "x" + n; o.d = null; o.e = [n]; o.f = { n }; o.g = n * 0.5; o.h = undefined; o.i = true; return o; }; let m = 0; for (let i = 0; i < 4000; i++) { const o = many(i); o.b++; m += o.a + o.b + o.c.length + o.e[0] + o.f.n + o.g + (o.i ? 1 : 0) + Object.keys(o).length; } out.push(m);
-// A prototype that gets properties while others look through it.
-let p = 0; for (let i = 0; i < 3000; i++) { const base = {}, o = Object.create(base); base.x = i; const before = o.x; base.y = 2; o.x = 5; p += before + o.x + o.y + (o.w === undefined ? 1 : 0); if (i % 100 === 99) base.w = 1; p += o.w ?? 0; } out.push(p);
-const fill = (list, v) => { for (let i = 0; i < list.length; i++) list[i] = v + i; return list; }; let h = 0;
-for (let i = 0; i < 3000; i++) { const x = new Array(i % 17); if (i % 19 === 18) Object.freeze(x); if (i % 23 === 22) Object.preventExtensions(x); if (i % 29 === 28) x.own = 1; fill(x, i); h += x.reduce((s, y) => s + y, 0) + Object.keys(x).length; } out.push(h);
-let e = 0; for (let i = 0; i < 2000; i++) { try { e += new Array(i % 50 === 49 ? -1 : i % 7).length + new Array().length + new Array(1.0 * (i % 3)).length; } catch (x) { e += x instanceof RangeError ? 100 : 0; } } out.push(e);
-function A() {} function B() {} B.prototype = Object.create(A.prototype); const bound = A.bind(null), odd = { [Symbol.hasInstance]: (v) => v === 3 }; let t = 0;
-for (let i = 0; i < 6000; i++) { if (i === 3000) A.prototype = { late: true }; if (i === 4500) Object.defineProperty(B, Symbol.hasInstance, { value: () => i % 2 === 0 }); const v = i % 6 === 0 ? new A() : i % 6 === 1 ? new B() : i % 6 === 2 ? i : i % 6 === 3 ? null : i % 6 === 4 ? "text" : []; t += (v instanceof A ? 1 : 0) + (v instanceof B ? 10 : 0) + (v instanceof Object ? 100 : 0) + (v instanceof bound ? 1000 : 0) + (v instanceof Array ? 10000 : 0) + (i % 6 === 2 && 3 instanceof odd ? 1 : 0); } out.push(t);
-let w = 0; for (let i = 0; i < 4000; i++) { try { w += ({}) instanceof (i % 100 === 99 ? {} : i % 100 === 98 ? () => 1 : A) ? 1 : 0; } catch (x) { w += 7; } } out.push(w);
-Number.prototype.twice = function () { return this * 2; }; let n = ""; for (let i = 0; i < 4000; i++) { const x = i % 2 ? i : i / 8; n = (x.toString(16) + x.twice() + (x.nothing === undefined) + (255 - i % 9).toString(2)).slice(-40) + n.slice(0, 20); } out.push(n);
-console.log(JSON.stringify(out));
+// Objects that machine code makes by itself, out of dead ones: nothing of the dead may show.
+class Point { constructor(x, y) { this.x = x; this.y = y; } add(o) { return new Point(this.x + o.x, this.y + o.y); } }
+class Wide { constructor(i) { this.a = i; this.b = i + 1; this.c = "s" + i; this.d = null; this.e = undefined; this.f = i / 2; this.g = this; this.h = i; this.i = i; this.j = i; } }
+class Empty {}
+const kept = [], sum = { points: 0, wide: 0, odd: 0 };
+function work(n) {
+  let p = new Point(0, 0); const one = new Point(1, 2);
+  for (let i = 0; i < n; i++) {
+    p = p.add(one);
+    const w = new Wide(i), e = new Empty(), plain = { i, w }, none = {};
+    if (Object.keys(e).length || Object.keys(none).length || "x" in e || none.x !== undefined || e.i !== undefined) sum.odd++;
+    if (Object.getPrototypeOf(none) !== Object.prototype || !(w instanceof Wide) || w instanceof Point) sum.odd++;
+    if (i % 7 === 0) { Object.freeze(e); e.x = 1; if (e.x !== undefined) sum.odd++; } else { e.x = i; if (e.x !== i) sum.odd++; }
+    if (i % 11 === 0) { const child = Object.create(plain); if (child.i !== i || Object.keys(child).length) sum.odd++; plain.late = i; if (child.late !== i) sum.odd++; }
+    if (i % 5 === 0) { const f = function () { return i; }; f.prototype.z = i; if (new f().z !== i) sum.odd++; }
+    if (i % 1000 === 0) kept.push(plain, w, p, e);
+    sum.wide += w.a + w.b + w.j;
+  }
+  return p.x + p.y;
+}
+for (let k = 0; k < 4; k++) sum.points += work(60000);
+let good = 0;
+for (let i = 0; i < kept.length; i += 4) { const [plain, w, p, e] = kept.slice(i, i + 4); if (plain.w === w && w.g === w && w.c === "s" + plain.i && p.y === 2 * p.x && Object.keys(w).join("") === "abcdefghij" && (Object.isFrozen(e) ? e.x === undefined : e.x === plain.i)) good++; }
+console.log(JSON.stringify(sum), kept.length, good);
+// Text and numbers put together.
+let text = 0; const names = new Set();
+for (let i = 0; i < 30000; i++) { const s = "n" + i + (i & 1 ? "ă" : "x") + -i + (i / 8) + (i * 1e6); text = (text * 31 + s.length + s.charCodeAt(s.length - 1)) | 0; names.add("k" + (i % 977)); }
+console.log(text, names.size, "a" + 0 + 10 + 4294967295 + 4294967296 + -0 + 1e21, 5 + "" + 12 + "é" + "€" + 7);

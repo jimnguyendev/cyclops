@@ -9,6 +9,24 @@ namespace cyclops.js
 @derive(Eq, Hash, bind.Pack)
 pub enum Text { Narrow(Vec<u8>), Wide(Vec<u16>) }
 
+/// The digits of a whole number.
+fn Text.of_whole(n: u64) -> Text {
+    let size: u64 = 1
+    let left = n / 10
+    while left > 0 {
+        size += 1
+        left /= 10
+    }
+    let digits: Vec<u8> = Vec.filled(size, '0')
+    left = n
+    while left > 0 {
+        size -= 1
+        digits[size] = '0' + (left % 10).to_u8()
+        left /= 10
+    }
+    .Narrow(move digits)
+}
+
 pub fn Text.len(t: Text) -> u64 {
     match t { .Narrow(b) => b.len(), .Wide(w) => w.len() }
 }

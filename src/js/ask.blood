@@ -89,10 +89,43 @@ fn Grow.ask(mut g: Grow, what: What, a: u64, b: u64, to: Home) {
 @derive(Copy)
 struct Birth { proto: u32, ask: u32, piece: u64 }
 
+/// Bytes that a new object is counted for, with some properties.
+priv const BIRTH_BYTES: u32 = 162
+
 /// Makes a new object for item `i`.
+///
+/// If there is a free one the code takes it. All that has to be written is what `Vm.new_object`
+/// writes, and a dead object has often kept the room for its properties, see `Vm.sweep`.
 fn Grow.bear(mut g: Grow, proto: u32, i: u64) {
     let r = g.int()
+    let map = g.m.map
+    g.c.ldr_x(T0, STATE, (S_FREE_COUNT * 8).to_u32())
+    let has_none = g.c.cbz_x(T0)
+    g.c.ldr_x(T2, STATE, (S_LEFT * 8).to_u32())
+    g.c.subs_i(T2, T2, BIRTH_BYTES)
+    let is_time = g.c.b_when(cyclops.machine.LO)
+    g.c.str_x(T2, STATE, (S_LEFT * 8).to_u32())
+    g.c.sub_i(T0, T0, 1)
+    g.c.str_x(T0, STATE, (S_FREE_COUNT * 8).to_u32())
+    g.c.ldr_x(T1, STATE, (S_FREE * 8).to_u32())
+    g.c.add_shifted(T1, T1, T0, 2)
+    g.c.ldr_w(r, T1, 0)
+    g.c.constant(T0, map.stride.to_u64())
+    g.c.madd_x(T1, r, T0, OBJECTS)
+    g.c.constant(T0, proto.to_u64())
+    g.c.str_w(T0, T1, map.proto)
+    g.c.constant(T0, SHAPE_EMPTY.to_u64())
+    g.c.str_w(T0, T1, map.shape)
+    for (at, value) in [(map.class, map.plain), (map.item_flags, OPEN.to_u32()), (map.is_extensible, 1), (map.is_finished, 0)] {
+        g.c.constant(T0, value.to_u64())
+        g.c.strb(T0, T1, at)
+    }
+    let done = g.c.b()
+    let slow = g.c.here()
+    g.c.aim(has_none, slow)
+    g.c.aim(is_time, slow)
     g.ask(.Object(proto, 0), i, i, .Int(r))
+    g.c.aim(done, g.c.here())
     if g.m.births.len() >= 64 { g.m.births.clear() }
     g.m.births.push(Birth { proto, ask: (g.m.asks.len() - 1).to_u32(), piece: g.origin })
     g.x.items[i] = Item { proto, shape: SHAPE_EMPTY, ..item_of(.Thing, .Int(r), .Unset) }

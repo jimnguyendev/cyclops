@@ -22,6 +22,7 @@ pub fn Vm.is_idle(vm: Vm) -> bool { vm.frames.is_empty() && vm.no_gc == 0 }
 /// Looks for garbage while nothing runs.
 pub fn Vm.tidy(mut vm: Vm) needs { Cpu } {
     vm.collect()
+    for id in vm.free_objects { vm.objects[id.to_u64()].slots = [] }
     vm.shorten()
     vm.gc_at = next_look(vm.memory)
 }

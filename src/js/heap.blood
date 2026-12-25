@@ -334,6 +334,12 @@ pub fn Vm.concat(mut vm: Vm, a: u32, b: u32) -> u32 fails { Throw } {
     }
     vm.flatten(a)
     vm.flatten(b)
+    if vm.strings[a.to_u64()].text is .Narrow(first) && vm.strings[b.to_u64()].text is .Narrow(second) {
+        let both: Vec<u8> = Vec.with_capacity((x + y).to_u64())
+        both.append_copy(first)
+        both.append_copy(second)
+        return vm.new_string(.Narrow(move both))
+    }
     let out = Units.new()
     out.push_text(vm.strings[a.to_u64()].text)
     out.push_text(vm.strings[b.to_u64()].text)
@@ -421,7 +427,8 @@ fn Vm.new_object_for(mut vm: Vm, proto: u32, room: u32) -> u32 {
     let id = vm.new_object(.Plain, proto)
     if room > 0 {
         vm.memory += VALUE_BYTES * room.to_u64()
-        vm.objects[id.to_u64()].slots = Vec.with_capacity(room.to_u64())
+        // One that was used before can have room.
+        if vm.objects[id.to_u64()].slots.cap() < room.to_u64() { vm.objects[id.to_u64()].slots = Vec.with_capacity(room.to_u64()) }
     }
     id
 }

@@ -219,6 +219,9 @@ fn Vm.mark_object(vm: Vm, mut m: Marks, o: u64) {
     }
 }
 
+/// So many properties of a dead object keep their room.
+priv const KEPT_ROOM: u64 = 8
+
 /// Empties what was not marked and counts what is left.
 fn Vm.sweep(mut vm: Vm, m: Marks) {
     let memory: u64 = 0
@@ -310,7 +313,9 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
                 vm.epoch += 1
                 vm.objects[i].is_parent = false
             }
-            vm.objects[i].slots = []
+            // The next object here needs the same again. To free it and to ask for it takes longer
+            // than all else that has to be done for a small object.
+            if vm.objects[i].slots.cap() <= KEPT_ROOM { vm.objects[i].slots.clear() } else { vm.objects[i].slots = [] }
             vm.objects[i].items = []
         }
         if !is_spent[i] { vm.free_objects.push(i.to_u32()) }

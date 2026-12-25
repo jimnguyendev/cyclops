@@ -59,6 +59,7 @@ pub fn Vm.to_string(mut vm: Vm, value: Value) -> u32 needs { Cpu } fails { Throw
         },
         .Number(n) => {
             if n >= 0.0 && n < 10.0 && n.to_u32().to_f64() == n { return vm.chars[n.to_u64() + 48] }
+            if n >= 0.0 && n < 4.0e9 && n.to_u32().to_f64() == n { return vm.new_string(Text.of_whole(n.to_u64())) }
             vm.new_string(Text.of_str(number_to_text(n)))
         },
         .Bool(b) => vm.new_string(Text.of_str(if b { "true" } else { "false" })),
