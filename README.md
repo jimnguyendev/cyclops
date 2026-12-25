@@ -12,7 +12,6 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
 
 <p align="center">
   <a href="https://github.com/jimnguyendev/cyclops/releases/latest"><img src="https://img.shields.io/github/v/release/jimnguyendev/cyclops" alt="Release"></a>
-  <a href="https://github.com/jimnguyendev/cyclops/actions/workflows/build.yml"><img src="https://github.com/jimnguyendev/cyclops/actions/workflows/build.yml/badge.svg?branch=main" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
