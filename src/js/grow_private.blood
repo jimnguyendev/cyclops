@@ -1,0 +1,61 @@
+/// Machine code for `this.#name`.
+///
+/// A private field is a property whose name no script can say. A class in a function is another class with other names at each turn; there the name
+/// comes from a variable, and `TakePrivate` puts it aside for the instruction that follows.
+namespace cyclops.js
+
+/// Does `op`, which is about the private name `key` and has its object on top, or below a value.
+fn Vm.grow_private(mut vm: Vm, mut g: Grow, op: Op, key: u32, next: u32) -> bool needs { Cpu } {
+    if key == NONE { return g.stop() }
+    let h = g.height()
+    let i = if op is .SetPrivate(_) { h - 2 } else { h - 1 }
+    if !g.look_at(i) { return g.pause() }
+    if g.x.items[i].kind != Kind.Thing { return g.stop() }
+    let .Object(id) = g.x.items[i].hint else { return g.pause() }
+    let o = id.to_u64()
+    if vm.objects[o].class is .Proxy { return g.stop() }
+    if op is .HasPrivate(_) {
+        if vm.spot(o, key) is .None { return g.stop() }
+        g.load(i)
+        g.expect_shape(i, vm.objects[o].names.shape)
+        g.x.items[i] = truth_item(true)
+        g.x.pc = next
+        return true
+    }
+    // Methods are in the prototype. It is an error if there is nothing at all.
+    let place = vm.look_up(id, key) ?? return g.stop()
+    if place.holder == NONE { return g.stop() }
+    match op {
+        .GetPrivate(_) | .GetPrivateKeep(_) => {
+            let keeps = op is .GetPrivateKeep(_)
+            if place.flags & ACCESSOR != 0 { return vm.grow_getter(mut g, i, key, keeps, next) ?? g.stop() }
+            let item = vm.grow_field(mut g, i, key) ?? return g.pause()
+            if keeps { g.x.items.push(item) } else { g.x.items[i] = item }
+        },
+        .SetPrivate(_) => {
+            if place.holder != HERE || place.flags & (ACCESSOR | WRITABLE) != WRITABLE { return g.stop() }
+            if !vm.grow_put_field(mut g, i, key) { return g.pause() }
+            g.move_item(h - 1, i)
+            g.x.items.truncate(h - 1)
+        },
+        _ => return g.stop(),
+    }
+    g.x.pc = next
+    true
+}
+
+/// The same with the name on top, for the instruction at `pc`.
+fn Vm.grow_taken_private(mut vm: Vm, mut g: Grow, pc: u32) -> bool needs { Cpu } {
+    let top = g.height() - 1
+    if !g.look_at(top) { return g.pause() }
+    let .Symbol(atom) = g.x.items[top].hint else { return g.pause() }
+    if g.x.items[top].kind != Kind.Symbol { return g.stop() }
+    if !g.x.items[top].is_constant() {
+        let r = g.int_of(top)
+        g.c.constant(T0, atom.to_u64())
+        g.c.cmp_w(r, T0)
+        g.check(cyclops.machine.NE)
+    }
+    g.x.items.truncate(top)
+    vm.grow_private(mut g, vm.first_op(pc.to_u64()), atom, pc + 1)
+}

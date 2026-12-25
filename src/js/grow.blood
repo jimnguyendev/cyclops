@@ -51,7 +51,7 @@ struct Exit {
 }
 
 /// What is left to do at an exit whose code has put all values into their slots by itself.
-struct Down { pc: u32, done: u32, height: u32, levels: Vec<Running> }
+struct Down { pc: u32, done: u32, height: u32, levels: Vec<Running>, tries: Vec<Try> }
 
 const NO_EXIT: Exit = Exit { way: .Branch, context: 0, at: 0, hits: 0, next: NONE, height: 0, down: NONE, taken: 0 }
 
@@ -585,7 +585,7 @@ fn write_down(move m: Made, id: u64, move x: Context) -> Made needs { Cpu } {
     if m.space.used + 2 * MAX_PIECE > m.space.len { return move m }
     let m = move m
     m.exits[id].down = m.downs.len().to_u32()
-    m.downs.push(Down { pc: x.pc, done: x.done, height: x.items.len().to_u32(), levels: x.levels.clone() })
+    m.downs.push(Down { pc: x.pc, done: x.done, height: x.items.len().to_u32(), levels: x.levels.clone(), tries: x.tries.clone() })
     let g = new_piece(move m, move x, NONE, no_context())
     for i in 0..g.height() { g.put_down(i) }
     g.c.constant(T1, id)

@@ -48,6 +48,12 @@ enum What {
     Get(u32),
     /// `a[b] =` this item, which has this number.
     Put(Item, u32),
+    /// `a.key = b`.
+    PutNamed(u32),
+    /// Whether the name `b` is still in the object `a`. If not that is a no.
+    StillThere,
+    /// `a in b`.
+    In,
     /// Calls a function of the machine, whose `this` lies at `a`. The answer goes there.
     Native(Native, u32),
     /// The same for `new`, whose target lies at `a` and is the function itself.
@@ -182,16 +188,26 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
             m.state[S_EPOCH] = vm.epoch.to_u64()
             return true
         },
+        .PutNamed(key) => {
+            if !vm.put_named_quietly(a, key, b) { return false }
+            m.state[S_EPOCH] = vm.epoch.to_u64()
+            return true
+        },
+        .StillThere => if vm.has_quietly(a, b) is .Some(true) { .Bool(true) } else { return false },
+        .In => .Bool(vm.has_quietly(b, a) ?? return false),
         .Native(native, argc) => {
             if native is .Array(f) && f != ArrayFn.IsArray && vm.usual_array(a).is_none() { return false }
             // The arguments are in their slots.
             let at = low + ask.a_at
             if native is .Dom(f) && !vm.is_known_step(f, vm.stack.at[at + 2]) { return false }
-            if native is .Object(f) && f != ObjectFn.Is {
+            if native is .Object(f) && f != ObjectFn.Is && f != ObjectFn.ToString {
                 let whose = if f is .HasOwnProperty | .PropertyIsEnumerable { a } else { vm.stack.at[at + 2] }
                 let is_fine = if f == ObjectFn.SetPrototypeOf { whose is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy) } else { vm.is_frank(whose) }
                 if !is_fine { return false }
             }
+            if native is .Data(.RegexExec) && !vm.is_calm_regex(a) { return false }
+            if native is .Data(.RegexReplace) && !vm.is_calm_regex(vm.stack.at[at + 2]) { return false }
+            if native is .Object(.ToString) && !vm.has_plain_tag(a) { return false }
             vm.stack.top = at + 2 + argc.to_u64()
             let done: Result<Value, Throw> = try vm.native(native, a, Args { from: at + 2, len: argc.to_u64() }, NONE)
             match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
@@ -201,6 +217,7 @@ fn Vm.answer(mut vm: Vm, mut m: Made, ask: Ask, low: u64) -> bool needs { Cpu } 
         .New(native, argc) => {
             let .Object(target) = a else { return false }
             let at = low + ask.a_at
+            if native is .Data(.NewTyped(_)) && argc == 3 && !vm.is_buffer(vm.stack.at[at + 2]) { return false }
             vm.stack.top = at + 2 + argc.to_u64()
             let done: Result<Value, Throw> = try vm.native(native, .Undefined, Args { from: at + 2, len: argc.to_u64() }, target)
             match done { .Ok(value) => vm.stack.at[at] = value, .Err(_) => return false }
@@ -310,12 +327,34 @@ fn Vm.grow_mixed(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool nee
     true
 }
 
+/// Whether an object or one that it inherits from has names that are numbers.
+priv fn Vm.has_numbered(vm: Vm, id: u32) -> bool {
+    let at = id
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy { return true }
+        for name in vm.names(at.to_u64()) { if name.0 & INDEX_BIT != 0 { return true } }
+        at = vm.objects[at.to_u64()].proto
+    }
+    false
+}
+
 /// `text[i]`, or the number of that character.
 fn Vm.grow_letter(vm: Vm, mut g: Grow, text: u64, key: u64, is_number: bool) -> Option<Item> {
     if !g.look_at(text) || !g.look_at(key) { return .None }
     let .String(s) = g.x.items[text].hint else { return .None }
     let .Number(n) = g.x.items[key].hint else { return .None }
-    if !(n >= 0.0 && n < vm.strings[s.to_u64()].len.to_f64()) { return .None }
+    if !(n >= 0.0) || std.f64.trunc(n) != n { return .None }
+    if n >= vm.strings[s.to_u64()].len.to_f64() {
+        // Behind the end there is nothing, as long as nobody gives all strings numbers for names.
+        if is_number || !g.x.items[key].is_number() || vm.has_numbered(vm.protos[PROTO_STRING]) { return .None }
+        vm.grow_epoch(mut g)
+        let index = g.index_of(key)
+        let size = g.int()
+        g.ask(.Length, text, text, .Int(size))
+        if index.1 { g.c.cmp_x(index.0, size) } else { g.c.cmp_w(index.0, size) }
+        g.turn(cyclops.machine.LO)
+        return .Some(missing_item())
+    }
     let r = g.int()
     g.ask(if is_number { .Unit } else { .Letter }, text, key, .Int(r))
     .Some(item_of(if is_number { .Int } else { .Text }, .Int(r), .Unset))
@@ -327,15 +366,64 @@ fn Vm.grow_letter(vm: Vm, mut g: Grow, text: u64, key: u64, is_number: bool) -> 
 /// `length` only now, as a function does.
 priv fn Vm.is_frank(vm: Vm, value: Value) -> bool { value is .Object(o) && !(vm.objects[o.to_u64()].class is .Proxy | .Function { .. }) }
 
+/// Whether `Object.prototype.toString` can say what this is without running a script.
+priv fn Vm.has_plain_tag(mut vm: Vm, value: Value) -> bool {
+    match value {
+        .Undefined | .Null => true,
+        .Object(_) => !(vm.get_named_quietly(value, S_TO_STRING_TAG) is .Unset),
+        .String(_) | .Number(_) | .Bool(_) => !(vm.get_named_quietly(.Object(vm.proto_of(value)), S_TO_STRING_TAG) is .Unset),
+        _ => false,
+    }
+}
+
+/// `key in object`, if that needs no script.
+fn Vm.has_quietly(mut vm: Vm, object: Value, key: Value) -> Option<bool> needs { Cpu } {
+    let .Object(id) = object else { return .None }
+    if key is .Object(_) { return .None }
+    let at = id
+    while at != NONE {
+        if vm.objects[at.to_u64()].class is .Proxy | .Function { .. } { return .None }
+        at = vm.objects[at.to_u64()].proto
+    }
+    let done: Result<bool, Throw> = try vm.has_value(id, key)
+    if done is .Ok(yes) { .Some(yes) } else { .None }
+}
+
+priv fn Vm.has_value(mut vm: Vm, id: u32, key: Value) -> bool needs { Cpu } fails { Throw } {
+    let k = vm.to_key(key)?
+    vm.has(id, k)?
+}
+
+priv fn Vm.is_buffer(vm: Vm, value: Value) -> bool { value is .Object(id) && (vm.objects[id.to_u64()].class is .Buffer(_)) }
+
+/// Whether a regular expression can note where it stopped without running a script.
+priv fn Vm.is_calm_regex(vm: Vm, value: Value) -> bool {
+    let .Object(id) = value else { return false }
+    let o = id.to_u64()
+    if !(vm.objects[o].class is .RegExp(_)) { return false }
+    let place = vm.spot(o, A_LAST_INDEX) ?? return false
+    place.flags & (ACCESSOR | WRITABLE) == WRITABLE && (vm.objects[o].slots[place.slot.to_u64()] is .Number(_))
+}
+
 /// Whether a call with these arguments does its work without ever running a script.
-priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
+priv fn Vm.is_quiet(mut vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
+    // Without objects, which can have a `toString`. A symbol is good as a key, but not as text.
+    let are_keys = true
     let are_plain = true
-    for i in at + 2..items.len() { if items[i].kind == Kind.Thing || items[i].kind == Kind.Any || items[i].kind == Kind.Cell || items[i].kind == Kind.Unset { are_plain = false } }
+    // All but the first.
+    let are_plain_after = true
+    for i in at + 2..items.len() {
+        if items[i].kind == Kind.Thing || items[i].kind == Kind.Any || items[i].kind == Kind.Cell || items[i].kind == Kind.Unset { are_keys = false }
+        if !are_keys || items[i].kind == Kind.Symbol { are_plain = false }
+        if i > at + 2 && (items[i].kind == Kind.Thing || items[i].kind == Kind.Any || items[i].kind == Kind.Symbol) { are_plain_after = false }
+    }
     match native {
         .Math(_) => are_plain,
         .String(f) => match f {
             .FromCharCode => are_plain,
-            .New | .FromCodePoint | .ToString | .Normalize | .LocaleCompare | .Split | .Replace | .IteratorStep | .BadUnit => false,
+            // `String(x)`; what has to become an object comes by way of `new`.
+            .New => are_plain && items.len() == at + 3,
+            .FromCodePoint | .ToString | .Normalize | .LocaleCompare | .Split | .Replace | .IteratorStep | .BadUnit => false,
             _ => are_plain && items[at].kind == Kind.Text,
         },
         .Number(f) => match f { .ParseInt | .ParseFloat | .IsNaN | .IsFinite => are_plain, .ToString => are_plain && items[at].is_number(), _ => false },
@@ -348,18 +436,26 @@ priv fn Vm.is_quiet(vm: Vm, native: Native, items: Vec<Item>, at: u64) -> bool {
         },
         .Object(f) => match f {
             .SetPrototypeOf => items.len() == at + 4 && items[at + 2].kind == Kind.Thing && (items[at + 3].kind == Kind.Thing || items[at + 3].kind == Kind.Null),
-            .HasOwnProperty | .PropertyIsEnumerable => items.len() == at + 3 && are_plain && vm.is_frank(items[at].hint),
+            .HasOwnProperty | .PropertyIsEnumerable => items.len() == at + 3 && are_keys && vm.is_frank(items[at].hint),
             .HasOwn => items.len() == at + 4 && items[at + 3].kind != Kind.Thing && vm.is_frank(items[at + 2].hint),
+            .GetDescriptor => items.len() == at + 4 && items[at + 3].kind != Kind.Thing && vm.is_frank(items[at + 2].hint),
             .Keys | .GetPrototypeOf => items.len() == at + 3 && vm.is_frank(items[at + 2].hint),
             .Is => items.len() == at + 4,
+            .ToString => vm.has_plain_tag(items[at].hint),
             _ => false,
         },
         // Any value can be a key, and is not asked anything.
         .Data(f) => match f {
+            .WeakSet => items.len() == at + 5 && items[at + 2].kind == Kind.Thing,
             .MapGet | .MapHas | .MapSet | .MapDelete | .MapSize | .SetAdd | .SetHas | .SetDelete | .SetSize => items[at].kind == Kind.Thing,
-            .WeakGet | .WeakHas => true,
+            .WeakGet | .WeakHas | .RegexSource | .RegexFlags | .TypedInfo => true,
+            // The first is a buffer or a typed array, or it is an error.
+            .TypedFind | .ReadBytes | .WriteBytes => are_plain_after,
+            .RegexExec => items.len() == at + 3 && items[at + 2].kind == Kind.Text,
+            .RegexReplace => items.len() == at + 5 && items[at + 3].kind == Kind.Text && items[at + 4].kind == Kind.Text,
             _ => false,
         },
+        .Host(.IsClass) => items.len() == at + 4 && items[at + 3].kind == Kind.Text,
         .Dom(f) => items.len() > at + 2 && items[at + 2].kind == Kind.Thing && match f {
             .Kind | .Name | .Space | .Data | .Parent | .First | .Last | .Next | .Prev | .Content => items.len() == at + 3,
             .Attr | .HasAttr => items.len() == at + 4 && items[at + 3].kind == Kind.Text,
@@ -384,7 +480,7 @@ priv fn Vm.is_known_step(vm: Vm, f: DomFn, from: Value) -> bool {
 }
 
 /// Calls a function of the machine with the arguments in their slots.
-fn Vm.grow_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bool {
+fn Vm.grow_native(mut vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bool {
     let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
     for i in at..g.height() { if !g.look_at(i) && !(native is .Array(_)) { return g.pause() } }
     if !vm.is_quiet(native, g.x.items, at) { return g.stop() }
@@ -407,6 +503,8 @@ fn Vm.grow_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -> bo
     // Only what an array has in it can be different now, and nothing but `wrote` remembers that.
     g.wrote.clear()
     if native is .Object(.SetPrototypeOf) { g.forget_parents() }
+    // The key gets a property that no script sees.
+    if native is .Data(.WeakSet) { g.forget_shapes() }
     g.x.items.truncate(at)
     g.x.items.push(NOWHERE)
     true
@@ -417,7 +515,7 @@ fn Vm.grow_new_native(vm: Vm, mut g: Grow, native: Native, at: u64, argc: u64) -
     let .Object(id) = g.x.items[at + 1].hint else { return g.pause() }
     for i in at..g.height() { if !g.look_at(i) { return g.pause() } }
     let is_simple = match native {
-        .Data(.NewTyped(_)) => argc == 1 && g.x.items[at + 2].kind == Kind.Int,
+        .Data(.NewTyped(_)) => (argc == 1 && g.x.items[at + 2].kind == Kind.Int) || (argc == 3 && vm.is_buffer(g.x.items[at + 2].hint) && g.x.items[at + 3].kind == Kind.Int && g.x.items[at + 4].kind == Kind.Int),
         .Data(.NewMap) | .Data(.NewSet) => argc == 0,
         // One number is a length, and a length can be wrong.
         .Array(.New) => argc == 0 || (argc == 1 && g.x.items[at + 2].kind == Kind.Int),

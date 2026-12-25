@@ -30,6 +30,24 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.held.push(value)
             g.x.items.push(item_of(.Text, .Whole(id.to_i64()), value))
         },
+        .Sym(atom) => g.x.items.push(known_symbol(atom)),
+        .PushTry(to) => g.x.tries.push(Try { level: (g.x.levels.len() - 1).to_u32(), pc: to, height: h.to_u32() }),
+        .PopTry => { let _ = g.x.tries.try_pop() },
+        // `finally` is called like a function, with the place to go on at in a variable.
+        .Gosub(s) => g.x.items[base + s.to_u64()] = whole_item(pc.to_i64() + 2),
+        .Ret(s) => {
+            let i = base + s.to_u64()
+            if !g.look_at(i) { return g.pause() }
+            let .Number(n) = g.x.items[i].hint else { return g.pause() }
+            if g.x.items[i].kind != Kind.Int { return g.stop() }
+            if !g.x.items[i].is_constant() {
+                let r = g.int_of(i)
+                g.c.constant(T0, n.to_u64())
+                g.c.cmp_w(r, T0)
+                g.check(cyclops.machine.NE)
+            }
+            g.x.pc = n.to_u32()
+        },
         .Undef => g.x.items.push(missing_item()),
         .Null => g.x.items.push(item_of(.Null, .Whole(0), .Null)),
         .Bool(b) => g.x.items.push(truth_item(b)),
@@ -155,7 +173,7 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             if !g.look_at(h - 1) { return g.pause() }
             let item = g.x.items[h - 1]
             if item.kind == Kind.Thing && !item.is_constant() && !g.expect_class(h - 1) { return g.pause() }
-            let known: Value = match item.kind { .Bool => .Bool(true), .Int | .Double => .Number(0.0), .Undefined => .Undefined, .Null => .Null, .Text | .Thing => item.hint, _ => return g.stop() }
+            let known: Value = match item.kind { .Bool => .Bool(true), .Int | .Double => .Number(0.0), .Undefined => .Undefined, .Null => .Null, .Text | .Symbol | .Thing => item.hint, _ => return g.stop() }
             if known is .Unset { return g.stop() }
             let atom = vm.atoms.of_str(vm.type_of(known))
             let value = vm.atom_value(atom)
@@ -186,7 +204,7 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.x.items[h] = Item { sort: .Code(code), ..item_of(.Thing, .Int(r), .Unset) }
         },
         .ForInKeys(s) => return vm.grow_names(mut g, base + s.to_u64()),
-        .StillThere(s) => return g.still_there(base + s.to_u64() + 3),
+        .StillThere(s) => return vm.grow_still_there(mut g, base + s.to_u64() + 3),
         .Regex(i) => {
             let r = g.int()
             g.x.items.push(missing_item())
@@ -229,6 +247,8 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             let item = vm.grow_field(mut g, h - 1, key) ?? return g.pause()
             g.x.items[h - 1] = item
         },
+        .GetPrivate(key) | .GetPrivateKeep(key) | .SetPrivate(key) | .HasPrivate(key) => return vm.grow_private(mut g, vm.first_op(pc.to_u64()), key, pc + 1),
+        .TakePrivate => return vm.grow_taken_private(mut g, pc + 1),
         .GetFieldKeep(key) => {
             if g.is_wild(pc, h - 1) { return vm.grow_get_named(mut g, h - 1, key, h, pc + 1) }
             if vm.grow_getter(mut g, h - 1, key, true, pc + 1) is .Some(goes_on) { return goes_on }
@@ -259,12 +279,12 @@ fn Vm.grow_op(mut vm: Vm, mut g: Grow) -> bool needs { Cpu } {
             g.x.pc = pc + 2
         },
         .SetField(key) => {
-            if !vm.grow_put_field(mut g, h - 2, key) { return g.pause() }
+            if !vm.grow_put_field(mut g, h - 2, key) && !vm.grow_put_named(mut g, h - 2, key, h - 1) { return g.pause() }
             g.move_item(h - 1, h - 2)
             g.x.items.truncate(h - 1)
         },
         .PutField(key) => {
-            if !vm.grow_put_field(mut g, h - 2, key) { return g.pause() }
+            if !vm.grow_put_field(mut g, h - 2, key) && !vm.grow_put_named(mut g, h - 2, key, h - 1) { return g.pause() }
             g.x.items.truncate(h - 2)
             g.x.pc = pc + 2
         },
@@ -449,6 +469,14 @@ fn Vm.grow_binary(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool ne
     let a = g.x.items[h - 2]
     let b = g.x.items[h - 1]
     if kind == BinaryOp.InstanceOf { return vm.grow_inherits(mut g, next) }
+    if kind == BinaryOp.In {
+        if a.kind == Kind.Thing || b.kind != Kind.Thing { return g.stop() }
+        let found = vm.has_quietly(b.hint, a.hint) ?? return g.stop()
+        let r = g.int()
+        g.ask(.In, h - 2, h - 1, .Int(r))
+        g.c.cmp_wi(r, 0)
+        return vm.grow_test(mut g, cyclops.machine.NE, .Bool(found), next)
+    }
     if !a.is_number() || !b.is_number() { return vm.grow_same(mut g, kind, next) }
     let result: Value = .Unset
     if a.hint is .Number(x) && b.hint is .Number(y) { result = calculate(kind, x, y) }
@@ -626,7 +654,9 @@ fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool need
     let same: Option<bool> = .None
     if is_loose && (is_missing || other_missing) { same = .Some(is_missing && other_missing) }
     else if a.kind != b.kind {
-        if is_loose { return vm.grow_mixed(mut g, kind, next) }
+        // A symbol is like nothing else. An object can become one, but only by a script.
+        let has_symbol = a.kind == Kind.Symbol || b.kind == Kind.Symbol
+        if is_loose && !(has_symbol && a.kind != Kind.Thing && b.kind != Kind.Thing) { return vm.grow_mixed(mut g, kind, next) }
         same = .Some(false)
     } else if is_missing { same = .Some(true) }
     else if a.is_constant() && b.is_constant() && a.hint is .String(x) && b.hint is .String(y) { same = .Some(vm.same_text(x, y)) }
@@ -645,8 +675,9 @@ fn Vm.grow_same(mut vm: Vm, mut g: Grow, kind: BinaryOp, next: u32) -> bool need
     g.c.cmp_w(x, y)
     let equal: Value = .Unset
     match a.kind {
-        .Bool | .Thing => {
+        .Bool | .Symbol | .Thing => {
             match (a.hint, b.hint) {
+                (.Symbol(p), .Symbol(q)) => equal = .Bool((p == q) != is_not),
                 (.Bool(p), .Bool(q)) => equal = .Bool((p == q) != is_not),
                 (.Object(p), .Object(q)) => equal = .Bool((p == q) != is_not),
                 _ => {},
@@ -673,7 +704,7 @@ fn Vm.grow_truth(vm: Vm, mut g: Grow, i: u64) -> Truth {
     let item = g.x.items[i]
     match item.kind {
         .Undefined | .Null => .Always(false),
-        .Thing => .Always(true),
+        .Thing | .Symbol => .Always(true),
         .Bool | .Int => {
             if item.home is .Whole(n) { return .Always(n != 0) }
             let r = g.int_of(i)

@@ -496,6 +496,7 @@ fn Vm.object_text(mut vm: Vm, value: Value) -> Value needs { Cpu } fails { Throw
                 .Date(_) => "Date",
                 .RegExp(_) => "RegExp",
                 .Boxed => match vm.objects[id.to_u64()].items[0] { .String(_) => "String", .Number(_) => "Number", .Bool(_) => "Boolean", _ => "Object" },
+                .Proxy => if vm.is_array(value)? { "Array" } else if vm.is_function(value) { "Function" } else { "Object" },
                 _ => if vm.is_function(.Object(id)) { "Function" } else { "Object" },
             }
         },

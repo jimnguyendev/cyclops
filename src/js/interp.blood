@@ -68,7 +68,7 @@ fn Vm.compile(mut vm: Vm, source: str, is_module: bool, site: u32) -> u32 needs 
 pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: [Value]) -> Value needs { Cpu } fails { Throw } {
     vm.no_gc += 1
     let result: Result<Value, Throw> = try vm.call_open(function, this_, args)
-    vm.no_gc -= 1
+    vm.allow_gc()
     match result { .Ok(value) => value, .Err(e) => fail e }
 }
 
@@ -123,7 +123,7 @@ pub fn Vm.construct(mut vm: Vm, function: Value, args: [Value], new_target: u32)
     vm.nested += 1
     let result: Result<Value, Throw> = try vm.finish_new(args.len, floor)
     vm.nested = nested
-    vm.no_gc -= 1
+    vm.allow_gc()
     vm.stack.truncate(height)
     vm.pc = pc
     vm.base = base
@@ -1050,8 +1050,10 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
                 vm.stack.at[at + 3] = .Number(vm.deletions_for(value).to_f64())
             },
             .StillThere(slot) => {
-                let at = vm.base + slot.to_u64() + 2
-                if vm.stack.at[at + 1] is .Number(n) && n == vm.deletions.to_f64() || vm.is_still_there(vm.stack.at[at], vm.stack.at[vm.stack.len() - 1])? { vm.pc += 1 } else { let _ = vm.pop() }
+                let at = vm.base + slot.to_u64()
+                let is_calm = vm.stack.at[at + 3] is .Number(n) && n == vm.deletions.to_f64()
+                if !is_calm { vm.strike_out(at)? }
+                if is_calm || vm.is_still_there(vm.stack.at[at + 2], vm.stack.at[vm.stack.len() - 1])? { vm.pc += 1 } else { let _ = vm.pop() }
             },
 
             .InitialYield => {
@@ -1461,6 +1463,26 @@ fn Vm.template_object(mut vm: Vm, i: u64) -> Value {
 /// elements in many ways, so there it always looks.
 fn Vm.deletions_for(vm: Vm, value: Value) -> i64 {
     if value is .Object(id) && (vm.objects[id.to_u64()].class is .Array | .Arguments | .Typed { .. }) { -1 } else { vm.deletions.to_i64() }
+}
+
+/// Something was deleted since the loop with these four slots began. If only a few names are left to
+/// visit, takes away what is not there any more, so that the next ones need not be looked for.
+fn Vm.strike_out(mut vm: Vm, at: u64) needs { Cpu } fails { Throw } {
+    let value = vm.stack.at[at + 2]
+    let .Object(list) = vm.stack.at[at] else { return }
+    let .Number(next) = vm.stack.at[at + 1] else { return }
+    let l = list.to_u64()
+    let count = vm.objects[l].items.len()
+    if vm.deletions_for(value) < 0 || count > next.to_u64() + 64 { return }
+    let kept = next.to_u64()
+    for i in kept..count {
+        let name = vm.objects[l].items[i]
+        if !vm.is_still_there(value, name)? { continue }
+        vm.objects[l].items[kept] = name
+        kept += 1
+    }
+    vm.objects[l].items.truncate(kept)
+    vm.stack.at[at + 3] = .Number(vm.deletions.to_f64())
 }
 
 /// Whether nobody has deleted this name since the loop began. A proxy is not asked again.

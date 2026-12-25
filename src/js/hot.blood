@@ -210,7 +210,7 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
         let down = m.exits[id].down.to_u64()
         done = m.downs[down].done.to_u64()
         vm.stack.top = low + m.downs[down].height.to_u64()
-        vm.go_on_at(m.downs[down].pc, m.downs[down].levels, low, is_called)
+        vm.go_on_at(m.downs[down].pc, m.downs[down].levels, m.downs[down].tries, low, is_called)
     } else if m.saved[m.exits[id].context.to_u64()].is_needed {
         let context = m.open(m.exits[id].context)
         done = context.done.to_u64()
@@ -250,7 +250,9 @@ priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
     let is_one = vm.program.codes[frame.code.to_u64()].made <= 1
     items[1] = if is_one { known_object(frame.function) } else { Item { sort: .Code(frame.code), ..item_of(.Thing, .Slot, .Object(frame.function)) } }
     if is_one { let _ = vm.hot.mentioned.insert(frame.function) }
-    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, epoch: 0, done: 0 }, NONE, no_context())
+    let last = (vm.frames.len() - 1).to_u32()
+    let tries: Vec<Try> = [Try { level: 0, pc: h.pc, height: h.height - low.to_u32() } for h in vm.handlers if h.frame == last]
+    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], tries: move tries, items: move items, epoch: 0, done: 0 }, NONE, no_context())
     vm.hot.entries[k].starts.push((if is_one { frame.function } else { NONE }, id))
     .Some(id)
 }
@@ -380,12 +382,16 @@ fn Vm.put_back(mut vm: Vm, x: Context, low: u64, state: Vec<u64>, is_called: boo
         vm.stack.at[low + i] = value
     }
     vm.stack.top = low + x.items.len()
-    vm.go_on_at(x.pc, x.levels, low, is_called)
+    vm.go_on_at(x.pc, x.levels, x.tries, low, is_called)
 }
 
 /// Has the interpreter go on at `pc`, in the functions that machine code was in. `is_called` says that
 /// the interpreter does not know of the first one either.
-fn Vm.go_on_at(mut vm: Vm, pc: u32, levels: Vec<Running>, low: u64, is_called: bool) {
+fn Vm.go_on_at(mut vm: Vm, pc: u32, levels: Vec<Running>, tries: Vec<Try>, low: u64, is_called: bool) {
+    // What the interpreter knows of the first function is from when it was entered.
+    let whose = if is_called { vm.frames.len() } else { vm.frames.len() - 1 }
+    while !vm.handlers.is_empty() && vm.handlers[vm.handlers.len() - 1].frame.to_u64() >= whose { vm.handlers.truncate(vm.handlers.len() - 1) }
+    for t in tries { vm.handlers.push(Handler { frame: whose.to_u32() + t.level, pc: t.pc, height: low.to_u32() + t.height }) }
     let first: u64 = if is_called { 0 } else { 1 }
     for level in first..levels.len() {
         let last = vm.frames.len() - 1

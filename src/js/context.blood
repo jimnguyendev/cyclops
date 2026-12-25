@@ -13,7 +13,7 @@ enum Kind {
     Undefined, Null, Bool,
     /// A whole number, see `Item.bits`.
     Int,
-    Double, Text, Thing, Cell,
+    Double, Text, Symbol, Thing, Cell,
     /// A `let` before its line.
     Unset,
 }
@@ -60,6 +60,7 @@ const NOWHERE: Item = Item { kind: .Any, home: .Slot, bits: 0, sort: .Unsure, sh
 
 fn item_of(kind: Kind, home: Home, hint: Value) -> Item { Item { kind, home, bits: 31, sort: .Unsure, shape: NONE, proto: NONE, hint } }
 fn whole_item(n: i64) -> Item { Item { bits: bits_of(n), ..item_of(.Int, .Whole(n), .Number(n.to_f64())) } }
+fn known_symbol(atom: u32) -> Item { item_of(.Symbol, .Whole(atom.to_i64()), .Symbol(atom)) }
 fn known_object(id: u32) -> Item { item_of(.Thing, .Whole(id.to_i64()), .Object(id)) }
 fn missing_item() -> Item { item_of(.Undefined, .Whole(0), .Undefined) }
 /// A number that is always the same.
@@ -87,6 +88,7 @@ fn seen_kind(value: Value) -> Kind {
         .Bool(_) => .Bool,
         .Number(x) => if fits_32(x) { .Int } else { .Double },
         .String(_) => .Text,
+        .Symbol(_) => .Symbol,
         .Object(_) => .Thing,
         .Cell(_) => .Cell,
         _ => .Any,
@@ -95,7 +97,7 @@ fn seen_kind(value: Value) -> Kind {
 
 /// The number in front of a value of this kind, see `Value`.
 fn Kind.tag(kind: Kind) -> u32 {
-    match kind { .Undefined | .Any => 0, .Null => 1, .Bool => 2, .Int | .Double => 3, .Text => 4, .Thing => 6, .Cell => 8, .Unset => 9 }
+    match kind { .Undefined | .Any => 0, .Null => 1, .Bool => 2, .Int | .Double => 3, .Text => 4, .Symbol => 5, .Thing => 6, .Cell => 8, .Unset => 9 }
 }
 
 /// A function that is running. All but the first were called by machine code, which has put their
@@ -111,9 +113,17 @@ struct Running {
     is_new: bool
 }
 
+/// A `try` that the code is in. Machine code never throws: it stops, and the interpreter does. So
+/// all it takes is to know then which there are. `level` says whose it is, `pc` where it goes on
+/// after an error, `height` how many items are left there.
+@derive(Copy)
+struct Try { level: u32, pc: u32, height: u32 }
+
 struct Context {
     pc: u32
     levels: Vec<Running>
+    /// The same instruction in the same functions is always in the same ones.
+    tries: Vec<Try>
     /// The stack from two below the variables of the first function on.
     items: Vec<Item>
     /// The `Vm.epoch` that the code has found when it looked, so that all prototypes are as they were
@@ -123,7 +133,7 @@ struct Context {
     done: u32
 }
 
-fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), items: c.items.clone(), epoch: c.epoch, done: c.done } }
+fn Context.twin(c: Context) -> Context { Context { pc: c.pc, levels: c.levels.clone(), tries: c.tries.clone(), items: c.items.clone(), epoch: c.epoch, done: c.done } }
 @inline fn Context.level(c: Context) -> Running { c.levels[c.levels.len() - 1] }
 
 // Registers. 0 to 5 always hold the same; 15 to 17 are for in between; 18 belongs to the system.
@@ -192,6 +202,7 @@ fn Vm.read_item(vm: Vm, item: Item, slot: u64, state: Vec<u64>) -> Value {
         .Bool => .Bool(raw & 1 == 1),
         .Int => .Number(if item.bits == 31 { raw.to_u32().to_i32().to_f64() } else { raw.to_i64().to_f64() }),
         .Text => .String(raw.to_u32()),
+        .Symbol => .Symbol(raw.to_u32()),
         .Thing => .Object(raw.to_u32()),
         .Cell => .Cell(raw.to_u32()),
         _ => .Unset,

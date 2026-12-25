@@ -6,7 +6,7 @@ pub enum DataFn {
     NewMap, NewSet, MapGet, MapSet, MapHas, MapDelete, MapClear, MapSize, MapKeys, MapValues, MapEntries, SetAdd, SetHas, SetDelete, SetClear, SetSize, SetValues, SetEntries
     NewRegex, RegexExec, RegexSource, RegexFlags, RegexReplace, RegexSplit
     NewProxy, ProxyParts
-    NewBuffer, NewTyped(TypedKind), BufferSize, BufferSlice, TypedInfo, TypedLength, TypedSet, TypedFill, ReadBytes, WriteBytes, TextEncode, TextDecode
+    NewBuffer, NewTyped(TypedKind), BufferSize, BufferSlice, TypedInfo, TypedLength, TypedSet, TypedFill, TypedFind, ReadBytes, WriteBytes, TextEncode, TextDecode
     MakeDate, DateValue, SetDate
     JsonParse, JsonStringify, JsonRaw, JsonIsRaw
     PromiseThen, PromiseResolve, PromiseReject, PromiseState, QueueJob
@@ -23,7 +23,7 @@ fn data_table() -> Vec<(str, DataFn, u32)> {
         ("RegExp.prototype.exec", .RegexExec, 1), ("host.regexSource", .RegexSource, 1), ("host.regexFlags", .RegexFlags, 1)
         ("host.regexReplace", .RegexReplace, 3), ("host.regexSplit", .RegexSplit, 3), ("Proxy", .NewProxy, 2), ("host.proxyParts", .ProxyParts, 1)
         ("get ArrayBuffer.prototype.byteLength", .BufferSize, 0), ("ArrayBuffer.prototype.slice", .BufferSlice, 2)
-        ("host.typedInfo", .TypedInfo, 1), ("host.typedLength", .TypedLength, 0), ("host.typedSet", .TypedSet, 3), ("host.typedFill", .TypedFill, 4), ("host.readBytes", .ReadBytes, 4), ("host.writeBytes", .WriteBytes, 5)
+        ("host.typedInfo", .TypedInfo, 1), ("host.typedLength", .TypedLength, 0), ("host.typedSet", .TypedSet, 3), ("host.typedFill", .TypedFill, 4), ("host.typedFind", .TypedFind, 3), ("host.readBytes", .ReadBytes, 4), ("host.writeBytes", .WriteBytes, 5)
         ("host.encodeText", .TextEncode, 1), ("host.decodeText", .TextDecode, 2)
         ("host.makeDate", .MakeDate, 2), ("host.dateValue", .DateValue, 1), ("host.setDate", .SetDate, 2)
         ("JSON.parse", .JsonParse, 2), ("JSON.stringify", .JsonStringify, 3), ("JSON.rawJSON", .JsonRaw, 1), ("JSON.isRawJSON", .JsonIsRaw, 1)
@@ -198,6 +198,22 @@ fn Vm.data_native(mut vm: Vm, f: DataFn, this_: Value, args: Args, new_target: u
         .TypedLength => {
             if this_ is .Object(id) && vm.objects[id.to_u64()].class is .Typed { len, .. } { return .Number(len.to_f64()) }
             fail vm.type_error("this is not a typed array.")
+        },
+        .TypedFind => {
+            // Where the number `b` is in the typed array `a`, from place `c` on.
+            let .Object(id) = a else { return .Number(-1.0) }
+            let .Typed { kind, buffer, from, len } = vm.objects[id.to_u64()].class else { return .Number(-1.0) }
+            let .Number(wanted) = b else { return .Number(-1.0) }
+            let start = vm.to_integer(c)?
+            if kind.is_big() || !(start >= 0.0 && start < len.to_f64()) { return .Number(-1.0) }
+            if kind is .Uint8 | .Uint8Clamped {
+                if !(wanted >= 0.0 && wanted <= 255.0) || std.f64.trunc(wanted) != wanted { return .Number(-1.0) }
+                let byte = wanted.to_u8()
+                for i in start.to_u64()..len.to_u64() { if vm.buffers.at[buffer.to_u64()][from.to_u64() + i] == byte { return .Number(i.to_f64()) } }
+                return .Number(-1.0)
+            }
+            for i in start.to_u32()..len { if vm.typed_get(kind, buffer, from, i) is .Number(n) && n == wanted { return .Number(i.to_f64()) } }
+            .Number(-1.0)
         },
         .TypedSet => {
             // target, source, offset. The source is another typed array or a list of values.

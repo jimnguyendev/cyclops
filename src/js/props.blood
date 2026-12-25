@@ -29,9 +29,10 @@ pub fn Vm.get(mut vm: Vm, value: Value, key: u32, opens: bool = false) -> Value 
             if key == A_LENGTH { return .Number(vm.strings[s.to_u64()].len.to_f64()) }
             if key & INDEX_BIT != 0 {
                 let i = (key ^ INDEX_BIT).to_u64()
-                if i >= vm.strings[s.to_u64()].len.to_u64() { return .Undefined }
-                vm.flatten(s)
-                return vm.char(vm.text(s).at(i))
+                if i < vm.strings[s.to_u64()].len.to_u64() {
+                    vm.flatten(s)
+                    return vm.char(vm.text(s).at(i))
+                }
             }
             vm.get_from(vm.protos[PROTO_STRING], key, value, opens)?
         },
@@ -70,7 +71,7 @@ pub fn Vm.get_from(mut vm: Vm, start: u32, key: u32, receiver: Value, opens: boo
                 }
             },
             .Boxed => {
-                if vm.objects[o].items[0] is .String(s) && (key == A_LENGTH || key & INDEX_BIT != 0) { return vm.get(.String(s), key)? }
+                if vm.objects[o].items[0] is .String(s) && (key == A_LENGTH || (key & INDEX_BIT != 0 && (key ^ INDEX_BIT) < vm.strings[s.to_u64()].len)) { return vm.get(.String(s), key)? }
             },
             .Proxy => return vm.proxy_get(at, key, receiver, opens)?,
             .Function { .. } => if key is A_NAME | A_LENGTH | A_PROTOTYPE { vm.finish_function(at) },

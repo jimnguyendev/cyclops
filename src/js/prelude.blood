@@ -1203,6 +1203,8 @@ const sameKind = (a, ...args) => {
 const item = (a, v) => infoOf(a)[4].startsWith("Big") ? BigInt.asIntN(64, v) : +v;
 const fresh = (a, n) => new KINDS[infoOf(a)[4]](n);
 const order = (f) => f === undefined ? (a, b) => a < b ? -1 : a > b ? 1 : a !== a ? (b !== b ? 0 : 1) : b !== b ? -1 : a === 0 && b === 0 ? (Object.is(a, -0) ? (Object.is(b, -0) ? 0 : -1) : Object.is(b, -0) ? 1 : 0) : 0 : (a, b) => { const r = +f(a, b); return r !== r ? 0 : r; };
+/** Where `v` is in a typed array of `n` elements from place `i` on, or -1. */
+const findIn = (list, v, i, n) => { if (typeof v === "number") return host.typedFind(list, v, i); for (; i < n; i++) if (list[i] === v) return i; return -1; };
 // The interpreter knows this getter and does not call it.
 defineProperty(host.typedLength, "name", { value: "get length", configurable: true });
 defineProperty(typedProto, "length", { get: host.typedLength, configurable: true });
@@ -1212,10 +1214,10 @@ def(typedProto, {
   get byteLength() { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); return i[2] * i[3]; },
   get [Symbol.toStringTag]() { return infoOf(this)?.[4]; },
   at(i) { const n = len(this); i = toInteger(i); return this[i < 0 ? n + i : i]; },
-  set(source) { len(this); const at = toInteger(arguments[1]); if (at < 0) throw new RangeError("offset is out of bounds"); host.typedSet(this, source, at); },
+  set(source, to = undefined) { len(this); const at = toInteger(to); if (at < 0) throw new RangeError("offset is out of bounds"); host.typedSet(this, source, at); },
   subarray(from, to) { const i = infoOf(this); if (i === undefined) throw new TypeError("this is not a typed array."); const a = place(from, i[2], 0), b = place(to, i[2], i[2]); return new (speciesOf(this, KINDS[i[4]]))(i[0], i[1] + a * i[3], max(b - a, 0)); },
   slice(from, to) { const n = len(this), a = place(from, n, 0), b = place(to, n, n), out = sameKind(this, max(b - a, 0)); if (b > a) { if (infoOf(out)[4] === infoOf(this)[4]) host.typedSet(out, this.subarray === typedProto.subarray ? new KINDS[infoOf(this)[4]](this.buffer, this.byteOffset + a * infoOf(this)[3], b - a) : this.subarray(a, b), 0); else for (let i = a; i < b; i++) out[i - a] = this[i]; } return out; },
-  fill(v) { const n = len(this); v = item(this, v); const a = place(arguments[1], n, 0), b = place(arguments[2], n, n); host.typedFill(this, v, a, b); return this; },
+  fill(v, from = undefined, to = undefined) { const n = len(this); v = item(this, v); const a = place(from, n, 0), b = place(to, n, n); host.typedFill(this, v, a, b); return this; },
   forEach(f, self = undefined) { const n = len(this); need(f); for (let i = 0; i < n; i++) call(f, self, this[i], i, this); },
   map(f, self = undefined) { const n = len(this); need(f); const out = sameKind(this, n); for (let i = 0; i < n; i++) out[i] = call(f, self, this[i], i, this); return out; },
   filter(f, self = undefined) { const n = len(this); need(f); const kept = []; for (let i = 0; i < n; i++) { const v = this[i]; if (call(f, self, v, i, this)) kept.push(v); } const out = sameKind(this, kept.length); for (let i = 0; i < kept.length; i++) out[i] = kept[i]; return out; },
@@ -1227,9 +1229,9 @@ def(typedProto, {
   findLastIndex(f, self = undefined) { const n = len(this); need(f); for (let i = n - 1; i >= 0; i--) if (call(f, self, this[i], i, this)) return i; return -1; },
   reduce(f, first = undefined) { const n = len(this); need(f); let i = 0, v = first; if (arguments.length < 2) { if (n === 0) throw new TypeError("Reduce of empty array with no initial value"); v = this[i++]; } for (; i < n; i++) v = f(v, this[i], i, this); return v; },
   reduceRight(f, first = undefined) { const n = len(this); need(f); let i = n - 1, v = first; if (arguments.length < 2) { if (n === 0) throw new TypeError("Reduce of empty array with no initial value"); v = this[i--]; } for (; i >= 0; i--) v = f(v, this[i], i, this); return v; },
-  indexOf(v) { const n = len(this); for (let i = place(arguments[1], n, 0); i < n; i++) if (this[i] === v) return i; return -1; },
+  indexOf(v, from = undefined) { const n = len(this); return findIn(this, v, place(from, n, 0), n); },
   lastIndexOf(v) { const n = len(this); let i = arguments.length > 1 ? toInteger(arguments[1]) : n - 1; i = i < 0 ? n + i : min(i, n - 1); for (; i >= 0; i--) if (this[i] === v) return i; return -1; },
-  includes(v) { const n = len(this); for (let i = place(arguments[1], n, 0); i < n; i++) { const x = this[i]; if (x === v || (x !== x && v !== v)) return true; } return false; },
+  includes(v, from = undefined) { const n = len(this); let i = place(from, n, 0); if (v === v) return findIn(this, v, i, n) >= 0; for (; i < n; i++) { const x = this[i]; if (x !== x) return true; } return false; },
   join(by) { const n = len(this), sep = by === undefined ? "," : String(by), parts = []; for (let i = 0; i < n; i++) parts.push(this[i]); return parts.join(sep); },
   reverse() { const n = len(this); for (let i = 0, j = n - 1; i < j; i++, j--) { const x = this[i]; this[i] = this[j]; this[j] = x; } return this; },
   sort(f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); const n = len(this), list = []; for (let i = 0; i < n; i++) list.push(this[i]); mergeSort(list, order(f)); for (let i = 0; i < n; i++) this[i] = list[i]; return this; },
@@ -1289,8 +1291,8 @@ tag(DataView.prototype, "DataView"); tag(BigInt.prototype, "BigInt"); def(BigInt
 for (const [name, size] of [["Int8", 1], ["Uint8", 1], ["Int16", 2], ["Uint16", 2], ["Int32", 4], ["Uint32", 4], ["Float32", 4], ["Float64", 8], ["BigInt64", 8], ["BigUint64", 8]]) {
   const check = (d, at) => { if (at + size > d.length) throw new RangeError("Offset is outside the bounds of the DataView"); return d.from + at; };
   def(DataView.prototype, {
-    ["get" + name](at) { const d = view(this); at = toIndex(at); return host.readBytes(d.buffer, name, check(d, at), !!arguments[1]); },
-    ["set" + name](at, v) { const d = view(this); at = toIndex(at); v = name.startsWith("Big") ? BigInt.asIntN(64, v) : +v; host.writeBytes(d.buffer, name, check(d, at), !!arguments[2], v); },
+    ["get" + name](at, little = undefined) { const d = view(this); at = toIndex(at); return host.readBytes(d.buffer, name, check(d, at), !!little); },
+    ["set" + name](at, v, little = undefined) { const d = view(this); at = toIndex(at); v = name.startsWith("Big") ? BigInt.asIntN(64, v) : +v; host.writeBytes(d.buffer, name, check(d, at), !!little, v); },
   });
 }
 expose({ DataView });
@@ -7858,4 +7860,4 @@ host.onUncaught = (error) => { ask("exception", failure(error, { preview: true }
 ]
 
 /// Names the sources that a compiled prelude must come from.
-const STAMP: str = "d06b69f57df846ef"
+const STAMP: str = "4e9ba4be23da5f15"

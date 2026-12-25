@@ -54,16 +54,26 @@ fn Vm.get_named_quietly(mut vm: Vm, value: Value, k: u32) -> Value {
 
 /// `target[key] = value`. Answers whether it was done.
 fn Vm.put_quietly(mut vm: Vm, target: Value, key: Value, value: Value) -> bool {
+    let k = vm.quiet_key(key)
+    k != NONE && vm.put_named_quietly(target, k, value)
+}
+
+/// The same for a key that is known.
+fn Vm.put_named_quietly(mut vm: Vm, target: Value, k: u32, value: Value) -> bool {
     let .Object(id) = target else { return false }
     let o = id.to_u64()
-    let k = vm.quiet_key(key)
-    if k == NONE { return false }
     let i = (k ^ INDEX_BIT).to_u64()
     match vm.objects[o].class {
         .Array => if k & INDEX_BIT != 0 {
             // An element with a getter or a rule of its own is among the names.
             if vm.objects[o].item_flags != OPEN || !vm.objects[o].is_extensible || vm.objects[o].names.shape != SHAPE_EMPTY || i > vm.objects[o].items.len() + 1000 { return false }
             vm.set_item(o, i, value)
+            return true
+        } else if k == A_LENGTH {
+            // Only shorter, which is how scripts empty an array.
+            let .Number(n) = value else { return false }
+            if vm.objects[o].item_flags != OPEN || !vm.objects[o].is_extensible || vm.objects[o].names.shape != SHAPE_EMPTY || !(n >= 0.0 && n <= vm.objects[o].items.len().to_f64()) || std.f64.trunc(n) != n { return false }
+            vm.objects[o].items.truncate(n.to_u64())
             return true
         },
         .Typed { kind, buffer, from, len } => if k & INDEX_BIT != 0 {
@@ -129,6 +139,18 @@ fn Vm.grow_get_named(mut vm: Vm, mut g: Grow, i: u64, key: u32, to: u64, next: u
     true
 }
 
+/// Sets property `key` of item `i` to item `from`, for any object. Changes nothing on the stack.
+fn Vm.grow_put_named(vm: Vm, mut g: Grow, i: u64, key: u32, from: u64) -> bool {
+    if !g.is_first || !g.settle(i) || !g.settle(from) || g.x.items[i].kind != Kind.Thing { return false }
+    let .Object(id) = g.x.items[i].hint else { return false }
+    let is_length = key == A_LENGTH && (vm.objects[id.to_u64()].class is .Array)
+    if !is_length && !g.is_wild(g.before.pc, i) { return false }
+    if !is_length && is_odd(key) { return false }
+    g.ask(.PutNamed(key), i, from, .Slot)
+    g.forget_shapes()
+    true
+}
+
 /// The names for `for (const x in object)`, as an array that nobody else sees, into item `at`. The
 /// three after it are the next index, the object, and what `Vm.deletions_for` says.
 fn Vm.grow_names(vm: Vm, mut g: Grow, at: u64) -> bool {
@@ -149,14 +171,21 @@ fn Vm.grow_names(vm: Vm, mut g: Grow, at: u64) -> bool {
 }
 
 /// Goes on with the name on top if nothing at all was deleted since the count in item `i`.
-fn Grow.still_there(mut g: Grow, i: u64) -> bool {
+fn Vm.grow_still_there(vm: Vm, mut g: Grow, i: u64) -> bool {
     if !g.look_at(i) { return g.pause() }
-    if g.x.items[i].kind != Kind.Int || (g.x.items[i].hint is .Number(n) && n < 0.0) { return g.stop() }
+    if g.x.items[i].kind != Kind.Int { return g.stop() }
+    if g.x.items[i].hint is .Number(n) && n != vm.deletions.to_f64() {
+        // Something was, or this is an array, which can lose its elements in many ways.
+        if !g.settle(i - 1) { return g.pause() }
+        let r = g.int()
+        g.ask(.StillThere, i - 1, g.height() - 1, .Int(r))
+        g.x.pc += 1
+        return true
+    }
     let count = g.int_of(i)
     g.c.ldr_x(T0, STATE, (S_DELETIONS * 8).to_u32())
     g.c.cmp_w(count, T0)
-    let otherwise = g.leave_exit()
-    g.cut(cyclops.machine.NE, otherwise)
+    g.check(cyclops.machine.NE)
     g.x.pc += 1
     true
 }
@@ -176,13 +205,13 @@ fn Vm.names_quietly(mut vm: Vm, value: Value) -> Option<Value> needs { Cpu } {
 fn Vm.grow_put_any(vm: Vm, mut g: Grow, list: u64, key: u64) -> bool {
     if !g.is_first { return g.pause() }
     if !g.settle(list) || !g.settle(key) || g.x.items[list].kind != Kind.Thing { return g.stop() }
-    if g.x.items[key].kind != Kind.Text && !g.x.items[key].is_number() { return g.stop() }
+    if g.x.items[key].kind != Kind.Text && g.x.items[key].kind != Kind.Symbol && !g.x.items[key].is_number() { return g.stop() }
     let .Object(id) = g.x.items[list].hint else { return g.stop() }
     let is_list = false
     match vm.objects[id.to_u64()].class {
         .Array => {
             if vm.objects[id.to_u64()].item_flags != OPEN || !vm.objects[id.to_u64()].is_extensible || vm.objects[id.to_u64()].names.shape != SHAPE_EMPTY { return g.stop() }
-            if g.x.items[key].kind != Kind.Text {
+            if g.x.items[key].is_number() {
                 g.expect_sort(list, .List)
                 is_list = true
             }

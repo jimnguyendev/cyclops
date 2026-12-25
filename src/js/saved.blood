@@ -14,7 +14,7 @@
 namespace cyclops.js
 
 /// Where its words are in `Made.words`: `HEAD`, then three for each level that the basis does not
-/// have, then the items: each one word and what `has_more` says. One word can stand for many items,
+/// have, two for each such `try`, then the items: each one word and what `has_more` says. One word can stand for many items,
 /// and at the end those that are like in the basis are left out.
 @derive(Copy)
 struct Saved {
@@ -29,8 +29,8 @@ struct Saved {
 }
 
 /// `pc`, `done`, the epoch, and in one word how many levels there are, how many of them are those of
-/// the basis, and how many items there are.
-priv const HEAD: u64 = 4
+/// the basis, and how many items there are. In the last the same for each `try`.
+priv const HEAD: u64 = 5
 priv const LEVEL_WORDS: u64 = 3
 
 priv const MOST_BELOW: u16 = 15
@@ -59,15 +59,16 @@ priv const IS_SMALL: u32 = 5
 priv const IS_WHOLE: u32 = 6
 priv const IS_FRACTION: u32 = 7
 
-priv const ITEM_KINDS: [Kind; 10] = [.Any, .Undefined, .Null, .Bool, .Int, .Double, .Text, .Thing, .Cell, .Unset]
+priv const ITEM_KINDS: [Kind; 11] = [.Any, .Undefined, .Null, .Bool, .Int, .Double, .Text, .Thing, .Cell, .Unset, .Symbol]
 priv const TYPED_KINDS: [TypedKind; 11] = [.Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float32, .Float64, .BigInt64, .BigUint64]
 
 priv fn Kind.number(kind: Kind) -> u32 {
-    match kind { .Any => 0, .Undefined => 1, .Null => 2, .Bool => 3, .Int => 4, .Double => 5, .Text => 6, .Thing => 7, .Cell => 8, .Unset => 9 }
+    match kind { .Any => 0, .Undefined => 1, .Null => 2, .Bool => 3, .Int => 4, .Double => 5, .Text => 6, .Thing => 7, .Cell => 8, .Unset => 9, .Symbol => 10 }
 }
 
-fn no_context() -> Context { Context { pc: 0, levels: [], items: [], epoch: 0, done: 0 } }
+fn no_context() -> Context { Context { pc: 0, levels: [], tries: [], items: [], epoch: 0, done: 0 } }
 
+fn Try.is_same(a: Try, b: Try) -> bool { a.level == b.level && a.pc == b.pc && a.height == b.height }
 fn Running.is_same(a: Running, b: Running) -> bool { a.code == b.code && a.base == b.base && a.back == b.back && a.is_new == b.is_new }
 
 /// Whether two items are the same in all that is saved.
@@ -113,11 +114,17 @@ fn Made.let_go(mut m: Made, id: u32) { m.saved[id.to_u64()].is_needed = false }
 priv fn Context.write_over(x: Context, below: Context, mut words: Vec<u32>) {
     let same: u64 = 0
     while same < x.levels.len() && same < below.levels.len() && x.levels[same].is_same(below.levels[same]) { same += 1 }
-    for word in [x.pc, x.done, x.epoch, (x.levels.len() | same << 8 | x.items.len() << 16).to_u32()] { words.push(word) }
+    let same_tries: u64 = 0
+    while same_tries < x.tries.len() && same_tries < below.tries.len() && x.tries[same_tries].is_same(below.tries[same_tries]) { same_tries += 1 }
+    for word in [x.pc, x.done, x.epoch, (x.levels.len() | same << 8 | x.items.len() << 16).to_u32(), (x.tries.len() | same_tries << 16).to_u32()] { words.push(word) }
     for i in same..x.levels.len() {
         words.push(x.levels[i].code)
         words.push(x.levels[i].back)
         words.push(x.levels[i].base << 1 | (if x.levels[i].is_new { 1 } else { 0 }))
+    }
+    for i in same_tries..x.tries.len() {
+        words.push(x.tries[i].pc)
+        words.push(x.tries[i].level << 16 | x.tries[i].height)
     }
     // Where the last word is that can stand for one item more, and how many were like in the basis.
     let last = std.u64.MAX
@@ -188,6 +195,11 @@ priv fn Context.build_on(mut x: Context, words: [u32]) {
         x.levels.push(Running { code: words[at], base: words[at + 2] >> 1, back: words[at + 1], is_new: words[at + 2] & 1 == 1 })
         at += LEVEL_WORDS
     }
+    x.tries.truncate((words[4] >> 16).to_u64())
+    while x.tries.len() < (words[4] & 0xffff).to_u64() {
+        x.tries.push(Try { level: words[at + 1] >> 16, pc: words[at], height: words[at + 1] & 0xffff })
+        at += 2
+    }
     let i: u64 = 0
     while at < words.len {
         let word = words[at]
@@ -250,14 +262,16 @@ test "a context comes out as it went in" {
     items.push(Item { sort: .Typed(.Float64), ..item_of(.Thing, .Int(6), .Null) })
     items.push(item_of(.Double, .Real(31), .Null))
     for _ in 0..200 { items.push(NOWHERE) }
-    let x = Context { pc: 5, levels: [Running { code: 1, base: 2, back: 0, is_new: false }, Running { code: 3, base: 40, back: 9, is_new: true }], items: move items, epoch: 3, done: 12 }
+    let x = Context { pc: 5, levels: [Running { code: 1, base: 2, back: 0, is_new: false }, Running { code: 3, base: 40, back: 9, is_new: true }], tries: [Try { level: 0, pc: 8, height: 30 }, Try { level: 1, pc: 9, height: 50 }], items: move items, epoch: 3, done: 12 }
     // Fewer items, more items, another function, and the same again.
     let y = x.twin()
     y.items.truncate(20)
     y.items[3] = whole_item(6)
     y.items[12] = known_object(8)
+    let _ = y.tries.try_pop()
     let z = y.twin()
     z.levels[1] = Running { code: 4, base: 12, back: 10, is_new: false }
+    z.tries = [Try { level: 0, pc: 9, height: 30 }, Try { level: 0, pc: 10, height: 31 }, Try { level: 1, pc: 11, height: 32 }]
     for _ in 0..30 { z.items.push(missing_item()) }
     let words: Vec<u32> = []
     let got = no_context()
