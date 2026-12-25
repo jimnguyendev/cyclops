@@ -377,7 +377,10 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
         "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
         "HeapProfiler.collectGarbage" => {
-            if b.targets[i].tab.vm.is_idle() { b.targets[i].tab.tidy(b.shared.net.cache) }
+            if b.targets[i].tab.vm.is_idle() {
+                b.targets[i].tab.tidy(b.shared.net.cache)
+                let _ = b.targets[i].tab.store_buffers(b.shared.net.cache)
+            }
             let _ = std.mem.trim_heap()
         },
         // Our own: where the memory is, in numbers only.

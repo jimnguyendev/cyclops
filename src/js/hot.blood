@@ -518,9 +518,10 @@ priv fn Vm.start_over(mut vm: Vm, move m: Made) -> Made {
     no_code_yet(move m.space, m.map, m.enter, m.leave, m.first)
 }
 
-/// Gives back what the system lends, machine code and texts of scripts, before the `Vm` goes.
+/// Gives back what the system lends, machine code and what is in files, before the `Vm` goes.
 pub fn Vm.drop_code(mut vm: Vm) needs { Cpu } {
     vm.program.clear_shelves()
+    vm.clear_stored()
     let m = std.mem.take(mut vm.made) ?? return
     m.space.free()
     vm.hot.is_off = true

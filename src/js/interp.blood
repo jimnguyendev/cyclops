@@ -80,7 +80,7 @@ pub fn Vm.call_open(mut vm: Vm, function: Value, this_: Value, args: [Value]) ->
     let pc = vm.pc
     let base = vm.base
     let nested = vm.nested
-    if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() }
+    if floor > 0 { vm.frames[floor - 1].pc = pc.to_u32() } else if !vm.stored.is_empty() { vm.fetch_buffers() }
     vm.stack.push(this_)
     vm.stack.push(function)
     for i in 0..args.len { vm.stack.push(args[i]) }

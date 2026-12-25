@@ -115,9 +115,11 @@ This is the only part that Blood's checks do not cover. So it has more tests tha
 
 ### Memory at rest
 
-`src/js/memory.blood`, `shelf.blood`, `src/page/drawer.blood`
+`src/js/memory.blood`, `shelf.blood`, `attic.blood`, `src/page/drawer.blood`
 
 When a page has nothing to do, garbage is collected and the lists of the heap give back their free ends. The text of its scripts goes into a file without a name, which the system shows as memory but can take away at any time. The bodies that a client may ask for with `Network.getResponseBody` lie in such a file from the start.
+
+The memory of a WebAssembly program can only grow, and a worker that has packed a picture keeps hundreds of megabytes for the next one. When nothing has run in a page or a worker for 20 seconds, its large buffers go into such files too. The next task gets them back before it begins, which takes about a tenth of a second for 600 MB. This needs a folder on a real disk: the one of `--profile-dir`, or `/tmp`.
 
 Try: `cyclops js --machine tools/loops/far.js`, then `node tools/files.mjs`.
 

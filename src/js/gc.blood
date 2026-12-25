@@ -223,7 +223,7 @@ fn Vm.mark_object(vm: Vm, mut m: Marks, o: u64) {
 priv const KEPT_ROOM: u64 = 8
 
 /// Empties what was not marked and counts what is left.
-fn Vm.sweep(mut vm: Vm, m: Marks) {
+fn Vm.sweep(mut vm: Vm, m: Marks) needs { Cpu } {
     let memory: u64 = 0
     let bulk: u64 = 0
     vm.free_strings = []
@@ -285,6 +285,7 @@ fn Vm.sweep(mut vm: Vm, m: Marks) {
             },
             .Buffer(k) => {
                 vm.buffers.at[k.to_u64()] = []
+                if !vm.stored.is_empty() { vm.drop_stored(k) }
                 vm.free_buffers.push(k)
             },
             .Surface(k) => {

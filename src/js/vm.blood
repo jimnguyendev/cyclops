@@ -118,6 +118,8 @@ fn real_time() -> u64 needs { Cpu } {
 
 /// A new task begins: the last one took its time.
 fn Vm.begin_task(mut vm: Vm) needs { Cpu } {
+    vm.tasks += 1
+    if !vm.stored.is_empty() { vm.fetch_buffers() }
     vm.now_ms = vm.clock()
     if vm.real_from != 0 { vm.real_from = real_time() }
     vm.sample_at -= std.num.min(vm.steps, vm.sample_at)

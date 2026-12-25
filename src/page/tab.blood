@@ -144,6 +144,9 @@ pub struct Tab {
     priv tidied: u64 = 0
     /// How long to wait if nothing speaks for tidying.
     priv patience: u64 = 15_000_000_000
+    /// How many tasks there had been when it was last looked at, and since when it is that many.
+    priv tasks_seen: u64 = 0
+    priv asleep_since: u64 = 0
 }
 
 pub enum Notice {
@@ -988,6 +991,17 @@ pub fn Tab.wind(mut tab: Tab, now: u64) needs { cyclops.js.Cpu } {
 /// it did.
 pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { std.sys.Fs, cyclops.js.Cpu } {
     if tab.is_bare || !tab.vm.is_idle() { return false }
+    if tab.tasks_seen != tab.vm.tasks {
+        tab.tasks_seen = tab.vm.tasks
+        tab.asleep_since = now
+    } else if now >= tab.asleep_since + ASLEEP {
+        // Not again before something has run.
+        tab.asleep_since = std.u64.MAX - ASLEEP
+        if tab.store_buffers(dir) {
+            tab.memory_seen = tab.vm.memory
+            return true
+        }
+    }
     let memory = tab.vm.memory
     if memory < tab.memory_seen || memory > tab.memory_seen + 500_000 {
         tab.memory_seen = memory
@@ -1010,6 +1024,24 @@ pub fn Tab.tidy(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } {
     tab.vm.put_texts_away()
 }
 
+/// Puts large buffers into files, see `js/attic.blood`. Answers whether there was one.
+pub fn Tab.store_buffers(mut tab: Tab, dir: str) -> bool needs { std.sys.Fs, cyclops.js.Cpu } {
+    let has_stored = false
+    for i in tab.vm.large_buffers() {
+        // With no room for a file the bytes stay.
+        let done: Result<bool, std.sys.IoError> = try tab.store_buffer(i, dir)
+        if done is .Ok(true) { has_stored = true }
+    }
+    has_stored
+}
+
+priv fn Tab.store_buffer(mut tab: Tab, i: u64, dir: str) -> bool needs { std.sys.Fs, cyclops.js.Cpu } fails { std.sys.IoError } {
+    let file = nameless(dir)?
+    defer std.sys.Fs.close_quiet(move file)
+    write_whole(file, 0, tab.vm.buffers.at[i])?
+    tab.vm.store_buffer(i, file.borrow().raw_fd())
+}
+
 /// See `js/shelf.blood`.
 priv fn Tab.shelve_texts(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.Cpu } fails { std.sys.IoError } {
     let list = tab.vm.loose_texts()
@@ -1028,6 +1060,8 @@ priv fn Tab.shelve_texts(mut tab: Tab, dir: str) needs { std.sys.Fs, cyclops.js.
 /// How long the page must have been still, and the time from one time to the next.
 priv const STILL: u64 = 1_500_000_000
 priv const BETWEEN: u64 = 15_000_000_000
+/// How long no script must have run before large buffers go into files. Writing them takes a moment.
+priv const ASLEEP: u64 = 20_000_000_000
 /// A page on which looking is of no use is looked through less and less often.
 priv const LONGEST: u64 = 600_000_000_000
 
