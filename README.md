@@ -90,14 +90,16 @@ Median of 7 runs on an Apple M1 Max, against [obscura](https://github.com/h4ckf0
 
 On the large page the first two are close: the gap is not much larger than the noise.
 
-Cyclops interprets JavaScript. The others use V8, which compiles it to machine code. So Cyclops is good at starting, parsing and changing pages, and slow at long computations. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and more places where it loses.
+These are the numbers of 0.4.0. Version 0.6.0 takes 102 MB for ten large pages instead of 148; the times are about the same.
+
+The others use V8. Cyclops has a JavaScript engine of its own, whose compiler to machine code is young, works on ARM processors only, and does much less than V8's. So Cyclops is good at starting, parsing and changing pages, and slow at long computations: small programs that do nothing else take 3 to 19 times as long as in Node. If your pages compute a lot, take a browser with V8. [docs/benchmarks.md](docs/benchmarks.md) has the method, the memory and CPU figures, and more places where it loses.
 
 ## What works
 
-- **JavaScript:** 97.0% of the [test262](https://github.com/tc39/test262) tests that were run (37,482 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
+- **JavaScript:** 97.1% of the [test262](https://github.com/tc39/test262) tests that were run (37,541 of 38,644). Another 9,351 were skipped because they need features Cyclops does not have or a test hook it does not offer; the list is in `tools/test262.mjs`. Classes, generators, async functions, modules, proxies, BigInt, typed arrays and Unicode regular expressions are in.
 - **HTML:** parsed by the standard. 1,874 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, `XMLHttpRequest`, streams, WebSocket, cookies, storage, IndexedDB, and iframes with a JavaScript world of their own.
-- **WebAssembly:** all of version 2 with vectors, interpreted. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
+- **WebAssembly:** all of version 2 with vectors, as machine code on ARM processors and interpreted elsewhere. On the [official suite](https://github.com/WebAssembly/testsuite) it passes 36,377 of 36,522 checks and Node 36,379; most of what both fail is newer than either.
 - **CSS:** selectors, the cascade, variables, `calc()`, and layout for blocks, text, flexbox, grid and positioned boxes. That is enough for clicks to land in the right place.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip, from the command line, Puppeteer and Playwright. Text, borders, shadows, gradients, transforms, masks, `clip-path`, SVG, PNG, JPEG, GIF and WebP images, the fonts that a page brings along, and the content of frames are painted. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **PDF:** `page.pdf()` and `--pdf FILE`, with print styles, page breaks, links and text that can be searched and copied. The text lies unseen over a picture of the sheet, so letters are pixels when enlarged.
@@ -110,7 +112,7 @@ Cyclops interprets JavaScript. The others use V8, which compiles it to machine c
 - In screenshots: AVIF images and filters. A frame of the same origin stays empty once the page around it has reached into it.
 - Text in the usual fonts needs them on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - WebGL, audio and video.
-- Workers have a JavaScript machine of their own and run in turn with their page, on its thread. `importScripts` cannot wait for the network inside a generator or a callback of a native function.
+- `importScripts` in a worker cannot wait for the network inside a generator or a callback of a native function.
 - Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
 - HTTP/2 and HTTP/3, and servers that offer nothing newer than TLS 1.2.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.
@@ -130,21 +132,22 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 | Module | What it does | Lines |
 | --- | --- | ---: |
-| `src/url` | Addresses | 164 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 1,939 |
+| `src/url` | Addresses | 132 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 2,113 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
-| `src/html` | Bytes to a tree | 2,196 |
+| `src/html` | Bytes to a tree | 2,098 |
 | `src/dom` | The tree | 625 |
-| `src/css` | Style sheets and selectors | 953 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,458 |
+| `src/css` | Style sheets and selectors | 903 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,472 |
 | `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,237 |
-| `src/js` | Parser, bytecode compiler, virtual machine, garbage collector, built-ins | 16,128 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 6,764 |
-| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter | 3,017 |
+| `src/js` | Parser, bytecode compiler, virtual machine, compiler to machine code, garbage collector, built-ins | 23,117 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 7,037 |
+| `src/wasm` | WebAssembly: checking, translation to registers, the interpreter, machine code | 4,572 |
+| `src/machine` | The instructions of ARM processors | 193 |
 | `src/regex` | Regular expressions | 1,068 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,210 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,371 |
+| `src/page` | Loading, history, timers | 1,441 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 2,730 |
 
 ## Tests
 
@@ -159,13 +162,14 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `tools/` | |
 | --- | --- |
 | `pages.mjs` | Small pages with a known answer |
-| `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
+| `compare_js.mjs`, `fuzz_js.mjs`, `fuzz_loops.mjs` | The same scripts, and random programs, in Cyclops and in Node |
 | `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
 | `boxes.mjs`, `pictures.mjs` | Where everything is and what it looks like, against Chrome |
 | `hostile.mjs` | Pages that try to crash the browser |
 | `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
 | `houses.mjs` | Tabs on threads that must look like one browser |
 | `profiles.mjs` | What must still be there after a restart |
+| `files.mjs` | What lies in files to save memory must come back as it was |
 | `shots.mjs` | Pictures of pages with frames, and PDFs |
 | `leaks.mjs` | Memory that must come back |
 | `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |

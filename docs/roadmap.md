@@ -6,7 +6,7 @@ The browser is built like an operating system: first what isolates and schedules
 
 ## Next
 
-1. **A compiler to machine code.** Code that computes for long is several times slower than in V8. For a while this page said that Blood cannot run memory a program has just written. It can: an `extern service` reaches `mmap`, and an operation marked `@indirect` calls an address. A loop written that way ran 25 times faster than in the interpreter. It would be the first part of Cyclops that Blood's checks do not cover, so it has to stay small.
+1. **Better machine code.** There is a compiler now, see [tour.md](tour.md), but small programs still take 3 to 19 times as long as in Node. Making objects and calling functions cost most: objects that nobody keeps should not be made at all, and garbage among new objects should be found without looking at the old ones. It writes instructions for ARM processors only: on x86-64 everything runs in the interpreter.
 2. **Pages that compute for a minute.** Some news sites keep the interpreter busy for that long, and `--timeout` stops them late. Applications that derive a key in JavaScript (PBKDF2 over SHA-256, tens of thousands of rounds) hold up their own page for 20 seconds and more.
 3. **Events of animations.** Pictures show where an animation ends. A page that waits for `animationend` or `transitionend` waits forever.
 4. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
@@ -16,7 +16,6 @@ The browser is built like an operating system: first what isolates and schedules
 ## Later
 
 - HTTP/2 and HTTP/3.
-- Workers on threads of their own. They have their own machines now, but take turns with the page.
 - The `sandbox` attribute of iframes. Scripts of a frame of the same origin stop once the page around it reaches into the frame.
 - Some large sites render only in part, see the table in [benchmarks.md](benchmarks.md).
 - Transactions of IndexedDB lock a database within one page only. Two pages that write the same record at the same moment can each see their own value until one of them is loaded again.

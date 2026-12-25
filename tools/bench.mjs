@@ -5,7 +5,7 @@
 //                        [--full] [--runs N] [--only a,b] [--out DIR]
 //
 // The paths can also come from CYCLOPS_BIN, OBSCURA_BIN, MOLI_BIN and CHROME_BIN.
-// Needs macOS (/usr/bin/time -l, /usr/bin/footprint) and Node 22 or newer. No packages.
+// Needs macOS (/usr/bin/time -l, /usr/bin/top) and Node 22 or newer. No packages.
 // A default run takes two to three minutes.
 
 import { spawn, execFile } from 'node:child_process'
@@ -296,12 +296,16 @@ async function tree(leader) {
   return list.filter((p) => mine.has(p.pid))
 }
 
+/** What `footprint` says too, but that one can hang for minutes. `top` rounds large numbers to 1 MB. */
 async function footprint(pids) {
-  const out = await run('/usr/bin/footprint', ['-f', 'bytes', '--noCategories', ...pids.map(String)])
-  const summary = out.match(/Summary Footprint:\s*(\d+) B/)
-  if (summary) return Number(summary[1])
-  const one = out.match(/Footprint:\s*(\d+) B/)
-  return one ? Number(one[1]) : null
+  let all = 0
+  for (const pid of pids) {
+    const last = (await run('/usr/bin/top', ['-l', '1', '-pid', String(pid), '-stats', 'mem'])).trim().split('\n').at(-1)
+    const size = last.match(/^(\d+)([BKMG])/)
+    if (!size) return null
+    all += Number(size[1]) * 1024 ** 'BKMG'.indexOf(size[2])
+  }
+  return all
 }
 
 /** One command line run. With `timed`, /usr/bin/time -l wraps it; with `sample`, the tree is watched. */

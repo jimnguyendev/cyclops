@@ -122,13 +122,31 @@ All four fetched the style sheet, the script and the JSON. Chrome also asked for
 
 ## Where Cyclops loses
 
-1. **Computation.** 115 ms against 37 ms for obscura and 45 ms for moli. Both use V8, which compiles JavaScript to machine code. Cyclops runs bytecode in an interpreter and has no such compiler. The longer a page computes, the wider the gap.
+1. **Computation.** 115 ms against 37 ms for obscura and 45 ms for moli. Both use V8, which compiles JavaScript to machine code. Cyclops 0.4.0 ran bytecode in an interpreter. The longer a page computes, the wider the gap. See the next section for 0.6.0.
 2. **Memory with many pages.** Ten large pages take 148 MB against 88 MB for moli and 129 MB for obscura. Every page has its own copy of the objects that the web APIs are made of, and each tab has a thread whose freed memory stays with it. One page takes less than in obscura, because the program around it is small.
 3. **Memory of scripts that make many objects.** The client-rendered app peaks at 74 MB against 51 MB and 60 MB. The garbage collector waits until 48 MB have been handed out.
 
 ## Where it wins
 
 It is one file of 9 MB. It starts faster than the others, and answers a client first. On the large page it is a little ahead of obscura, at less than half the memory. The client-rendered app takes 258 ms, close to moli and ten times faster than obscura 0.2.9.
+
+## JavaScript against Node
+
+Version 0.6.0 compiles to machine code on ARM processors. Node 26.15.1, 2026-12-25, same machine; the best of 4 runs of the whole program, less the time of an empty one, in ms.
+
+| Program | Node | Cyclops | |
+|---|---:|---:|---:|
+| sums of square roots | 22 | 68 | 3.1x |
+| a `Map` with 200,000 strings as keys | 176 | 637 | 3.6x |
+| `JSON` there and back | 87 | 324 | 3.7x |
+| sorting 300,000 numbers | 301 | 1,663 | 5.5x |
+| a hash over bytes | 27 | 180 | 6.6x |
+| `map`, `filter`, `reduce` | 144 | 1,074 | 7.4x |
+| building and splitting strings | 35 | 275 | 8.0x |
+| recursion, `fib(32)` | 21 | 280 | 13.4x |
+| 5 million small objects | 20 | 376 | 18.7x |
+
+Programs this short are about the worst case: a part of the time goes into making the machine code, on the same thread. V8 has several compilers, threads for them, and leaves out objects that nobody keeps.
 
 ## Against its own past
 
@@ -143,6 +161,8 @@ The same script, on a build from before the work on speed and on this one. The o
 | `serve` to first page | 85.0 ms | 14.9 ms |
 | 1 large page open | 45.0 MB | 21.5 MB |
 | 10 large pages open | 219.6 MB | 148.2 MB |
+
+"Now" is 0.4.0. Version 0.6.0, measured alone on 2026-12-25 with a load of 8, needs less memory: 13.6 MB with one large page open and 101.7 MB with ten. The times are the same or a little longer, up to 20 ms for the first page of `serve`. Its memory was read with `top`, because `footprint` did not answer on that day.
 
 ## Real sites
 

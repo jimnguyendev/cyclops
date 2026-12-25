@@ -103,6 +103,24 @@ Values, objects and strings live in vectors of the machine and refer to each oth
 
 Try: run `node tools/fuzz_js.mjs` after changing one operator in `calculate_other` and see how it reports the difference.
 
+### Machine code
+
+`src/js/hot.blood`, `grow.blood` and what begins with `grow_`, `src/machine`
+
+A piece of code that runs often becomes machine code. `grow.blood` follows the bytecode from where it is hot, one straight run after the other, and knows on the way what kind of value is in each place. Where it does not know, it asks once and remembers the answer (`ask.blood`). So the same bytecode can be there several times, each for other kinds of values. This is lazy basic block versioning, by Maxime Chevalier-Boisvert and Marc Feeley (2015).
+
+If an answer is one that never came before, the code stops, puts all values back where the interpreter expects them (`saved.blood`), and the interpreter goes on. Short functions are copied to where they are called. For others there is a real call, see `far.blood`.
+
+This is the only part that Blood's checks do not cover. So it has more tests than any other: `tools/fuzz_loops.mjs` writes programs full of loops, exceptions and changing types and compares with Node. `cyclops js --eager` compiles everything at once, and `--cramped` leaves so little room that code is thrown away all the time. `--machine` prints what was made and why it stopped.
+
+### Memory at rest
+
+`src/js/memory.blood`, `shelf.blood`, `src/page/drawer.blood`
+
+When a page has nothing to do, garbage is collected and the lists of the heap give back their free ends. The text of its scripts goes into a file without a name, which the system shows as memory but can take away at any time. The bodies that a client may ask for with `Network.getResponseBody` lie in such a file from the start.
+
+Try: `cyclops js --machine tools/loops/far.js`, then `node tools/files.mjs`.
+
 ## 8. The prelude
 
 `src/js/prelude`
