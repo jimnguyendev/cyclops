@@ -10,16 +10,13 @@
 /// a call further out, can end there.
 namespace cyclops.js
 
-/// How often a function of the prelude must be seen.
-priv const LIKED: u32 = 3
-
 /// Notes that a function of the prelude was seen again.
 fn Vm.like(mut vm: Vm, code: u32) {
     let c = code.to_u64()
     let old = vm.program.codes[c].start
     let count = (vm.hot.heat.lookup(old) ?? 0) + 1
     vm.hot.heat.insert(old, count)
-    if count < LIKED && !vm.hot.is_eager { return }
+    if count < VERY_HOT && !vm.hot.is_eager { return }
     let new = vm.program.first + vm.program.ops.len().to_u32()
     let has_way_back = false
     for i in 0..vm.program.codes[c].size {

@@ -49,7 +49,11 @@ priv const LOOK_EVERY: u64 = 2000
 priv const HOT: u32 = 3
 priv const CLOSED: u32 = 1_000_000
 /// A function without a loop is worth it from this many instructions on.
-priv const LONG: u32 = 8
+priv const LONG: u32 = 80
+/// A shorter one is only worth it if it runs all the time. A page has thousands of those that run
+/// some hundred times while it starts. To make code for them takes longer than they do.
+priv const SHORT: u32 = 8
+const VERY_HOT: u32 = 100
 /// After that many runs with fewer instructions each an entrance is closed: going there and back
 /// costs as much as the interpreter takes for so many.
 priv const TRIAL: u64 = 100
@@ -75,7 +79,9 @@ fn Vm.feel(mut vm: Vm) {
         let count = (vm.hot.heat.lookup(place) ?? 0) + 1
         if count > CLOSED { continue }
         vm.hot.heat.insert(place, count)
-        if count >= HOT || vm.hot.is_eager { vm.open_entrance(place) }
+        let code = vm.program.codes[vm.frames[i].code.to_u64()]
+        let enough = if place == code.start && code.size < LONG { VERY_HOT } else { HOT }
+        if count >= enough || vm.hot.is_eager { vm.open_entrance(place) }
         return
     }
 }
@@ -92,7 +98,7 @@ priv fn Vm.place_of(mut vm: Vm, code: u32, pc: u32) -> Option<u32> {
     let loops = vm.hot.loops.lookup(code) ?? return .None
     let best: Option<u32> = .None
     for turn in loops { if turn.0 <= pc && pc <= turn.1 && turn.0 >= (best ?? 0) { best = .Some(turn.0) } }
-    if best is .None && pc >= start && (vm.program.codes[code.to_u64()].size >= LONG || vm.hot.is_eager) { .Some(start) } else { best }
+    if best is .None && pc >= start && (vm.program.codes[code.to_u64()].size >= SHORT || vm.hot.is_eager) { .Some(start) } else { best }
 }
 
 /// Notes where the loops of a function begin and end.
