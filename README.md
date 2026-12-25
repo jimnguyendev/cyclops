@@ -144,7 +144,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 - **JavaScript and WebAssembly:** [V8](https://v8.dev/) 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (40,368 of 40,660; 7,335 were skipped, and `tools/test262.mjs` says why).
 - **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, streams, WebSocket, cookies, storage, IndexedDB, `caches`, and iframes with a world of their own.
 - **HTML:** 1,875 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
-- **CSS:** selectors, the cascade, variables, `calc()`, blocks, text, flexbox, grid and positioned boxes.
+- **CSS:** selectors, the cascade, variables, `calc()`, counters, blocks, text, flexbox, grid, tables, and positioned boxes, also those that stick.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.
 - **PDF:** with print styles, page breaks, links, and text that can be searched and copied.
 - **Canvas:** two-dimensional, with real pixels, and `OffscreenCanvas`.
@@ -155,7 +155,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 - HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
-- In screenshots, AVIF images, filters, and the text in SVG files. In a PDF, headers, footers and `@page` rules.
+- In screenshots, emoji (their room stays empty), AVIF images, filters, `mix-blend-mode`, and the text in SVG files. In a PDF, headers, footers and `@page` rules.
 - `Temporal`, and WebAssembly that waits for a promise (JSPI).
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops does not hide that it is automated, and will not.

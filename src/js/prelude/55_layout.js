@@ -19,7 +19,7 @@ const boxAt = (e) => { const b = host.boxAt(e); return b === undefined ? undefin
 /** The pieces of a text, one for each line. `at` and `length` count characters. */
 const spotsAt = (n) => { const all = host.spotsAt(n), out = []; for (let i = 0; i < all.length; i += 6) out.push({ x: all[i], y: all[i + 1], width: all[i + 2], height: all[i + 3], at: all[i + 4], length: all[i + 5] }); return out; };
 const borderOf = (e, side) => { const s = specified(e, `border-${side}-style`); if (s === "none" || s === "hidden") return 0; const w = specified(e, `border-${side}-width`); return { thin: 1, medium: 3, thick: 5 }[w] ?? lengthOf(w, null, fontSize(e)) ?? 0; };
-const displayOf = (e) => host.space(e) === 0 ? specified(e, "display") : host.name(e) === "svg" ? "inline-block" : specified(e, "display") === "none" ? "none" : "inline";
+const displayOf = (e) => host.space(e) === 0 ? host.displayOf(e) : host.name(e) === "svg" ? "inline-block" : specified(e, "display") === "none" ? "none" : "inline";
 
 // What scripts ask
 

@@ -1,0 +1,181 @@
+/// Where the shapes of a drawing are, for scripts that ask and for clicks.
+///
+/// The layout knows the box of an `svg` and nothing inside. What is in there is found out when
+/// somebody wants to know, from the same outlines that `svg.blood` paints.
+namespace cyclops.layout
+
+/// These are never seen where they stand.
+fn is_kept_back(name: str) -> bool { name is "defs" | "symbol" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "title" | "desc" | "style" | "script" | "metadata" | "pattern" | "filter" | "marker" }
+
+fn is_shape(doc: cyclops.dom.Document, node: u64) -> bool { doc.is_element(node) && doc.nodes[node].space == cyclops.dom.Space.Svg }
+
+/// The room inside border and padding, where the drawing goes.
+fn Layout.drawing_room(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Rect {
+    let look = l.look(doc, node)
+    let r = l.placed[node].rect
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    Rect { x: r.x + look.border.left + p.left, y: r.y + look.border.top + p.top, width: r.width - look.border.left - look.border.right - p.left - p.right, height: r.height - look.border.top - look.border.bottom - p.top - p.bottom }
+}
+
+/// How the numbers of an element are moved before those around it count: by its `transform`, and by the window of an inner `svg`.
+fn Layout.turn_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> cyclops.paint.Matrix {
+    let em = l.styles.font_size(doc, node)
+    let turn = l.trait_of(doc, node, "transform")
+    let m = if turn.is_empty() || turn == "none" { cyclops.paint.STILL } else { l.read_transform(doc, turn, 0.0, 0.0, em) }
+    if doc.nodes[node].name != "svg" { return m }
+    let room = Rect { x: l.number_of(doc, node, "x", em), y: l.number_of(doc, node, "y", em), width: l.number_of(doc, node, "width", em), height: l.number_of(doc, node, "height", em) }
+    if room.width > 0.0 && room.height > 0.0 { m.after(view_box(doc, node, room)) } else { m }
+}
+
+/// From the numbers of an element in a drawing to places on the page. Nothing if it is in none.
+pub fn Layout.way_from(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<cyclops.paint.Matrix> {
+    let m = cyclops.paint.STILL
+    let at = node
+    while at != NIL && is_shape(doc, at) {
+        if doc.nodes[at].name == "svg" && at < l.placed.len() && l.placed[at].run == l.runs { return .Some(view_box(doc, at, l.drawing_room(doc, at)).after(m)) }
+        m = l.turn_of(doc, at).after(m)
+        at = doc.above(at)
+    }
+    .None
+}
+
+/// The box around a shape or a group in its own numbers, without its stroke.
+pub fn Layout.shape_box(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<Rect> { if is_shape(doc, node) { l.box_around(doc, node, 0) } else { .None } }
+
+fn Layout.box_around(mut l: Layout, doc: cyclops.dom.Document, node: u64, depth: u64) -> Option<Rect> {
+    if depth > 40 { return .None }
+    let em = l.styles.font_size(doc, node)
+    match doc.nodes[node].name {
+        "g" | "a" | "switch" | "svg" | "symbol" | "defs" | "clipPath" | "mask" | "marker" => {
+            let all: Option<Rect> = .None
+            for child in doc.children(node) {
+                if !is_shape(doc, child) || is_kept_back(doc.nodes[child].name) || l.trait_of(doc, child, "display") == "none" { continue }
+                if l.box_around(doc, child, depth + 1) is .Some(r) { all = .Some(around_both(all, mapped_box(l.turn_of(doc, child), r))) }
+            }
+            all
+        },
+        "use" => {
+            let found = target_of(doc, node)
+            if found == NIL || depth > 20 { return .None }
+            let r = l.box_around(doc, found, depth + 1)?
+            let m = cyclops.paint.moved(l.number_of(doc, node, "x", em), l.number_of(doc, node, "y", em)).after(l.turn_of(doc, found))
+            .Some(mapped_box(m, r))
+        },
+        "text" | "tspan" | "textPath" => {
+            let top = node
+            while doc.nodes[top].name != "text" && doc.above(top) != NIL && is_shape(doc, doc.above(top)) { top = doc.above(top) }
+            let all: Option<Rect> = .None
+            for (label, back) in l.labels_of(doc, top, first_pen(em)) {
+                if label.node != node && !doc.is_inside(label.node, node) { continue }
+                let (up, down, _) = label.type.reach
+                all = .Some(around_both(all, Rect { x: label.x - back, y: label.y - up * label.type.size, width: label.width, height: (up + down) * label.type.size }))
+            }
+            all
+        },
+        "image" | "foreignObject" => .Some(Rect { x: l.number_of(doc, node, "x", em), y: l.number_of(doc, node, "y", em), width: l.number_of(doc, node, "width", em), height: l.number_of(doc, node, "height", em) }),
+        _ => {
+            let closes: Vec<bool> = []
+            let b = l.outline_of(doc, node, em, 0.02, mut closes).bounds()?
+            .Some(Rect { x: b.x, y: b.y, width: b.width, height: b.height })
+        },
+    }
+}
+
+fn around_both(a: Option<Rect>, b: Rect) -> Rect {
+    let .Some(a) = a else { return b }
+    let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y))
+    Rect { x, y, width: std.f64.max(a.x + a.width, b.x + b.width) - x, height: std.f64.max(a.y + a.height, b.y + b.height) - y }
+}
+
+/// The smallest upright box around `r` once it has been moved.
+fn mapped_box(m: cyclops.paint.Matrix, r: Rect) -> Rect {
+    let first = m.at(r.x, r.y)
+    let all = Rect { x: first.0, y: first.1, width: 0.0, height: 0.0 }
+    for (x, y) in [m.at(r.x + r.width, r.y), m.at(r.x, r.y + r.height), m.at(r.x + r.width, r.y + r.height)] { all = around_both(.Some(all), Rect { x, y, width: 0.0, height: 0.0 }) }
+    all
+}
+
+/// Where a shape is on the page.
+pub fn Layout.drawn_box(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<Rect> {
+    if !is_shape(doc, node) { return .None }
+    let at = node
+    while at != NIL && is_shape(doc, at) {
+        if is_kept_back(doc.nodes[at].name) || l.trait_of(doc, at, "display") == "none" { return .None }
+        at = doc.above(at)
+    }
+    let m = l.way_from(doc, node)?
+    .Some(mapped_box(m, l.box_around(doc, node, 0) ?? Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }))
+}
+
+/// How long the line of a shape is, and the point on it after `far`.
+pub fn Layout.along(mut l: Layout, doc: cyclops.dom.Document, node: u64, far: f64) -> (f64, f64, f64) {
+    let closes: Vec<bool> = []
+    let p = l.outline_of(doc, node, l.styles.font_size(doc, node), 0.02, mut closes)
+    let all: f64 = 0.0
+    let spot: (f64, f64) = (0.0, 0.0)
+    let is_found = false
+    for i in 0..p.outlines.len() {
+        let line = p.outlines[i].clone()
+        if line.is_empty() { continue }
+        if i < closes.len() && closes[i] { line.push(line[0]) }
+        if !is_found { spot = line[0] }
+        for k in 1..line.len() {
+            let (a, b) = (line[k - 1], line[k])
+            let step = std.f64.hypot(b.0 - a.0, b.1 - a.1)
+            if !is_found {
+                let share = if step > 0.0 { std.f64.min(1.0, std.f64.max(0.0, (far - all) / step)) } else { 1.0 }
+                spot = (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share)
+                is_found = all + step >= far
+            }
+            all += step
+        }
+    }
+    (all, spot.0, spot.1)
+}
+
+/// The shapes of a drawing that are under a point of the page, the lowest first.
+fn Layout.hit_drawing(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>) {
+    let pen = l.pen_of(doc, node, first_pen(l.styles.font_size(doc, node)))
+    let .Some(back) = view_box(doc, node, l.drawing_room(doc, node)).inverse() else { return }
+    l.hit_shapes(doc, node, pen, back.at(at.0, at.1), mut found, 0)
+}
+
+fn Layout.hit_shapes(mut l: Layout, doc: cyclops.dom.Document, node: u64, pen: Pen, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
+    if depth > 40 { return }
+    for child in doc.children(node) {
+        let name = doc.nodes[child].name
+        if !is_shape(doc, child) || is_kept_back(name) || l.trait_of(doc, child, "display") == "none" { continue }
+        let .Some(back) = l.turn_of(doc, child).inverse() else { continue }
+        let point = back.at(at.0, at.1)
+        let own = l.pen_of(doc, child, pen)
+        if name is "g" | "a" | "switch" | "svg" {
+            l.hit_shapes(doc, child, own, point, mut found, depth + 1)
+            continue
+        }
+        let ways = l.trait_around(doc, child, "pointer-events")
+        if ways == "none" || l.trait_around(doc, child, "visibility") == "hidden" { continue }
+        if name == "text" {
+            for (label, back) in l.labels_of(doc, child, own) {
+                let (up, down, _) = label.type.reach
+                let x = label.x - back
+                if point.0 >= x && point.0 < x + label.width && point.1 >= label.y - up * label.type.size && point.1 < label.y + down * label.type.size { found.push(if doc.is_element(label.node) { label.node } else { doc.above(label.node) }) }
+            }
+            continue
+        }
+        if l.is_on(doc, child, own, ways, point) { found.push(child) }
+    }
+}
+
+fn Layout.is_on(mut l: Layout, doc: cyclops.dom.Document, node: u64, pen: Pen, ways: str, at: (f64, f64)) -> bool {
+    let name = doc.nodes[node].name
+    if name is "use" | "image" | "foreignObject" {
+        let r = l.box_around(doc, node, 0) ?? return false
+        return at.0 >= r.x && at.0 < r.x + r.width && at.1 >= r.y && at.1 < r.y + r.height
+    }
+    let closes: Vec<bool> = []
+    let p = l.outline_of(doc, node, pen.em, 0.1, mut closes)
+    let is_any = ways is "all" | "bounding-box"
+    if (is_any || ways == "fill" || pen.fill != "none") && ways != "stroke" && name != "line" && p.holds(at.0, at.1, pen.even_odd) { return true }
+    if ways == "fill" || pen.width <= 0.0 || !(is_any || ways == "stroke" || pen.stroke != "none") { return false }
+    p.stroked(cyclops.paint.Pencil { width: pen.width, joint: pen.joint, tip: pen.tip }, closes, 0.1).holds(at.0, at.1, false)
+}

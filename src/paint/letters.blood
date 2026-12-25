@@ -121,6 +121,25 @@ pub fn Fonts.trace(mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) -> P
     p
 }
 
+/// From where to where each part of a path is between two heights.
+pub fn Path.between(p: Path, top: f64, low: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for line in p.outlines {
+        let (from, to) = (std.f64.INFINITY, 0.0 - std.f64.INFINITY)
+        for i in 0..line.len() {
+            let (a, b) = (line[i], line[if i + 1 < line.len() { i + 1 } else { 0 }])
+            if std.f64.max(a.1, b.1) <= top || std.f64.min(a.1, b.1) >= low { continue }
+            for y in [std.f64.clamp(a.1, top, low), std.f64.clamp(b.1, top, low)] {
+                let x = if a.1 == b.1 { b.0 } else { a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1) }
+                from = std.f64.min(from, x)
+                to = std.f64.max(to, x)
+            }
+        }
+        if from <= to { out.push((from, to)) }
+    }
+    out
+}
+
 pub fn Fonts.load_last_resort(mut f: Fonts) needs { std.sys.Fs } { f.load(LAST_RESORT) }
 
 /// Gives back what is large and seldom needed.

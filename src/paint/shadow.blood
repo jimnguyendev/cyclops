@@ -8,15 +8,7 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: 
     let p = Path.new()
     p.rect(r, corners, false, near)
     let shape = p.mapped(m)
-    let bounds = shape.bounds() ?? return
-    // Three plain averages after each other come close to the bell curve that is wanted.
-    let half_ = std.f64.min(std.f64.floor(blur * size / 2.0 * 0.94 + 0.5), 200.0)
-    let margin = std.f64.ceil(half_ * 3.0) + 1.0
-    let area = c.area()
-    let around = Rect { x: std.f64.floor(area.x - margin), y: std.f64.floor(area.y - margin), width: area.width + margin * 2.0, height: area.height + margin * 2.0 }
-    if bounds.x > around.x + around.width || bounds.y > around.y + around.height || bounds.x + bounds.width < around.x || bounds.y + bounds.height < around.y { return }
-    let sharp = cover_of(shape, around, false) ?? return
-    let soft = sharp.blurred(half_.to_u64()) ?? return
+    let soft = c.softened(shape, blur * size) ?? return
     let (width, height) = (soft.width, soft.height)
     let q = Path.new()
     q.rect(hole, hole_corners, false, near)
@@ -27,16 +19,45 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: 
     c.spread(soft, .Plain(color))
 }
 
-/// Spreads a cover by three averages over `by` pixels to each side. It grows by as much.
-fn Cover.blurred(sharp: Cover, by: u64) -> Option<Cover> {
-    let more = by * 3 + 1
+/// The shadow of any shape, with nothing cut out under what throws it.
+pub fn Canvas.cast(mut c: Canvas, shape: Path, blur: f64, color: cyclops.css.Color) {
+    let soft = c.softened(shape, blur) ?? return
+    c.spread(soft, .Plain(color))
+}
+
+/// A shape with edges that fade over `blur` pixels, as far as that can be seen.
+fn Canvas.softened(c: Canvas, shape: Path, blur: f64) -> Option<Cover> {
+    let bounds = shape.bounds()?
+    // Three plain averages after each other come close to the bell curve that is wanted. One over `n` pixels to each side widens it by n(n + 1) / 3.
+    let ways = ways_of(blur)
+    let margin = (ways[0] + ways[1] + ways[2]).to_f64() + 1.0
+    let area = c.area()
+    let around = Rect { x: std.f64.floor(area.x - margin), y: std.f64.floor(area.y - margin), width: area.width + margin * 2.0, height: area.height + margin * 2.0 }
+    if bounds.x > around.x + around.width || bounds.y > around.y + around.height || bounds.x + bounds.width < around.x || bounds.y + bounds.height < around.y { return .None }
+    let sharp = cover_of(shape, around, false)?
+    sharp.blurred(ways)
+}
+
+/// How far three averages reach that spread as much as a bell curve half as wide as `blur`.
+fn ways_of(blur: f64) -> [u64; 3] {
+    let wanted = std.f64.min(blur * blur / 4.0, 40_000.0)
+    let least = std.f64.floor(std.f64.sqrt(wanted + 0.25) - 0.5)
+    let wider = std.f64.floor((wanted - least * (least + 1.0)) / (2.0 * (least + 1.0) / 3.0) + 0.5)
+    let n = least.to_u64()
+    [if wider > 0.5 { n + 1 } else { n }, if wider > 1.5 { n + 1 } else { n }, if wider > 2.5 { n + 1 } else { n }]
+}
+
+/// Spreads a cover by three averages, each over so many pixels to each side. It grows by as much.
+fn Cover.blurred(sharp: Cover, ways: [u64; 3]) -> Option<Cover> {
+    let more = ways[0] + ways[1] + ways[2] + 1
     let (width, height) = (sharp.width + more * 2, sharp.height + more * 2)
     if width * height > MOST_PIXELS { return .None }
     let soft = Cover { left: sharp.left - more.to_i64(), top: sharp.top - more.to_i64(), width, height, cells: std.Vec.filled((width + 2) * height, 0.0) }
     for y in 0..sharp.height { for x in 0..sharp.width { soft.cells[(y + more) * (width + 2) + x + more] = sharp.at(x, y) } }
-    if by > 0 {
+    if ways[0] > 0 {
         let line: Vec<f32> = std.Vec.filled(std.num.max(width, height), 0.0)
-        for _ in 0..3 {
+        for by in ways {
+            if by == 0 { break }
             for y in 0..height { average(mut soft.cells, y * (width + 2), 1, width, by, mut line) }
             for x in 0..width { average(mut soft.cells, x, width + 2, height, by, mut line) }
         }

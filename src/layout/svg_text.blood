@@ -12,9 +12,14 @@ fn is_drawn_text(doc: cyclops.dom.Document, node: u64) -> bool { doc.nodes[node]
 fn Layout.paint_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen) {
     // A file with a drawing is read where no fonts are at hand.
     if s.fonts.is_empty() { return }
+    for (label, back) in l.labels_of(doc, node, pen) { l.paint_letters(doc, mut s, label, 0.0 - back) }
+}
+
+/// The letters of a `text`, and how far each goes back because it does not begin at its place but ends or has its middle there.
+fn Layout.labels_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, pen: Pen) -> Vec<(Label, f64)> {
     let labels: Vec<Label> = []
     let nib = Nib { x: 0.0, y: 0.0, is_spaced: true, begins: true }
-    l.gather_words(doc, mut s, node, pen, mut nib, mut labels, 0)
+    l.gather_words(doc, node, pen, mut nib, mut labels, 0)
     // The space at the very end does not count.
     if labels.len() > 0 {
         let last = labels.len() - 1
@@ -23,6 +28,7 @@ fn Layout.paint_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             labels[last].width = widths_of(mut l.styles.fonts, labels[last].letters, labels[last].type)
         }
     }
+    let backs: Vec<f64> = []
     let i: u64 = 0
     while i < labels.len() {
         // What follows without a place of its own is moved along with the letters before.
@@ -30,9 +36,12 @@ fn Layout.paint_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
         while end < labels.len() && !labels[end].begins { end += 1 }
         let width = labels[end - 1].x + labels[end - 1].width - labels[i].x
         let back = match l.trait_around(doc, labels[i].node, "text-anchor") { "middle" => width / 2.0, "end" => width, _ => 0.0 }
-        for k in i..end { l.paint_letters(doc, mut s, labels[k], 0.0 - back) }
+        for _ in i..end { backs.push(back) }
         i = end
     }
+    let out: Vec<(Label, f64)> = []
+    for label in move labels { out.push((label, backs[out.len()])) }
+    out
 }
 
 /// A trait that comes down from the elements around.
@@ -56,7 +65,7 @@ fn Layout.place_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: st
     if is_known(n) { .Some(n) } else { .None }
 }
 
-fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen, mut nib: Nib, mut labels: Vec<Label>, depth: u64) {
+fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, node: u64, pen: Pen, mut nib: Nib, mut labels: Vec<Label>, depth: u64) {
     if depth > 20 { return }
     let size = l.styles.font_size(doc, node)
     let type = l.styles.type_of(doc, node, size)
@@ -76,7 +85,7 @@ fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
     for child in doc.children(node) {
         if doc.is_element(child) {
             if !(doc.nodes[child].name is "tspan" | "textPath" | "a") || l.trait_of(doc, child, "display") == "none" { continue }
-            l.gather_words(doc, mut s, child, l.pen_of(doc, mut s, child, pen), mut nib, mut labels, depth + 1)
+            l.gather_words(doc, child, l.pen_of(doc, child, pen), mut nib, mut labels, depth + 1)
             continue
         }
         if doc.nodes[child].kind != cyclops.dom.Kind.Text { continue }
@@ -88,7 +97,7 @@ fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
         }
         if letters.is_empty() { continue }
         let width = widths_of(mut l.styles.fonts, letters, type)
-        labels.push(Label { node, letters, x: nib.x, y: nib.y, width, type, pen: l.pen_of(doc, mut s, node, pen), begins: nib.begins })
+        labels.push(Label { node, letters, x: nib.x, y: nib.y, width, type, pen: l.pen_of(doc, node, pen), begins: nib.begins })
         nib.x += width
         nib.begins = false
     }

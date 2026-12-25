@@ -5,13 +5,13 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
-        ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt)
+        ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
     ]
@@ -211,8 +211,23 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             return vm.array([.Number(size.0), .Number(size.1)])
         },
         .BoxAt => {
-            let .Some((r, scroll)) = vm.layout.box_of(node) else { return .Undefined }
+            let .Some((r, scroll)) = vm.layout.box_of(node) else {
+                let .Some(r) = vm.layout.drawn_box(vm.document, node) else { return .Undefined }
+                return vm.array([.Number(r.x), .Number(r.y), .Number(r.width), .Number(r.height), .Undefined])
+            }
             vm.array([.Number(r.x), .Number(r.y), .Number(r.width), .Number(r.height), if scroll == scroll { .Number(scroll) } else { .Undefined }])
+        },
+        // The box of a shape in its own numbers, and how those become places on the page.
+        .ShapeAt => {
+            let r = vm.layout.shape_box(vm.document, node) ?? cyclops.layout.Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+            let out: Vec<Value> = [.Number(r.x), .Number(r.y), .Number(r.width), .Number(r.height)]
+            if vm.layout.way_from(vm.document, node) is .Some(m) { for n in [m.a, m.b, m.c, m.d, m.e, m.f] { out.push(.Number(n)) } }
+            vm.array(out)
+        },
+        // node, how far: how long its line is, and the point there
+        .Along => {
+            let (all, x, y) = vm.layout.along(vm.document, node, vm.to_number(b)?)
+            vm.array([.Number(all), .Number(x), .Number(y)])
         },
         .SpotsAt => {
             let out: Vec<Value> = []

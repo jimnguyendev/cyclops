@@ -62,6 +62,10 @@ pub fn color(text: str) -> Option<Color> {
     if src[0] == '#' { return hex(src[1..src.len]) }
     if t == "transparent" { return .Some(CLEAR) }
     if !t.ends_with(")") { return if named(t) is .Some(n) { .Some(from_hex(n)) } else { .None } }
+    if t.starts_with("light-dark(") {
+        let both = split(t[11..t.len() - 1], ',')
+        return if both.len() == 2 && color(both[1]).is_some() { color(both[0]) } else { .None }
+    }
     let paint = read_paint(t, .None, 0)?
     let c = in_space(paint, .Srgb)
     let a = known(paint.a)

@@ -196,7 +196,7 @@ fn Layout.depth_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Optio
     let above = doc.above(node)
     let has_z = z != V_AUTO && (is_positioned || (above != NIL && (l.look(doc, above).inner is .Flex | .Grid)))
     let opacity = l.styles.specified(doc, node, P_OPACITY)
-    let is_apart = look.is_moved || look.position == V_FIXED || (opacity != V_1 && l.styles.number(opacity) < 1.0) || l.is_shaped(doc, node) || l.holds_together(doc, node)
+    let is_apart = look.is_moved || l.is_sticky(look) || look.position == V_FIXED || (opacity != V_1 && l.styles.number(opacity) < 1.0) || l.is_shaped(doc, node) || l.holds_together(doc, node)
     if !is_positioned && !has_z && !is_apart { return .None }
     .Some((if has_z { l.styles.number(z) } else { 0.0 }, has_z || is_apart))
 }
@@ -429,6 +429,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
     }
     let face = l.face_of(doc, above)
     let lines = l.lines_of(doc, mut s, above)
+    let shadows = l.shadows_of(doc, mut s, above, color)
     let way = l.styles.words.text(l.styles.specified(doc, above, P_TEXT_TRANSFORM))
     let text = if look.keeps_space { doc.nodes[node].text.clone() } else { collapsed(doc.nodes[node].text) }
     let units: Vec<u32> = []
@@ -455,18 +456,31 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             letters = letters[1..letters.len()].to_vec()
         }
         let width = spot.width
-        if is_known(s.ends) && spot.x + width > s.ends + 0.5 {
+        let ends = s.ends
+        let is_dotted = false
+        for d in l.dotted { if d.0 == i && d.1 == k {
+            ends = d.2
+            is_dotted = true
+        } }
+        if is_dotted || is_known(ends) && spot.x + width > ends + 0.5 {
             // Cut where "…" still fits.
             let dots = letter_width(mut l.styles.fonts, 0x2026, look.type)
-            while letters.len() > 0 && spot.x + widths_of(mut l.styles.fonts, letters, look.type) + dots > s.ends { let _ = letters.try_pop() }
+            while letters.len() > 0 && spot.x + widths_of(mut l.styles.fonts, letters, look.type) + dots > ends { let _ = letters.try_pop() }
             letters.push(0x2026)
             width = widths_of(mut l.styles.fonts, letters, look.type)
         }
         let base = y + rounded(look.type.reach.0 * look.size)
-        for line in lines { if line.0 != 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
+        let its = cyclops.paint.Line { letters: letters.clone(), face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }
+        for shadow in shadows {
+            let thrown = its.clone()
+            thrown.x += shadow.x
+            thrown.y += shadow.y
+            s.canvas.cast(s.fonts.trace(mut l.styles.fonts, thrown, s.m), shadow.blur * s.m.size(), shadow.color)
+        }
+        for line in lines { if line.kind != 1 { l.draw_line(mut s, line, its) } }
         l.say(s, letters, spot.x, base, width, look.size)
         if veil != NIL {
-            let shape = s.fonts.trace(mut l.styles.fonts, cyclops.paint.Line { letters: letters.clone(), face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
+            let shape = s.fonts.trace(mut l.styles.fonts, its, s.m)
             s.canvas.clip_to(shape, false)
             let r = s.snapped(l.placed[veil].rect)
             let ground = l.color_of(doc, mut s, veil, P_BACKGROUND_COLOR)
@@ -474,32 +488,124 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             l.paint_images(doc, mut s, veil, r, SHARP)
             s.canvas.unclip()
         }
-        s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }, s.m)
-        for line in lines { if line.0 == 1 { s.bar(spot.x, base, width, look.size, line.0, line.1) } }
+        s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m)
+        for line in lines { if line.kind == 1 { l.draw_line(mut s, line, its) } }
     }
 }
 
 fn small(c: u32) -> u32 { if (c >= 65 && c <= 90) || (c >= 0xc0 && c <= 0xde && c != 0xd7) { c + 32 } else if c >= 0x100 && c <= 0x1ef9 && capital(c + 1) == c { c + 1 } else { c } }
 
-/// A line under (0), through (1) or over (2) a text.
-fn Scene.bar(mut s: Scene, x: f64, base: f64, width: f64, size: f64, kind: u64, color: cyclops.css.Color) {
-    let thick = std.f64.max(1.0, std.f64.floor(size / 16.0 + 0.5))
-    let y = match kind { 0 => base + std.f64.max(1.0, std.f64.floor(size * 0.1)), 1 => base - size * 0.28, _ => base - size * 0.9 }
-    s.fill(Rect { x, y: rounded(y), width, height: thick }, color)
+struct Thrown { x: f64, y: f64, blur: f64, color: cyclops.css.Color }
+
+/// The shadows of a text, the lowest first.
+fn Layout.shadows_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, own: cyclops.css.Color) -> Vec<Thrown> {
+    let out: Vec<Thrown> = []
+    if l.styles.words.ids.get_view("text-shadow").is_none() { return out }
+    let text = l.word(doc, node, "text-shadow")
+    if text is "" | "none" | "initial" { return out }
+    let size = l.look(doc, node).size
+    for one in cyclops.css.split(text, ',') {
+        let numbers: Vec<f64> = []
+        let color = own
+        for part in cyclops.css.split(one, ' ') {
+            if cyclops.css.color(part) is .Some(given) { color = given } else {
+                let n = l.styles.length_of(doc, part, UNKNOWN, size)
+                if is_known(n) { numbers.push(n) }
+            }
+        }
+        if numbers.len() >= 2 && color.a > 0.0 { out.push(Thrown { x: numbers[0], y: numbers[1], blur: if numbers.len() > 2 { std.f64.max(0.0, numbers[2]) } else { 0.0 }, color }) }
+    }
+    out.reverse()
+    out
+}
+
+/// A line under (0), through (1) or over (2) a text. `thick` and `away` are unknown where the page says nothing.
+struct Stripe { kind: u64, color: cyclops.css.Color, style: str, thick: f64, away: f64, skips: bool }
+
+fn Layout.draw_line(mut l: Layout, mut s: Scene, line: Stripe, text: cyclops.paint.Line) {
+    let (x, base, width, size) = (text.x, text.y, text.width, text.size)
+    let thick = std.f64.max(1.0, std.f64.floor((if is_known(line.thick) { line.thick } else { size / 16.0 }) + 0.5))
+    let y = rounded(match line.kind { 0 => base + (if is_known(line.away) { line.away } else { std.f64.max(1.0, std.f64.floor(size * 0.1)) }), 1 => base - size * 0.28, _ => base - size * 0.9 })
+    // The line leaves room for what hangs below the letters.
+    let gaps: Vec<(f64, f64)> = []
+    if line.kind == 0 && line.skips && hangs_low(text.letters) {
+        gaps = s.fonts.trace(mut l.styles.fonts, text, cyclops.paint.STILL).between(y, y + thick)
+        gaps.sort_by({ a, b => a.0.cmp(b.0) })
+    }
+    let parts: Vec<(f64, f64)> = []
+    let from = x
+    for gap in gaps {
+        if gap.0 - thick > from { parts.push((from, gap.0 - thick)) }
+        from = std.f64.max(from, gap.1 + thick)
+    }
+    if from < x + width { parts.push((from, x + width)) }
+    let p = cyclops.paint.Path.new()
+    match line.style {
+        "wavy" => {
+            let long = 1.0 + 2.0 * std.f64.floor(2.0 * thick + 1.0)
+            let high = 0.5 + std.f64.floor(3.0 * thick + 1.0)
+            let middle = if line.kind == 0 { y + thick + high * 0.29 } else if line.kind == 2 { y - high * 0.29 } else { y + thick / 2.0 }
+            let from = x - long
+            p.start(from, middle)
+            while from < x + width + long && p.outlines[0].len() < 100_000 {
+                p.cubic(from + long / 2.0, middle + high, from + long / 2.0, middle - high, from + long, middle, 0.05)
+                from += long
+            }
+            let shape = p.stroked(cyclops.paint.Pencil { width: thick }, [false], 0.05).mapped(s.m)
+            let room = cyclops.paint.Path.new()
+            for part in parts { room.rect(cyclops.paint.Rect { x: part.0, y: middle - high - thick, width: part.1 - part.0, height: (high + thick) * 2.0 }, SHARP, false, 0.3) }
+            s.canvas.clip_to(room.mapped(s.m), false)
+            s.canvas.fill(shape, .Plain(line.color), false)
+            return s.canvas.unclip()
+        },
+        "dotted" | "dashed" => {
+            let long = if line.style == "dotted" { thick } else if thick >= 3.0 { thick * 2.0 } else { thick * 3.0 }
+            let gap = if line.style == "dotted" || thick >= 3.0 { thick } else { thick * 2.0 }
+            // The gaps give or take, so that it ends as it began.
+            let count = std.f64.floor((width + gap) / (long + gap) + 0.5)
+            if count < 2.0 || count > 50_000.0 { return s.fill(Rect { x, y, width, height: thick }, line.color) }
+            let step = long + (width - count * long) / (count - 1.0)
+            for i in 0..count.to_u64() {
+                let at = x + i.to_f64() * step
+                if parts.len() > 1 && !is_in_some(parts, at, at + long) { continue }
+                p.rect(cyclops.paint.Rect { x: at, y, width: long, height: thick }, SHARP, false, 0.3)
+            }
+            return s.canvas.fill(p.mapped(s.m), .Plain(line.color), false)
+        },
+        _ => {},
+    }
+    for part in parts {
+        s.fill(Rect { x: part.0, y, width: part.1 - part.0, height: thick }, line.color)
+        if line.style == "double" { s.fill(Rect { x: part.0, y: y + thick + 1.0, width: part.1 - part.0, height: thick }, line.color) }
+    }
+}
+
+fn is_in_some(parts: Vec<(f64, f64)>, from: f64, to: f64) -> bool {
+    for part in parts { if from >= part.0 - 0.01 && to <= part.1 + 0.01 { return true } }
+    false
+}
+
+/// Whether letters may reach below the line they stand on.
+fn hangs_low(letters: Vec<u32>) -> bool {
+    for c in letters { if c > 127 || c is 'g' | 'j' | 'p' | 'q' | 'y' | 'Q' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' | '@' | '$' | '_' { return true } }
+    false
 }
 
 /// The lines that an element and those around it draw along their text.
-fn Layout.lines_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) -> Vec<(u64, cyclops.css.Color)> {
-    let out: Vec<(u64, cyclops.css.Color)> = []
+fn Layout.lines_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) -> Vec<Stripe> {
+    let out: Vec<Stripe> = []
     let at = node
     while at != NIL {
         let how = l.styles.specified(doc, at, P_TEXT_DECORATION_LINE)
         if how != V_NONE {
             let color = l.color_of(doc, mut s, at, P_COLOR)
-            let name = l.styles.words.id("text-decoration-color")
-            let own = l.styles.specified(doc, at, name)
-            if own != V_EMPTY && cyclops.css.color(l.styles.words.text(own)) is .Some(given) { color = given }
-            for (i, word) in [(0u64, "underline"), (1u64, "line-through"), (2u64, "overline")] { if l.styles.is_word(how, word) { out.push((i, color)) } }
+            if cyclops.css.color(l.word(doc, at, "text-decoration-color")) is .Some(given) { color = given }
+            let size = l.look(doc, at).size
+            let thick = l.styles.length_of(doc, l.word(doc, at, "text-decoration-thickness"), size, size)
+            let away = l.styles.length_of(doc, l.word(doc, at, "text-underline-offset"), size, size)
+            let style = l.word(doc, at, "text-decoration-style")
+            let skips = l.word(doc, at, "text-decoration-skip-ink") != "none"
+            for (i, word) in [(0u64, "underline"), (1u64, "line-through"), (2u64, "overline")] { if l.styles.words.text(how).contains(word) { out.push(Stripe { kind: i, color, style: style.clone(), thick, away, skips }) } }
         }
         let look = l.look(doc, at)
         if look.outer == Outer.InlineBlock || look.is_out || look.float != V_NONE { break }

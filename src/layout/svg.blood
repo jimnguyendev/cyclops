@@ -8,16 +8,14 @@ struct Pen { fill: str, stroke: str, width: f64, fill_strength: f64, stroke_stre
 
 fn Layout.paint_svg(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) {
     if l.placed[node].run != l.runs || !l.is_seen(doc, node) { return }
-    let look = l.look(doc, node)
-    let r = l.placed[node].rect
-    let p = l.edges(doc, look.padding, r.width, look.size)
-    let room = Rect { x: r.x + look.border.left + p.left, y: r.y + look.border.top + p.top, width: r.width - look.border.left - look.border.right - p.left - p.right, height: r.height - look.border.top - look.border.bottom - p.top - p.bottom }
+    let room = l.drawing_room(doc, node)
     if s.shows(room) { l.paint_drawing(doc, mut s, node, room) }
 }
 
 fn Layout.paint_drawing(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, room: Rect) {
     if room.width <= 0.0 || room.height <= 0.0 { return }
-    let pen = Pen { fill: "black", stroke: "none", width: 1.0, fill_strength: 1.0, stroke_strength: 1.0, tip: .Cut, joint: .Sharp, dashes: [], offset: 0.0, even_odd: false, color: l.color_of(doc, mut s, node, P_COLOR), em: l.styles.font_size(doc, node) }
+    let pen = first_pen(l.styles.font_size(doc, node))
+    pen.color = l.color_of(doc, mut s, node, P_COLOR)
     // What groups around the drawing say about paint counts in it too.
     let outer = doc.above(node)
     if outer != NIL { for name in ["fill", "stroke"] {
@@ -29,7 +27,7 @@ fn Layout.paint_drawing(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, 
     s.canvas.clip(given(room), SHARP, s.m)
     let before = s.m
     s.m = s.m.after(view_box(doc, node, room))
-    l.paint_group(doc, mut s, node, l.pen_of(doc, mut s, node, pen), 0)
+    l.paint_group(doc, mut s, node, l.pen_of(doc, node, pen), 0)
     s.m = before
     s.canvas.unclip()
 }
@@ -48,6 +46,8 @@ fn view_box(doc: cyclops.dom.Document, node: u64, room: Rect) -> cyclops.paint.M
     cyclops.paint.moved(room.x + x, room.y + y).after(cyclops.paint.scaled(k, k)).after(cyclops.paint.moved(0.0 - box[0], 0.0 - box[1]))
 }
 
+fn first_pen(em: f64) -> Pen { Pen { fill: "black", stroke: "none", width: 1.0, fill_strength: 1.0, stroke_strength: 1.0, tip: .Cut, joint: .Sharp, dashes: [], offset: 0.0, even_odd: false, color: cyclops.css.BLACK, em } }
+
 /// What a style sheet or an attribute of this very element says, or `""`.
 fn Layout.trait_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: str) -> str {
     let id = l.styles.words.id(name)
@@ -57,7 +57,7 @@ fn Layout.trait_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, name: st
     if text is "inherit" | "unset" { "" } else { text }
 }
 
-fn Layout.pen_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, around: Pen) -> Pen {
+fn Layout.pen_of(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: Pen) -> Pen {
     let pen = Pen { fill: around.fill.clone(), stroke: around.stroke.clone(), width: around.width, fill_strength: around.fill_strength, stroke_strength: around.stroke_strength, tip: around.tip, joint: around.joint, dashes: around.dashes.clone(), offset: around.offset, even_odd: around.even_odd, color: around.color, em: around.em }
     let color = l.trait_of(doc, node, "color")
     if !color.is_empty() { pen.color = cyclops.css.color(color) ?? pen.color }
@@ -91,12 +91,12 @@ fn Layout.paint_group(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
 
 fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, around: Pen, depth: u64) {
     let name = doc.nodes[node].name
-    if name is "defs" | "symbol" | "clipPath" | "mask" | "linearGradient" | "radialGradient" | "title" | "desc" | "style" | "script" | "metadata" | "pattern" | "filter" | "marker" { return }
+    if is_kept_back(name) { return }
     if l.trait_of(doc, node, "display") == "none" || l.trait_of(doc, node, "visibility") == "hidden" { return }
     let strength = l.trait_of(doc, node, "opacity")
     let opacity = if strength.is_empty() { 1.0 } else { share_of(strength) }
     if opacity <= 0.0 || l.is_noise(doc, node) { return }
-    let pen = l.pen_of(doc, mut s, node, around)
+    let pen = l.pen_of(doc, node, around)
     let before = s.m
     let turn = l.trait_of(doc, node, "transform")
     if !turn.is_empty() && turn != "none" { s.m = s.m.after(l.read_transform(doc, turn, 0.0, 0.0, pen.em)) }
@@ -111,8 +111,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             l.paint_group(doc, mut s, node, pen, depth + 1)
         },
         "use" => {
-            let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
-            let found = if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
+            let found = target_of(doc, node)
             if found != NIL && depth < 20 {
                 s.m = s.m.after(cyclops.paint.moved(l.number_of(doc, node, "x", pen.em), l.number_of(doc, node, "y", pen.em)))
                 if doc.nodes[found].name is "symbol" | "svg" {
@@ -129,7 +128,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
                         height = size.1
                     }
                     s.m = s.m.after(view_box(doc, found, Rect { x: 0.0, y: 0.0, width, height }))
-                    l.paint_group(doc, mut s, found, l.pen_of(doc, mut s, found, pen), depth + 1)
+                    l.paint_group(doc, mut s, found, l.pen_of(doc, found, pen), depth + 1)
                 } else { l.paint_shape(doc, mut s, found, pen, depth + 1) }
             }
         },
@@ -160,6 +159,12 @@ fn Layout.outer_box(l: Layout, doc: cyclops.dom.Document, node: u64) -> str {
         at = doc.above(at)
     }
     ""
+}
+
+/// What a `use` shows.
+fn target_of(doc: cyclops.dom.Document, node: u64) -> u64 {
+    let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
+    if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
 }
 
 /// The size on the page of the drawing that `node` is in.

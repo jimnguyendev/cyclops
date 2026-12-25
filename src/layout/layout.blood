@@ -118,6 +118,8 @@ struct Flow {
     /// Lines so far, how many may be shown, and where those end.
     count: u64
     limit: u64
+    /// The last letters on the last line that is shown.
+    last_seen: (u64, u64)
     cut: f64
     holder: Holder
     align: Align
@@ -149,6 +151,14 @@ pub struct Layout {
     /// And of the first line.
     first: f64
     has_fixed: bool
+    /// What is `position: sticky`, as it was laid out. The outer ones come first.
+    sticky: Vec<u64>
+    /// Letters that end in "…", because lines that follow are not shown, and how far the line reaches.
+    dotted: Vec<(u64, u64, f64)>
+    /// For each side of a cell whose border is shared: the element and side that give its looks, and whether it is at the edge of the table.
+    edges: Map<u64, (u64, u64, bool)>
+    /// Whether some `content` shows a counter.
+    is_counting: bool
     scroll: (f64, f64)
     /// Elements that a script scrolled.
     scrolled: Map<u64, (f64, f64)>
@@ -166,7 +176,7 @@ pub struct Layout {
 
 pub fn Layout.new() -> Layout {
     Layout {
-        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, scroll: (0.0, 0.0)
+        styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, sticky: [], dotted: [], edges: Map.new(), is_counting: false, scroll: (0.0, 0.0)
         scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], stamp: (NIL, 0, 0)
     }
 }
@@ -207,9 +217,13 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
     l.runs += 1
     l.spots = []
     l.has_fixed = false
+    l.sticky = []
+    l.dotted = []
+    l.is_counting = false
     l.gauges = Map.new()
     if root != NIL {
         l.prepare(mut doc, root)
+        if l.is_counting { l.count(mut doc, root, mut [], 0) }
         if !l.styles.needs.is_empty() { return false }
         while l.placed.len() < doc.nodes.len() { l.placed.push(NOTHING) }
         while l.texts.len() < doc.nodes.len() { l.texts.push((0, 0)) }
@@ -218,6 +232,7 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
         let _ = l.block(doc, root, 0.0, 0.0, view.0, Holder { node: NIL, known: view.1 }, false, (UNKNOWN, UNKNOWN))
         if l.placed[root].run == l.runs { l.placed[root].rect.width = view.0 }
         if !l.styles.needs.is_empty() { return false }
+        l.stick(doc)
     }
     l.stamp = (doc.changes, l.styles.generation, l.styles.supplies)
     true
@@ -302,12 +317,13 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     p = Sides { top: p.top + look.border.top, right: p.right + look.border.right, bottom: p.bottom + look.border.bottom, left: p.left + look.border.left }
     // The name of a fieldset stands on its border.
     let legend = if doc.nodes[e].name == "fieldset" { l.legend_of(doc, e) } else { NIL }
-    if legend != NIL { p.top += std.f64.max(0.0, l.block(doc, legend, 0.0, 0.0, room, holder, true, (UNKNOWN, UNKNOWN)).height - look.border.top) }
+    let named = if legend != NIL { std.f64.max(0.0, l.block(doc, legend, 0.0, 0.0, room, holder, true, (UNKNOWN, UNKNOWN)).height - look.border.top) } else { 0.0 }
+    p.top += named
     let extra_x = p.left + p.right
     let extra_y = p.top + p.bottom
     let free = std.f64.max(0.0, room - m.left - m.right)
     let width = if is_known(given.0) { given.0 } else { l.outer(doc, look, look.width, room, extra_x) }
-    let whole = if is_known(given.1) { given.1 } else if is_cell { UNKNOWN } else { l.outer(doc, look, look.height, holder.known, extra_y) }
+    let whole = if is_known(given.1) { given.1 } else if is_cell { UNKNOWN } else { l.outer(doc, look, look.height, holder.known, extra_y - named) }
     if look.inner == Inner.Table && !is_known(given.0) { width = l.table_width(doc, e, look, width, free, extra_x) } else if !is_known(width) {
         width = if !(look.natural is .None) {
             l.natural_size(doc, look, UNKNOWN, if is_known(whole) { std.f64.max(0.0, whole - extra_y) } else { UNKNOWN }).0 + extra_x
@@ -325,6 +341,7 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     }
     let at = Rect { x: x + m.left, y: y + m.top, width, height: 0.0 }
     let is_positioned = look.position != V_STATIC
+    if is_positioned && l.is_sticky(look) { l.sticky.push(e) }
     if is_positioned && l.styles.words.texts[look.position.to_u64()] == "relative" {
         let left = l.len(doc, look.left, room, size)
         let right = l.len(doc, look.right, room, size)
@@ -333,8 +350,8 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
         at.x += if is_known(left) { left } else { 0.0 - either(right, 0.0) }
         at.y += if is_known(top) { top } else { 0.0 - either(bottom, 0.0) }
     }
-    let highest = l.outer(doc, look, look.max_height, holder.known, extra_y)
-    let lowest = if is_cell { l.outer(doc, look, look.height, UNKNOWN, extra_y) } else { l.outer(doc, look, look.min_height, holder.known, extra_y) }
+    let highest = l.outer(doc, look, look.max_height, holder.known, extra_y - named)
+    let lowest = if is_cell { l.outer(doc, look, look.height, UNKNOWN, extra_y) } else { l.outer(doc, look, look.min_height, holder.known, extra_y - named) }
     if !is_known(whole) && is_known(look.ratio) && look.natural.is_none() { lowest = std.f64.max(either(lowest, 0.0), width / look.ratio) }
     if is_known(whole) {
         if is_known(highest) { whole = std.f64.min(whole, highest) }
@@ -445,6 +462,90 @@ fn Layout.move_by(mut l: Layout, doc: cyclops.dom.Document, node: u64, dx: f64, 
     for child in doc.shown(node) { l.move_by(doc, child, dx, dy, depth + 1) }
 }
 
+fn Layout.is_sticky(l: Layout, look: Look) -> bool { l.styles.words.texts[look.position.to_u64()] is "sticky" | "-webkit-sticky" }
+
+/// Moves what is sticky to where it can be seen, as far as the box around it reaches.
+fn Layout.stick(mut l: Layout, doc: cyclops.dom.Document) {
+    if l.sticky.is_empty() { return }
+    // Where it stands depends on how far the page is scrolled.
+    l.has_fixed = true
+    let done: Map<u64, bool> = Map.new()
+    for e in std.mem.take(mut l.sticky) {
+        if done.contains(e) || l.placed[e].run != l.runs { continue }
+        done.insert(e, true)
+        let look = l.look(doc, e)
+        let window = l.window_around(doc, e)
+        let around = l.home_of(doc, e)
+        let r = l.placed[e].rect
+        let left = l.len(doc, look.left, window.width, look.size)
+        let right = l.len(doc, look.right, window.width, look.size)
+        let top = l.len(doc, look.top, window.height, look.size)
+        let bottom = l.len(doc, look.bottom, window.height, look.size)
+        let m = if look.display == V_TABLE_CELL { NO_SIDES } else { l.edges(doc, look.margin, around.width, look.size) }
+        let dx = held_back(r.x, r.width, window.x + left, window.x + window.width - right, around.x + m.left, around.x + around.width - m.right)
+        let dy = held_back(r.y, r.height, window.y + top, window.y + window.height - bottom, around.y + m.top, around.y + around.height - m.bottom)
+        l.move_by(doc, e, dx, dy, 0)
+    }
+}
+
+/// How far something from `at` on goes so that it lies between `low` and `high`, if those are known,
+/// without leaving what is from `first` to `last`. If it cannot be both, `low` counts.
+fn held_back(at: f64, size: f64, low: f64, high: f64, first: f64, last: f64) -> f64 {
+    let to = at
+    if is_known(high) && to + size > high { to = std.f64.max(high - size, std.f64.min(first, at)) }
+    if is_known(low) && to < low { to = std.f64.max(to, std.f64.min(low, std.f64.max(last - size, at))) }
+    to - at
+}
+
+/// The part of the next scroller around `e`, or of the page, in which something can be seen.
+fn Layout.window_around(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> Rect {
+    let at = doc.above(e)
+    while at != NIL {
+        if doc.is_element(at) && !(doc.nodes[at].name is "html" | "body") && l.placed[at].run == l.runs && l.look(doc, at).clips { return l.inside_of(doc, at) }
+        at = doc.above(at)
+    }
+    l.held(WINDOW)
+}
+
+/// The box that something sticky does not leave: that of the element around, or the whole table for a part of one.
+fn Layout.home_of(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> Rect {
+    let at = doc.above(e)
+    let is_part = l.look(doc, e).display is V_TABLE_CELL | V_TABLE_ROW | V_TABLE_ROW_GROUP | V_TABLE_HEADER_GROUP | V_TABLE_FOOTER_GROUP
+    while at != NIL {
+        if doc.is_element(at) && l.placed[at].run == l.runs {
+            let look = l.look(doc, at)
+            if look.outer != Outer.Inline && !(is_part && look.inner != Inner.Table) {
+                let r = l.inside_of(doc, at)
+                // In a scroller it may go wherever one can scroll.
+                if look.clips && l.extent_in(doc, at) is .Some((width, height)) {
+                    let by = l.scrolled.lookup(at) ?? (0.0, 0.0)
+                    let b = l.placed[at].rect
+                    return Rect { x: r.x - by.0, y: r.y - by.1, width: std.f64.max(r.width, b.x + look.border.left + width - r.x), height: std.f64.max(r.height, b.y + look.border.top + height - r.y) }
+                }
+                return r
+            }
+        }
+        at = doc.above(at)
+    }
+    l.held(NIL)
+}
+
+/// The room inside border and padding. What was scrolled in it lies where it did before.
+fn Layout.inside_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Rect {
+    let look = l.look(doc, node)
+    let r = l.placed[node].rect
+    let p = l.edges(doc, look.padding, r.width, look.size)
+    let (x, y) = (look.border.left + p.left, look.border.top + p.top)
+    Rect { x: r.x + x, y: r.y + y, width: std.f64.max(0.0, r.width - x - look.border.right - p.right), height: std.f64.max(0.0, r.height - y - look.border.bottom - p.bottom) }
+}
+
+test "what is sticky stays in sight, and in its box" {
+    // It is where it can be seen anyway, or above, or below that.
+    assert held_back(50.0, 10.0, 0.0, UNKNOWN, 0.0, 500.0) == 0.0 && held_back(50.0, 10.0, 80.0, UNKNOWN, 0.0, 500.0) == 30.0 && held_back(50.0, 10.0, UNKNOWN, 40.0, 0.0, 500.0) == -20.0
+    assert held_back(50.0, 10.0, 80.0, UNKNOWN, 0.0, 70.0) == 10.0 && held_back(50.0, 10.0, UNKNOWN, 40.0, 45.0, 500.0) == -5.0
+    assert held_back(50.0, 100.0, 60.0, 70.0, 0.0, 500.0) == 10.0
+}
+
 /// Lays out a box whose place is not known yet. So its lines say nothing about where those around it are.
 fn Layout.aside(mut l: Layout, doc: cyclops.dom.Document, e: u64, y: f64, f: Flow) -> Size {
     let first = l.first
@@ -512,7 +613,7 @@ fn Layout.flow(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
 fn Flow.new(look: Look, x: f64, y: f64, room: f64, holder: Holder) -> Flow {
     Flow {
         x, room, top: y, last: 0.0, eats: false, skips: NIL, has_line: false, used: 0.0, up: 0.0, down: 0.0, strut: rise(look), raise: 0.0, moves: [], left: 0.0, right: 0.0, holder
-        indent: 0.0, tail: 0.0, lead: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN
+        indent: 0.0, tail: 0.0, lead: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN, last_seen: (NIL, 0)
         align: look.text_align, never_wraps: look.never_wraps, spans: [], seam: NO_SEAM, widest: 0.0
     }
 }
@@ -581,6 +682,7 @@ fn Layout.close(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow) {
         l.spots[i][j].width = std.f64.max(0.0, l.spots[i][j].width - f.tail)
         l.spots[i][j].len -= 1
     }
+    if f.limit > 0 && f.count + 1 == f.limit { for p in moves { if p.what is .Spot(i, j) { f.last_seen = (i, j) } } }
     for p in moves {
         let down = match p.hangs {
             .Line => f.up - p.up,
@@ -599,7 +701,7 @@ fn Layout.close(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow) {
     if !is_known(l.first) { l.first = l.base }
     f.count += 1
     f.top += height
-    if f.count == f.limit { f.cut = f.top }
+    if f.count == f.limit { f.cut = f.top } else if f.count == f.limit + 1 && f.limit > 0 && f.last_seen.0 != NIL { l.dotted.push((f.last_seen.0, f.last_seen.1, f.x + f.room)) }
     f.has_line = false
     f.last = 0.0
     l.fit(mut f)

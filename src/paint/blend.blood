@@ -150,8 +150,8 @@ fn no_cover() -> Cover { Cover { left: 0, top: 0, width: 0, height: 0, cells: []
 
 fn Canvas.draw_shadow(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Look) {
     let area = c.area()
-    let by = std.f64.min(std.f64.floor(look.blur / 2.0 * 0.94 + 0.5), 200.0)
-    let margin = std.f64.ceil(by * 3.0) + 1.0
+    let ways = ways_of(look.blur)
+    let margin = (ways[0] + ways[1] + ways[2]).to_f64() + 1.0
     let around = Rect { x: std.f64.floor(area.x - look.dx - margin), y: std.f64.floor(area.y - look.dy - margin), width: area.width + margin * 2.0 + 1.0, height: area.height + margin * 2.0 + 1.0 }
     let sharp = cover_of(p.mapped(moved(look.dx - std.f64.floor(look.dx), look.dy - std.f64.floor(look.dy))), around, even_odd) ?? return
     if !(ink is .Plain(_)) {
@@ -160,7 +160,7 @@ fn Canvas.draw_shadow(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: Lo
             sharp.cells[y * (sharp.width + 2) + x] *= k.to_f32() / 255.0
         } }
     }
-    let soft = sharp.blurred(by.to_u64()) ?? return
+    let soft = sharp.blurred(ways) ?? return
     soft.left += std.f64.floor(look.dx).to_i64()
     soft.top += std.f64.floor(look.dy).to_i64()
     let strength = if ink is .Plain(color) { color.a } else { 1.0 }

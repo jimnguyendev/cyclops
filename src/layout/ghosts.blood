@@ -19,13 +19,18 @@ fn Layout.raise_ghosts(mut l: Layout, mut doc: cyclops.dom.Document, node: u64) 
         let value = l.styles.merged[table.to_u64()].values.lookup(P_CONTENT) ?? NONE
         if value != NONE && l.styles.words.has_var[value.to_u64()] { value = l.styles.without_vars(doc, node, P_CONTENT, value) }
         let text = if value != NONE { l.styles.words.text(value) } else if is_quote { if is_after { "close-quote" } else { "open-quote" } } else { "none" }
-        let shown = read_content(doc, node, text)
+        if text.contains("counter") {
+            // What it says is known only after all before it.
+            l.is_counting = true
+            continue
+        }
+        let shown = read_content(doc, node, text, [])
         doc.set_ghost(node, is_after, shown)
     }
 }
 
 /// The text of `content: "a" attr(b)`. `None` if there is to be no box at all.
-fn read_content(doc: cyclops.dom.Document, node: u64, value: str) -> Option<str> {
+fn read_content(doc: cyclops.dom.Document, node: u64, value: str, counters: Vec<Counter>) -> Option<str> {
     if value is "none" | "normal" | "" | "initial" | "unset" | "inherit" { return .None }
     let out = ""
     for part in cyclops.css.split(value, ' ') {
@@ -35,10 +40,76 @@ fn read_content(doc: cyclops.dom.Document, node: u64, value: str) -> Option<str>
         if part == "/" { break }
         if src[0] is '"' | '\'' { out = "${out}${unquoted(part)}" } else if part.starts_with("attr(") && part.ends_with(")") {
             out = "${out}${doc.attr(node, part[5..part.len() - 1].trim().clone()) ?? ""}"
-        } else if part == "open-quote" { out = "${out}“" } else if part == "close-quote" { out = "${out}”" }
+        } else if part == "open-quote" { out = "${out}“" } else if part == "close-quote" { out = "${out}”" } else if part.starts_with("counter") && part.ends_with(")") { out = "${out}${numbered(doc, node, part, counters)}" }
     }
     .Some(out)
 }
+
+/// A number that style sheets count with. It is there for all that stands in `scope`.
+struct Counter { name: str, scope: u64, value: i64 }
+
+/// What `counter(a, lower-roman)` or `counters(a, ".")` says.
+fn numbered(doc: cyclops.dom.Document, node: u64, part: str, counters: Vec<Counter>) -> str {
+    let is_all = part.starts_with("counters(")
+    let words = [w.trim().clone() for w in cyclops.css.split(part[(if is_all { 9 } else { 8 })..part.len() - 1], ',')]
+    if words.is_empty() { return "" }
+    let at: u64 = if is_all { 2 } else { 1 }
+    let kind = if words.len() > at { words[at].clone() } else { "decimal" }
+    let found: Vec<str> = []
+    for c in counters { if c.name == words[0] { found.push(numeral(c.value, kind)) } }
+    if found.is_empty() {
+        let item = node
+        while item != NIL && doc.nodes[item].name != "li" { item = doc.above(item) }
+        found.push(numeral(if words[0] == "list-item" && item != NIL { place_in_list(doc, item) } else { 0 }, kind))
+    }
+    if is_all { std.text.join(found, if words.len() > 1 { unquoted(words[1]) } else { "" }) } else { found[found.len() - 1].clone() }
+}
+
+/// Walks through what is shown, counts, and writes the numbers into `::before` and `::after`.
+fn Layout.count(mut l: Layout, mut doc: cyclops.dom.Document, node: u64, mut counters: Vec<Counter>, depth: u64) {
+    if depth > 500 || l.look(doc, node).outer == Outer.None { return }
+    l.change_counters(doc, node, mut counters)
+    let outside = counters.len()
+    l.write_numbers(mut doc, node, false, mut counters)
+    for child in doc.shown_children(node) { if doc.is_element(child) { l.count(mut doc, child, mut counters, depth + 1) } }
+    l.write_numbers(mut doc, node, true, mut counters)
+    while counters.len() > outside { let _ = counters.try_pop() }
+}
+
+fn Layout.write_numbers(mut l: Layout, mut doc: cyclops.dom.Document, node: u64, is_after: bool, mut counters: Vec<Counter>) {
+    if l.styles.ghost_table(node, is_after) == NONE { return }
+    let both = doc.ghosts.lookup(node) ?? (NIL, NIL)
+    let ghost = if is_after { both.1 } else { both.0 }
+    if ghost == NIL {
+        // It must be there before it can be asked what it shows.
+        doc.set_ghost(node, is_after, .Some(""))
+        both = doc.ghosts.lookup(node) ?? return
+        ghost = if is_after { both.1 } else { both.0 }
+    } else if !doc.is_element(ghost) { doc.nodes[ghost].kind = .Element }
+    let text = l.word(doc, ghost, "content")
+    if l.look(doc, ghost).outer != Outer.None { l.change_counters(doc, ghost, mut counters) }
+    if text.contains("counter") || doc.nodes[ghost].first == NIL { doc.set_ghost(node, is_after, read_content(doc, node, text, counters)) }
+}
+
+fn Layout.change_counters(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut counters: Vec<Counter>) {
+    let scope = doc.above(node)
+    for property in ["counter-reset", "counter-increment", "counter-set"] {
+        if l.styles.words.ids.get_view(property).is_none() { continue }
+        let words = cyclops.css.split(l.word(doc, node, property), ' ')
+        for i in 0..words.len() {
+            let name = words[i].clone()
+            if name is "" | "none" | "initial" | "inherit" | "unset" || read_whole(name).is_some() { continue }
+            let n: i64 = if property == "counter-increment" { 1 } else { 0 }
+            if i + 1 < words.len() { n = read_whole(words[i + 1]) ?? n }
+            let at = counters.len()
+            for k in 0..counters.len() { if counters[k].name == name && (property != "counter-reset" || counters[k].scope == scope) { at = k } }
+            if at == counters.len() { counters.push(Counter { name, scope, value: 0 }) }
+            counters[at].value = if property == "counter-increment" { counters[at].value + n } else { n }
+        }
+    }
+}
+
+fn read_whole(text: str) -> Option<i64> { .Some(std.num.parse_i64(text.clone()) ?? return .None) }
 
 /// A string of CSS without its quotes, with `\2014 ` and the like as the characters they stand for.
 fn unquoted(part: str) -> str {

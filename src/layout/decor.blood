@@ -16,6 +16,10 @@ fn Layout.color_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node:
         let above = doc.above(node)
         return if above == NIL { cyclops.css.BLACK } else { l.color_of(doc, mut s, above, P_COLOR) }
     }
+    if text.starts_with("light-dark(") && l.styles.is_dark(doc, node) {
+        let both = cyclops.css.split(text[11..text.len() - 1], ',')
+        return if both.len() == 2 { cyclops.css.color(both[1].trim()) ?? cyclops.css.CLEAR } else { cyclops.css.CLEAR }
+    }
     let color = cyclops.css.color(text) ?? (if name == P_COLOR { cyclops.css.BLACK } else { cyclops.css.CLEAR })
     s.colors.insert(v, color)
     color
@@ -96,6 +100,19 @@ fn Layout.paint_frame(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
         }
     }
     if shadows != V_NONE { l.paint_shadows(doc, mut s, node, l.styles.words.text(shadows), r, corners, true) }
+    let legend = if doc.nodes[node].name == "fieldset" { l.legend_of(doc, node) } else { NIL }
+    if legend != NIL {
+        let gap = l.placed[legend].rect
+        // The upper line goes through the middle of the legend, and leaves it out.
+        let down = std.f64.max(0.0, rounded((gap.height - l.look(doc, node).border.top) / 2.0))
+        let lower = Rect { x: r.x, y: r.y + down, width: r.width, height: r.height - down }
+        let room = cyclops.paint.Path.new()
+        room.rect(given(r), SHARP, false, 0.3)
+        room.rect(given(gap), SHARP, true, 0.3)
+        s.canvas.clip_to(room.mapped(s.m), true)
+        l.paint_border(doc, mut s, node, lower, corners)
+        return s.canvas.unclip()
+    }
     l.paint_border(doc, mut s, node, r, corners)
 }
 
@@ -163,7 +180,18 @@ fn Layout.paint_shadows(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, 
 
 // Borders
 
-fn is_dark_side(style: str, side: u64) -> bool { if style == "inset" || style == "groove" { side == 0 || side == 3 } else { side == 1 || side == 2 } }
+/// The colour of one side of a border that looks raised or sunk.
+fn shaded(c: cyclops.css.Color, is_sunk: bool, side: u64) -> cyclops.css.Color {
+    let is_dark = (side == 0 || side == 3) == is_sunk
+    let most = std.f64.max(c.r, std.f64.max(c.g, c.b))
+    if most == 0.0 {
+        let gray = if is_dark { 84.0 / 255.0 } else { 168.0 / 255.0 }
+        return cyclops.css.Color { r: gray, g: gray, b: gray, a: c.a }
+    }
+    if !is_dark && std.f64.min(c.r, std.f64.min(c.g, c.b)) > 0.92 { return c }
+    let k = (if is_dark { std.f64.max(0.0, most - 0.33) } else { std.f64.min(1.0, most + 0.33) }) / most
+    cyclops.css.Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a }
+}
 
 fn smaller(r: Rect, by: f64) -> Rect { Rect { x: r.x + by, y: r.y + by, width: r.width - by * 2.0, height: r.height - by * 2.0 } }
 
@@ -174,23 +202,60 @@ fn is_even(widths: [f64], styles: Vec<str>, colors: Vec<cyclops.css.Color>) -> b
 }
 
 fn Layout.paint_border(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, r: Rect, corners: cyclops.paint.Corners) {
-    let b = l.look(doc, node).border
-    let widths = [b.top, b.right, b.bottom, b.left]
+    let look = l.look(doc, node)
+    let b = look.border
     if b.top + b.right + b.bottom + b.left <= 0.0 { return }
     let colors: Vec<cyclops.css.Color> = []
     let styles: Vec<str> = []
+    let is_deep = false
     let names = [(P_BORDER_TOP_COLOR, P_BORDER_TOP_STYLE), (P_BORDER_RIGHT_COLOR, P_BORDER_RIGHT_STYLE), (P_BORDER_BOTTOM_COLOR, P_BORDER_BOTTOM_STYLE), (P_BORDER_LEFT_COLOR, P_BORDER_LEFT_STYLE)]
+    if look.collapses { return }
     for i in 0..4u64 {
-        let color = l.color_of(doc, mut s, node, names[i].0)
-        let style = l.styles.words.text(l.styles.specified(doc, node, names[i].1))
-        if style is "inset" | "outset" | "groove" | "ridge" && is_dark_side(style, i) {
-            color.r *= 0.66
-            color.g *= 0.66
-            color.b *= 0.66
-        }
-        colors.push(color)
+        let (whose, side, _) = if look.is_halved { l.edges.lookup(node * 4 + i) ?? (node, i, false) } else { (node, i, false) }
+        colors.push(l.color_of(doc, mut s, whose, names[side].0))
+        let style = l.styles.words.text(l.styles.specified(doc, whose, names[side].1))
+        // Borders that two cells share are plain.
+        if style is "inset" | "outset" | "groove" | "ridge" { if look.is_halved { style = "solid" } else { is_deep = true } }
         styles.push(style)
     }
+    if look.is_halved {
+        // Half of a line may be no pixel at all, the other half is then a whole one. At the edge of the table both are of this cell.
+        let all = l.placed[node].rect
+        let wide = [b.top, b.right, b.bottom, b.left]
+        for i in 0..4u64 { if !(l.edges.lookup(node * 4 + i) is .Some((_, _, true))) { wide[i] = 0.0 } }
+        let outer = s.snapped(Rect { x: all.x - wide[3], y: all.y - wide[0], width: all.width + wide[1] + wide[3], height: all.height + wide[0] + wide[2] })
+        let inner = s.snapped(Rect { x: all.x + b.left, y: all.y + b.top, width: all.width - b.left - b.right, height: all.height - b.top - b.bottom })
+        let own = Sides { top: inner.y - outer.y, right: outer.x + outer.width - inner.x - inner.width, bottom: outer.y + outer.height - inner.y - inner.height, left: inner.x - outer.x }
+        return s.border(outer, corners, own, styles, colors)
+    }
+    if !is_deep { return s.border(r, corners, b, styles, colors) }
+    if doc.nodes[node].name is "hr" | "iframe" && styles[0] == "inset" && cyclops.html.lower(l.word(doc, node, "border-top-color")) == "currentcolor" && (colors[0].r == 0.0 || colors[0].r == 128.0 / 255.0) {
+        // The gray of the browser's own style sheet.
+        for i in 0..4u64 { colors[i] = cyclops.css.Color { r: 238.0 / 255.0, g: 238.0 / 255.0, b: 238.0 / 255.0, a: 1.0 } }
+    }
+    // A groove is a sunk border around a raised one, a ridge the other way round.
+    let is_double = false
+    for style in styles { if style is "groove" | "ridge" { is_double = true } }
+    let half = if is_double { Sides { top: std.f64.ceil(b.top / 2.0), right: std.f64.ceil(b.right / 2.0), bottom: std.f64.ceil(b.bottom / 2.0), left: std.f64.ceil(b.left / 2.0) } } else { b }
+    let rest = Sides { top: b.top - half.top, right: b.right - half.right, bottom: b.bottom - half.bottom, left: b.left - half.left }
+    for is_inner in [false, true] {
+        if is_inner && !is_double { break }
+        let own: Vec<cyclops.css.Color> = []
+        let plain: Vec<str> = []
+        for i in 0..4u64 {
+            let is_shaded = styles[i] is "inset" | "outset" | "groove" | "ridge"
+            own.push(if is_shaded { shaded(colors[i], styles[i] == "inset" || (styles[i] == "groove") != is_inner && styles[i] != "outset", i) } else { colors[i] })
+            plain.push(if is_shaded { "solid" } else { styles[i].clone() })
+        }
+        if is_inner {
+            s.border(Rect { x: r.x + half.left, y: r.y + half.top, width: r.width - half.left - half.right, height: r.height - half.top - half.bottom }, corners.inside(half.top), rest, plain, own)
+        } else { s.border(r, corners, half, plain, own) }
+    }
+}
+
+fn Scene.border(mut s: Scene, r: Rect, corners: cyclops.paint.Corners, b: Sides, styles: Vec<str>, colors: Vec<cyclops.css.Color>) {
+    let widths = [b.top, b.right, b.bottom, b.left]
+    if b.top + b.right + b.bottom + b.left <= 0.0 { return }
     let is_one = true
     let first = 4u64
     for i in 0..4u64 {

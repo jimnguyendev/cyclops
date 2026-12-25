@@ -445,10 +445,27 @@ class SVGAnimatedLength { get baseVal() { const [e, name] = ANIMATED.get(this), 
 const animated = (e, name, C = SVGAnimatedString) => { const v = host.create(C.prototype); ANIMATED.set(v, [e, name]); return v; };
 class SVGElement extends Element { get style() { return host.styleOf(this); } set style(v) { setAttr(this, "style", String(v)); } get dataset() { return DATASET.get(this) ?? DATASET.set(this, new Proxy(host.create(DOMStringMap.prototype), datasetHandler(this))); } get className() { return animated(this, "class"); } get ownerSVGElement() { return above(this, (p) => nameOf(p) === "svg"); } get viewportElement() { return this.ownerSVGElement; } focus() {} blur() {} get tabIndex() { return integer(attr(this, "tabindex")) ?? -1; } }
 host.handlers(SVGElement.prototype, ALL_HANDLERS); platform(SVGElement);
-class SVGGraphicsElement extends SVGElement { getBBox() { const r = host.flatOf(this); return { x: 0, y: 0, width: r.width, height: r.height }; } getCTM() { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse() { return this; } }; } getScreenCTM() { return this.getCTM(); } } platform(SVGGraphicsElement);
-class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return { x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }; } createSVGRect() { return { x: 0, y: 0, width: 0, height: 0 }; } getElementById(id) { return host.byId(this, id); } } platform(SVGSVGElement);
-class SVGGeometryElement extends SVGGraphicsElement { getTotalLength() { return 0; } getPointAtLength() { return { x: 0, y: 0 }; } } platform(SVGGeometryElement);
-class SVGTextContentElement extends SVGGraphicsElement { getComputedTextLength() { return host.textWidth(host.text(this), 16); } } platform(SVGTextContentElement);
+/** The box of a shape in its own numbers, then the matrix from those to the page if it is shown. */
+const shapeOf = (e) => { if (!host.isConnected(e)) return [0, 0, 0, 0]; host.flatOf(e); return host.shapeAt(e); };
+const toPage = (e) => { const m = shapeOf(e).slice(4); return m.length === 0 ? null : new window.DOMMatrix(m); };
+class SVGGraphicsElement extends SVGElement {
+  getBBox() { const [x, y, width, height] = shapeOf(this); return new window.DOMRect(x, y, width, height); }
+  /** To the window of the closest `svg` around, and to that of the page. */
+  getCTM() {
+    const m = toPage(this), near = this.ownerSVGElement ?? this; if (m === null || nameOf(near) !== "svg") return null;
+    if (near !== this && near.ownerSVGElement !== null) return toPage(host.parentElement(near)).inverse().multiply(m);
+    const r = host.boxAt(near) ?? [0, 0], room = (side) => lengthIn(near, `border-${side}-width`) + lengthIn(near, `padding-${side}`);
+    m.e -= r[0] + room("left"); m.f -= r[1] + room("top"); return m;
+  }
+  getScreenCTM() { const m = toPage(this); if (m !== null) { m.e -= host.scroll.x; m.f -= host.scroll.y; } return m; }
+} platform(SVGGraphicsElement);
+const lengthIn = (e, name) => parseFloat(window.getComputedStyle(e).getPropertyValue(name)) || 0;
+class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new window.DOMPoint(); } createSVGRect() { return new window.DOMRect(); } createSVGMatrix() { return new window.DOMMatrix(); } getElementById(id) { return host.byId(this, id); } } platform(SVGSVGElement);
+const along = (e, far) => { shapeOf(e); return host.along(e, far); };
+class SVGGeometryElement extends SVGGraphicsElement {
+  getTotalLength() { return along(this, 0)[0]; } getPointAtLength(far) { const [, x, y] = along(this, +far || 0); return new window.DOMPoint(x, y); }
+} platform(SVGGeometryElement);
+class SVGTextContentElement extends SVGGraphicsElement { getComputedTextLength() { return shapeOf(this)[2]; } } platform(SVGTextContentElement);
 const SVG_PROTOS = { svg: SVGSVGElement.prototype };
 for (const [name, names, Base] of [["SVGGElement", "g", SVGGraphicsElement], ["SVGPathElement", "path", SVGGeometryElement], ["SVGCircleElement", "circle", SVGGeometryElement], ["SVGRectElement", "rect", SVGGeometryElement], ["SVGLineElement", "line", SVGGeometryElement], ["SVGEllipseElement", "ellipse", SVGGeometryElement], ["SVGPolygonElement", "polygon", SVGGeometryElement], ["SVGPolylineElement", "polyline", SVGGeometryElement], ["SVGTextElement", "text", SVGTextContentElement], ["SVGTSpanElement", "tspan", SVGTextContentElement], ["SVGUseElement", "use", SVGGraphicsElement], ["SVGImageElement", "image", SVGGraphicsElement], ["SVGForeignObjectElement", "foreignObject", SVGGraphicsElement], ["SVGAElement", "a", SVGGraphicsElement], ["SVGDefsElement", "defs", SVGGraphicsElement], ["SVGSymbolElement", "symbol", SVGElement], ["SVGStyleElement", "style", SVGElement], ["SVGTitleElement", "title", SVGElement]]) { const C = { [name]: class extends Base {} }[name]; platform(C); SVG_PROTOS[names] = C.prototype; }
 class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, ALL_HANDLERS); platform(MathMLElement);

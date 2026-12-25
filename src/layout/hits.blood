@@ -62,6 +62,7 @@ fn Layout.hit_box(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64,
     if at.0 < r.x || at.0 >= r.x + r.width || at.1 < r.y || at.1 >= r.y + r.height { return }
     if l.styles.specified(doc, node, P_VISIBILITY) != V_VISIBLE || l.styles.specified(doc, node, P_POINTER_EVENTS) == V_NONE { return }
     found.push(if doc.is_ghost(node) { doc.above(node) } else { node })
+    if doc.nodes[node].name == "svg" && is_shape(doc, node) { l.hit_drawing(doc, node, at, mut found) }
 }
 
 /// Whether a point is where the content of a box that cuts can be seen: inside its border.

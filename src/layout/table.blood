@@ -136,25 +136,59 @@ fn Layout.collapse(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
             for r in c.row..c.row + c.tall { for k in c.col..c.col + c.wide { places[r * p.count + k] = i.to_u32() + 1 } }
         }
         let borders: Vec<Sides> = []
+        // Whose border each side is, top, right, bottom, left.
+        let owners: Vec<[u64; 4]> = []
         for c in p.cells {
             let its = l.look(doc, c.node).full_border
+            let whose: [u64; 4] = [c.node, c.node, c.node, c.node]
             // A row may have borders too.
             let row = p.rows[c.row].node
             if row != NIL {
                 let around = l.look(doc, row).full_border
-                its.top = std.f64.max(its.top, around.top)
-                its.bottom = std.f64.max(its.bottom, around.bottom)
+                if around.top > its.top {
+                    its.top = around.top
+                    whose[0] = row
+                }
+                if around.bottom > its.bottom {
+                    its.bottom = around.bottom
+                    whose[2] = row
+                }
             }
             borders.push(its)
+            owners.push(whose)
         }
         for i in 0..p.cells.len() {
             let c = p.cells[i]
             let b = borders[i]
+            let whose = owners[i]
             let (right, below) = (c.col + c.wide, c.row + c.tall)
-            if c.col == 0 { b.left = std.f64.max(b.left, own.left) } else { b.left = std.f64.max(b.left, neighbour(borders, places[c.row * p.count + c.col - 1]).right) }
-            if right >= p.count { b.right = std.f64.max(b.right, own.right) } else { b.right = std.f64.max(b.right, neighbour(borders, places[c.row * p.count + right]).left) }
-            if c.row == 0 { b.top = std.f64.max(b.top, own.top) } else { b.top = std.f64.max(b.top, neighbour(borders, places[(c.row - 1) * p.count + c.col]).bottom) }
-            if below >= p.rows.len() { b.bottom = std.f64.max(b.bottom, own.bottom) } else { b.bottom = std.f64.max(b.bottom, neighbour(borders, places[below * p.count + c.col]).top) }
+            // Of two that are as wide, the one above or to the left is seen, and a cell before its table.
+            let beside: [u32; 4] = [
+                if c.row == 0 { 0 } else { places[(c.row - 1) * p.count + c.col] }, if right >= p.count { 0 } else { places[c.row * p.count + right] }
+                if below >= p.rows.len() { 0 } else { places[below * p.count + c.col] }, if c.col == 0 { 0 } else { places[c.row * p.count + c.col - 1] }
+            ]
+            let is_edge = [c.row == 0, right >= p.count, below >= p.rows.len(), c.col == 0]
+            let mine = [b.top, b.right, b.bottom, b.left]
+            let around = [own.top, own.right, own.bottom, own.left]
+            for side in 0..4u64 {
+                let facing = (side + 2) % 4
+                if is_edge[side] {
+                    if around[side] > mine[side] {
+                        mine[side] = around[side]
+                        l.edges.insert(c.node * 4 + side, (e, side, true))
+                    } else { l.edges.insert(c.node * 4 + side, (whose[side], side, true)) }
+                    continue
+                }
+                l.edges.insert(c.node * 4 + side, (whose[side], side, false))
+                if beside[side] == 0 { continue }
+                let other = borders[beside[side].to_u64() - 1]
+                let wide = [other.top, other.right, other.bottom, other.left][facing]
+                if wide > mine[side] || (wide == mine[side] && side is 0 | 3) {
+                    mine[side] = wide
+                    l.edges.insert(c.node * 4 + side, (owners[beside[side].to_u64() - 1][facing], facing, false))
+                }
+            }
+            b = Sides { top: mine[0], right: mine[1], bottom: mine[2], left: mine[3] }
             let look = l.styles.look(doc, c.node)
             l.styles.looks[look].border = Sides { top: b.top / 2.0, right: b.right / 2.0, bottom: b.bottom / 2.0, left: b.left / 2.0 }
             l.styles.looks[look].is_halved = true
@@ -167,8 +201,6 @@ fn Layout.collapse(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
     l.styles.looks[at].border = half
     l.styles.looks[at].padding = (V_0PX, V_0PX, V_0PX, V_0PX)
 }
-
-fn neighbour(borders: Vec<Sides>, place: u32) -> Sides { if place == 0 { NO_SIDES } else { borders[place.to_u64() - 1] } }
 
 /// `border-spacing`: between columns, and between rows.
 fn Layout.spacing(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look) -> (f64, f64) {

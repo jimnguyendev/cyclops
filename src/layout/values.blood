@@ -6,7 +6,7 @@ fn is_inherited(name: str) -> bool {
         "border-collapse" | "border-spacing" | "caption-side" | "caret-color" | "color" | "color-scheme" | "cursor" | "direction" | "empty-cells" | "fill" | "fill-opacity" => true,
         "font-family" | "font-feature-settings" | "font-kerning" | "font-size" | "font-stretch" | "font-style" | "font-variant" | "font-weight" | "hyphens" | "letter-spacing" => true,
         "line-height" | "list-style-image" | "list-style-position" | "list-style-type" | "-webkit-text-fill-color" | "image-rendering" | "pointer-events" | "print-color-adjust" | "quotes" | "stroke" | "stroke-width" | "tab-size" | "text-align" => true,
-        "text-indent" | "text-rendering" | "text-shadow" | "text-transform" | "user-select" | "visibility" | "white-space" | "word-break" | "word-spacing" | "overflow-wrap" | "writing-mode" => true,
+        "text-decoration-skip-ink" | "text-indent" | "text-rendering" | "text-shadow" | "text-transform" | "text-underline-offset" | "user-select" | "visibility" | "white-space" | "word-break" | "word-spacing" | "overflow-wrap" | "writing-mode" => true,
         _ => false,
     }
 }
@@ -51,6 +51,8 @@ fn initial(name: str) -> str {
         "list-style-position" => "outside",
         "font-style" | "line-height" | "white-space" | "letter-spacing" | "align-items" | "justify-content" | "align-content" | "content" | "row-gap" | "column-gap" => "normal",
         "word-break" | "overflow-wrap" | "mix-blend-mode" => "normal",
+        "text-shadow" | "counter-reset" | "counter-increment" | "counter-set" | "-webkit-line-clamp" => "none",
+        "text-decoration-thickness" | "text-underline-offset" | "text-decoration-skip-ink" => "auto",
         "background-image" | "float" | "clear" | "transform" | "animation-name" | "text-decoration-line" | "text-transform" | "box-shadow" | "filter" | "max-width" | "max-height" => "none",
         "contain" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" => "none",
         _ => {
@@ -201,8 +203,22 @@ fn piece(name: str, plain: str) -> str {
             for p in parts { if p is "none" | "underline" | "overline" | "line-through" { return p.clone() } }
             "none"
         },
+        "text-decoration-style" => find_exact(parts, ["solid", "double", "dotted", "dashed", "wavy"], "solid"),
+        "text-decoration-color" => {
+            for p in parts { if cyclops.css.is_color(p) { return p.clone() } }
+            "currentcolor"
+        },
+        "text-decoration-thickness" => {
+            for p in parts { if read_length(p) is .Of(_, _) { return p.clone() } }
+            "auto"
+        },
         _ => plain.clone(),
     }
+}
+
+fn find_exact(parts: Vec<str>, words: Vec<str>, otherwise: str) -> str {
+    for p in parts { if words.contains(p) { return p.clone() } }
+    otherwise.clone()
 }
 
 /// `grid-area: a / b / c / d`, `grid-column: a / b` and `grid-template: rows / columns`.

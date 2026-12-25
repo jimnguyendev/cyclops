@@ -41,7 +41,9 @@ fn laid(under: u32, over: u32) -> u32 {
     let solid = over >> 24
     if solid == 255 { return over }
     if over == 0 { return under }
-    over + dimmed(under, 256 - solid)
+    // The rest of 255 parts, rounded up.
+    let rest = 255 - solid
+    over + (((under & 0xff00ff) * rest + 0xff00ff) >> 8 & 0xff00ff) + (((under >> 8 & 0xff00ff) * rest + 0xff00ff) & 0xff00ff00)
 }
 
 /// Where paint may go now.
