@@ -192,8 +192,8 @@ fn Vm.run_machine(mut vm: Vm, k: u64) needs { Cpu } {
     let last = vm.frames.len() - 1
     let done: u64 = 0
     m.exits[id].taken += 1
-    if m.saved[m.exits[id].context.to_u64()] is .Some(saved) {
-        let context = saved.open()
+    if m.saved[m.exits[id].context.to_u64()].is_needed {
+        let context = m.open(m.exits[id].context)
         done = context.done.to_u64()
         vm.put_back(context, low, m.state)
     }
@@ -230,14 +230,14 @@ priv fn Vm.way_in(mut vm: Vm, mut m: Made, k: u64, low: u64) -> Option<u32> {
     let is_one = vm.program.codes[frame.code.to_u64()].made <= 1
     items[1] = if is_one { known_object(frame.function) } else { Item { sort: .Code(frame.code), ..item_of(.Thing, .Slot, .Object(frame.function)) } }
     if is_one { let _ = vm.hot.mentioned.insert(frame.function) }
-    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, epoch: 0, done: 0 })
+    let id = m.begin_at(Context { pc: vm.pc.to_u32(), levels: [Running { code: frame.code, base: 2, back: 0, is_new: false }], items: move items, epoch: 0, done: 0 }, NONE, no_context())
     vm.hot.entries[k].starts.push((if is_one { frame.function } else { NONE }, id))
     .Some(id)
 }
 
-fn Made.begin_at(mut m: Made, context: Context) -> u32 {
-    m.saved.push(.Some(context.save()))
-    m.exits.push(Exit { way: .Branch, context: (m.saved.len() - 1).to_u32(), ..NO_EXIT })
+priv fn Made.begin_at(mut m: Made, x: Context, basis: u32, below: Context) -> u32 {
+    let context = m.save(x, basis, below)
+    m.exits.push(Exit { way: .Branch, context, ..NO_EXIT })
     (m.exits.len() - 1).to_u32()
 }
 
@@ -256,6 +256,9 @@ struct Rest {
     last: u64
     frames: u64
     steps: u64
+    /// Behind the instruction, and where the variables of its function begin.
+    after: u64
+    base: u64
     /// Whether the instruction may take steps itself.
     is_call: bool
 }
@@ -282,7 +285,7 @@ priv fn Vm.come_back(mut vm: Vm, mut m: Made, id: u64, low: u64, last: u64) {
         if after < vm.program.first.to_u64() || (vm.hot.heat.lookup(after.to_u32()) ?? 0) >= CLOSED { return }
         if !(vm.op_at(after) is .Machine(_)) { vm.open_entrance(after.to_u32()) }
     }
-    vm.hot.rest = .Some(Rest { exit: id.to_u32(), low, last, frames: vm.frames.len(), steps: vm.steps, is_call: op is .Call(_) | .CallSpread | .New(_) | .NewSpread })
+    vm.hot.rest = .Some(Rest { exit: id.to_u32(), low, last, frames: vm.frames.len(), steps: vm.steps, after, base: vm.base, is_call: op is .Call(_) | .CallSpread | .New(_) | .NewSpread })
 }
 
 /// How often an instruction must have stopped the code.
@@ -291,9 +294,7 @@ priv const BACK: u32 = 8
 /// Whether the script stands right behind the instruction that machine code had stopped at.
 priv fn Vm.is_back(vm: Vm, m: Made, r: Rest) -> bool {
     if vm.frames.len() != r.frames || (!r.is_call && vm.steps != r.steps) { return false }
-    let .Some(x) = m.saved[m.exits[r.exit.to_u64()].context.to_u64()] else { return false }
-    let (size, _, _) = vm.first_op(x.pc().to_u64()).effect() ?? return false
-    if vm.pc != (x.pc() + size).to_u64() || vm.base != r.low + x.base().to_u64() { return false }
+    if vm.pc != r.after || vm.base != r.base || !m.saved[m.exits[r.exit.to_u64()].context.to_u64()].is_needed { return false }
     let exit = m.exits[r.exit.to_u64()]
     exit.next == NONE || exit.height.to_u64() == vm.stack.len() - r.low
 }
@@ -302,8 +303,10 @@ priv fn Vm.is_back(vm: Vm, m: Made, r: Rest) -> bool {
 priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
     let e = r.exit.to_u64()
     if m.exits[e].next != NONE { return m.exits[e].next }
-    let .Some(old) = m.saved[m.exits[e].context.to_u64()] else { return r.exit }
-    let x = old.open()
+    let from = m.exits[e].context
+    if !m.saved[from.to_u64()].is_needed { return r.exit }
+    let old = m.open(from)
+    let x = old.twin()
     let (_, slot, count) = vm.first_op(x.pc.to_u64()).effect() ?? return r.exit
     let height = vm.stack.len() - r.low
     x.pc = vm.pc.to_u32()
@@ -320,7 +323,7 @@ priv fn Vm.way_back(vm: Vm, mut m: Made, r: Rest) -> u32 {
         if !(x.items[i].sort is .Code(_)) { x.items[i].sort = .Unsure }
     }
     m.exits[e].height = height.to_u32()
-    m.exits[e].next = m.begin_at(x)
+    m.exits[e].next = if m.can_carry(from) { m.begin_at(x, from, old) } else { m.begin_at(x, NONE, no_context()) }
     m.exits[e].next
 }
 
@@ -424,7 +427,7 @@ fn Vm.new_made(vm: Vm) -> Option<Made> needs { Cpu } {
 
 priv fn no_code_yet(move space: Space, map: HeapMap, enter: u64, leave: u64, first: u64) -> Made {
     Made {
-        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], versions: Map.new()
+        space: Space { used: first, ..move space }, map, enter, leave, first, state: std.Vec.filled(S_COUNT, 0), exits: [], asks: [], births: [], saved: [], words: [], versions: Map.new()
         targets: std.Set.new(), known: std.Set.new(), alive: Map.new(), failed: Map.new(), is_full: false
     }
 }
@@ -481,7 +484,8 @@ pub fn Vm.machine_report(mut vm: Vm) -> str {
         let stops: Vec<(u64, u32, u32)> = []
         for e in 0..m.exits.len() {
             if m.exits[e].taken == 0 { continue }
-            if m.saved[m.exits[e].context.to_u64()] is .Some(x) { stops.push((m.exits[e].taken, x.pc(), m.exits[e].hits)) }
+            let x = m.exits[e].context
+            if m.saved[x.to_u64()].is_needed { stops.push((m.exits[e].taken, m.pc_of(x), m.exits[e].hits)) }
         }
         for stop in stops { out.push("${stop.0} stops at ${stop.1} ${vm.first_op(stop.1.to_u64())}, ${stop.2} back, ${vm.where_is(stop.1)}\n") }
         let m = vm.made ?? return out
@@ -502,6 +506,6 @@ priv fn Vm.where_is(mut vm: Vm, pc: u32) -> str {
 
 fn Made.held_contexts(m: Made) -> u64 {
     let n: u64 = 0
-    for s in m.saved { if s is .Some(_) { n += 1 } }
+    for s in m.saved { if s.is_needed { n += 1 } }
     n
 }

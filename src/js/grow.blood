@@ -50,7 +50,9 @@ struct Exit {
 
 const NO_EXIT: Exit = Exit { way: .Branch, context: 0, at: 0, hits: 0, next: NONE, height: 0, taken: 0 }
 
-struct Version { at: u64, context: Saved }
+/// Code for a place, and which of `Made.saved` it was made for.
+@derive(Copy)
+struct Version { at: u64, context: u32, epoch: u32, place: u32, height: u32 }
 
 /// All machine code of one `Vm`, and what is needed to run it.
 pub struct Made {
@@ -64,7 +66,8 @@ pub struct Made {
     asks: Vec<Ask>
     births: Vec<Birth>
     /// See `saved.blood`.
-    saved: Vec<Option<Saved>>
+    saved: Vec<Saved>
+    words: Vec<u32>
     versions: Map<u32, Vec<Version>>
     /// The targets of all jumps in the functions in `known`.
     targets: std.Set<u32>
@@ -90,6 +93,9 @@ struct Grow {
     x: Context
     /// The state before the instruction that is being made. Its checks lead back there.
     before: Context
+    /// What was put away last, and its number, or `NONE`: the next one is built on it.
+    below: Context
+    basis: u32
     /// The numbers of the exits to there, or `NONE`.
     guard: u32
     leave: u32
@@ -115,10 +121,22 @@ struct Grow {
 
 // Exits
 
-fn Grow.new_exit(mut g: Grow, way: Way, move context: Saved) -> u32 {
-    let room = g.m.saved.len()
-    g.m.saved.push(.Some(move context))
-    g.m.exits.push(Exit { way, context: room.to_u32(), ..NO_EXIT })
+/// Puts a context away, built on the last one if that can be.
+fn Grow.put_away(mut g: Grow, move x: Context) -> u32 {
+    let id = g.m.save(x, g.basis, g.below)
+    if g.m.can_carry(id) {
+        g.basis = id
+        g.below = move x
+    } else {
+        g.basis = NONE
+        g.below = no_context()
+    }
+    id
+}
+
+fn Grow.new_exit(mut g: Grow, way: Way, move x: Context) -> u32 {
+    let context = g.put_away(move x)
+    g.m.exits.push(Exit { way, context, ..NO_EXIT })
     let id = (g.m.exits.len() - 1).to_u32()
     g.open.push(id)
     id
@@ -131,7 +149,7 @@ fn Grow.cut(mut g: Grow, when: u32, id: u32) {
 }
 
 fn Grow.guard_exit(mut g: Grow) -> u32 {
-    if g.guard == NONE { g.guard = g.new_exit(.Guard, g.before.save()) }
+    if g.guard == NONE { g.guard = g.new_exit(.Guard, g.before.twin()) }
     g.guard
 }
 
@@ -142,7 +160,7 @@ fn Grow.check(mut g: Grow, fails: u32) {
 }
 
 fn Grow.leave_exit(mut g: Grow) -> u32 {
-    if g.leave == NONE { g.leave = g.new_exit(.Leave, g.before.save()) }
+    if g.leave == NONE { g.leave = g.new_exit(.Leave, g.before.twin()) }
     g.leave
 }
 
@@ -157,7 +175,7 @@ fn Grow.stop(mut g: Grow) -> bool {
 /// Ends the piece because nobody knows what the values will be. When they are there it goes on.
 fn Grow.pause(mut g: Grow) -> bool {
     if g.is_first { return g.stop() }
-    let id = g.new_exit(.Pause, g.before.save())
+    let id = g.new_exit(.Pause, g.before.twin())
     let at = g.c.b()
     g.cuts.push((at, id))
     false
@@ -169,7 +187,7 @@ fn Vm.go_later(vm: Vm, mut g: Grow, when: Option<u32>, pc: u32, height: u64) {
     context.pc = pc
     context.items.truncate(height)
     vm.forget_unused(mut g.m, mut context, context.levels.len() - 1, pc)
-    let id = g.new_exit(.Branch, context.save())
+    let id = g.new_exit(.Branch, move context)
     let at = if when is .Some(w) { g.c.b_when(w) } else { g.c.b() }
     g.cuts.push((at, id))
 }
@@ -528,8 +546,9 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
     let e = id.to_u64()
     let m = move m
     let way = m.exits[e].way
-    let saved = std.mem.take(mut m.saved[m.exits[e].context.to_u64()]) ?? return move m
-    let context = saved.open()
+    let from = m.exits[e].context
+    if !m.saved[from.to_u64()].is_needed { return move m }
+    let context = m.open(from)
     let pc = context.pc
     if way == Way.Guard {
         let count = (m.failed.lookup(pc) ?? 0) + 1
@@ -541,17 +560,15 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
         m.exits[e].way = .Leave
         m.is_full = true
     }
-    if m.exits[e].way == Way.Leave {
-        m.saved[m.exits[e].context.to_u64()] = .Some(move saved)
-        return move m
-    }
+    if m.exits[e].way == Way.Leave { return move m }
     let low = vm.base - context.levels[0].base.to_u64()
     for i in 0..context.items.len() {
         let hint = vm.read_item(context.items[i], low + i, m.state)
         context.items[i].hint = hint
     }
     let before = context.twin()
-    let g = Grow { m: move m, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: [] }
+    let (basis, below) = if m.can_carry(from) { (from, context.twin()) } else { (NONE, no_context()) }
+    let g = Grow { m: move m, basis, below: move below, c: cyclops.machine.Code { words: [] }, origin, x: move context, before: move before, guard: NONE, leave: NONE, cuts: [], open: [], is_first: true, ints: 0, reals: 0, used: std.Vec.filled(64, 0), clock: 0, addressed: (.Slot, 0), wrote: [], held: [], mentioned: [] }
     if way is .Widen(i) {
         g.begin(MANY)
         let r = g.real_of(i.to_u64())
@@ -590,5 +607,6 @@ fn Vm.grow(mut vm: Vm, move m: Made, id: u32) -> Made needs { Cpu } {
     let stub = m.exits[e].at
     if stub != 0 { m.space.write(stub, [cyclops.machine.aimed(0x14000000, origin.to_i64() - stub.to_i64())]) }
     m.exits[e].at = origin
+    m.let_go(from)
     move m
 }

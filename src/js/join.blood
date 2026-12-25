@@ -21,9 +21,17 @@ fn Grow.join(mut g: Grow, end: u64, epoch: u32) -> bool {
     let all = g.m.versions.remove(pc) ?? []
     // Nobody can get to code any more that counts on an earlier state of things.
     let i: u64 = 0
-    while i < all.len() { if all[i].context.epoch() is 0 || all[i].context.epoch() == epoch { i += 1 } else { let _ = all.try_remove(i) } }
-    let beside = [i for i in 0..all.len() if all[i].context.is_beside(g.x)]
-    let known: Vec<Context> = [all[i].context.open() for i in beside]
+    while i < all.len() {
+        if all[i].epoch == 0 || all[i].epoch == epoch {
+            i += 1
+            continue
+        }
+        g.m.let_go(all[i].context)
+        let _ = all.try_remove(i)
+    }
+    let place = g.x.place()
+    let beside = [k for k in 0..all.len() if all[k].place == place && all[k].height.to_u64() == g.x.items.len()]
+    let known: Vec<Context> = [g.m.open(all[k].context) for k in beside]
     let best: Option<u64> = .None
     let least = std.u32.MAX
     for k in 0..known.len() {
@@ -60,7 +68,8 @@ fn Grow.join(mut g: Grow, end: u64, epoch: u32) -> bool {
             }
         }
     }
-    all.push(Version { at: g.origin + g.c.here(), context: g.x.save() })
+    let context = g.put_away(g.x.twin())
+    all.push(Version { at: g.origin + g.c.here(), context, epoch: g.x.epoch, place, height: g.x.items.len().to_u32() })
     g.m.versions.insert(pc, move all)
     false
 }
@@ -99,7 +108,7 @@ fn Grow.narrow(mut g: Grow, end: u64) {
                     continue
                 }
                 g.c.cmp_sxtw(r, r)
-                let id = g.new_exit(.Widen(i.to_u32()), g.x.save())
+                let id = g.new_exit(.Widen(i.to_u32()), g.x.twin())
                 g.cut(cyclops.machine.NE, id)
                 for k in 0..g.x.items.len() { if g.x.items[k].kind == Kind.Int && is_same_home(g.x.items[k].home, item.home) { g.x.items[k].bits = 31 } }
             },
@@ -122,6 +131,8 @@ fn is_same_home(a: Home, b: Home) -> bool {
 /// expects something that is not known.
 priv fn loss(from: Context, to: Context) -> Option<u32> {
     if to.epoch != 0 && to.epoch != from.epoch { return .None }
+    if to.levels.len() != from.levels.len() { return .None }
+    for i in 0..to.levels.len() { if !to.levels[i].is_same(from.levels[i]) { return .None } }
     let lost: u32 = 0
     for i in 0..to.items.len() {
         let s = from.items[i]

@@ -75,14 +75,14 @@ pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> {
     parts.push(("wasm modules", vm.wasm.store.modules.len(), bytes))
     if vm.made is .Some(m) {
         bytes = m.exits.cap() * std.mem.size_of<Exit>() + m.asks.cap() * std.mem.size_of<Ask>()
-        for s in m.saved { if s is .Some(c) { bytes += c.weight() } }
+        bytes += m.saved.cap() * std.mem.size_of<Saved>() + m.words.cap() * 4
         parts.push(("exits of machine code", m.exits.len(), bytes))
         bytes = 0
         let n: u64 = 0
-        for list in m.versions.values_view() { for v in list {
-            bytes += v.context.weight()
-            n += 1
-        } }
+        for list in m.versions.values_view() {
+            bytes += list.cap() * std.mem.size_of<Version>()
+            n += list.len()
+        }
         parts.push(("versions of machine code", n, bytes))
         parts.push(("machine code", m.space.used, m.space.used * 4))
     }

@@ -26,11 +26,12 @@ fn Vm.forget_dead(mut vm: Vm, m: Marks) -> Vec<bool> {
     for k in 0..vm.hot.entries.len() { vm.hot.entries[k].starts = [start for start in vm.hot.entries[k].starts if start.0 == NONE || !is_spent[start.0.to_u64()]] }
     if std.mem.take(mut vm.made) is .Some(made) {
         let kept = move made
-        for i in 0..kept.saved.len() { if kept.saved[i] is .Some(x) && x.open().mentions(is_spent) { kept.saved[i] = .None } }
+        let is_gone: Vec<bool> = [kept.saved[i].is_needed && kept.open(i.to_u32()).mentions(is_spent) for i in 0..kept.saved.len()]
         for pc in kept.versions.keys() {
             let all = kept.versions.remove(pc) ?? []
-            kept.versions.insert(pc, [v.clone() for v in all if !v.context.open().mentions(is_spent)])
+            kept.versions.insert(pc, [v.clone() for v in all if !is_gone[v.context.to_u64()]])
         }
+        for i in 0..is_gone.len() { if is_gone[i] { kept.let_go(i.to_u32()) } }
         vm.made = .Some(move kept)
     }
     is_spent
