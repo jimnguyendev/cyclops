@@ -20,18 +20,17 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | Module | What it does | Lines |
 | --- | --- | ---: |
 | `src/url` | Addresses | 145 |
-| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 5,255 |
+| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 4,795 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
-| `src/html` | Bytes to a tree | 2,098 |
+| `src/html` | Bytes to a tree | 2,077 |
 | `src/dom` | The tree | 717 |
-| `src/css` | Style sheets and selectors | 1,919 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 8,464 |
-| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,340 |
-| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep | 2,988 |
-| `src/js` | A page's machine: what scripts can ask the browser for | 2,348 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 5,692 |
-| `src/unicode` | Character tables, mostly generated | 3,821 |
-| `src/page` | Loading, history, timers | 1,910 |
+| `src/css` | Style sheets and selectors | 1,854 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 8,447 |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,327 |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep | 2,973 |
+| `src/js` | A page's machine: what scripts can ask the browser for | 2,463 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 6,698 |
+| `src/page` | Loading, history, timers | 1,909 |
 | `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,267 |
 | `src/mcp` | The Model Context Protocol, for agents | 505 |
 

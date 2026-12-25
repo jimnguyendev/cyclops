@@ -118,7 +118,6 @@ const runtime = {
     const options = optionsOf(p); let value, text = String(p.expression);
     // The console lets one write `await` at the top.
     if (p.replMode && /\bawait\b/.test(text)) text = `(async () => (${text}\n))()`;
-    const frame = p.contextFrame;
     try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "")) : host.load(text, ""); } catch (e) { return thrown(e, options); }
     return deliver(value, p.replMode ? { awaitPromise: true } : p, ticket, options);
   },

@@ -8,8 +8,8 @@
 "use strict";
 const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose } = host;
-const { Event, EventTarget, document, URL, URLSearchParams } = window;
-const { defineProperty, setPrototypeOf } = Object;
+const { Event, EventTarget, document, URLSearchParams } = window;
+const { defineProperty } = Object;
 const bytesOf = (v) => v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : null;
 const join = (list) => { if (list.length === 1) return list[0]; let n = 0; for (const b of list) n += b.length; const out = new Uint8Array(n); n = 0; for (const b of list) { out.set(b, n); n += b.length; } return out; };
 const encode = (t) => new window.TextEncoder().encode(t), decode = (b, label = "utf-8") => new window.TextDecoder(label).decode(b);
@@ -350,7 +350,7 @@ host.getCookies = () => [...cookies].map(([k, v]) => k === "" ? v : `${k}=${v}`)
 host.setCookie = (text) => {
   const [pair, ...rest] = text.split(";"), i = pair.indexOf("="), name = i < 0 ? "" : pair.slice(0, i).trim(), value = (i < 0 ? pair : pair.slice(i + 1)).trim(), about = Object.fromEntries(rest.map((r) => { const k = r.indexOf("="); return k < 0 ? [r.trim().toLowerCase(), ""] : [r.slice(0, k).trim().toLowerCase(), r.slice(k + 1).trim()]; }));
   if (!/^https?:/.test(document.URL) || (name === "" && value === "") || "httponly" in about || /[\0\r\n]/.test(text)) return;
-  const u = host.parseUrl(document.URL), site = window.location.hostname, domain = about.domain?.replace(/^\./, "").toLowerCase();
+  const site = window.location.hostname, domain = about.domain?.replace(/^\./, "").toLowerCase();
   if (domain && domain !== site && !site.endsWith("." + domain) || (/^__(secure|host)-/i.test(name) || "secure" in about) && !document.URL.startsWith("https:") && site !== "localhost") return;
   const isOver = about["max-age"] !== undefined ? +about["max-age"] <= 0 : about.expires !== undefined && Date.parse(about.expires) <= Date.now(), path = about.path?.[0] === "/" ? about.path : null, isSeen = path === null || window.location.pathname === path || window.location.pathname.startsWith(path.endsWith("/") ? path : path + "/");
   if (isOver) cookies.delete(name); else if (isSeen) cookies.set(name, value);

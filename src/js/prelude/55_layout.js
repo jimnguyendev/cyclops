@@ -5,8 +5,8 @@
 // Everything is worked out at once when a script first asks, and kept until something changes.
 (function (host, window) {
 "use strict";
-const { platform, field, def, fault, isObject, call, view, specified, lengthOf, fontSize, expose } = host;
-const { document, EventTarget, Node } = window;
+const { platform, field, def, fault, isObject, call, view, specified, lengthOf, fontSize } = host;
+const { document, EventTarget } = window;
 const TEXT = 3, ELEMENT = 1;
 /** The children as they are shown: a shadow tree instead of the element's own, and what fills a slot. */
 const childrenOf = host.shown = (n) => { if (host.kind(n) === ELEMENT) { const s = host.SHADOW.get(n); if (s !== undefined) return host.children(s); if (host.name(n) === "slot") { const l = n.assignedNodes(); if (l.length) return l; } } return host.children(n); };

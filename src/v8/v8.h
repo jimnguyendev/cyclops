@@ -16,7 +16,6 @@ bool v8__Platform__PumpMessageLoop(X *, X *, bool);
 void v8__V8__InitializePlatform(X *);
 void v8__V8__Initialize(void);
 void v8__V8__SetFlagsFromString(const char *, size_t);
-void v8__V8__SetFatalErrorHandler(void (*)(const char *, int, const char *));
 
 /* Isolates and contexts */
 void v8__Isolate__CreateParams__CONSTRUCT(X *);
@@ -60,8 +59,6 @@ typedef struct { const X *promise; int event; const X *value; } Rejection;
 void v8__Isolate__SetPromiseRejectCallback(X *, void (*)(Rejection));
 void v8__Isolate__SetHostImportModuleDynamicallyCallback(X *, const X *(*)(const X *, const X *, const X *, const X *, const X *));
 void v8__Isolate__SetHostInitializeImportMetaObjectCallback(X *, void (*)(const X *, const X *, const X *));
-void v8__Isolate__SetCaptureStackTraceForUncaughtExceptions(X *, bool, int);
-bool v8__Isolate__HasPendingBackgroundTasks(X *);
 const X *v8__Isolate__ThrowException(X *, const X *);
 void v8__HandleScope__CONSTRUCT(X *, X *);
 void v8__HandleScope__DESTRUCT(X *);
@@ -85,7 +82,6 @@ bool v8__Value__IsBoolean(const X *);
 bool v8__Value__IsTrue(const X *);
 bool v8__Value__IsNumber(const X *);
 bool v8__Value__IsString(const X *);
-bool v8__Value__IsSymbol(const X *);
 bool v8__Value__IsBigInt(const X *);
 bool v8__Value__IsObject(const X *);
 bool v8__Value__IsFunction(const X *);
@@ -114,7 +110,6 @@ bool v8__Value__StrictEquals(const X *, const X *);
 bool v8__Value__BooleanValue(const X *, X *);
 const X *v8__Value__ToString(const X *, const X *);
 const X *v8__Value__ToNumber(const X *, const X *);
-const X *v8__Value__ToDetailString(const X *, const X *);
 
 /* Values */
 const X *v8__Undefined(X *);
@@ -130,7 +125,6 @@ const X *v8__String__NewExternalOneByte(X *, char *, size_t, void (*)(char *, si
 const X *v8__String__NewExternalTwoByte(X *, uint16_t *, size_t, void (*)(uint16_t *, size_t));
 bool v8__String__IsExternal(const X *);
 const X *v8__String__NewFromOneByte(X *, const uint8_t *, int, int);
-const X *v8__String__NewFromTwoByte(X *, const uint16_t *, int, int);
 int v8__String__Length(const X *);
 bool v8__String__ContainsOnlyOneByte(const X *);
 int v8__String__Utf8Length(const X *, X *);
@@ -154,7 +148,6 @@ Shared_ptr std__shared_ptr__v8__BackingStore__CONVERT__std__unique_ptr(X *);
 void std__shared_ptr__v8__BackingStore__reset(Shared_ptr *);
 const X *v8__ArrayBuffer__New__with_backing_store(X *, const Shared_ptr *);
 size_t v8__ArrayBuffer__ByteLength(const X *);
-Maybe v8__ArrayBuffer__Detach(const X *, const X *);
 bool v8__ArrayBuffer__IsDetachable(const X *);
 void *v8__SharedArrayBuffer__Data(const X *);
 size_t v8__SharedArrayBuffer__ByteLength(const X *);
@@ -170,7 +163,6 @@ const X *v8__Exception__SyntaxError(const X *);
 const X *v8__Object__New(X *);
 const X *v8__Object__GetIndex(const X *, const X *, uint32_t);
 const X *v8__Object__Get(const X *, const X *, const X *);
-Maybe v8__Object__Set(const X *, const X *, const X *, const X *);
 Maybe v8__Object__CreateDataProperty(const X *, const X *, const X *, const X *);
 Maybe v8__Object__SetPrototype(const X *, const X *, const X *);
 int v8__Object__InternalFieldCount(const X *);
@@ -200,12 +192,9 @@ bool v8__TryCatch__HasTerminated(const X *);
 /* Promises */
 int v8__Promise__State(const X *);
 const X *v8__Promise__Result(const X *);
-bool v8__Promise__HasHandler(const X *);
-void v8__Promise__MarkAsHandled(const X *);
 const X *v8__Promise__Resolver__New(const X *);
 const X *v8__Promise__Resolver__GetPromise(const X *);
 Maybe v8__Promise__Resolver__Resolve(const X *, const X *, const X *);
-Maybe v8__Promise__Resolver__Reject(const X *, const X *, const X *);
 
 /* Scripts and modules */
 void v8__ScriptOrigin__CONSTRUCT(X *, const X *, int, int, bool, int, const X *, bool, bool, bool, const X *);
@@ -217,11 +206,7 @@ const X *v8__ScriptCompiler__Compile(const X *, X *, int, int);
 const X *v8__ScriptCompiler__CompileModule(X *, X *, int, int);
 const X *v8__Script__Run(const X *, const X *);
 const X *v8__Module__GetModuleRequests(const X *);
-int v8__Module__GetIdentityHash(const X *);
-int v8__Module__GetStatus(const X *);
-const X *v8__Module__GetException(const X *);
 const X *v8__Module__GetModuleNamespace(const X *);
-bool v8__Module__IsGraphAsync(const X *);
 Maybe v8__Module__InstantiateModule(const X *, const X *, const X *(*)(const X *, const X *, const X *, const X *), const X *(*)(const X *, const X *, const X *, const X *));
 const X *v8__Module__Evaluate(const X *, const X *);
 const X *v8__Module__CreateSyntheticModule(X *, const X *, size_t, const X **, const X *(*)(const X *, const X *));

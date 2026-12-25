@@ -2,7 +2,7 @@
 //
 //   CYCLOPS=./cyclops node tools/http2.mjs [part of a name]
 //   CYCLOPS=./cyclops node tools/http2.mjs --measure [runs]     a page with 100 small files on a long way, in both versions
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as plain } from "node:http";

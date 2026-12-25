@@ -4,7 +4,7 @@
 "use strict";
 const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose, view, isHtml, ask } = host;
-const { EventTarget, Event, document } = window;
+const { EventTarget, document } = window;
 const { defineProperty, setPrototypeOf } = Object;
 const attr = host.attr, has = host.hasAttr;
 const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };

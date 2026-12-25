@@ -6,7 +6,7 @@ const { attr, hasAttr: has, isHtml, view } = host;
 const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
 
 /** `a.png 1x, b.png 2x` as `[{ url, w, x }]`. What cannot be read is left out. */
-const candidates = host.sourceSet = (text) => {
+const candidates = (text) => {
   const out = [], n = text.length; let at = 0;
   for (;;) {
     while (at < n && (SPACE.test(text[at]) || text[at] === ",")) at++;
@@ -39,7 +39,7 @@ const candidates = host.sourceSet = (text) => {
 
 const LENGTH = /^[+-]?(\d+|\d*\.\d+)(e[+-]?\d+)?(px|em|rem|ex|ch|cap|ic|lh|rlh|cm|mm|q|in|pc|pt|[sld]?v(w|h|min|max|i|b))$/i, SUM = /^(calc|min|max|clamp|abs|round|hypot)\(.*\)$/is;
 /** How wide the picture will be: the first part of `sizes` whose condition holds. */
-const widthIn = host.sizeIn = (text, e) => {
+const widthIn = (text, e) => {
   for (const part of host.splitCss(text.replace(/\/\*[^]*?\*\//g, ""), ",")) {
     const words = host.splitCss(part.trim(), " "), last = words.pop() ?? ""; let width;
     if (last.toLowerCase() === "auto") { if (words.length === 0 && attr(e, "loading")?.toLowerCase() === "lazy") { width = host.isConnected(e) ? host.contentSize(e).width : 0; if (!(width > 0)) width = undefined; } }
@@ -55,7 +55,7 @@ const widthIn = host.sizeIn = (text, e) => {
 };
 
 /** The picture to show, `{ url, density }`, or `null` if there is none. */
-const pick = host.pickSource = (e) => {
+host.pickSource = (e) => {
   const box = host.parent(e), offers = [];
   if (box !== null && isHtml(box, "picture")) for (const s of host.childrenOf(box)) {
     if (s === e) break;

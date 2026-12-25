@@ -4,7 +4,7 @@
 //   node tools/dom_cases.mjs cases.json [part of a name]
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Script } from "node:vm";
 const [file, filter = ""] = process.argv.slice(2), cyclops = process.env.CYCLOPS ?? "./cyclops", before = process.env.CYCLOPS_ARGS?.split(" ") ?? ["page"];

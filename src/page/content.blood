@@ -112,7 +112,7 @@ priv fn declared(bytes: [u8]) -> Option<str> {
     if !head.starts_with("<?xml") { return .None }
     let first: str = head[0..head.find(">") ?? return .None].clone()
     let line: str = first.replace("'", "\"")
-    let from = line.find("encoding") ?? return .None
+    if !line.contains("encoding") { return .None }
     let parts: Vec<str> = [part.clone() for part in line.split("\"")]
     if parts.len() < 3 { return .None }
     .Some(readable(cyclops.encodings.named(parts[1]) ?? return .None))

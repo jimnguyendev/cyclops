@@ -124,7 +124,7 @@ pub fn context_name(context: u64) -> str { "C0DE${page_name(context)[4..32]}" }
 // Clients and sessions
 
 /// A client has connected: to the browser, or straight to one tab.
-pub fn Browser.welcome(mut b: Browser, client: u64, tab: u64) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
+pub fn Browser.welcome(mut b: Browser, client: u64, tab: u64) needs { cyclops.js.Engine } {
     b.sessions.push(Session { id: "", client, kind: if tab == 0 { .Browser } else { .Page }, tab })
     if tab != 0 { b.watch(tab) }
 }
@@ -151,7 +151,7 @@ priv fn Browser.unwatch(mut b: Browser)
 
 /// From now on the tab reports what happens in it. A tab that is still bare stays so: what a client
 /// asks for next is mostly to go somewhere, and then nobody has ever needed the blank page.
-pub fn Browser.watch(mut b: Browser, tab: u64) needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
+pub fn Browser.watch(mut b: Browser, tab: u64) needs { cyclops.js.Engine } {
     let .Some(i) = b.target(tab) else { return }
     if b.targets[i].tab.is_watched { return }
     b.targets[i].tab.is_watched = true
@@ -348,7 +348,7 @@ fn wants(filter: Option<Vec<(str, bool)>>, name: str) -> bool {
 }
 
 /// Opens a session on a target for the client of session `s`.
-pub fn Browser.attach(mut b: Browser, s: u64, tab: u64, kind: Kind, waits: bool) -> str needs { std.sys.Clock, std.sys.Random, cyclops.js.Engine } {
+pub fn Browser.attach(mut b: Browser, s: u64, tab: u64, kind: Kind, waits: bool) -> str needs { cyclops.js.Engine } {
     let id = "5E55${context_name(b.fresh())[4..32]}"
     let parent = b.sessions[s].id.clone()
     let client = b.sessions[s].client

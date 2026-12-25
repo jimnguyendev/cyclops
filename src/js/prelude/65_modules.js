@@ -3,7 +3,7 @@
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { document, TypeError, SyntaxError } = window;
+const { document, TypeError } = window;
 
 // Addresses
 

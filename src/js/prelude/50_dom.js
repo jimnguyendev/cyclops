@@ -5,7 +5,7 @@
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey, iteratorClass } = host;
+const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey } = host;
 const { defineProperty, setPrototypeOf, getPrototypeOf } = Object;
 const EventTarget = window.EventTarget;
 const ELEMENT = 1, TEXT = 3, CDATA = 4, INSTRUCTION = 7, COMMENT = 8, DOCUMENT = 9, DOCTYPE = 10, FRAGMENT = 11;
@@ -169,7 +169,7 @@ const check = host.checkInsert = (parent, child, before, method, old = null) => 
   if (count > 0 && kids.slice(at).some((n) => n !== old && isDoctype(n))) say("HierarchyRequestError", "The element would stand before the doctype.");
   if (k === DOCTYPE && (others.some(isDoctype) || kids.slice(0, at).some(isElement))) say("HierarchyRequestError", "There is a doctype already, or an element before it.");
 };
-const CONTENT = host.contentHost = field(); // the content of a template knows it
+const CONTENT = field(); // the content of a template knows it
 const isAttr = host.isAttr = (n) => ATTR.has(n), kindOf = host.kindOf = (n) => isAttr(n) ? 2 : host.kind(n), parentOf = host.parentOf = (n) => isAttr(n) ? null : host.parent(n);
 const isText = host.isText = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA; }, isData = host.isData = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA || k === COMMENT || k === INSTRUCTION; };
 host.firstOf = (n) => isAttr(n) ? null : host.first(n); host.lastOf = (n) => isAttr(n) ? null : host.last(n); host.needNode = needNode; host.deepRootOf = (n) => isAttr(n) ? n : deepRootOf(n);
@@ -679,7 +679,6 @@ const document = host.document();
 host.setHook("address", (url) => { INFO.get(document).url = url; });
 INFO.set(document, { url: "about:blank", ready: "loading", type: "text/html", isHtml: true, window, referrer: "" });
 host.upgrade = upgrade;
-host.setInnerOf = setInner;
 /** Nodes that are not elements, but are of a class of their own. */
 host.adoptOther = (node) => { const k = host.kind(node); setPrototypeOf(node, (k === DOCTYPE ? DocumentType : k === CDATA ? CDATASection : ProcessingInstruction).prototype); };
 host.eventParent = (node, event) => {

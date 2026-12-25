@@ -49,7 +49,6 @@ host.pair = (o, key, get, set) => defineProperty(o, key, { get, set, enumerable:
 host.isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
 const show = (v) => typeof v === "string" ? JSON.stringify(v) : Array.isArray(v) ? "[object Array]" : typeof v === "object" && v !== null ? "#<Object>" : String(v);
 host.needFunction = (f) => { if (typeof f !== "function") throw new TypeError(`${show(f)} is not a function`); return f; };
-host.toObject = (v) => { if (v === undefined || v === null) throw new TypeError("Cannot convert undefined or null to object"); return Object(v); };
 host.toInteger = (v) => { v = Math.trunc(+v); return v !== v ? 0 : v + 0; };
 
 const { isClass } = host, { isView } = ArrayBuffer, typedProto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -115,7 +114,7 @@ def(Function.prototype, { toString() { return typeof this === "function" && isOu
 host.isClassItself = (f) => /^class\b/.test(call(toText, f));
 
 // Without somebody who uses the page its time stands still while scripts run, see `Vm.clock`.
-const { now, parse, UTC } = NativeDate;
+const { parse, UTC } = NativeDate;
 const StillDate = function Date(...args) {
   if (new.target === undefined) return new NativeDate(host.wallTime()).toString();
   return construct(NativeDate, args.length === 0 ? [host.wallTime()] : args, new.target === StillDate ? NativeDate : new.target);

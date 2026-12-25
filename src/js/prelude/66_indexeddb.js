@@ -7,7 +7,7 @@
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { platform, fault, isObject, call, field, expose } = host;
+const { platform, fault, isObject, field } = host;
 const { Event, EventTarget } = window;
 const { defineProperty } = Object;
 /** Databases of our own begin with this. */

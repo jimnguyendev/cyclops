@@ -611,13 +611,6 @@ pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Ve
     std.mem.take(mut n.events)
 }
 
-/// Whether anything is going on at all.
-pub fn Network.is_busy(n: Network) -> bool {
-    if !n.queue.is_empty() || !n.events.is_empty() { return true }
-    for c in n.conns { if c.phase != Phase.Idle && c.phase != Phase.Socket && c.phase != Phase.Carry { return true } }
-    false
-}
-
 fn Network.hang_up(mut n: Network, i: u64) needs { std.sys.Net, std.sys.Poll } {
     if n.wires[i] is .Stream { n.leave(i) }
     if n.conns[i].phase == Phase.Carry { n.conns[i].http2 = Http2 {} }
@@ -803,7 +796,7 @@ fn Network.move_bytes(mut n: Network, i: u64) -> Moved
 
 /// There is a way to the server now, and what is said next goes to it.
 priv fn Network.speak(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if !n.conns[i].origin.starts_with("https") {
         n.set_wire(i, .Plain(move fd))
         return .Progress
@@ -960,7 +953,7 @@ priv fn Network.move_older(mut n: Network, i: u64, fd: std.os.Fd, mut talk: Tls1
 }
 
 priv fn Network.greet_older(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if n.identity(i, 80) is .Some(who) {
         n.set_wire(i, .Older { fd: move fd, talk: Tls12.new(who.0, who.1, who.2, std.sys.Clock.wall(), n.offers(i)) })
         return .Progress
@@ -971,7 +964,7 @@ priv fn Network.greet_older(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
 }
 
 priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if n.identity(i, 32) is .Some(who) {
         let seed: [u8; 32] = [0; 32]
         for k in 0..32u64 { seed[k] = who.2[k] }
@@ -984,7 +977,7 @@ priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<
 
 /// What every handshake needs: the name of the server, whom to believe, and random bytes.
 priv fn Network.identity(mut n: Network, i: u64, count: u64) -> Option<(tls.ServerName, tls.TrustStore, Vec<u8>)>
-    needs { std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { std.sys.Random, std.sys.TlsRoots } {
     let trusted = n.commons.with_mutex { mut c => c.trust() }
     let origin: view str = n.conns[i].origin
     let host = origin[8..origin.rfind(":") ?? origin.len()].clone()

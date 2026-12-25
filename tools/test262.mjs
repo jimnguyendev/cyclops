@@ -5,7 +5,7 @@
 // CYCLOPS says which browser to run, `./cyclops` if it is not set.
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 const args = process.argv.slice(2), list = args.includes("--list"), [checkout, part = ""] = args.filter((a) => !a.startsWith("--"));

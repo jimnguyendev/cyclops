@@ -143,7 +143,7 @@ priv fn fetch(args: Vec<str>) -> u8
 
 /// Loads the page and prints what was asked for, or writes it into `picture`.
 priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.os.Fd>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone(setup)
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
@@ -199,7 +199,7 @@ priv fn replace(file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { st
 
 /// Writes the picture or the PDF that the page was asked for.
 priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, path: str) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     if picture_of(mut browser) is .Some(picture) && to is .Some(file) {
         let done: Result<(), std.sys.IoError> = try replace(file, picture)
         if done.is_ok() { return 0 }

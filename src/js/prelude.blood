@@ -54,7 +54,6 @@ host.pair = (o, key, get, set) => defineProperty(o, key, { get, set, enumerable:
 host.isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
 const show = (v) => typeof v === "string" ? JSON.stringify(v) : Array.isArray(v) ? "[object Array]" : typeof v === "object" && v !== null ? "#<Object>" : String(v);
 host.needFunction = (f) => { if (typeof f !== "function") throw new TypeError(`${show(f)} is not a function`); return f; };
-host.toObject = (v) => { if (v === undefined || v === null) throw new TypeError("Cannot convert undefined or null to object"); return Object(v); };
 host.toInteger = (v) => { v = Math.trunc(+v); return v !== v ? 0 : v + 0; };
 
 const { isClass } = host, { isView } = ArrayBuffer, typedProto = Object.getPrototypeOf(Uint8Array.prototype);
@@ -120,7 +119,7 @@ def(Function.prototype, { toString() { return typeof this === "function" && isOu
 host.isClassItself = (f) => /^class\b/.test(call(toText, f));
 
 // Without somebody who uses the page its time stands still while scripts run, see `Vm.clock`.
-const { now, parse, UTC } = NativeDate;
+const { parse, UTC } = NativeDate;
 const StillDate = function Date(...args) {
   if (new.target === undefined) return new NativeDate(host.wallTime()).toString();
   return construct(NativeDate, args.length === 0 ? [host.wallTime()] : args, new.target === StillDate ? NativeDate : new.target);
@@ -140,7 +139,7 @@ delete window.SharedArrayBuffer;
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { def, constant, tag, expose, isObject, call, toInteger, needFunction: need } = host;
+const { def, tag, expose, isObject, call, needFunction: need } = host;
 const { defineProperty, getPrototypeOf, setPrototypeOf, getOwnPropertyDescriptor } = Object;
 const isArray = Array.isArray;
 
@@ -202,7 +201,7 @@ class Event {
 platform(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
 
 /** Makes an event class whose only job is to carry the fields of its `init`. */
-const carrier = host.eventClass = (name, Base, fields, body = NOTHING) => {
+const carrier = (name, Base, fields, body = NOTHING) => {
   const C = { [name]: class extends Base {
     #init;
     constructor(type, init = NOTHING) { super(type, init); init = init ?? NOTHING; const o = this.#init = {}; for (const k of Object.keys(fields)) { const v = init[k]; o[k] = v === undefined ? fields[k] : typeof fields[k] === "number" ? +v || 0 : typeof fields[k] === "boolean" ? !!v : typeof fields[k] === "string" ? String(v) : v; } }
@@ -390,7 +389,6 @@ platform(AbortController);
 // Timers
 
 const asFunction = (f) => typeof f === "function" ? f : () => (0, eval)(String(f));
-let frames = 0;
 def(window, {
   setTimeout(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, false, ...args); }, setInterval(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, true, ...args); },
   clearTimeout(id = undefined) { host.clearTimer(id); }, clearInterval(id = undefined) { host.clearTimer(id); },
@@ -418,7 +416,7 @@ const inspect = host.inspect = (value, depth = 2, seen = [], nested = false) => 
   const show = (v) => inspect(v, depth - 1, seen, true);
   const word = (k) => typeof k === "symbol" ? `[${String(k)}]` : /^[A-Za-z_$][\w$]*$/.test(k) ? k : `'${k}'`;
   const parts = [], info = host.typedInfo(value);
-  let head = name === "Object" ? "" : name + " ", open = "{", shut = "}", skip = 0;
+  let head = name === "Object" ? "" : name + " ", open = "{", shut = "}";
   const list = isArray(value) || info !== undefined;
   if (list) {
     const n = value.length;
@@ -824,7 +822,7 @@ expose({ crypto: new Crypto(STATE) });
     ("40_url.js", r##"// URL and URLSearchParams, after https://url.spec.whatwg.org.
 (function (host, window) {
 "use strict";
-const { platform, isObject, iteratorClass, call, needFunction: need } = host;
+const { platform, iteratorClass, call, needFunction: need } = host;
 const SPECIAL = { "http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21", "file": "" };
 const isSpecial = (s) => Object.hasOwn(SPECIAL, s);
 
@@ -1093,7 +1091,7 @@ Object.defineProperty(window, "webkitURL", { enumerable: false });
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey, iteratorClass } = host;
+const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey } = host;
 const { defineProperty, setPrototypeOf, getPrototypeOf } = Object;
 const EventTarget = window.EventTarget;
 const ELEMENT = 1, TEXT = 3, CDATA = 4, INSTRUCTION = 7, COMMENT = 8, DOCUMENT = 9, DOCTYPE = 10, FRAGMENT = 11;
@@ -1257,7 +1255,7 @@ const check = host.checkInsert = (parent, child, before, method, old = null) => 
   if (count > 0 && kids.slice(at).some((n) => n !== old && isDoctype(n))) say("HierarchyRequestError", "The element would stand before the doctype.");
   if (k === DOCTYPE && (others.some(isDoctype) || kids.slice(0, at).some(isElement))) say("HierarchyRequestError", "There is a doctype already, or an element before it.");
 };
-const CONTENT = host.contentHost = field(); // the content of a template knows it
+const CONTENT = field(); // the content of a template knows it
 const isAttr = host.isAttr = (n) => ATTR.has(n), kindOf = host.kindOf = (n) => isAttr(n) ? 2 : host.kind(n), parentOf = host.parentOf = (n) => isAttr(n) ? null : host.parent(n);
 const isText = host.isText = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA; }, isData = host.isData = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA || k === COMMENT || k === INSTRUCTION; };
 host.firstOf = (n) => isAttr(n) ? null : host.first(n); host.lastOf = (n) => isAttr(n) ? null : host.last(n); host.needNode = needNode; host.deepRootOf = (n) => isAttr(n) ? n : deepRootOf(n);
@@ -1767,7 +1765,6 @@ const document = host.document();
 host.setHook("address", (url) => { INFO.get(document).url = url; });
 INFO.set(document, { url: "about:blank", ready: "loading", type: "text/html", isHtml: true, window, referrer: "" });
 host.upgrade = upgrade;
-host.setInnerOf = setInner;
 /** Nodes that are not elements, but are of a class of their own. */
 host.adoptOther = (node) => { const k = host.kind(node); setPrototypeOf(node, (k === DOCTYPE ? DocumentType : k === CDATA ? CDATASection : ProcessingInstruction).prototype); };
 host.eventParent = (node, event) => {
@@ -1790,7 +1787,7 @@ Object.assign(host, { own, attrSpace: spaceOf, NAMESPACE, NS, insertNode: insert
 "use strict";
 const { platform, fault, isObject, call, field, cachedLive, liveList, elementsIn, childrenOf, changeAttr: setAttr, dropAttr: removeAttr, expose } = host;
 const { defineProperty, setPrototypeOf, create } = Object;
-const { Element, Node, Event, EventTarget, HTMLCollection, NodeList, document } = window;
+const { Element, Event, EventTarget, HTMLCollection, NodeList, document } = window;
 const attr = host.attr, has = host.hasAttr, nameOf = host.name;
 const parentElement = (e) => { const p = host.parent(e); return p !== null && host.kind(p) === 1 ? p : null; };
 const above = (e, test) => { for (e = parentElement(e); e !== null; e = parentElement(e)) if (test(e)) return e; return null; };
@@ -1835,7 +1832,6 @@ const compile = (node, type) => {
   done[type] = source;
   try { node[name] = new Function(type === "error" ? "event, source, lineno, colno, error" : "event", source); } catch (e) { host.report(e); }
 };
-host.compileHandler = (node, type) => { if (host.isNode(node) && host.kind(node) === 1) compile(node, type); };
 const parentOf = host.eventParent;
 host.eventParent = (node, event) => { if (host.isNode(node) && host.kind(node) === 1 && has(node, "on" + event.type)) compile(node, event.type); return parentOf(node, event); };
 for (const name of host.EVENT_NAMES) host.attrHooks.set("on" + name, (e, value) => { if (value === null) { const done = COMPILED.get(e); if (done && done[name.replace(/^on/, "")] !== undefined) { done[name.replace(/^on/, "")] = undefined; e["on" + name.replace(/^on/, "")] = null; } } });
@@ -2153,11 +2149,15 @@ kind(HTMLFormElement, "form", { text: "name target acceptCharset:accept-charset 
 const formProto = new Proxy(create(HTMLFormElement.prototype), { get(t, k, form) { if (k in t) return Reflect.get(t, k, form); if (typeof k !== "string" || !host.isNode(form)) return undefined; const all = elementsOf(form); return String(+k >>> 0) === k ? all[+k] : all.namedItem(k) ?? undefined; }, has(t, k) { return k in t; } });
 const resetControl = (e) => { if (isHtml(e, "input", "textarea")) { host.forget(e, [VALUE, CHECKED, CARET, FILES, TYPED, MIXED]); } else if (isHtml(e, "select")) { host.forget(e, [LAST]); for (const o of optionsOf(e)) host.forget(o, [SELECTED]); } };
 const trySubmit = (form, button) => { if (!host.isConnected(form)) return; if (!has(form, "novalidate") && !(button && has(button, "formnovalidate")) && !form.checkValidity()) return; if (host.fire(form, "submit", { bubbles: true, cancelable: true, submitter: button }, window.SubmitEvent)) send(form, button); };
+/** What custom elements have said is their value, and whether any has. */
+const GIVEN = field(); let isAnyGiven = false;
+const senders = (form) => { const all = listed(form, form); if (!isAnyGiven) return all; const known = new Set(all); return host.query(host.rootOf(form), "*", true).filter((e) => known.has(e) || GIVEN.has(e) && formOf(e) === form); };
 /** The name and value pairs a form sends. */
 host.entriesOf = (form, button) => {
   const out = [];
-  for (const e of listed(form, form)) {
-    const name = attr(e, "name"), type = e.type;
+  for (const e of senders(form)) {
+    const name = attr(e, "name"), type = e.type, given = GIVEN.get(e);
+    if (given !== undefined) { if (has(e, "disabled") || given === null) continue; if (Array.isArray(given)) out.push(...given); else if (name) out.push([name, given]); continue; }
     if (!name || isDisabled(e) || above(e, (p) => isHtml(p, "datalist"))) continue;
     if (isHtml(e, "button") || /^(submit|reset|button|image)$/.test(type)) { if (e === button) out.push([name, e.value]); }
     else if (isHtml(e, "select")) for (const o of chosen(e)) { if (!isDisabled(o)) out.push([name, o.value]); }
@@ -2207,9 +2207,9 @@ host.submitImplicitly = (e) => { const form = formOf(e); if (form === null) retu
 // Custom elements that act as controls
 
 class ElementInternals {
-  #e; #value = null; #validity = {}; #message = ""; #states = new Set();
+  #e; #validity = {}; #message = ""; #states = new Set();
   constructor(e, key) { if (key !== KEY) throw new TypeError("Illegal constructor"); this.#e = e; }
-  get shadowRoot() { return host.SHADOW.get(this.#e) ?? null; } get form() { return formOf(this.#e); } get labels() { return labelsOf(this.#e); } get states() { return this.#states; } setFormValue(v) { this.#value = v; } setValidity(f = {}, m = "") { this.#validity = f; this.#message = m; } get validity() { return { valid: !Object.values(this.#validity).some(Boolean), ...this.#validity }; } get validationMessage() { return this.#message; } get willValidate() { return true; } checkValidity() { return this.validity.valid; } reportValidity() { return this.validity.valid; }
+  get shadowRoot() { return host.SHADOW.get(this.#e) ?? null; } get form() { return formOf(this.#e); } get labels() { return labelsOf(this.#e); } get states() { return this.#states; } setFormValue(v) { isAnyGiven = true; GIVEN.set(this.#e, v === undefined || v === null ? null : v instanceof window.FormData ? [...v] : v instanceof window.File ? v : String(v)); } setValidity(f = {}, m = "") { this.#validity = f; this.#message = m; } get validity() { return { valid: !Object.values(this.#validity).some(Boolean), ...this.#validity }; } get validationMessage() { return this.#message; } get willValidate() { return true; } checkValidity() { return this.validity.valid; } reportValidity() { return this.validity.valid; }
 }
 platform(ElementInternals);
 
@@ -2254,9 +2254,9 @@ Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optio
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { platform, fault, field, changeAttr: setAttr, dropAttr: removeAttr, expose, isObject, call } = host;
+const { platform, fault, field, changeAttr: setAttr, expose } = host;
 const { defineProperty } = Object;
-const { document, Element } = window;
+const { document } = window;
 const attr = host.attr;
 
 const NAMES = ("accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size block-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-scheme column-count column-fill column-gap column-rule column-span column-width columns contain container container-name container-type content content-visibility counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font ascent-override descent-override line-gap-override size-adjust unicode-range font-display font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering inline-size inset inset-block inset-inline isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-image mask-position mask-repeat mask-size max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding padding-block padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position print-color-adjust quotes resize right rotate row-gap scale scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-snap-align scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-outside src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode z-index zoom").split(" ");
@@ -2923,7 +2923,7 @@ const { attr, hasAttr: has, isHtml, view } = host;
 const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
 
 /** `a.png 1x, b.png 2x` as `[{ url, w, x }]`. What cannot be read is left out. */
-const candidates = host.sourceSet = (text) => {
+const candidates = (text) => {
   const out = [], n = text.length; let at = 0;
   for (;;) {
     while (at < n && (SPACE.test(text[at]) || text[at] === ",")) at++;
@@ -2956,7 +2956,7 @@ const candidates = host.sourceSet = (text) => {
 
 const LENGTH = /^[+-]?(\d+|\d*\.\d+)(e[+-]?\d+)?(px|em|rem|ex|ch|cap|ic|lh|rlh|cm|mm|q|in|pc|pt|[sld]?v(w|h|min|max|i|b))$/i, SUM = /^(calc|min|max|clamp|abs|round|hypot)\(.*\)$/is;
 /** How wide the picture will be: the first part of `sizes` whose condition holds. */
-const widthIn = host.sizeIn = (text, e) => {
+const widthIn = (text, e) => {
   for (const part of host.splitCss(text.replace(/\/\*[^]*?\*\//g, ""), ",")) {
     const words = host.splitCss(part.trim(), " "), last = words.pop() ?? ""; let width;
     if (last.toLowerCase() === "auto") { if (words.length === 0 && attr(e, "loading")?.toLowerCase() === "lazy") { width = host.isConnected(e) ? host.contentSize(e).width : 0; if (!(width > 0)) width = undefined; } }
@@ -2972,7 +2972,7 @@ const widthIn = host.sizeIn = (text, e) => {
 };
 
 /** The picture to show, `{ url, density }`, or `null` if there is none. */
-const pick = host.pickSource = (e) => {
+host.pickSource = (e) => {
   const box = host.parent(e), offers = [];
   if (box !== null && isHtml(box, "picture")) for (const s of host.childrenOf(box)) {
     if (s === e) break;
@@ -2999,8 +2999,8 @@ const pick = host.pickSource = (e) => {
 // Everything is worked out at once when a script first asks, and kept until something changes.
 (function (host, window) {
 "use strict";
-const { platform, field, def, fault, isObject, call, view, specified, lengthOf, fontSize, expose } = host;
-const { document, EventTarget, Node } = window;
+const { platform, field, def, fault, isObject, call, view, specified, lengthOf, fontSize } = host;
+const { document, EventTarget } = window;
 const TEXT = 3, ELEMENT = 1;
 /** The children as they are shown: a shadow tree instead of the element's own, and what fills a slot. */
 const childrenOf = host.shown = (n) => { if (host.kind(n) === ELEMENT) { const s = host.SHADOW.get(n); if (s !== undefined) return host.children(s); if (host.name(n) === "slot") { const l = n.assignedNodes(); if (l.length) return l; } } return host.children(n); };
@@ -3652,7 +3652,7 @@ platform(XMLSerializer);
 // it is needed, and again when a page sets the size.
 (function (host, window) {
 "use strict";
-const { platform, fault, isObject, call, field, expose, mix, need, attr } = host;
+const { platform, fault, isObject, call, field, expose, mix, need } = host;
 const { defineProperty } = Object;
 /** Which surface a canvas has; filled in when a canvas is used first. */
 host.surfaceOf = () => undefined;
@@ -4823,8 +4823,8 @@ host.fromBytes = (packed) => {
 "use strict";
 const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose } = host;
-const { Event, EventTarget, document, URL, URLSearchParams } = window;
-const { defineProperty, setPrototypeOf } = Object;
+const { Event, EventTarget, document, URLSearchParams } = window;
+const { defineProperty } = Object;
 const bytesOf = (v) => v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : null;
 const join = (list) => { if (list.length === 1) return list[0]; let n = 0; for (const b of list) n += b.length; const out = new Uint8Array(n); n = 0; for (const b of list) { out.set(b, n); n += b.length; } return out; };
 const encode = (t) => new window.TextEncoder().encode(t), decode = (b, label = "utf-8") => new window.TextDecoder(label).decode(b);
@@ -5165,7 +5165,7 @@ host.getCookies = () => [...cookies].map(([k, v]) => k === "" ? v : `${k}=${v}`)
 host.setCookie = (text) => {
   const [pair, ...rest] = text.split(";"), i = pair.indexOf("="), name = i < 0 ? "" : pair.slice(0, i).trim(), value = (i < 0 ? pair : pair.slice(i + 1)).trim(), about = Object.fromEntries(rest.map((r) => { const k = r.indexOf("="); return k < 0 ? [r.trim().toLowerCase(), ""] : [r.slice(0, k).trim().toLowerCase(), r.slice(k + 1).trim()]; }));
   if (!/^https?:/.test(document.URL) || (name === "" && value === "") || "httponly" in about || /[\0\r\n]/.test(text)) return;
-  const u = host.parseUrl(document.URL), site = window.location.hostname, domain = about.domain?.replace(/^\./, "").toLowerCase();
+  const site = window.location.hostname, domain = about.domain?.replace(/^\./, "").toLowerCase();
   if (domain && domain !== site && !site.endsWith("." + domain) || (/^__(secure|host)-/i.test(name) || "secure" in about) && !document.URL.startsWith("https:") && site !== "localhost") return;
   const isOver = about["max-age"] !== undefined ? +about["max-age"] <= 0 : about.expires !== undefined && Date.parse(about.expires) <= Date.now(), path = about.path?.[0] === "/" ? about.path : null, isSeen = path === null || window.location.pathname === path || window.location.pathname.startsWith(path.endsWith("/") ? path : path + "/");
   if (isOver) cookies.delete(name); else if (isSeen) cookies.set(name, value);
@@ -5197,7 +5197,7 @@ Object.assign(host, { encode, decode, base64, binary, originOf2: originOf, sameO
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { document, TypeError, SyntaxError } = window;
+const { document, TypeError } = window;
 
 // Addresses
 
@@ -5296,7 +5296,7 @@ host.onModules(bring, (meta, number) => { const m = numbered[number]; meta.url =
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { platform, fault, isObject, call, field, expose } = host;
+const { platform, fault, isObject, field } = host;
 const { Event, EventTarget } = window;
 const { defineProperty } = Object;
 /** Databases of our own begin with this. */
@@ -6216,7 +6216,7 @@ host.lazy(["caches", "Cache", "CacheStorage"], build);
 "use strict";
 const { JSON } = host; // not the page's
 const { platform, fault, field, isObject, call, def, expose, view, isHtml, ask } = host;
-const { EventTarget, Event, document } = window;
+const { EventTarget, document } = window;
 const { defineProperty, setPrototypeOf } = Object;
 const attr = host.attr, has = host.hasAttr;
 const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
@@ -7245,7 +7245,6 @@ const runtime = {
     const options = optionsOf(p); let value, text = String(p.expression);
     // The console lets one write `await` at the top.
     if (p.replMode && /\bawait\b/.test(text)) text = `(async () => (${text}\n))()`;
-    const frame = p.contextFrame;
     try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "")) : host.load(text, ""); } catch (e) { return thrown(e, options); }
     return deliver(value, p.replMode ? { awaitPromise: true } : p, ticket, options);
   },
@@ -7592,7 +7591,7 @@ pub const AGENT_TOOLS: [(str, str); 1] = [
 (function (host, window) {
 "use strict";
 const { attr, isHtml, parentElement: above, commands, Refused, JSON } = host;
-const { document, Array, DOMException, Error, Map, Object, Promise, Set, String } = window;
+const { document, DOMException, Map, Promise, Set, String } = window;
 const { roleOf, nameOf, isHidden } = host.a11y;
 const refuse = (message) => { throw new Refused(message); };
 const squash = (t) => String(t).replace(/\s+/g, " ").trim();

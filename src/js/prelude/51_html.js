@@ -4,7 +4,7 @@
 "use strict";
 const { platform, fault, isObject, call, field, cachedLive, liveList, elementsIn, childrenOf, changeAttr: setAttr, dropAttr: removeAttr, expose } = host;
 const { defineProperty, setPrototypeOf, create } = Object;
-const { Element, Node, Event, EventTarget, HTMLCollection, NodeList, document } = window;
+const { Element, Event, EventTarget, HTMLCollection, NodeList, document } = window;
 const attr = host.attr, has = host.hasAttr, nameOf = host.name;
 const parentElement = (e) => { const p = host.parent(e); return p !== null && host.kind(p) === 1 ? p : null; };
 const above = (e, test) => { for (e = parentElement(e); e !== null; e = parentElement(e)) if (test(e)) return e; return null; };
@@ -49,7 +49,6 @@ const compile = (node, type) => {
   done[type] = source;
   try { node[name] = new Function(type === "error" ? "event, source, lineno, colno, error" : "event", source); } catch (e) { host.report(e); }
 };
-host.compileHandler = (node, type) => { if (host.isNode(node) && host.kind(node) === 1) compile(node, type); };
 const parentOf = host.eventParent;
 host.eventParent = (node, event) => { if (host.isNode(node) && host.kind(node) === 1 && has(node, "on" + event.type)) compile(node, event.type); return parentOf(node, event); };
 for (const name of host.EVENT_NAMES) host.attrHooks.set("on" + name, (e, value) => { if (value === null) { const done = COMPILED.get(e); if (done && done[name.replace(/^on/, "")] !== undefined) { done[name.replace(/^on/, "")] = undefined; e["on" + name.replace(/^on/, "")] = null; } } });
@@ -367,11 +366,15 @@ kind(HTMLFormElement, "form", { text: "name target acceptCharset:accept-charset 
 const formProto = new Proxy(create(HTMLFormElement.prototype), { get(t, k, form) { if (k in t) return Reflect.get(t, k, form); if (typeof k !== "string" || !host.isNode(form)) return undefined; const all = elementsOf(form); return String(+k >>> 0) === k ? all[+k] : all.namedItem(k) ?? undefined; }, has(t, k) { return k in t; } });
 const resetControl = (e) => { if (isHtml(e, "input", "textarea")) { host.forget(e, [VALUE, CHECKED, CARET, FILES, TYPED, MIXED]); } else if (isHtml(e, "select")) { host.forget(e, [LAST]); for (const o of optionsOf(e)) host.forget(o, [SELECTED]); } };
 const trySubmit = (form, button) => { if (!host.isConnected(form)) return; if (!has(form, "novalidate") && !(button && has(button, "formnovalidate")) && !form.checkValidity()) return; if (host.fire(form, "submit", { bubbles: true, cancelable: true, submitter: button }, window.SubmitEvent)) send(form, button); };
+/** What custom elements have said is their value, and whether any has. */
+const GIVEN = field(); let isAnyGiven = false;
+const senders = (form) => { const all = listed(form, form); if (!isAnyGiven) return all; const known = new Set(all); return host.query(host.rootOf(form), "*", true).filter((e) => known.has(e) || GIVEN.has(e) && formOf(e) === form); };
 /** The name and value pairs a form sends. */
 host.entriesOf = (form, button) => {
   const out = [];
-  for (const e of listed(form, form)) {
-    const name = attr(e, "name"), type = e.type;
+  for (const e of senders(form)) {
+    const name = attr(e, "name"), type = e.type, given = GIVEN.get(e);
+    if (given !== undefined) { if (has(e, "disabled") || given === null) continue; if (Array.isArray(given)) out.push(...given); else if (name) out.push([name, given]); continue; }
     if (!name || isDisabled(e) || above(e, (p) => isHtml(p, "datalist"))) continue;
     if (isHtml(e, "button") || /^(submit|reset|button|image)$/.test(type)) { if (e === button) out.push([name, e.value]); }
     else if (isHtml(e, "select")) for (const o of chosen(e)) { if (!isDisabled(o)) out.push([name, o.value]); }
@@ -421,9 +424,9 @@ host.submitImplicitly = (e) => { const form = formOf(e); if (form === null) retu
 // Custom elements that act as controls
 
 class ElementInternals {
-  #e; #value = null; #validity = {}; #message = ""; #states = new Set();
+  #e; #validity = {}; #message = ""; #states = new Set();
   constructor(e, key) { if (key !== KEY) throw new TypeError("Illegal constructor"); this.#e = e; }
-  get shadowRoot() { return host.SHADOW.get(this.#e) ?? null; } get form() { return formOf(this.#e); } get labels() { return labelsOf(this.#e); } get states() { return this.#states; } setFormValue(v) { this.#value = v; } setValidity(f = {}, m = "") { this.#validity = f; this.#message = m; } get validity() { return { valid: !Object.values(this.#validity).some(Boolean), ...this.#validity }; } get validationMessage() { return this.#message; } get willValidate() { return true; } checkValidity() { return this.validity.valid; } reportValidity() { return this.validity.valid; }
+  get shadowRoot() { return host.SHADOW.get(this.#e) ?? null; } get form() { return formOf(this.#e); } get labels() { return labelsOf(this.#e); } get states() { return this.#states; } setFormValue(v) { isAnyGiven = true; GIVEN.set(this.#e, v === undefined || v === null ? null : v instanceof window.FormData ? [...v] : v instanceof window.File ? v : String(v)); } setValidity(f = {}, m = "") { this.#validity = f; this.#message = m; } get validity() { return { valid: !Object.values(this.#validity).some(Boolean), ...this.#validity }; } get validationMessage() { return this.#message; } get willValidate() { return true; } checkValidity() { return this.validity.valid; } reportValidity() { return this.validity.valid; }
 }
 platform(ElementInternals);
 

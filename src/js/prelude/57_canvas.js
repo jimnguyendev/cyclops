@@ -5,7 +5,7 @@
 // it is needed, and again when a page sets the size.
 (function (host, window) {
 "use strict";
-const { platform, fault, isObject, call, field, expose, mix, need, attr } = host;
+const { platform, fault, isObject, call, field, expose, mix, need } = host;
 const { defineProperty } = Object;
 /** Which surface a canvas has; filled in when a canvas is used first. */
 host.surfaceOf = () => undefined;

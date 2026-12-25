@@ -2,7 +2,7 @@
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
-const { def, constant, tag, expose, isObject, call, toInteger, needFunction: need } = host;
+const { def, tag, expose, isObject, call, needFunction: need } = host;
 const { defineProperty, getPrototypeOf, setPrototypeOf, getOwnPropertyDescriptor } = Object;
 const isArray = Array.isArray;
 
@@ -64,7 +64,7 @@ class Event {
 platform(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
 
 /** Makes an event class whose only job is to carry the fields of its `init`. */
-const carrier = host.eventClass = (name, Base, fields, body = NOTHING) => {
+const carrier = (name, Base, fields, body = NOTHING) => {
   const C = { [name]: class extends Base {
     #init;
     constructor(type, init = NOTHING) { super(type, init); init = init ?? NOTHING; const o = this.#init = {}; for (const k of Object.keys(fields)) { const v = init[k]; o[k] = v === undefined ? fields[k] : typeof fields[k] === "number" ? +v || 0 : typeof fields[k] === "boolean" ? !!v : typeof fields[k] === "string" ? String(v) : v; } }
@@ -252,7 +252,6 @@ platform(AbortController);
 // Timers
 
 const asFunction = (f) => typeof f === "function" ? f : () => (0, eval)(String(f));
-let frames = 0;
 def(window, {
   setTimeout(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, false, ...args); }, setInterval(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, true, ...args); },
   clearTimeout(id = undefined) { host.clearTimer(id); }, clearInterval(id = undefined) { host.clearTimer(id); },
@@ -280,7 +279,7 @@ const inspect = host.inspect = (value, depth = 2, seen = [], nested = false) => 
   const show = (v) => inspect(v, depth - 1, seen, true);
   const word = (k) => typeof k === "symbol" ? `[${String(k)}]` : /^[A-Za-z_$][\w$]*$/.test(k) ? k : `'${k}'`;
   const parts = [], info = host.typedInfo(value);
-  let head = name === "Object" ? "" : name + " ", open = "{", shut = "}", skip = 0;
+  let head = name === "Object" ? "" : name + " ", open = "{", shut = "}";
   const list = isArray(value) || info !== undefined;
   if (list) {
     const n = value.length;

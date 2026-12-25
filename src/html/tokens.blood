@@ -476,24 +476,3 @@ pub fn char_str(code: u32) -> str {
     out.to_str() ?? ""
 }
 
-/// Bytes to text. Bytes that are not UTF-8 become U+FFFD instead of losing the page.
-pub fn decode_utf8(body: [u8]) -> str {
-    let whole: Option<str> = try { Option.Some(std.text.from_utf8_slice(body)?) } catch { std.Malformed { .. } => .None }
-    if whole is .Some(text) { return text.clone() }
-    let out = ""
-    let start: u64 = 0
-    let at: u64 = 0
-    while at < body.len {
-        let size: u64 = match body[at] { c if c < 0x80 => 1, c if c < 0xe0 => 2, c if c < 0xf0 => 3, _ => 4 }
-        let end = std.num.min(at + size, body.len)
-        let good = (try std.text.from_utf8_slice(body[at..end])).is_ok()
-        if !good {
-            out.push(std.text.from_utf8_slice(body[start..at]) ?? "")
-            out.push("\u{fffd}")
-            start = at + 1
-        }
-        at = if good { end } else { at + 1 }
-    }
-    out.push(std.text.from_utf8_slice(body[start..body.len]) ?? "")
-    out
-}

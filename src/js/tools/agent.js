@@ -7,7 +7,7 @@
 (function (host, window) {
 "use strict";
 const { attr, isHtml, parentElement: above, commands, Refused, JSON } = host;
-const { document, Array, DOMException, Error, Map, Object, Promise, Set, String } = window;
+const { document, DOMException, Map, Promise, Set, String } = window;
 const { roleOf, nameOf, isHidden } = host.a11y;
 const refuse = (message) => { throw new Refused(message); };
 const squash = (t) => String(t).replace(/\s+/g, " ").trim();

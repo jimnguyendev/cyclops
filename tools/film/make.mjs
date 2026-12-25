@@ -29,7 +29,7 @@ const run = async (expression) => { const r = await tell("Runtime.evaluate", { e
 await tell("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
 await tell("Page.enable"); await tell("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/tools/film/film.html` });
 while (await run("typeof begin === 'function' && document.readyState") !== "complete") await new Promise((done) => setTimeout(done, 50));
-const seconds = await run(`begin(${JSON.stringify(info)})`), count = Math.round(seconds * FPS);
+const seconds = await run(`begin(${JSON.stringify(info)})`);
 const draw = async (n, spent, end) => { await run(`frame(${n / FPS}, ${n}, ${spent}, ${JSON.stringify(end ?? null)})`); return Buffer.from((await tell("Page.captureScreenshot", { format: "png" })).data, "base64"); };
 
 const began = Date.now(), still = option("--still");

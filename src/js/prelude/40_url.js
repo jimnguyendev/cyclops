@@ -1,7 +1,7 @@
 // URL and URLSearchParams, after https://url.spec.whatwg.org.
 (function (host, window) {
 "use strict";
-const { platform, isObject, iteratorClass, call, needFunction: need } = host;
+const { platform, iteratorClass, call, needFunction: need } = host;
 const SPECIAL = { "http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21", "file": "" };
 const isSpecial = (s) => Object.hasOwn(SPECIAL, s);
 
