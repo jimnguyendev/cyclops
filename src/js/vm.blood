@@ -107,6 +107,10 @@ pub fn Vm.close(mut vm: Vm) needs { Engine } {
     vm.page = 0
 }
 
+/// What V8 makes of large scripts is kept from now on, for other pages of the same `owner`, see
+/// `src/v8/code.c`. `has_profile` says that it may stay when the browser ends.
+pub fn Vm.keep_code(vm: Vm, owner: str, context: u64, has_profile: bool) needs { Engine } { if vm.page != 0 { Engine.keep_code(vm.page, owner, context, has_profile) } }
+
 /// The time of the page, in milliseconds since it began.
 ///
 /// A page that somebody uses follows the real clock. Without that, as for the command line, time

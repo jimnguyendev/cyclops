@@ -35,15 +35,19 @@ __asm__(".section __TEXT,__const\n.p2align 4\n_cyv8_own_image:\n.incbin \"image.
 __asm__(".section .rodata\n.p2align 4\ncyv8_own_image:\n.incbin \"image.bin\"\n.text\n");
 #endif
 extern const char cyv8_own_image[];
+static uint64_t own_sum;
+uint64_t program_sum(void) { return own_sum; }
 void find_image(void) {
   const Head *h = (const Head *)cyv8_own_image;
   if (h->mark != MARK) return;
   static Image own;
   const char *at = cyv8_own_image + sizeof *h, *kept = at + ((h->blob + 7) & ~7ull);
   own = (Image){ { at, (int)h->blob }, (int64_t *)kept, (uint32_t)h->kept, h->node, h->import_, h->meta, (char *)kept + h->kept * 8, h->notes };
+  own_sum = sum_of(own.blob.data, h->blob, 0);
   atomic_store(&image, &own);
 }
 #else
+uint64_t program_sum(void) { return 0; }
 void find_image(void) {}
 #endif
 /* Writes the image into a file. Some bytes after the blob make the numbers lie even. */

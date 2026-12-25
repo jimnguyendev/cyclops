@@ -149,10 +149,12 @@ Try: switch the memory in `Layout.block` off and time a page with deeply nested 
 
 V8 runs the scripts. It is a library in C++, and Blood can only call C, so `src/v8` stands between them. `v8.h` lists what we use of it, `page.c` opens and closes pages, `value.c` carries values across, and `host.c` has what only V8 knows, such as what a promise has come to.
 
-Three things there are worth a look:
+Four things there are worth a look:
 
 - **Scripts that wait.** `importScripts` in a worker has to stop in the middle of a script until the network has answered, while the thread has other tabs to run. V8 cannot lay a script aside. So every page has a stack of its own (`fiber.c`), and leaving a script means switching to another stack: a dozen registers are saved and a dozen others taken. V8 knows of one stack for each thread and stops the program when it finds itself elsewhere, so `page.c` has to tell it where it is before every garbage collection.
 - **Scripts that do not end.** A second thread looks ten times a second whether a page has been running for more than 15 seconds and tells V8 to stop it (`watch.c`).
+- **Scripts that come again.** A page of 3 MB of script keeps V8 busy for 150 ms, and the next page of the same site for as long again. V8 can write down what it made of a script and begin from there, which takes 45 ms. `code.c` keeps that in files. With a profile it does so the first time a script comes, else the second time, since most pages are opened once. V8 believes every byte of it, so somebody who could change such a file could run machine code. Hence the file has the whole text of the script in it, and is used only if every letter is the same, and the site too. It is written two seconds after the script has run, since it holds only functions that were called by then.
+
 - **Nodes and their objects.** An element has two halves: the node in the tree of Blood, and the object that scripts see. Each keeps the other alive, and no garbage collector sees both. When a page has made much, `Vm.tidy` (`src/js/memory.blood`) looks at the trees that are not in the document, asks V8 which of their objects nobody else holds, and drops both halves.
 
 Until version 0.6.0 there was an engine of our own here: a parser, a compiler to bytecode, an interpreter, a garbage collector, and a compiler to machine code by lazy basic block versioning. It passed 97% of test262 and taught a lot, and pages that compute took 3 to 19 times as long as in Node. It is in the tag `v0.6.0`, with the tour that goes through it.

@@ -20,12 +20,12 @@
 typedef struct Text { struct Text *next; char *at; size_t size; bool is_wide; int users; } Text;
 static Text *texts;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static char folder[1024];
+char files_folder[1024];
 
 /* Where the files go. */
 void cyv8_files(const char *name, size_t len) {
-  if (len >= sizeof folder) return;
-  pthread_mutex_lock(&lock); memcpy(folder, name, len); folder[len] = 0; pthread_mutex_unlock(&lock);
+  if (len >= sizeof files_folder) return;
+  pthread_mutex_lock(&lock); memcpy(files_folder, name, len); files_folder[len] = 0; pthread_mutex_unlock(&lock);
 }
 
 /* Answers where a text like the one at `at` is mapped, or 0 if there is no file to be had. */
@@ -35,7 +35,7 @@ static char *borrow(const char *at, size_t size, bool is_wide) {
   Text *t = texts;
   while (t && !(t->size == size && t->is_wide == is_wide && !memcmp(t->at, at, size))) t = t->next;
   if (t) { t->users++; out = t->at; }
-  else if ((out = attic_text(at, size, folder)) && (t = malloc(sizeof *t))) { *t = (Text){ texts, out, size, is_wide, 1 }; texts = t; }
+  else if ((out = attic_text(at, size, files_folder)) && (t = malloc(sizeof *t))) { *t = (Text){ texts, out, size, is_wide, 1 }; texts = t; }
   pthread_mutex_unlock(&lock);
   return out;
 }

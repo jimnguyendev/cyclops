@@ -557,7 +557,10 @@ priv fn Browser.run_network(mut b: Browser, s: u64, i: u64, method: str, params:
             b.shared.net.commons.with_mutex { mut c => c.jars[context].clear() }
         },
         "Network.setCacheDisabled" => b.targets[i].tab.is_cache_off = cyclops.page.flag(params, "cacheDisabled"),
-        "Network.clearBrowserCache" => b.shared.net.clear_cache(),
+        "Network.clearBrowserCache" => {
+            b.shared.net.clear_cache()
+            cyclops.js.Engine.forget_codes(std.u64.MAX)
+        },
         // There are no service workers.
         "Network.setBypassServiceWorker" | "Network.setAttachDebugStack" | "Network.enableReportingApi" | "Network.configureDurableMessages" => {},
         "Network.canClearBrowserCookies" | "Network.canClearBrowserCache" => return .Yes("{\"result\":true}"),
@@ -583,7 +586,8 @@ priv fn object_pairs(params: std.json.Cursor, key: str) -> Vec<(str, str)> {
     out
 }
 
-fn forget_context(mut all: cyclops.net.Commons, context: u64) needs { std.sys.Fs } {
+fn forget_context(mut all: cyclops.net.Commons, context: u64) needs { std.sys.Fs, cyclops.js.Engine } {
+    cyclops.js.Engine.forget_codes(context)
     all.contexts.retain { c => c != context }
     all.forget(context)
     let _ = all.routes.remove(context)

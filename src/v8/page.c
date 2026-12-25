@@ -238,6 +238,7 @@ uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
 }
 static void let_go(List *l) { for (uint32_t i = 0; i < l->len; i++) if (l->at[i]) v8__Global__Reset(l->at[i]); free(l->at); }
 void close_contents(Page *p) {
+  code_write(p, true);
   end_profiler(p); free(p->profile);
   let_go(&p->globals); let_go(&p->things[0]); let_go(&p->things[1]); let_go(&p->unhandled);
   forget_modules(p); forget_memories(p);

@@ -27,7 +27,7 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | `src/css` | Style sheets and selectors | 932 |
 | `src/layout` | The cascade, the boxes, and what is painted in which order | 7,674 |
 | `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,340 |
-| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot | 2,726 |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep | 2,988 |
 | `src/js` | A page's machine: what scripts can ask the browser for | 2,348 |
 | `src/js/prelude` | Web APIs, written in JavaScript | 5,692 |
 | `src/unicode` | Character tables, mostly generated | 3,821 |
@@ -66,6 +66,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `houses.mjs` | Tabs on threads that must look like one browser |
 | `mcp.mjs` | The tools for agents, on a small site |
 | `profiles.mjs` | What must still be there after a restart |
+| `code.mjs` | What V8 made of large scripts must be used the next time, and never what is damaged or somebody else's |
 | `files.mjs` | What lies in files to save memory must come back as it was |
 | `shots.mjs` | Pictures of pages with frames, and PDFs |
 | `leaks.mjs` | Memory that must come back |
