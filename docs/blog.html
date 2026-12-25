@@ -3,127 +3,243 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>I wrote a JavaScript engine and threw it away</title>
-<meta name="description" content="Cyclops, a headless browser written in Blood, had a JavaScript engine of its own that passed 97% of the official tests. Why V8 took its place, and what the engine was good for.">
-<meta name="theme-color" content="#140504">
-<meta property="og:title" content="I wrote a JavaScript engine and threw it away">
-<meta property="og:description" content="It passed 97% of the official tests, and no page noticed how fast it was. Why V8 took its place.">
+<title>They wrote Cyclops out. I wrote him from scratch.</title>
+<meta name="description" content="A headless browser named after the X-Man who never got his film, written from scratch in Blood, a language that is thirteen days old. What the language could do, what it could not, and the part I had to cut.">
+<meta name="theme-color" content="#0a0a0a">
+<meta property="og:title" content="They wrote Cyclops out. I wrote him from scratch.">
+<meta property="og:description" content="A headless browser named after the X-Man who never got his film, written in a language that is thirteen days old.">
 <meta property="og:type" content="article">
-<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.jpg">
+<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.png">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23140504'/%3E%3Cpath d='M2 16C8 7 24 7 30 16 24 25 8 25 2 16Z' fill='%23e8321a'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff1d6'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@800;900&family=Sofia+Sans:wght@400;600;700&family=Martian+Mono:wght@400;600&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e0e0e'/%3E%3Cpath d='M3 16C9 6.500 23 6.500 29 16 23 25.500 9 25.500 3 16Z' fill='%23dc1f3a'/%3E%3Ccircle cx='16' cy='16' r='4.500' fill='%230e0e0e'/%3E%3C/svg%3E">
+<link rel="preload" as="font" type="font/woff2" href="fonts/openmono-kinky-400.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="fonts/anton.woff2" crossorigin>
 <style>
-:root { --paper: #fff; --panel: #f4f5f7; --ink: #15161a; --text: #3b3e46; --dim: #646872; --line: #e2e4e8; --ruby: #c8102e; --code: #17181c; --code-text: #d9dbe0; --code-dim: #989ca8; --big: "Sofia Sans Extra Condensed", "Arial Narrow", Impact, sans-serif; --sans: "Sofia Sans", "Helvetica Neue", Arial, sans-serif; --mono: "Martian Mono", ui-monospace, Menlo, monospace; }
+@font-face { font-family: "Open Mono"; font-weight: 400; font-display: swap; src: url(fonts/openmono-kinky-400.woff2) format("woff2"); }
+@font-face { font-family: "Open Mono"; font-weight: 700; font-display: swap; src: url(fonts/openmono-brand-700.woff2) format("woff2"); }
+@font-face { font-family: "Open Mono Cond"; font-weight: 500; font-display: swap; src: url(fonts/openmono-cond-500.woff2) format("woff2"); }
+@font-face { font-family: Anton; font-display: swap; src: url(fonts/anton.woff2) format("woff2"); }
+/* As wide as the fonts they stand in for, so that nothing moves when those arrive. */
+@font-face { font-family: "Mono Fallback"; src: local(Menlo), local(Consolas), local("DejaVu Sans Mono"); size-adjust: 99.66%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Fallback"; src: local(Impact), local("Arial Narrow Bold"); size-adjust: 98.9%; }
+/* The same black, bone and red as the front page. */
+:root {
+  --ground: #0a0a0a; --panel: #131211; --edge: #343230; --rule: #505050;
+  --bone: #efede7; --text: #c4c1ba; --dim: #898989; --red: #dc1f3a; --red-text: #f5405a; --sand: #d3c08f;
+  --mono: "Open Mono", "Mono Fallback", ui-monospace, Menlo, Consolas, monospace;
+  --cond: "Open Mono Cond", "Open Mono", "Mono Fallback", ui-monospace, monospace;
+  --big: Anton, "Anton Fallback", Impact, sans-serif;
+  --gutter: clamp(16px, 4vw, 48px); --rail: clamp(200px, 22vw, 260px); --gap: clamp(28px, 4vw, 58px);
+}
 * { box-sizing: border-box; margin: 0; }
-html { background: var(--paper); color-scheme: light; }
-body { font: 400 1.1875rem/1.65 var(--sans); color: var(--text); padding-bottom: 6rem; }
-.sky { height: clamp(12rem, 38vh, 24rem); background: #140504 url(still.jpg) 80% 34% / cover; }
-nav, article { max-width: 44.5rem; margin: 0 auto; padding: 0 1.25rem; }
-nav { padding-top: 1.5rem; font-weight: 600; color: var(--ink); }
-a { color: var(--ruby); text-underline-offset: .22em; text-decoration-thickness: 1px; }
-nav a { color: inherit; text-decoration: none; }
-@media (hover: hover) { a:hover { text-decoration-thickness: 2px; } nav a:hover { color: var(--ruby); } }
-:focus-visible { outline: 2px solid var(--ruby); outline-offset: 4px; border-radius: 2px; }
-::selection { background: var(--ruby); color: #fff; }
-h1 { font: 900 clamp(3.5rem, 12vw, 6.5rem)/.86 var(--big); text-transform: uppercase; color: var(--ink); text-wrap: balance; margin-top: clamp(2.5rem, 7vw, 4rem); }
-h2 { font-size: 1.75rem; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; color: var(--ink); text-wrap: balance; margin-top: 3.75rem; }
-h3 { font-size: 1.1875rem; font-weight: 700; color: var(--ink); margin-top: 2rem; }
-p, ul { margin-top: 1rem; text-wrap: pretty; }
-h3 + p { margin-top: .25rem; }
-ul { padding-left: 1.2rem; }
-li + li { margin-top: .5rem; }
-li::marker { color: var(--dim); }
-.by { color: var(--dim); margin-top: 1.5rem; }
-.lead { font-size: 1.375rem; line-height: 1.5; color: var(--ink); margin-top: 2rem; }
-code { font: .8em var(--mono); color: var(--ink); background: var(--panel); border-radius: 4px; padding: .15em .35em; overflow-wrap: anywhere; }
-.wide { overflow-x: auto; margin-top: 1.5rem; }
-table { border-collapse: collapse; width: 100%; font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
-th, td { text-align: right; padding: .65rem .75rem; border-bottom: 1px solid var(--line); }
-th:last-child, td:last-child { padding-right: 0; }
-th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; min-width: 10rem; }
-th, b { color: var(--ink); }
-th { font-weight: 600; border-color: var(--ink); }
-td b { color: var(--ruby); }
-@media (max-width: 600px) { table { font-size: .9rem; } th, td { padding: .6rem .4rem; } th:first-child, td:first-child { min-width: 8rem; } }
+html { overflow-x: clip; background: var(--ground); color-scheme: dark; -webkit-text-size-adjust: 100%; }
+body { font: 400 16px/1.75 var(--mono); color: var(--text); font-variant-ligatures: none; font-feature-settings: "calt" 0; font-variant-numeric: tabular-nums; overflow-x: clip; -webkit-font-smoothing: antialiased; }
+a { color: var(--red-text); text-decoration: none; transition: color .15s; }
+p a, li a { text-decoration: underline; text-decoration-color: #7a2130; text-decoration-thickness: 1px; text-underline-offset: .28em; }
+@media (hover: hover) { a:hover { color: #fff; } }
+:focus-visible { outline: 2px solid var(--bone); outline-offset: 4px; }
+::selection { background: var(--red); color: #fff; }
+.out::after { content: ""; display: inline-block; width: .62em; height: .62em; margin-left: .4em; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%23000' stroke-width='1.500'%3E%3Cpath d='M1 9 9 1M2.500 1H9v6.500'/%3E%3C/svg%3E") 0 0 / 100% 100%; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.page { max-width: calc(1080px + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
+.top { display: flex; flex-wrap: wrap; gap: .25rem 1.6em; padding-top: 18px; }
+.top a { color: var(--dim); padding: .35em 0; }
+@media (hover: hover) { .top a:hover { color: #fff; } }
+header { padding: clamp(56px, 9vh, 104px) 0 clamp(56px, 8vw, 96px); }
+h1 { font: 400 clamp(42px, 7.2vw, 92px)/1.04 var(--big); text-transform: uppercase; color: var(--red); text-wrap: balance; filter: url(#ink-0); }
+.by { color: var(--dim); margin-top: 1.6em; }
+.picture { display: block; image-rendering: pixelated; max-width: 100%; height: auto; }
+
+/* A chapter: the film on the left, the browser on the right. */
+section { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 1.4em var(--gap); align-items: start; padding-bottom: clamp(72px, 8vw, 112px); }
+.film { color: var(--dim); }
+.film b { display: block; font: 400 64px/1 var(--big); color: var(--red); margin-bottom: .16em; }
+.text > * + * { margin-top: 1.15em; }
+.text > p, .text > ul { max-width: 66ch; text-wrap: pretty; }
+.lead { color: #fff; }
+h2 { font: 500 1.55em/1.25 var(--cond); letter-spacing: .03em; text-transform: uppercase; color: #f2f2f2; text-wrap: balance; }
+h3 { font: inherit; color: #fff; }
+.text > h3 { margin-top: 2em; }
+.text > h3 + p { margin-top: .3em; }
+code { font: inherit; color: var(--bone); overflow-wrap: anywhere; }
+pre { font-family: var(--mono); font-size: 14px; line-height: 1.7; color: var(--bone); background: var(--panel); border: 1px solid var(--edge); padding: 1.1em 1.3em; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre b { font-weight: 400; color: var(--red-text); }
+pre i { font-style: normal; color: var(--dim); }
+pre s { text-decoration: none; color: var(--sand); }
+.stamp { display: inline-block; line-height: 1.3; position: relative; z-index: 0; padding: 0 .5ch; font-weight: 700; color: #0a0a0a; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.stamp::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: 2px; background: var(--red); filter: url(#ink-1); }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .5em 0 .5em 2ch; font-weight: 400; text-align: right; white-space: nowrap; color: var(--text); }
+th { color: var(--dim); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; color: var(--bone); }
+td b { font-weight: 400; color: var(--red-text); }
+ul { list-style: none; padding: 0; }
+li { padding-left: 3ch; text-indent: -3ch; }
+li + li { margin-top: .5em; }
+li::before { content: "×"; display: inline-block; width: 3ch; text-indent: 0; color: var(--red-text); }
+.note { color: var(--dim); font-size: 14px; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6em 3em; padding-bottom: 48px; color: var(--dim); }
+@media (max-width: 860px) {
+  section { grid-template-columns: minmax(0, 1fr); }
+  .film b { display: inline; font-size: 40px; margin-right: .3em; }
+}
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  pre { font-size: 12.5px; padding: 1em; }
+  .race { font-size: 13px; }
+  .race th, .race td { padding-left: 1ch; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
-<div class="sky" aria-hidden="true"></div>
-<nav><a href="./" translate="no">← Cyclops</a></nav>
+<svg class="unseen" aria-hidden="true">
+  <filter id="ink-0" x="-2%" y="-5%" width="104%" height="110%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="3.200" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-1" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="29"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+</svg>
+<div class="page">
+<nav class="top"><a href="./" translate="no">Cyclops</a><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a></nav>
 <article>
-<h1>I wrote a JavaScript engine and threw it away</h1>
-<p class="by">25 December 2026 · <a href="https://github.com/jimnguyendev/cyclops">Cyclops on GitHub</a></p>
+<header>
+  <h1>They wrote Cyclops out.<br>I wrote him from scratch.</h1>
+  <p class="by">25 December 2026. No spoilers for Avengers: Doomsday.</p>
+</header>
 
-<p class="lead">Cyclops is a headless browser written in Blood, a language that is still at version 0.0.22. Until this week it had a JavaScript engine of its own, with a compiler to machine code. It passed 97% of the official tests. Then I replaced it with V8. This is why, and what the engine was good for.</p>
+<section>
+  <div class="film"><b>2006</b>X-Men: The Last Stand</div>
+  <div class="text">
+    <p class="lead">Early in the third X-Men film, Cyclops drives to a lake. Jean Grey is there, who should be dead. They kiss, and he comes apart. When his friends arrive they find rocks hanging in the air, and his glasses.</p>
+    <img class="picture" src="glasses.png" width="760" height="380" alt="A pair of glasses with red lenses floating on a dark lake.">
+    <p>He had led the X-Men since their first issue in 1963. The film went on without him.</p>
+    <p>I have written a headless browser and named it after him. It is made from scratch in Blood, a programming language whose repository was created on 12 December. That is thirteen days ago. This is what the language could do, what it could not, and how I ended up cutting the biggest part myself.</p>
+  </div>
+</section>
 
-<p>I wanted two things: a light browser for my agents, and to understand how a browser works. The second one set the first rule. Nothing from somewhere else, except Blood's own TLS package. Claude, an AI model, wrote most of the code. I set the goals, chose the trade-offs and sent things back.</p>
+<section>
+  <div class="film"><b>2000</b>X-Men</div>
+  <div class="text">
+    <h2>“You can’t see his eyes”</h2>
+    <p>Zak Penn, who wrote the third film with Simon Kinberg, <a href="https://web.archive.org/web/20140202122730/http://www.comicmix.com/news/2008/04/15/interview-zak-penn-on-the-grand-x-men-fans-and-co-writing-hulk/">explained in 2008</a> why the films leaned towards Wolverine: “With Cyclops, you can’t see his eyes. It’s a harder character to relate to for the audience.”</p>
+    <p>A headless browser has the same trouble. It has no window. Nobody looks at it, so nobody asks what is inside, and what is inside is usually Chrome. An agent that wants the text of one page starts from an install of 791 MB, and with a large page open all its processes together hold about 1,000 MB.</p>
+    <p>I wanted something small for my agents. I also wanted to know how a browser works, and that second wish decided how it was made.</p>
+    <p>There are good ways to assemble one. <a href="https://github.com/nocompiler-dev/h5i-browser">h5i-browser</a>, a browser for coding agents in Rust, says of its engine that it is “assembled rather than written”: one project brings the DOM, another the CSS, a third runs the scripts. That is a sound decision, and it would have skipped everything I came for.</p>
+    <p>So Cyclops is written. It is no fork and no port, and there is no other browser underneath. The HTML parser, the DOM, the cascade, flexbox and grid, the painter that turns letters into pixels, the network, the DevTools protocol: all of it was made for this repository. Two things were not, and the README names them in its second paragraph. V8 runs the scripts, and Blood’s own package speaks TLS.</p>
+    <p>There is no company behind it and no team. There is me, and there is Claude, an AI model, which wrote most of the code. I set the goals, chose between the trade-offs and sent things back.</p>
+  </div>
+</section>
 
-<h2>Start with the ends</h2>
-<p>The first version could fetch a page, build a tree and answer <code>document.title</code> over the DevTools protocol. It knew almost no web APIs. But Puppeteer could connect to it, so from then on a real client could try every new piece.</p>
-<p>Then came the middle, layer by layer: HTML, selectors, layout, a painter that turns letters into lines and lines into pixels, storage that survives a crash. Most of it stood still once it was right. The JavaScript engine never did.</p>
+<section>
+  <div class="film"><b>2003</b>X2</div>
+  <div class="text">
+    <h2>A language nobody had cast yet</h2>
+    <p>In the second film Cyclops is captured and brainwashed. More of that was shot, and <a href="https://en.wikipedia.org/wiki/X2_(film)">Fox cut it</a>. One of the writers thought he deserved more time on screen. James Marsden, who played him, <a href="https://web.archive.org/web/20190707173022/http://movieline.com/2011/03/31/hops-james-marsden-on-x-men-sequels-three-stooges-and-hollywood-typecasting/">put it without bitterness</a>: the films “were always written from Wolverine’s standpoint”.</p>
+    <p>Browsers are written in C++, and lately in Rust. Blood calls itself early pre-alpha. Between 22 and 25 December it published five versions. I gave it a leading part, about 32,000 lines of it, to see what it would do.</p>
 
-<h2>The engine</h2>
-<p>It began by walking the syntax tree. Then scripts became bytecode for a stack machine, and objects with the same properties shared one description of their layout. The most common pairs of instructions were fused into one. The official suite, test262, went from 84.8% on its first full run to 97.1%.</p>
-<p>It was still an interpreter, so the next step was machine code. The compiler followed hot bytecode one straight run at a time and learned on the way what kind of value was in each place. That idea is called lazy basic block versioning, and it fits in a small program. Loops ran seven times faster.</p>
-<p>Then I opened a real page. It was no faster at all.</p>
+    <h3>It says what code may touch</h3>
+    <p>A function in Blood that opens a file has to say so in its first line, and so does everything that calls it. These are two of ours:</p>
+    <pre><b>pub fn</b> parse(source: str) -> cyclops.dom.Document {
 
-<h2>What a page does all day</h2>
-<p>A page does not run one loop a million times. It runs thousands of functions, a few times each. Machine code pays when code is hot, and most of a page is lukewarm.</p>
-<p>So the work moved to that case: short functions, strings, objects, garbage. Each round won a little. Small programs still took 3 to 19 times as long as in Node, and the compiler wrote instructions for ARM processors only.</p>
-<p>That left a simple question. If it is slower than Node, why would anyone use it? The good answers were all about the browser around the engine: it is small, it starts at once, a tab costs little. None of them needed the engine to be mine. V8 has had many people for many years, and it gets better every few weeks without me.</p>
+<b>pub fn</b> Fonts.load(mut f: Fonts, face: u64) <b>needs</b> { std.sys.Fs } {</pre>
+    <p>The first one is the HTML parser. It reads whatever strangers put on the web, and it has no <code>needs</code>. The same goes for more than two hundred functions of HTML, CSS and the DOM. They cannot open a file or a socket, and I do not have to take anybody’s word for that, because the compiler would refuse to build them. In layout and painting together, four functions may read files. All four load fonts.</p>
 
-<h2>Putting V8 in</h2>
-<p>The change removed 32,000 lines and added 2,900. It was not a swap of one box for another. V8 has opinions, and three of them took most of the time.</p>
-<h3>It wants to know where the stack is</h3>
-<p>In a worker, <code>importScripts</code> has to stop in the middle of a script until the network has answered, while other tabs use the same thread. The old engine kept its calls in lists and could lay them aside. V8 cannot. So every page got a stack of its own, and waiting means going to another stack. But V8 knows of one stack for each thread, and stops the whole program when it finds itself elsewhere. Now it is told that the stack is as large as the memory, and hears the truth just before it looks for garbage.</p>
-<h3>It throws away what it does not need</h3>
-<p>A script that never ends is stopped from outside: V8 checks for that at the end of each round of a loop. One small loop could not be stopped. An optimization had unrolled it and dropped the check on the way. That optimization is off now.</p>
-<h3>It only counts its own memory</h3>
-<p>To V8, a canvas is a tiny object. The megabytes of pixels behind it belong to the browser, so V8 saw no reason to clean up. Nodes were worse: the tree in Blood and the objects in V8 kept each other alive, and neither side could see the whole circle. The browser now tells V8 what things weigh, and looks for forgotten trees itself.</p>
+    <h3>It does not let a socket get lost</h3>
+    <pre><b>linear struct</b> Parked { origin: str, wire: Wire, fd: i32, until: u64 }</pre>
+    <p>This is a connection that waits for the next page. <code>linear</code> means that it has to be used up exactly once. If some path through the code forgets it, that path does not compile. A browser that runs for weeks dies of small leaks, and this kind is found before the program exists.</p>
 
-<h2>What it brought</h2>
-<div class="wide"><table>
-<tr><th></th><th>My engine</th><th>V8</th></tr>
-<tr><td>Opening nextjs.org/docs, processor time</td><td>1,630 ms</td><td><b>1,060 ms</b></td></tr>
-<tr><td>The same page, memory when quiet</td><td>102 MB</td><td><b>59 MB</b></td></tr>
-<tr><td>App that renders 2,000 rows</td><td>258 ms</td><td><b>135 ms</b></td></tr>
-<tr><td>JavaScript computation</td><td>115 ms</td><td><b>35 ms</b></td></tr>
-<tr><td>Start and print a small page</td><td><b>11.8 ms</b></td><td>17.8 ms</td></tr>
-<tr><td>Size of the program</td><td><b>9.4 MB</b></td><td>49.5 MB</td></tr>
-</table></div>
-<p class="by">The better of each row is red. The first two rows are from the last build with my engine, the others from version 0.4.0.</p>
-<p>The start got slower and the file five times as large. Everything a page does got faster.</p>
-<p>The web APIs are 600 KB of JavaScript that every page needs before its first script. Running them took 18 ms. V8 can write a whole page down and read it back, so the build now runs them once and the program carries the result. Opening another page takes 2 ms. It was 4 with my engine, which used the same trick.</p>
+    <h3>It stops before the damage</h3>
+    <p>Every index and every sum is checked. One of the tests for the parser fits in four lines:</p>
+    <pre><b>test</b> <s>"a truncated page never traps"</s> {
+    <b>let</b> page = <s>"&lt;!DOCTYPE html>&lt;!-- c -->&lt;div class=\"a\" id=b>…"</s>
+    <b>for</b> end <b>in</b> 0..page.len() { <b>let</b> _ = parse(page[0..end]) }
+}</pre>
+    <p>It cuts a page at every byte and parses each piece. When a check does fail in real life, nothing has been overwritten yet. So in most cases the tab falls and the other tabs go on.</p>
 
-<h2>What was not wasted</h2>
-<h3>The tests</h3>
-<p>Random programs compared with Node, pages that try to kill the browser, 24 real sites compared with the words that Chrome shows. None of them cared whose engine it was. All of them ran against V8 on the first day, and they found the three problems above.</p>
-<p>They have holes too. On the last evening every suite was green and vuejs.org said "Page not found". Loading a module later, with <code>import()</code>, did not work in pages that begin as copies. No test had asked. Now one does.</p>
-<h3>The kernel</h3>
-<p>For a long time one thread did everything. A quiet tab waited 4.9 seconds for the answer to <code>1+1</code> while another one computed. So the browser got what an operating system has: every tab lives on a thread of its own, and a small kernel in front passes messages and never runs a script. The quiet tab now waits 0.3 ms. That part did not change with V8.</p>
-<h3>Knowing where to look</h3>
-<p>Where a stack begins, when garbage is worth looking for, how a loop is told to stop: the old engine had to answer all of these first. That made it much easier to see what V8 was asking for.</p>
+    <h3>It is fast enough to stand next to the others</h3>
+    <div class="wide"><table class="race">
+      <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
+      <tr><td>Start, print a small page</td><td>23.3 ms</td><td><b>18.4 ms</b></td><td>29.0 ms</td><td>544 ms</td></tr>
+      <tr><td>App with 2,000 rows</td><td><b>142 ms</b></td><td>2,419 ms</td><td>292 ms</td><td>633 ms</td></tr>
+      <tr><td>10 large pages open</td><td><b>86 MB</b></td><td>129 MB</td><td>88 MB</td><td>680 MB</td></tr>
+    </table></div>
+    <p class="note">Median of seven runs on an Apple M1 Max, three for memory. The best of each row is red, and a millisecond is noise. <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">How it was measured.</a></p>
 
-<h2>Three times we fooled ourselves</h2>
-<h3>300 out of 300, of nothing</h3>
-<p>To check a new layout, a script made 300 random pages and compared every box with the old one. All 300 matched at once. The generator was broken, and most pages were nearly empty. With real pages there were differences, and two of them were bugs in the old version.</p>
-<h3>Seven times faster, at nothing</h3>
-<p>That was the machine code. The number was true, and no page noticed.</p>
-<h3>Ten seconds that were not theirs</h3>
-<p>A comparison said Cyclops was four times faster than another browser. Their number had a wait of ten seconds in it, and ours did not.</p>
+    <h3>And it is thirteen days old</h3>
+    <p>Reading a binary file into the program at build time was not there yet, so our tables went in as text. An <code>if</code> with a <code>try</code> in it does not mean what it looks like. The TLS package knew nothing older than version 1.3, and nobody has audited it. We keep <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/blood.md">notes on all of this</a>, and they change with every version.</p>
+  </div>
+</section>
 
-<h2>What I would tell someone starting</h2>
-<ul>
-<li>Connect a real client on the first day.</li>
-<li>Compare with something that is right, not with what you expect.</li>
-<li>Do not trust a test that passes the first time. Break something and see it fail.</li>
-<li>Before you make something faster, find out how much a user could notice. If the best case is under 5%, stop.</li>
-<li>Write the engine if you want to know how engines work. Then be willing to delete it.</li>
-</ul>
-<p>The old engine is in the tag <a href="https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js">v0.6.0</a>, still meant to be read. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">tour</a> goes through what is there now, in the order a page does.</p>
+<section>
+  <div class="film"><b>2006</b>The Last Stand, again</div>
+  <div class="text">
+    <h2>Then I did what Fox did</h2>
+    <p>Kinberg <a href="https://screencrush.com/x-men-days-of-future-past-ending/">said later</a> that there was little time with Marsden, who was away shooting Superman Returns, and that he wished Scott “had had a more dramatic end”. By then I had a character of my own to cut.</p>
+    <p>Mine was the JavaScript engine. Cyclops had one, written from scratch like the rest. It began by walking the syntax tree, then it ran bytecode, then it wrote machine code while the page was running. It passed 97% of test262, the official suite. When the machine code came in, loops ran seven times faster.</p>
+    <p>Then I opened a real page. It was no faster at all.</p>
+    <p>A page does not run one loop a million times. It runs thousands of functions, a few times each, and machine code pays off only when code is hot. I worked on the lukewarm case for a while: short functions, strings, garbage. Small programs still took 3 to 19 times as long as in Node. Every good reason to use Cyclops was somewhere else. It is small, it starts at once, a tab costs little. None of that needed the engine to be mine.</p>
+    <p>On Christmas morning I took it out and put V8 in. The change removed 32,000 lines and added 2,900.</p>
+    <div class="wide"><table>
+      <tr><th></th><th>My engine</th><th>V8</th></tr>
+      <tr><td>Opening nextjs.org/docs, processor time</td><td>1,630 ms</td><td><b>1,060 ms</b></td></tr>
+      <tr><td>The same page, memory when quiet</td><td>102 MB</td><td><b>59 MB</b></td></tr>
+      <tr><td>Making objects</td><td>37 ms</td><td><b>4 ms</b></td></tr>
+      <tr><td>Size of the program</td><td><b>9.4 MB</b></td><td>49.5 MB</td></tr>
+    </table></div>
+    <p>It cost something, as the last row shows, and the program starts 6 ms later. But everything a page does got faster. And the engine did not vanish between two scenes. It is in the tag <a href="https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js">v0.6.0</a>, complete and commented, for anyone who wants to see how one works.</p>
+  </div>
+</section>
+
+<section>
+  <div class="film"><b>2014</b>Days of Future Past</div>
+  <div class="text">
+    <h2>What was still standing afterwards</h2>
+    <p>Eight years after the lake the X-Men repair the past, and at the end of the film Cyclops is alive again. It is only a cameo.</p>
+    <p>The engine did not come back, but what was built around it is still here. These are the ideas that hold the browser together, and none of them had to change for V8.</p>
+
+    <h3>Decide who may run before you draw anything</h3>
+    <p>In the beginning one thread did everything. A quiet tab waited 4.9 seconds for the answer to <code>1+1</code> while another tab was computing. So the browser is built like an operating system now. Every tab has a thread of its own, and a small kernel in front passes messages and never runs a script. The quiet tab waits 0.3 ms.</p>
+
+    <h3>Compare with something that is right</h3>
+    <p>To check a new layout, a script made 300 random pages and compared every box with the old version. All 300 matched at once. The generator was broken, and most of the pages were nearly empty. With real pages there were differences, and two of them were bugs in the old version. Now a test has to fail once before it counts, and most of them compare with Chrome, Node or an official suite.</p>
+
+    <h3>Believe nothing that a page says</h3>
+    <p>Part of the browser is JavaScript that lives next to the scripts of the page, and both use the same <code>JSON.stringify</code>. A hostile page can put its own function there and rewrite what the browser asks for. So the Blood side now works out for itself who is asking, and what a page may use but not read arrives in a sealed envelope.</p>
+
+    <h3>Say what does not work</h3>
+    <p>The front page has a list called “Its blind spots”. <code>navigator.webdriver</code> is true and will stay true. A site that does not want robots gets to know that one is there.</p>
+
+    <h3>Keep it short enough to read</h3>
+    <p>I started this to learn, so it has to be possible to learn from it. There is a <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">tour</a> that follows a page from its address to its pixels, with something to try at every stop.</p>
+  </div>
+</section>
+
+<section>
+  <div class="film"><b>2026</b>Avengers: Doomsday</div>
+  <div class="text">
+    <h2>Turn up the volume</h2>
+    <p>In January Marvel showed a teaser. Cyclops is on his knees among the fires, his head goes back, and one enormous blast goes up into the sky. Marsden <a href="https://getyourcomicon.co.uk/blog/2026/12/14/turn-up-the-volume-channing-tatum-and-james-marsden-on-bringing-the-x-men-to-avengers-doomsday/">told a fan event</a> this month what he had asked the directors: “Hey, why don’t we try to turn up the volume a little bit with him this time around?”</p>
+    <img class="picture" src="still.png" width="630" height="600" alt="A man on his knees, printed in red and white dots. White light bursts upwards from his eyes.">
+    <p>That is the man on our front page. He is made of formulas, about two hundred lines of them, and printed in three inks.</p>
+    <p>I cannot promise you a finished browser. The first public version is a day old, and this is what I would want to know before using it:</p>
+    <ul>
+      <li>All tabs share one process. A sandbox stands around it, but a hole in V8 opens every tab.</li>
+      <li>There is no HTTP/2 yet, and no support for proxies.</li>
+      <li>Nobody has audited the TLS code. Do not log in to accounts you care about.</li>
+      <li>On 20 of 24 public sites it prints at least 97% of the words that Chrome does. Three of the others answer robots with something else.</li>
+    </ul>
+    <p>If your agent reads the web, give it a try on the pages it reads most. When one comes out wrong, <a href="https://github.com/jimnguyendev/cyclops/issues">send me the address</a>. That decides what I do next more than anything on my own list.</p>
+    <pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh
+cyclops fetch <b>https://example.com</b> --markdown</pre>
+    <p>You will not see a window. In about <span class="stamp">23 ms</span>, plus whatever the network takes, you will see what it saw.</p>
+  </div>
+</section>
 </article>
+<footer>
+  <p>An independent open source project. Not affiliated with Marvel or Disney.</p>
+  <nav><a href="./">Back to Cyclops</a></nav>
+</footer>
+</div>
 </body>
 </html>

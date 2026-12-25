@@ -5,243 +5,338 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cyclops: a headless browser written in Blood</title>
 <meta name="description" content="A small headless browser for agents. HTML, CSS, layout, painting and the network written from scratch in Blood, with V8 for the scripts. One file, no Chromium.">
-<meta name="theme-color" content="#140504">
+<meta name="theme-color" content="#0a0a0a">
 <meta property="og:title" content="Cyclops">
 <meta property="og:description" content="A headless browser for agents, written in Blood. One file, no Chromium.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.jpg">
+<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.png">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23140504'/%3E%3Cpath d='M2 16C8 7 24 7 30 16 24 25 8 25 2 16Z' fill='%23e8321a'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff1d6'/%3E%3C/svg%3E">
-<link rel="preload" as="image" href="giant.webp">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@800;900&family=Sofia+Sans:wght@400;600;700&family=Martian+Mono:wght@400;600&display=swap">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e0e0e'/%3E%3Cpath d='M3 16C9 6.500 23 6.500 29 16 23 25.500 9 25.500 3 16Z' fill='%23dc1f3a'/%3E%3Ccircle cx='16' cy='16' r='4.500' fill='%230e0e0e'/%3E%3C/svg%3E">
+<link rel="preload" as="font" type="font/woff2" href="fonts/openmono-kinky-400.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="fonts/anton.woff2" crossorigin>
+<link rel="preload" as="image" href="still.png">
 <style>
+@font-face { font-family: "Open Mono"; font-weight: 400; font-display: swap; src: url(fonts/openmono-kinky-400.woff2) format("woff2"); }
+@font-face { font-family: "Open Mono"; font-weight: 700; font-display: swap; src: url(fonts/openmono-brand-700.woff2) format("woff2"); }
+@font-face { font-family: "Open Mono Cond"; font-weight: 500; font-display: swap; src: url(fonts/openmono-cond-500.woff2) format("woff2"); }
+@font-face { font-family: Anton; font-display: swap; src: url(fonts/anton.woff2) format("woff2"); }
+/* As wide as the fonts they stand in for, so that nothing moves when those arrive. */
+@font-face { font-family: "Mono Fallback"; src: local(Menlo), local(Consolas), local("DejaVu Sans Mono"); size-adjust: 99.66%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Fallback"; src: local(Impact), local("Arial Narrow Bold"); size-adjust: 98.9%; }
+/* The look follows blood-lang.org: black paper, bone, and one red ink. */
 :root {
-  /* The picture on top has all the colour. Below it: neutral, and ruby for data and links only. */
-  --night: #140504; --paper: #fff; --panel: #f4f5f7; --ink: #15161a; --text: #3b3e46; --dim: #646872; --line: #e2e4e8; --ruby: #c8102e; --code: #17181c; --code-text: #d9dbe0; --code-dim: #989ca8;
-  --ease-out: cubic-bezier(.23, 1, .32, 1);
-  --big: "Sofia Sans Extra Condensed", "Arial Narrow", Impact, sans-serif; --sans: "Sofia Sans", "Helvetica Neue", Arial, sans-serif; --mono: "Martian Mono", ui-monospace, Menlo, Consolas, monospace;
-  --gutter: clamp(1.25rem, 5vw, 5rem);
+  --ground: #0a0a0a; --panel: #131211; --edge: #343230; --rule: #505050;
+  --bone: #efede7; --text: #a2a2a2; --dim: #898989; --red: #dc1f3a; --red-text: #f5405a; --sand: #d3c08f;
+  --mono: "Open Mono", "Mono Fallback", ui-monospace, Menlo, Consolas, monospace;
+  --cond: "Open Mono Cond", "Open Mono", "Mono Fallback", ui-monospace, monospace;
+  --gutter: clamp(16px, 4vw, 48px); --rail: clamp(216px, 22vw, 260px); --gap: clamp(28px, 4vw, 58px); --band: clamp(88px, 10vw, 136px);
 }
 * { box-sizing: border-box; margin: 0; }
-html { background: var(--paper); color-scheme: light; scroll-behavior: smooth; scroll-padding-top: 4.5rem; }
-body { font: 400 1.1875rem/1.55 var(--sans); color: var(--text); }
-a { color: inherit; text-underline-offset: .22em; text-decoration-thickness: 1px; }
-@media (hover: hover) { a:hover { color: var(--ruby); } }
-:focus-visible { outline: 2px solid var(--ruby); outline-offset: 4px; border-radius: 2px; }
-::selection { background: var(--ruby); color: #fff; }
-a, button { touch-action: manipulation; }
-.skip { position: fixed; left: 1rem; top: -4rem; z-index: 4; padding: .6rem 1rem; border-radius: 8px; background: var(--ink); color: #fff; }
-.skip:focus { top: 1rem; }
-code, pre { font-family: var(--mono); }
-li code { font-size: .8em; }
-h1, h2 { font-family: var(--big); font-weight: 900; text-transform: uppercase; color: var(--ink); }
-h2 { font-size: clamp(3rem, 7.5vw, 6.5rem); line-height: .86; letter-spacing: -.005em; text-wrap: balance; }
-h3 { font-size: 1.1875rem; font-weight: 700; color: var(--ink); }
-p { max-width: 60ch; text-wrap: pretty; }
-
-.top { position: fixed; inset: 0 0 auto; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem max(var(--gutter), env(safe-area-inset-right)) 1rem max(var(--gutter), env(safe-area-inset-left)); color: #fff; border-bottom: 1px solid transparent; transition: background-color .2s ease, border-color .2s ease; }
-.top nav { display: flex; gap: 1.5rem; font-weight: 600; padding: .55rem 1.25rem; border-radius: 999px; background: rgb(16 16 20 / .72); transition: background-color .2s ease, color .2s ease; }
-.top nav a { text-decoration: none; }
-@media (hover: hover) { .top nav a:hover { color: inherit; text-decoration: underline; } }
-.view { display: flex; background: rgb(16 16 20 / .72); border-radius: 999px; padding: 4px; transition: background-color .2s ease; }
-.view button { font: 600 1rem/1 var(--sans); color: inherit; background: none; border: 0; border-radius: 999px; padding: .6rem 1rem; cursor: pointer; transition: transform .16s var(--ease-out); }
-.view button:active { transform: scale(.97); }
-.view button[aria-pressed=true] { background: #fff; color: var(--ink); }
-.top.solid { background: var(--paper); border-color: var(--line); color: var(--ink); }
-.top.solid nav { background: none; padding-right: 0; }
-.top.solid .view { background: var(--panel); }
-.top.solid .view button[aria-pressed=true] { background: var(--ink); color: #fff; }
-
-header { position: relative; height: 100vh; height: 100svh; min-height: 38rem; overflow: hidden; background: var(--night); isolation: isolate; }
-#sky { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-header.still { background: var(--night) url(still.jpg) 80% 100% / cover; }
-header.still #sky { display: none; }
-.pitch { position: absolute; left: var(--gutter); bottom: clamp(1.75rem, 5vh, 3.5rem); width: min(44rem, 52vw); }
-h1 { font-size: clamp(7rem, min(18.2vw, 40vh), 24rem); line-height: .74; letter-spacing: -.02em; margin-left: -.03em; color: #fff; mix-blend-mode: normal; }
-.pitch p { font-size: clamp(1.25rem, 1.8vw, 1.6rem); line-height: 1.35; color: #fff; margin-top: clamp(1.5rem, 4vh, 2.5rem); max-width: 30ch; }
-.get { display: inline-flex; align-items: center; margin-top: 1.5rem; padding: .95rem 1.5rem; border-radius: 999px; background: #fff; color: var(--ink); font-weight: 700; text-decoration: none; transition: transform .16s var(--ease-out); }
-@media (hover: hover) { .get:hover { color: var(--ruby); } }
-.get:active { transform: scale(.97); }
-
-section { padding: clamp(4.25rem, 8.5vw, 8rem) var(--gutter); }
-section > p, .lead { margin-top: 1.5rem; }
-
-.read { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem clamp(2rem, 6vw, 7rem); align-items: center; }
-pre { font-size: .8125rem; line-height: 1.9; overflow-x: auto; tab-size: 2; }
-.term { background: var(--code); color: var(--code-text); border-radius: 10px; padding: 1.6rem 1.8rem; }
-pre b { font-weight: 600; color: #fff; }
-pre i { font-style: normal; color: var(--code-dim); }
-
-.wide { overflow-x: auto; margin: clamp(2rem, 4vw, 3.5rem) 0; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
-th, td { text-align: right; padding: .9rem clamp(.75rem, 2vw, 1.5rem); border-bottom: 1px solid var(--line); }
-th:last-child, td:last-child { padding-right: 0; }
-th:first-child, td:first-child { text-align: left; padding-left: 0; white-space: normal; min-width: 9rem; }
-th { font-weight: 600; color: var(--ink); border-color: var(--ink); }
-td:nth-child(2) { color: var(--ink); font-weight: 700; }
-td b { color: var(--ruby); }
-
-/* Each layer is a beam, as long as its code. */
-.beams { list-style: none; padding: 0; margin-top: clamp(2.5rem, 5vw, 4.5rem); }
-.beams li { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); align-items: center; gap: .3rem 1.5rem; padding: .7rem 0; }
-.beams h3 { font-family: var(--big); font-weight: 800; font-size: 1.9rem; line-height: 1; text-transform: uppercase; }
-.beam { display: flex; align-items: center; gap: .9rem; font-variant-numeric: tabular-nums; color: var(--ink); font-weight: 700; white-space: nowrap; }
-.beam::before { content: ""; height: 1.15rem; width: calc(var(--n) * 82%); min-width: .4rem; border-radius: 0 3px 3px 0; background: var(--ruby); }
-.beams p { grid-column: 2; color: var(--dim); font-size: 1.0625rem; }
-
-.score { overflow: hidden; background: var(--panel); }
-.score strong { color: var(--ruby); }
-.score strong { display: block; font: 900 clamp(9rem, 35vw, 36rem)/.72 var(--big); letter-spacing: -.03em; margin: 0 0 clamp(2.5rem, 5vw, 5rem) -.04em; }
-.score .words { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 1.5rem clamp(2rem, 6vw, 7rem); align-items: end; }
-.score h2 { font-size: clamp(2.5rem, 5vw, 4.5rem); }
-
-.run { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(1.5rem, 3vw, 3rem); margin-top: 3rem; }
-.run .term { margin-top: 1rem; }
-.limits { list-style: none; padding: 0; margin-top: 3rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(2rem, 6vw, 7rem); }
-.limits li { padding: 1.1rem 0; border-top: 1px solid var(--line); }
-.name { background: var(--panel); display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.5rem clamp(2rem, 6vw, 7rem); }
-.name p { font-size: clamp(1.25rem, 2vw, 1.65rem); line-height: 1.45; margin: 0; }
-footer { padding: 3rem var(--gutter); color: var(--dim); display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem 3rem; font-size: 1.0625rem; }
-
-#agent { min-height: 100vh; padding: 7rem var(--gutter) 4rem; }
-#agent p { font-weight: 600; color: var(--ink); }
-#agent pre { padding: 1.5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; max-width: 92ch; }
+html { overflow-x: clip; background: var(--ground); color-scheme: dark; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { font: 400 clamp(15px, 14px + .1vw, 16px)/1.65 var(--mono); color: var(--text); font-variant-ligatures: none; font-feature-settings: "calt" 0; font-variant-numeric: tabular-nums; overflow-x: clip; -webkit-font-smoothing: antialiased; }
+a, button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+a { color: var(--red-text); text-decoration: none; transition: color .15s; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+@media (hover: hover) { a:hover { color: #fff; } }
+:focus-visible { outline: 2px solid var(--bone); outline-offset: 4px; }
+::selection { background: var(--red); color: #fff; }
+pre, code { font: inherit; }
+code, strong { color: var(--bone); font-weight: 400; }
+p { text-wrap: pretty; }
 [hidden] { display: none !important; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: fixed; left: var(--gutter); top: -4rem; z-index: 4; padding: .5rem 1rem; background: var(--bone); color: #0a0a0a; }
+.skip:focus { top: 1rem; }
+.page { position: relative; max-width: calc(1200px + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
+.out::after { content: ""; display: inline-block; width: .62em; height: .62em; margin-left: .4em; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%23000' stroke-width='1.500'%3E%3Cpath d='M1 9 9 1M2.500 1H9v6.500'/%3E%3C/svg%3E") 0 0 / 100% 100%; }
 
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-@media (max-width: 800px) {
-  .top nav a:not(:last-child) { display: none; }
-  .pitch { width: auto; right: var(--gutter); }
-  h1 { font-size: 31.5vw; }
-  .read, .run, .score .words, .limits, .name { grid-template-columns: minmax(0, 1fr); }
-  .beams li { grid-template-columns: minmax(0, 1fr); padding: 1rem 0; }
-  .beams p { grid-column: 1; }
-  .beam::before { width: calc(var(--n) * 68%); }
-  .term { padding: 1.1rem 1.2rem; }
-  table { font-size: .875rem; }
-  th, td { padding: .7rem .3rem; }
-  th:first-child, td:first-child { min-width: 6rem; }
-  pre { font-size: .72rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.top { position: relative; z-index: 2; display: flex; flex-wrap: wrap; gap: .25rem 1.6em; padding-top: 18px; }
+.top a, .top button { color: var(--dim); padding: .35em 0; }
+.top button { transition: color .15s; }
+.top button[aria-pressed=true] { color: var(--bone); }
+@media (hover: hover) { .top a:hover, .top button:hover { color: #fff; } }
+.view { display: flex; }
+.view button + button::before { content: "/"; color: var(--rule); margin: 0 .6em; }
+
+/* A stamp: black letters on red ink that ran a little at the edges. */
+.stamp { display: inline-block; line-height: 1.3; position: relative; z-index: 0; padding: 0 .5ch; font-weight: 700; color: #0a0a0a; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.stamp::before { content: ""; position: absolute; z-index: -1; inset: -1px 0; border-radius: 2px; background: var(--red); filter: url(#ink-1); transition: background-color .15s; }
+.stamp:nth-of-type(3n + 2)::before { filter: url(#ink-2); }
+.stamp:nth-of-type(3n)::before { filter: url(#ink-3); }
+@media (hover: hover) { a.stamp:hover { color: #0a0a0a; } a.stamp:hover::before { background: #f23652; } }
+a.stamp:active { top: 1px; }
+
+.hero { min-height: min(100svh, 800px); padding: clamp(56px, 8vh, 96px) 0 var(--band); }
+.hero > :not(.giant) { position: relative; z-index: 1; }
+.words { max-width: 60ch; }
+h1 { display: flex; align-items: center; gap: .14em; margin-left: -.02em; font: 400 clamp(76px, 8.4vw, 116px)/1 Anton, "Anton Fallback", Impact, sans-serif; color: var(--red); text-transform: uppercase; filter: url(#ink-0); user-select: none; }
+h1 svg { height: .74em; width: auto; flex: none; }
+.lead { margin-top: 1.6rem; color: #fff; }
+.young { margin-top: 1.4em; }
+.young b { font-weight: 400; color: var(--red-text); }
+.hero .tabs { margin-top: 1.4em; }
+.links { display: flex; flex-wrap: wrap; gap: .3em 1.6em; margin-top: 1.1em; }
+
+/* The man. One pixel of the picture is two of the page. */
+.giant { position: absolute; z-index: 0; top: 0; right: max(-60px, calc((100% - 100vw) / 2)); width: 840px; height: 800px; background: url(still.png) 0 0 / 100% 100%; image-rendering: pixelated; }
+.giant canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+
+section { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 1.6em var(--gap); align-items: start; padding-bottom: var(--band); scroll-margin-top: 32px; }
+.rail { display: grid; gap: .9em; }
+.rail a { justify-self: start; }
+h2 { font: 500 1.3em/1.27 var(--cond); letter-spacing: .04em; text-transform: uppercase; color: #f2f2f2; text-wrap: balance; }
+
+/* Tabs. Every label has a line, and the chosen one is inked. */
+.tabs { display: flex; flex-wrap: wrap; gap: .3em 2.2ch; }
+.tabs button { position: relative; padding: .1em 0 .42em; text-transform: uppercase; letter-spacing: .04em; color: #a0a0a0; box-shadow: 0 1px var(--rule); transition: color .15s, box-shadow .15s; }
+.tabs button::before { content: ""; position: absolute; inset: -.5em -1ch; }
+.tabs button::after { content: ""; position: absolute; inset: auto 0 -2px; height: 3px; background: var(--red); filter: url(#ink-2); transform: scaleX(0); transform-origin: left; transition: transform .22s cubic-bezier(.3, .7, .2, 1); }
+.tabs button[aria-selected=true] { color: #fff; box-shadow: none; }
+.tabs button[aria-selected=true]::after { transform: none; }
+@media (hover: hover) { .tabs button:hover { color: #fff; } }
+/* The panels lie on top of each other, so that the page below stays where it is. */
+.panels { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 1.2em; }
+.tabbed .panels > * { grid-area: 1 / 1; }
+.tabbed .panels > [data-off] { visibility: hidden; }
+.panels > * + * { margin-top: 1.6em; }
+.tabbed .panels > * + * { margin-top: 0; }
+
+pre { color: var(--bone); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+pre b { font-weight: 400; color: var(--red-text); }
+pre i { font-style: normal; color: var(--dim); }
+pre s { text-decoration: none; color: var(--sand); }
+.box { position: relative; background: var(--panel); border: 1px solid var(--edge); padding: 1.1em 1.4em; }
+.box .copy { position: absolute; right: 1.4em; top: 1.1em; color: var(--dim); background: var(--panel); padding-left: 1ch; transition: color .15s; }
+.box .copy::before { content: ""; position: absolute; inset: -10px; }
+.box pre { padding-right: 7ch; }
+@media (hover: hover) { .box .copy:hover { color: #fff; } }
+
+table { width: 100%; border-collapse: collapse; margin-top: 1em; }
+th, td { padding: .62em 0 .62em 2ch; font-weight: 400; text-align: right; white-space: nowrap; }
+th { color: var(--dim); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td { color: var(--text); }
+td:first-child, .ours { color: var(--bone); }
+.gain { color: var(--red-text); }
+td.gain.worse { color: var(--dim); }
+.bar-cell { width: 36%; }
+.scale { display: flex; justify-content: space-between; }
+.scale span:first-child { color: var(--red-text); }
+/* How it compares: our ink over the hatching of the other one. */
+.bar { display: block; height: 16px; background: repeating-linear-gradient(-55deg, #3d3b38 0 1px, transparent 1px 4px); }
+.bar::before { content: ""; display: block; height: 100%; width: calc(var(--n) * 100%); min-width: 4px; background: var(--red) var(--grain, none) 0 0 / auto 16px; image-rendering: pixelated; box-shadow: 3px 0 var(--ground); transition: width .35s cubic-bezier(.22, 1, .36, 1); }
+.layers { list-style: none; padding: 0; }
+.layers li { display: grid; grid-template-columns: 9ch minmax(0, 1fr) 6ch minmax(0, 1.55fr); gap: 0 2.4ch; padding: .5em 0; align-items: start; }
+.layers h3 { font: inherit; color: var(--bone); }
+.layers .bar { margin-top: .3em; background: none; }
+.layers p { grid-column: 4; }
+.layers b { grid-column: 3; font-weight: 400; text-align: right; color: var(--red-text); }
+
+.try { color: var(--text); }
+.try button { color: var(--bone); }
+.try button::before { content: "▸"; color: var(--red-text); margin-right: .5ch; }
+@media (hover: hover) { .try button:hover { color: #fff; text-decoration: underline; text-decoration-color: var(--red); text-underline-offset: .28em; } }
+#eyes { display: block; width: 100%; height: 336px; margin-top: 1em; image-rendering: pixelated; cursor: pointer; }
+.limits { list-style: none; padding: 0; display: grid; gap: .7em; max-width: 72ch; }
+.limits li { padding-left: 3ch; text-indent: -3ch; }
+.limits li::before { content: "×"; display: inline-block; width: 3ch; text-indent: 0; color: var(--red-text); }
+.why { color: var(--bone); max-width: 64ch; }
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6em 3em; padding-bottom: 48px; color: var(--dim); }
+footer nav { display: flex; gap: 1.6em; }
+
+#agent { min-height: 100vh; padding: 3rem 0 4rem; }
+#agent pre { margin-top: 1.5rem; max-width: 92ch; }
+
+@media (max-width: 1180px) and (min-width: 861px) { .words { max-width: 52ch; } .giant { right: -210px; } }
+@media (max-width: 860px) {
+  section { grid-template-columns: minmax(0, 1fr); }
+  .rail p { max-width: 60ch; }
+  .hero { display: flex; flex-direction: column; min-height: 0; padding: 0 0 var(--band); }
+  h1 { font-size: clamp(64px, 19.5vw, 116px); }
+  .giant { position: relative; right: auto; width: 420px; height: 400px; order: -1; margin: 0 0 -8px 50%; transform: translateX(-50%); }
+  .layers li { grid-template-columns: 1fr auto; padding: .7em 0; }
+  .layers .bar { grid-area: 2 / 1 / 3 / 3; }
+  .layers b { grid-column: 2; }
+  .layers p { grid-column: 1 / 3; margin-top: .3em; }
 }
+@media (max-width: 640px) {
+  .box { padding: 1em 1.1em; }
+  .box .copy { right: 1.1em; top: 1em; }
+  pre { font-size: 13px; }
+  thead { display: none; }
+  tbody tr { display: grid; grid-template-columns: 1fr auto; padding: .55em 0; }
+  tbody td { padding: 0; }
+  td:first-child { grid-area: 1 / 1; }
+  td.gain { grid-area: 1 / 2; }
+  td.bar-cell { grid-area: 2 / 1 / 3 / 3; width: auto; padding: .3em 0; }
+  .ours { text-align: left; }
+  .ours::before { content: "Cyclops "; color: var(--dim); }
+  #eyes { height: 260px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
 </style>
+<noscript><style>#tabs [data-skip] { display: none; }</style></noscript>
 </head>
 <body>
-<a class="skip" href="#what">Skip to the content</a>
+<svg class="unseen" aria-hidden="true">
+  <filter id="ink-0" x="-2%" y="-5%" width="104%" height="110%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="3.200" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-1" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="29"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
+</svg>
+<a class="skip" href="#speed">Skip to the content</a>
+<div class="page">
 <div class="top">
   <div class="view" role="group" aria-label="Show this page as">
-    <button type="button" aria-pressed="true" data-view="human">Human</button>
-    <button type="button" aria-pressed="false" data-view="agent">Agent</button>
+    <button type="button" aria-pressed="true" data-view="human">human</button><button type="button" aria-pressed="false" data-view="agent">agent</button>
   </div>
-  <nav><a href="#speed">Speed</a><a href="#inside">Inside</a><a href="#run">Run it</a><a href="blog.html">Story</a><a href="https://github.com/jimnguyendev/cyclops">GitHub</a></nav>
+  <a href="blog.html">story</a>
+  <a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a>
 </div>
 
 <main id="human">
-<header id="hero">
-  <canvas id="sky" aria-hidden="true"></canvas>
-  <div class="pitch">
-    <h1 translate="no">Cyclops</h1>
-    <p>A headless browser for agents. One file, written in Blood, with V8 for the scripts.</p>
-    <a class="get" href="https://github.com/jimnguyendev/cyclops">Get it on GitHub</a>
+<header class="hero" id="hero">
+  <div class="words">
+    <h1 translate="no"><svg viewBox="0 0 74 74" aria-hidden="true"><path d="M1 37C16 9 58 9 73 37 58 65 16 65 1 37Z" fill="currentColor"/><circle cx="37" cy="37" r="12.500" fill="#0a0a0a"/></svg>Cyclops</h1>
+    <p class="lead">a <a class="stamp" href="#sees">headless browser</a> for agents, in one file. it prints a small page in <a class="stamp" href="#speed">23 ms</a> with <a class="stamp" href="#inside">no Chromium</a> inside. Puppeteer and Playwright <a class="stamp" href="#run">drive it</a> as they drive Chrome.</p>
+    <p class="young"><b>young.</b> nobody has audited it. do not use it for accounts you care about.</p>
+    <div class="tabset" data-label="Set it up">
+      <div class="panels">
+        <div data-tab="agent"><div class="box"><pre>Set up Cyclops from <b>https://github.com/jimnguyendev/cyclops</b> and read its README.</pre></div></div>
+        <div data-tab="macOS, Linux"><div class="box"><pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh</pre></div></div>
+      </div>
+    </div>
+    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="blog.html">The story</a></p>
   </div>
+  <div class="giant" aria-hidden="true"><canvas id="sky" hidden></canvas></div>
 </header>
 
-<section class="read" id="what">
-  <div>
-    <h2>Headless. One eye on the DOM.</h2>
-    <p class="lead">It loads a page, runs its scripts and gives your agent what it came for: Markdown, text, links, a picture or a PDF. Or it opens a DevTools port, and Puppeteer and Playwright drive it as they drive Chrome.</p>
+<section id="speed">
+  <div class="rail">
+    <h2>Small pages in 23&nbsp;ms, apps in 142</h2>
+    <p>median of seven runs on an Apple M1 Max. a few milliseconds are noise.</p>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">how it was measured</a>
   </div>
-  <pre class="term"><b>$ cyclops fetch https://example.com --markdown</b>
+  <div>
+    <table id="race">
+      <thead><tr><th><span class="unseen">What</span></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr></thead>
+      <tbody>
+      <tr><td>start, print a page</td><td class="ours">23.3 ms</td><td>18.4 ms</td><td>29.0 ms</td><td>544 ms</td></tr>
+      <tr><td>5,000 elements</td><td class="ours">38 ms</td><td>50 ms</td><td>95 ms</td><td>655 ms</td></tr>
+      <tr><td>app with 2,000 rows</td><td class="ours">142 ms</td><td>2,419 ms</td><td>292 ms</td><td>633 ms</td></tr>
+      <tr><td>answer over DevTools</td><td class="ours">26 ms</td><td>22 ms</td><td>35 ms</td><td>434 ms</td></tr>
+      <tr><td>10 large pages open</td><td class="ours">86 MB</td><td>129 MB</td><td>88 MB</td><td>680 MB</td></tr>
+      <tr><td>on the disk</td><td class="ours">49 MB</td><td>143 MB</td><td>106 MB</td><td>791 MB</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="sees">
+  <div class="rail">
+    <h2>One eye on the DOM</h2>
+    <p>it loads a page, runs its scripts and gives your agent what it came for: Markdown, text, links, a picture or a PDF.</p>
+  </div>
+  <div class="tabset" data-label="What it prints">
+    <div class="panels">
+      <div data-tab="Markdown"><pre>$ cyclops fetch <b>https://example.com</b> --markdown
+
 # Example Domain
 
-This domain is for use in documentation examples
-without needing permission. This is not a service;
-avoid relying on it for testing and monitoring purposes.
+This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.
 
 <i>…the same in five more languages…</i>
 
-[Learn more](https://iana.org/help/example-domains)</pre>
+[Learn more](https://iana.org/help/example-domains)</pre></div>
+      <div data-tab="links"><pre>$ cyclops fetch <b>https://example.com</b> --links
+
+https://iana.org/help/example-domains	Learn more</pre></div>
+      <div data-tab="script"><pre>$ cyclops fetch <b>https://example.com</b> --eval <s>'document.title'</s>
+
+Example Domain</pre></div>
+      <div data-tab="picture, PDF"><pre>$ cyclops fetch <b>https://example.com</b> --screenshot page.png
+$ cyclops fetch <b>https://example.com</b> --screenshot page.png --full   <i># the whole page</i>
+$ cyclops fetch <b>https://example.com</b> --pdf page.pdf</pre></div>
+    </div>
+  </div>
 </section>
 
-<section id="speed">
-  <h2>Small pages in 18&nbsp;ms, apps in 141</h2>
-  <p>Median of seven runs on an Apple M1 Max. The best of each row is red.</p>
-  <div class="wide"><table>
-    <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
-    <tr><td>Start and print a small page</td><td>18.1 ms</td><td><b>17.0 ms</b></td><td>26.6 ms</td><td>522 ms</td></tr>
-    <tr><td>Page with 5,000 elements</td><td><b>32 ms</b></td><td>41 ms</td><td>96 ms</td><td>609 ms</td></tr>
-    <tr><td>App that renders 2,000 rows</td><td><b>141 ms</b></td><td>2,383 ms</td><td>285 ms</td><td>604 ms</td></tr>
-    <tr><td>First answer over DevTools</td><td><b>18 ms</b></td><td>21 ms</td><td>32 ms</td><td>414 ms</td></tr>
-    <tr><td>10 large pages open</td><td><b>84 MB</b></td><td>126 MB</td><td>89 MB</td><td>674 MB</td></tr>
-    <tr><td>On the disk</td><td><b>49 MB</b></td><td>143 MB</td><td>106 MB</td><td>791 MB</td></tr>
-  </table></div>
-  <p>A few milliseconds are noise. The <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">benchmarks</a> say how it was measured.</p>
-</section>
-
-<section class="score">
-  <strong>2&nbsp;ms</strong>
-  <div class="words">
-    <h2>to open another page</h2>
-    <p>The web APIs are 600 KB of JavaScript. They ran once, when the program was built, and every page begins as a copy of what came of it. Each tab has a thread of its own, so one that computes does not hold up the others.</p>
+<section id="tabs">
+  <div class="rail">
+    <h2>2&nbsp;ms to open another page</h2>
+    <p>the web APIs are 600 KB of JavaScript. they ran once, when the program was built, and every page begins as a copy of what came of it.</p>
+    <p>each tab has a thread of its own, so one that computes does not hold up the others.</p>
+  </div>
+  <div data-skip>
+    <p class="try">every eye is a tab. <button type="button" id="busy">click one to make it compute.</button></p>
+    <canvas id="eyes" role="img" aria-label="Rows of eyes that follow the pointer. One that computes turns red and looks away, the others go on."></canvas>
   </div>
 </section>
 
 <section id="inside">
-  <h2>No Chromium inside</h2>
-  <p>V8 runs the scripts, and Blood's own package speaks TLS. Everything else was written from scratch and is short enough to read. Lines of code, layer by layer:</p>
-  <ul class="beams">
-    <li><h3>Layout</h3><div class="beam" style="--n:1.0000">7,472</div><p>The cascade, blocks, text, flexbox, grid, and what is painted when</p></li>
-    <li><h3>Web APIs</h3><div class="beam" style="--n:0.7363">5,502</div><p>DOM classes, events, fetch, storage, canvas. In JavaScript</p></li>
-    <li><h3>Painting</h3><div class="beam" style="--n:0.7034">5,256</div><p>Shapes, letters, shadows, images, fonts and PDFs</p></li>
-    <li><h3>DevTools</h3><div class="beam" style="--n:0.3647">2,725</div><p>Sessions, targets, events, commands, and a thread for each tab</p></li>
-    <li><h3>HTML</h3><div class="beam" style="--n:0.2939">2,196</div><p>Tokenizer, tree builder, entities</p></li>
-    <li><h3>Machine</h3><div class="beam" style="--n:0.2915">2,178</div><p>What scripts can ask the browser for</p></li>
-    <li><h3>Network</h3><div class="beam" style="--n:0.2893">2,162</div><p>HTTP/1.1, WebSocket, cookies and CORS in one event loop</p></li>
-    <li><h3>V8 bridge</h3><div class="beam" style="--n:0.2222">1,660</div><p>Pages, values, stacks and the snapshot. In C</p></li>
-    <li><h3>Pages</h3><div class="beam" style="--n:0.1904">1,423</div><p>Navigation, history, timers, request interception</p></li>
-    <li><h3>CSS</h3><div class="beam" style="--n:0.1275">953</div><p>Style sheets and selectors</p></li>
-    <li><h3>DOM tree</h3><div class="beam" style="--n:0.0836">625</div><p>Nodes, attributes, serialization</p></li>
+  <div class="rail">
+    <h2>No Chromium inside</h2>
+    <p>V8 runs the scripts, and Blood's own package speaks TLS. everything else was written from scratch and is short enough to read. these are lines of code.</p>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tour.md">a tour of the code</a>
+  </div>
+  <ul class="layers">
+    <li><h3>layout</h3><b>7,674</b><p>cascade, blocks, text, flexbox, grid</p></li>
+    <li><h3>web APIs</h3><b>5,678</b><p>DOM classes, events, fetch, storage, canvas</p></li>
+    <li><h3>painting</h3><b>5,340</b><p>shapes, letters, shadows, images, PDFs</p></li>
+    <li><h3>network</h3><b>3,111</b><p>HTTP/1.1, WebSocket, cookies, CORS</p></li>
+    <li><h3>DevTools</h3><b>3,044</b><p>sessions, commands, a thread for each tab</p></li>
+    <li><h3>V8 bridge</h3><b>2,700</b><p>pages, values, stacks, the snapshot. in C</p></li>
+    <li><h3>machine</h3><b>2,345</b><p>what scripts can ask the browser for</p></li>
+    <li><h3>HTML</h3><b>2,098</b><p>tokenizer, tree builder, entities</p></li>
+    <li><h3>pages</h3><b>1,738</b><p>navigation, history, timers</p></li>
+    <li><h3>CSS</h3><b>932</b><p>style sheets and selectors</p></li>
+    <li><h3>DOM tree</h3><b>655</b><p>nodes, attributes, serialization</p></li>
   </ul>
 </section>
 
 <section id="run">
-  <h2>Point your agent at it</h2>
-  <div class="run">
-    <div>
-      <h3>From the command line</h3>
-      <pre class="term">cyclops fetch URL --markdown
-cyclops fetch URL --eval "document.title"
-cyclops fetch URL --screenshot page.png
-cyclops fetch URL --pdf page.pdf</pre>
-    </div>
-    <div>
-      <h3>From Puppeteer</h3>
-      <pre class="term"><i>// first: cyclops serve --port 9222</i>
-const browser = await puppeteer.connect({
-  browserURL: "http://127.0.0.1:9222",
-});
-const page = await browser.newPage();
-await page.goto("https://example.com");</pre>
+  <div class="rail">
+    <h2>Point your agent at it</h2>
+    <p><code>cyclops serve</code> opens a DevTools port. clients that know Chrome know what to do with it.</p>
+  </div>
+  <div class="tabset" data-label="Ways to drive it">
+    <div class="panels">
+      <div data-tab="Puppeteer"><pre><i>// first: cyclops serve --port 9222</i>
+<b>import</b> puppeteer <b>from</b> <s>"puppeteer-core"</s>;
+
+<b>const</b> browser = <b>await</b> puppeteer.connect({ browserURL: <s>"http://127.0.0.1:9222"</s> });
+<b>const</b> page = <b>await</b> browser.newPage();
+<b>await</b> page.goto(<s>"https://news.ycombinator.com"</s>);
+console.log(<b>await</b> page.$$eval(<s>".titleline > a"</s>, (links) => links.map((a) => a.textContent)));</pre></div>
+      <div data-tab="Playwright"><pre><i>// first: cyclops serve --port 9222</i>
+<b>import</b> { chromium } <b>from</b> <s>"playwright-core"</s>;
+
+<b>const</b> browser = <b>await</b> chromium.connectOverCDP(<s>"http://127.0.0.1:9222"</s>);
+<b>const</b> page = <b>await</b> (<b>await</b> browser.newContext()).newPage();
+<b>await</b> page.goto(<s>"https://example.com"</s>);
+<b>await</b> page.getByRole(<s>"link"</s>).click();</pre></div>
+      <div data-tab="flags"><pre>cyclops serve --port 9222               <i># on 127.0.0.1</i>
+cyclops serve --profile-dir ./me        <i># keeps cookies and storage in ./me</i>
+cyclops serve --block-private-networks  <i># pages reach the open internet only</i></pre></div>
     </div>
   </div>
 </section>
 
-<section>
-  <h2>Its blind spots</h2>
+<section id="blind">
+  <div class="rail"><h2>Its blind spots</h2></div>
   <ul class="limits">
-    <li>No HTTP/2, and no servers that only know ciphers from before AES-GCM.</li>
-    <li>No WebGL, audio or video.</li>
-    <li>No moving animations. An element is shown as it is at the end.</li>
-    <li>No filters or AVIF images in screenshots.</li>
-    <li>No hiding. <code>navigator.webdriver</code> is true and stays true, so a bot check will stop it.</li>
-    <li>No audit. Do not use it for accounts you care about.</li>
+    <li>no HTTP/2, and no servers that only know ciphers from before AES-GCM.</li>
+    <li>no WebGL, audio or video.</li>
+    <li>no moving animations. an element is shown as it is at the end.</li>
+    <li>no filters or AVIF images in screenshots.</li>
+    <li>no hiding. <code>navigator.webdriver</code> is true and stays true, so a bot check will stop it.</li>
+    <li>no audit. do not use it for accounts you care about.</li>
   </ul>
 </section>
 
-<section class="name">
-  <h2>Why Cyclops</h2>
-  <p>The browser is headless, so nobody sees what it sees. All it needs is one eye, and that eye never leaves the DOM. It opened in the weeks Avengers: Doomsday filled the cinemas, which explains the lighting.</p>
+<section id="why">
+  <div class="rail"><h2>Why Cyclops</h2></div>
+  <p class="why">the browser is headless, so nobody sees what it sees. all it needs is one eye, and that eye never leaves the DOM. it opened in the weeks Avengers: Doomsday filled the cinemas, which explains the man at the top.</p>
 </section>
 </main>
 
@@ -251,193 +346,271 @@ await page.goto("https://example.com");</pre>
 </div>
 
 <footer>
-  <p>An independent open source project. Not affiliated with Marvel or Disney.</p>
-  <p><a href="https://github.com/jimnguyendev/cyclops">Read the source</a></p>
+  <p>an independent open source project. not affiliated with Marvel or Disney.</p>
+  <nav aria-label="More"><a href="blog.html">story</a><a class="out" href="https://github.com/jimnguyendev/cyclops">source</a><a class="out" href="https://blood-lang.org/">written in Blood</a></nav>
 </footer>
+</div>
 
 <script id="scene" type="x-shader/x-fragment">
 #version 300 es
-// Smoke, fire, the man (a picture made by tools/hero), the blast out of his eyes and sparks, back to front.
+// The man (a picture made by tools/hero), the light out of his eyes and sparks, printed in two inks.
+// Every pixel is a dot: bone, red or nothing.
 precision highp float;
-uniform vec2 size, eye, aim;     // eye: where his eyes are, 0..1 from the bottom left
-uniform float time, scale, power;
+uniform vec2 aim;
+uniform float time, power, roof;        // roof: how much of the top fades out
 uniform sampler2D giant;
 out vec4 color;
+const vec2 SIZE = vec2(420., 400.), EYE = vec2(.53, .71);   // eyes from the bottom left, 0..1
 
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
-float fbm(vec2 p) { float a = .5, s = 0.; mat2 m = mat2(.8, -.6, .6, .8); for (int i = 0; i < 5; i++) { s += a * noise(p); p = m * p * 2.04 + 3.7; a *= .5; } return s; }
+float fbm(vec2 p) { float a = .5, s = 0.; for (int i = 0; i < 4; i++) { s += a * noise(p); p = mat2(.8, -.6, .6, .8) * p * 2.04 + 3.7; a *= .5; } return s; }
+float bayer(vec2 p) { float s = 0., w = .5; for (int i = 0; i < 3; i++) { vec2 b = mod(p, 2.); s += w * (b.x == b.y ? b.x * .25 : .5 + b.x * .25); p = floor(p / 2.); w *= .25; } return s * 1.6; }
 
-// Sparks thrown out of the eye: cells in polar coordinates that move outward.
+// Sparks thrown out of the eyes: cells in polar coordinates that move outward.
 float sparks(vec2 p, float n, float speed, float seed) {
-  float r = length(p), a = atan(p.y, p.x), s = 0.;
-  vec2 g = vec2(a * n / 6.2832, log(r + .02) * n * .16 - time * speed), c = floor(g), f = fract(g);
+  float r = length(p); vec2 g = vec2(atan(p.y, p.x) * n / 6.2832, log(r + .02) * n * .16 - time * speed), c = floor(g), f = fract(g);
   float h = hash(c + seed), k = hash(c + seed + 19.);
-  if (h > .72) { vec2 d = (f - vec2(.2 + .6 * k, .2 + .6 * fract(k * 7.))) * vec2(1., .28); s = smoothstep(.075, .0, length(d)) * (h - .72) * 3.6; }
-  return s * smoothstep(1.5, .15, r) * smoothstep(.03, .12, r);
+  if (h < .80) return 0.;
+  vec2 d = (f - vec2(.2 + .6 * k, .5)) * vec2(1., .3);
+  return smoothstep(.10, .0, length(d)) * smoothstep(.06, .16, r);
 }
 
 void main() {
-  vec2 uv = gl_FragCoord.xy / size, p = (uv - eye) * vec2(size.x / size.y, 1.) / scale;
-  float r = length(p);
-  // Along the blast and across it.
-  vec2 d = normalize(aim); float x = dot(p, d), y = p.x * d.y - p.y * d.x;
-  float flick = .94 + .06 * noise(vec2(time * 9., 1.));
+  vec2 at = floor(gl_FragCoord.xy), uv = (at + .5) / SIZE, p = (uv - EYE) * vec2(SIZE.x / SIZE.y, 1.);
+  float dot_ = bayer(at), r = length(p);
+  vec2 d = normalize(aim); float x = dot(p, d), y = p.x * d.y - p.y * d.x, turn = atan(y, x);
 
-  // Red smoke, lit from above him.
-  vec2 q = p * 1.35 + vec2(0., -time * .03);
-  float w = fbm(q + vec2(time * .03, 4.)), smoke = fbm(q * 1.25 + w * 1.9 + vec2(-time * .045, 0.));
-  float lit = 1. / (1. + 3.2 * r * r);
-  vec3 c = mix(vec3(.075, .014, .012), vec3(.60, .10, .062), smoothstep(.20, .86, smoke) * (.26 + 1.05 * lit));
-  c += vec3(.34, .040, .026) * lit;
+  // The blast: a fan, white in its heart, torn into streaks at its edges.
+  float tear = fbm(vec2(turn * 5. + 3., r * 1.6 - time * 1.1)) - .5, streak = fbm(vec2(turn * 30., r * 2.2 - time * 2.6)) - .5;
+  float a = atan(max(abs(y) - .030, 0.), x), edge = .72 + .20 * smoothstep(.0, .5, r) + tear * .45 + streak * .55;
+  float fan = smoothstep(edge + .16, edge - .34, a) * power;
+  float white = smoothstep(edge - .12, edge - .62, a) * smoothstep(.95, .10, r + tear * .5 + streak * .3) * power;
+  float red = fan * (.30 + .75 * smoothstep(.95, .0, r)) + .36 * exp(-r * 5.) * power;
+  float bone = white * 1.05;
 
-  // The fire behind him: a bright heart by his hip, and a wall of flame that climbs to the right.
-  vec2 fp = p - vec2(.250, -.40); fp.x -= max(fp.y, 0.) * .22;
-  float tongue = fbm(vec2(fp.x * 6., fp.y * 4. - time * .75) + w), lick = fbm(fp * vec2(15., 10.) - vec2(0., time * 1.7));
-  float heart = smoothstep(.40, .0, length(fp * vec2(.98, fp.y > 0. ? .74 : 1.7)) - (tongue - .5) * .34 - (lick - .5) * .12);
-  vec2 wp = p - vec2(.78, -.10); wp.y -= wp.x * .55;
-  float wall = smoothstep(.40, .0, length(wp * vec2(.62, 1.35))) * smoothstep(.40, .80, tongue * .75 + lick * .45);
-  c = mix(c, mix(vec3(.80, .13, .03), vec3(1.9, 1.15, .50), smoothstep(.25, .95, heart)), smoothstep(.0, .55, heart));
-  c += vec3(1.15, .52, .14) * wall * .95;
-  // The ground it burns on, glowing in specks.
-  float land = -.60 + .05 * fbm(vec2(p.x * 3.5, 2.)) + max(p.x - .25, 0.) * .16;
-  float under = smoothstep(.012, -.012, p.y - land);
-  float grit = fbm(vec2(p.x * 26., (p.y - land) * 90. / (1. + 4. * (land - p.y)))), near = exp(-pow((p.x - .12) * 1.25, 2.));
-  c = mix(c, vec3(.085, .016, .012) + vec3(.62, .13, .055) * smoothstep(.42, .82, grit) * (.30 + near), under);
+  // The man and the ground he kneels on. The picture is 2.4 times as wide as high, his eyes at (.4996, .7856).
+  vec2 g = p / .92 / vec2(2.4, 1.) + vec2(.4996, .7856);
+  vec4 him = texture(giant, vec2(g.x, 1. - g.y)) * step(0., g.y) * step(g.y, 1.);
+  float light = dot(him.rgb, vec3(.35, .45, .2)), over = him.a;
+  bool strap = him.r > .52 && him.b < him.r * .36 && him.g > him.r * .42 && p.y < -.084;
+  float land = smoothstep(.27, .20, g.y) * smoothstep(.13, .20, abs(p.x)) + smoothstep(.10, .04, g.y);
+  float skin = smoothstep(.10, .62, light) * (1.10 - .5 * smoothstep(-.08, -.62, p.y));
+  skin = mix(skin, smoothstep(.22, .62, light) * .75 * exp(-pow(p.x * 1.7, 2.)), clamp(land, 0., 1.));
+  float head = step(-.112, p.y) * step(abs(p.x), .062);
+  if (head > .5) skin = smoothstep(.29, .74, light) + .06;
+  // Light runs down the edges that see the blast.
+  vec2 e = vec2(1.6 / 1320., 3. / 550.);
+  float rim = him.a - texture(giant, vec2(g.x, 1. - g.y) - vec2(0., e.y * 1.6)).a;
+  skin += clamp(rim, 0., 1.) * .9 * step(.25, g.y) * (1. - head);
+  over *= smoothstep(.5, .9, over);
+  bone = mix(bone, skin, over); red = mix(red, strap ? 1. : 0., over);
+  if (strap && over > .5) bone = light > .80 ? .35 : 0.;
 
-  // The man: the picture is 2.4 times as wide as high, his eyes at (.4996, 0.7856).
-  vec2 g = p * 1.02 / vec2(2.4, 1.) + vec2(.4996, 0.7856);
-  vec4 him = texture(giant, vec2(clamp(g.x, .002, .998), 1. - clamp(g.y, .004, .985))) * step(g.y, .98);
-  // Only he comes out of the picture whole. Its ground runs into the one above.
-  him.a *= smoothstep(.50, .24, abs(p.x)) * smoothstep(.0, .12, g.y);
-  vec3 body = pow(him.rgb, vec3(1.8)) * (.50 + .75 * power * flick);
-  body += vec3(.085, .008, .006) * (.4 + lit);                         // red air between him and us
-  c = mix(c, body, him.a);
+  // What lies in front of him: the slit, burning, and a little of its light on his face.
+  float bend = p.y - .003 + p.x * p.x * 5., band = step(abs(bend), .0125) * step(abs(p.x), .0440);
+  if (band > .5) { bone = 0.; red = 1.; }                                 // what he wears over his eyes
+  float slit = step(abs(bend - .001), .0038) * step(abs(p.x), .036) * power;
+  float glow = exp(-pow(length(p * vec2(.55, 1.6)) * 21., 2.)) * power;
+  bone = max(bone, slit * 1.5); red = max(red, max(glow * .9 * (1. - bone), exp(-r * 13.) * over * .16));
+  float flare = exp(-abs(p.y) * 190.) * exp(-abs(p.x) * 5.) * power; red += flare * .8 * (1. - over);
 
-  // The blast: a wide fan, white inside, torn into streaks at its edges.
-  float a = atan(max(abs(y) - .026, 0.), x), turn = atan(y, x);              // out of a slit, not a point
-  float tear = fbm(vec2(turn * 5. + 3., r * 1.6 - time * 1.1)) - .5, streak = fbm(vec2(turn * 34., r * 2.2 - time * 2.6)) - .5;
-  float edge = 1.10 + .34 * smoothstep(.0, .55, r) + tear * .55 + streak * .20;
-  float fan = smoothstep(edge + .10, edge - .42, a) * smoothstep(.0, .05, r + .03 * step(0., x));
-  float white = smoothstep(edge - .10, edge - .95, a) + .55 * smoothstep(.55, .05, r) * step(0., x);
-  float reach = 1. / (1. + r * r * .55);
-  c += vec3(1.0, .20, .10) * smoothstep(edge + .55, edge - .2, a) * .50 * reach * power;
-  c = mix(c, mix(vec3(1.25, .34, .17), vec3(3.4, 2.75, 2.15), clamp(white, 0., 1.)) * (.40 + .75 * reach) * flick, fan * power * (.62 + .38 * reach));
-  // Where it starts it swallows half of his face.
-  vec2 bp = vec2(max(abs(p.x) - .022, 0.), p.y - .006); float ball = .00042 / (dot(bp, bp) * 2.4 + .00030);
-  c += (vec3(2.4, 1.75, 1.20) * ball + vec3(1.10, .26, .12) * exp(-r * 4.4) * .30) * flick * power;
-  // A thin streak through the eyes, as a lens would draw it.
-  c += vec3(1., .34, .20) * exp(-abs(p.y) * 60.) * exp(-abs(p.x) * 2.6) * .55 * power;
+  float s = max(sparks(p, 90., .5, 1.), sparks(p + .013, 150., .7, 5.)) * power * (1. - over * .7);
+  red += s; bone += s * step(.9, hash(floor(at / 3.)));
 
-  // Dust in front of everything, and sparks.
-  float dust = smoothstep(-.30, -.78, p.y) * fbm(p * vec2(1.6, 3.) + vec2(time * .06, w)) * .40;
-  c = mix(c, vec3(.42, .060, .040) * (.45 + lit), dust);
-  float s = sparks(p, 90., .55, 1.) + sparks(p + .013, 150., .8, 5.) * .8 + sparks(p - .01, 230., 1.1, 9.) * .6;
-  c += vec3(1.7, .95, .62) * s * power * .85;
-
-  // Darker to the lower left, where the words are.
-  c *= mix(1., .40, smoothstep(.75, .05, uv.x) * smoothstep(.70, .1, uv.y) * step(1., size.x / size.y));
-  c *= mix(1., .30, smoothstep(.42, .05, uv.y) * step(size.x / size.y, 1.));
-  c = c * (1. + c * .18) / (1. + c * .82);                 // roll the highlights off
-  c = pow(c, vec3(.86)) + (hash(gl_FragCoord.xy + fract(time) * 61.) - .5) * .022;
-  // Into the colour of the page below.
-  c = mix(vec3(.0784, .0196, .0157), c, smoothstep(.0, .16, uv.y));
-  color = vec4(c, 1.);
+  // Into the black of the page.
+  float fade = smoothstep(.0, .34, uv.x) * smoothstep(1., .80, uv.x) * smoothstep(.0, .10, uv.y) * smoothstep(1., 1. - roof, uv.y + .001);
+  bone *= fade; red *= fade;
+  vec3 c = vec3(10., 10., 10.);
+  if (red > dot_ + .02) c = vec3(220., 31., 58.);
+  if (bone > dot_ + .02) c = vec3(239., 237., 231.);
+  color = vec4(c / 255., 1.);
 }
 </script>
 <script>
-// The hero: one fragment shader over the whole header. The beam follows the pointer.
-const hero = document.getElementById("hero"), sky = document.getElementById("sky"), top_ = document.querySelector(".top");
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
-const still = () => hero.classList.add("still");
-const g = sky.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "low-power" });
-if (!g) still(); else {
-  const program = g.createProgram();
-  for (const [kind, text] of [[g.VERTEX_SHADER, "#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID%2,gl_VertexID/2)*4.-1.;gl_Position=vec4(p,0,1);}"], [g.FRAGMENT_SHADER, document.getElementById("scene").textContent.trim()]]) {
-    const shader = g.createShader(kind); g.shaderSource(shader, text); g.compileShader(shader); g.attachShader(program, shader);
-    if (!g.getShaderParameter(shader, g.COMPILE_STATUS)) console.error(g.getShaderInfoLog(shader));
+const $ = (id) => document.getElementById(id), calm = matchMedia("(prefers-reduced-motion: reduce)"), narrow = matchMedia("(max-width: 860px)");
+const make = (tag, props = {}, ...inside) => { const e = Object.assign(document.createElement(tag), props); e.append(...inside); return e; };
+
+// Tabs. Without this script all panels stand one below the other.
+const tabs = (label, names, choose) => {
+  const row = make("div", { className: "tabs" }); row.setAttribute("role", "tablist"); row.setAttribute("aria-label", label); row.dataset.skip = "";
+  const pick = (n, focus) => { [...row.children].forEach((b, i) => { b.setAttribute("aria-selected", i === n); b.tabIndex = i === n ? 0 : -1; }); if (focus) row.children[n].focus(); choose(n); };
+  names.forEach((name, i) => { const b = make("button", { type: "button", textContent: name, onclick: () => pick(i) }); b.setAttribute("role", "tab"); row.append(b); });
+  row.onkeydown = (e) => { const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (by) { e.preventDefault(); pick(([...row.children].indexOf(document.activeElement) + by + names.length) % names.length, true); } };
+  return [row, pick];
+};
+document.querySelectorAll(".tabset").forEach((set, k) => {
+  const panels = [...set.querySelector(".panels").children];
+  const [row, pick] = tabs(set.dataset.label, panels.map((p) => p.dataset.tab), (n) => panels.forEach((p, i) => p.toggleAttribute("data-off", i !== n)));
+  panels.forEach((p, i) => { p.id = `panel-${k}-${i}`; p.setAttribute("role", "tabpanel"); p.setAttribute("aria-label", p.dataset.tab); row.children[i].setAttribute("aria-controls", p.id); });
+  set.prepend(row); set.classList.add("tabbed"); pick(0);
+});
+for (const box of document.querySelectorAll(".box")) {
+  const text = box.textContent.trim(), b = make("button", { type: "button", className: "copy", textContent: "copy" }); b.dataset.skip = ""; let back;
+  b.onclick = async () => { try { await navigator.clipboard.writeText(text); b.textContent = "copied"; } catch { b.textContent = "failed"; } clearTimeout(back); back = setTimeout(() => b.textContent = "copy", 1400); };
+  box.append(b);
+}
+
+// The race: Cyclops against one other at a time. The numbers come from the table.
+{
+  const table = $("race"), rows = [...table.tBodies[0].rows], head = table.tHead.rows[0], value = (c) => parseFloat(c.textContent.replace(",", ""));
+  const data = rows.map((r) => [...r.cells].slice(1).map(value)), names = [...head.cells].slice(2).map((c) => c.textContent);
+  const other = make("span"), scale = make("th", { className: "bar-cell" }, make("div", { className: "scale" }, make("span", { textContent: "Cyclops" }), other)), blank = make("th");
+  scale.dataset.skip = blank.dataset.skip = ""; head.cells[0].after(scale, blank);
+  const drawn = rows.map((r) => { const bar = make("span", { className: "bar" }), a = make("td", { className: "bar-cell" }, bar), b = make("td", { className: "gain" }); a.dataset.skip = b.dataset.skip = ""; r.cells[0].after(a, b); return [bar, b]; });
+  const [row, pick] = tabs("Compare with", names, (n) => {
+    other.textContent = `${names[n]} (100%)`;
+    for (const r of [head, ...rows]) [...r.cells].slice(4).forEach((c, i) => c.hidden = i !== n);
+    drawn.forEach(([bar, gain], i) => {
+      const ours = data[i][0], theirs = data[i][n + 1], won = ours <= theirs, times = won ? theirs / ours : ours / theirs, size = rows[i].textContent.includes("MB");
+      bar.style.setProperty("--n", Math.min(1, ours / theirs));
+      gain.textContent = `${times.toFixed(times < 10 ? 2 : 1)}× ${size ? (won ? "smaller" : "larger") : won ? "faster" : "slower"}`; gain.classList.toggle("worse", !won);
+    });
+  });
+  table.before(row); pick(2);
+}
+// The layers, each as long as its code.
+{
+  const items = [...document.querySelectorAll(".layers li")], lines = items.map((li) => +li.querySelector("b").textContent.replace(",", ""));
+  items.forEach((li, i) => { const bar = make("span", { className: "bar" }); bar.dataset.skip = ""; bar.style.setProperty("--n", lines[i] / Math.max(...lines)); li.firstChild.after(bar); });
+}
+
+const bayer = (x, y) => { let s = 0, w = .5; for (let i = 0; i < 3; i++) { const a = x & 1, b = y & 1; s += w * (a === b ? a * .25 : .5 + a * .25); x >>= 1; y >>= 1; w *= .25; } return s * 1.6; };
+// The grain of the red ink in the bars.
+{
+  const c = make("canvas", { width: 256, height: 8 }), g = c.getContext("2d"); g.fillStyle = "#5c1220";
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 256; x++) if (bayer(x, y) + .02 < .22 + .20 * Math.sin(x * Math.PI / 32 + y * .5) * Math.sin(x * Math.PI / 128 + 1)) g.fillRect(x, y, 1, 1);
+  document.documentElement.style.setProperty("--grain", `url(${c.toDataURL()})`);
+}
+const watch = (e, on) => new IntersectionObserver(([i]) => on(i.isIntersecting)).observe(e);
+
+// The man: a shader with one pixel for each dot. The light follows the pointer.
+{
+  const sky = $("sky"), box = sky.parentElement; sky.width = 420; sky.height = 400;
+  const g = sky.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "low-power", preserveDrawingBuffer: true });
+  if (g) {
+    const program = g.createProgram();
+    for (const [kind, text] of [[g.VERTEX_SHADER, "#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID%2,gl_VertexID/2)*4.-1.;gl_Position=vec4(p,0,1);}"], [g.FRAGMENT_SHADER, $("scene").textContent.trim()]]) {
+      const shader = g.createShader(kind); g.shaderSource(shader, text); g.compileShader(shader); g.attachShader(program, shader);
+      if (!g.getShaderParameter(shader, g.COMPILE_STATUS)) console.error(g.getShaderInfoLog(shader));
+    }
+    g.linkProgram(program); g.useProgram(program);
+    const at = Object.fromEntries(["aim", "time", "power", "roof"].map((n) => [n, g.getUniformLocation(program, n)]));
+    let seen = true, asked = 0, born = 0, last = 0, want = 1.75, angle = 1.75;      // where the light points, in radians
+    const draw = (now) => {
+      asked = 0; if (!born) born = now;
+      const t = calm.matches ? 0 : (now - born) / 1000, sway = Math.sin(t * .5) * .05;
+      angle += (want - angle) * (1 - Math.exp(-(now - last) / 220)); last = now;
+      g.uniform2f(at.aim, Math.cos(angle + sway), Math.sin(angle + sway)); g.uniform1f(at.time, t + 12); g.uniform1f(at.power, 1); g.uniform1f(at.roof, narrow.matches ? .22 : .0001);
+      g.drawArrays(g.TRIANGLES, 0, 3); sky.hidden = false; next();
+    };
+    const next = () => { if (!asked && seen && !calm.matches && !document.hidden) asked = requestAnimationFrame(draw); };
+    const giant = new Image(); giant.src = "giant.webp";
+    giant.decode().then(() => {
+      if (!g.getProgramParameter(program, g.LINK_STATUS)) return;
+      g.bindTexture(g.TEXTURE_2D, g.createTexture()); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, giant); g.generateMipmap(g.TEXTURE_2D);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+      requestAnimationFrame(draw);
+    }).catch(() => {});                                  // the still picture stays
+    addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch" || !seen) return;
+      const r = box.getBoundingClientRect(), x = e.clientX - r.left - r.width * .53, y = r.top + r.height * .29 - e.clientY;
+      if (Math.hypot(x, y) < 40) return;
+      let a = Math.atan2(y, x); if (a < -Math.PI / 2) a += 2 * Math.PI;       // the short way round
+      want = 1.62 + Math.max(-.5, Math.min(.5, (a - 1.57) * .4));
+    });
+    watch(box, (on) => { seen = on; next(); });
+    document.addEventListener("visibilitychange", next);
   }
-  g.linkProgram(program); g.useProgram(program);
-  if (!g.getProgramParameter(program, g.LINK_STATUS)) still();
-  const at = Object.fromEntries(["size", "eye", "aim", "time", "scale", "power"].map((n) => [n, g.getUniformLocation(program, n)]));
-  let eye = [.735, .60], scale = 1, detail = 1, seen = true, asked = 0, born = 0, slow = 0, last = 0;
-  let want = 1.62, angle = 1.62;                // where the beam points, in radians
+}
+
+// The tabs: eyes that open one after the other and follow the pointer, unless they compute.
+{
+  const c = $("eyes"), g = c.getContext("2d"), INK = [[10, 10, 10], [239, 237, 231], [220, 31, 58]];
+  let cols = 8, rows = 4, eyes = [], w = 0, h = 0, image, seen = false, asked = 0, born = 0, px = -1, py = -1, drawn = 0;
   const fit = () => {
-    const w = hero.clientWidth, h = hero.clientHeight, tall = w < h, k = Math.min(devicePixelRatio, 1.5) * detail;
-    sky.width = Math.round(w * k); sky.height = Math.round(h * k); g.viewport(0, 0, sky.width, sky.height);
-    eye = tall ? [.5, .74] : [.755, .70]; scale = tall ? Math.min(.62, w / h * 1.25) : .9;
+    w = c.width = c.clientWidth >> 1; h = c.height = c.clientHeight >> 1; if (!w) return;
+    const n = Math.max(3, Math.round(w / 54)), m = Math.max(3, Math.round(h / 42));
+    if (n !== cols || m !== rows || !eyes.length) { cols = n; rows = m; eyes = Array.from({ length: n * m }, (_, i) => ({ x: 0, y: 0, busy: 0, blink: 2000 + (i * 7919) % 9000 })); }
+    image = g.createImageData(w, h); next();
   };
   const draw = (now) => {
-    asked = 0; if (!born) born = now;
-    const t = (now - born) / 1000, gap = now - last; last = now;
-    // Too slow for this machine: fewer pixels, not fewer frames.
-    if (gap > 28 && gap < 200) { if (++slow > 25 && detail > .45) { detail *= .75; slow = 0; fit(); } } else if (slow > 0) slow--;
-    angle += (want - angle) * (1 - Math.exp(-gap / 220));
-    const sway = calm.matches ? 0 : Math.sin(t * .5) * .05;
-    g.uniform2f(at.size, sky.width, sky.height); g.uniform2f(at.eye, ...eye); g.uniform2f(at.aim, Math.cos(angle + sway), Math.sin(angle + sway));
-    g.uniform1f(at.time, calm.matches ? 12 : t + 12); g.uniform1f(at.scale, scale);
-    // The eye opens over the first second.
-    g.uniform1f(at.power, calm.matches ? 1 : .12 + .88 * (1 - Math.pow(1 - Math.min(1, t / 1.1), 4)));
-    g.drawArrays(g.TRIANGLES, 0, 3); next();
+    asked = 0; if (!born) born = now; if (now - drawn < 30) return next(); drawn = now;
+    const cw = w / cols, ch = h / rows, rx = cw * .41, ry = ch * .40, out = image.data;
+    for (let i = 0; i < out.length; i += 4) { out[i] = out[i + 1] = out[i + 2] = 10; out[i + 3] = 255; }
+    eyes.forEach((e, i) => {
+      const cx = (i % cols + .5) * cw, cy = ((i / cols | 0) + .5) * ch, busy = e.busy > now, age = now - born - i * 28;
+      let tx = Math.sin(i * 2.4) * .3, ty = Math.cos(i * 1.7) * .2;
+      if (px >= 0) { const dx = px - cx, dy = py - cy, l = Math.hypot(dx, dy) + 24; tx = dx / l; ty = dy / l; }
+      if (busy) { tx = Math.cos(now / 130) * .5; ty = Math.sin(now / 130) * .5; }
+      e.x += (tx - e.x) * (calm.matches ? 1 : .22); e.y += (ty - e.y) * (calm.matches ? 1 : .22);
+      if (now - born > e.blink + 160) e.blink = now - born + 2500 + Math.random() * 9000;
+      const shut = now - born > e.blink ? Math.abs((now - born - e.blink) / 80 - 1) : 1, open = calm.matches ? 1 : Math.max(.04, Math.min(1, age / 220) * (busy ? 1 : shut));
+      const ix = e.x * rx * .42, iy = e.y * ry * .34, ir = ry * .62;
+      for (let y = Math.floor(cy - ry - 2); y <= cy + ry + 2; y++) for (let x = Math.floor(cx - rx - 2); x <= cx + rx + 2; x++) {
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const u = (x + .5 - cx) / rx, v = (y + .5 - cy) / ry, lid = (1 - u * u) * open, gap = lid - Math.abs(v);
+        if (gap < -.13 || Math.abs(u) > 1.04) continue;
+        let level, ink = busy ? 2 : 1;
+        if (gap < .07) level = gap > -.07 ? .95 : 0;                              // the lids
+        else {
+          const r = Math.hypot(x + .5 - cx - ix, y + .5 - cy - iy) / ir;
+          if (Math.hypot(x + .5 - cx - ix + ir * .3, y + .5 - cy - iy + ir * .35) < ir * .17) { level = 1; ink = 1; }  // the glint
+          else if (r < .42) level = 0;
+          else if (r < 1) level = busy ? 1 : .22 + .5 * (r - .42) + .25 * v;
+          else level = r < 1.12 ? 0 : (busy ? .34 : .62) - .45 * u * u - .3 * Math.max(0, -v) + .1;
+        }
+        if (level > bayer(x, y) + .02) { const o = (y * w + x) * 4, k = INK[ink]; out[o] = k[0]; out[o + 1] = k[1]; out[o + 2] = k[2]; }
+      }
+    });
+    g.putImageData(image, 0, 0);
+    if (!calm.matches || eyes.some((e) => e.busy > now)) next();
   };
-  const next = () => { if (!asked && seen && !calm.matches && !document.hidden) asked = requestAnimationFrame(draw); };
-  const giant = new Image(); giant.src = "giant.webp";
-  giant.decode().then(() => {
-    g.bindTexture(g.TEXTURE_2D, g.createTexture());
-    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, giant); g.generateMipmap(g.TEXTURE_2D);
-    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
-    fit(); requestAnimationFrame(draw);
-  }).catch(still);
-  addEventListener("resize", () => { fit(); if (calm.matches) requestAnimationFrame(draw); });
-  addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch") return;
-    const x = e.clientX - eye[0] * hero.clientWidth, y = (1 - eye[1]) * hero.clientHeight - e.clientY - scrollY;
-    if (Math.hypot(x, y) < 40) return;
-    // Always the short way round, and only a little: the fan is wide.
-    let a = Math.atan2(y, x); if (a < -Math.PI / 2) a += 2 * Math.PI;
-    want = 1.57 + Math.max(-.45, Math.min(.45, (a - 1.57) * .35));
-  });
-  new IntersectionObserver(([e]) => { seen = e.isIntersecting; next(); }).observe(hero);
-  document.addEventListener("visibilitychange", next);
+  const next = () => { if (!asked && seen && w && !document.hidden) asked = requestAnimationFrame(draw); };
+  const compute = (i) => { if (eyes[i]) { eyes[i].busy = performance.now() + 2600; next(); if (calm.matches) setTimeout(next, 2650); } };
+  c.addEventListener("click", (e) => { const r = c.getBoundingClientRect(); compute(Math.floor((e.clientY - r.top) / r.height * rows) * cols + Math.floor((e.clientX - r.left) / r.width * cols)); });
+  $("busy").onclick = () => compute(Math.random() * eyes.length | 0);
+  addEventListener("pointermove", (e) => { if (!seen) return; const r = c.getBoundingClientRect(); px = Math.max(0, (e.clientX - r.left) / 2); py = (e.clientY - r.top) / 2; if (calm.matches) next(); });
+  new ResizeObserver(fit).observe(c); watch(c, (on) => { seen = on; next(); }); document.addEventListener("visibilitychange", next);
 }
-new IntersectionObserver(([e]) => top_.classList.toggle("solid", !e.isIntersecting), { rootMargin: "-80px 0px 0px" }).observe(hero);
 
 // "Agent" shows this page as Markdown, made from the live DOM.
-const human = document.getElementById("human"), agent = document.getElementById("agent");
-const squash = (t) => t.replace(/\s+/g, " ").trim();
+const human = $("human"), agent = $("agent"), squash = (t) => t.replace(/\s+/g, " ").trim();
 const blocks = (e) => {
+  if ("skip" in e.dataset) return [];
+  const pre = () => "```\n" + e.textContent.trim() + "\n```", keep = (list) => [...list].filter((c) => !("skip" in c.dataset));
+  if (e.dataset.tab) return ["### " + e.dataset.tab, ...[...e.children].flatMap(blocks)];
+  if (e.classList.contains("links")) return ["- " + [...e.children].map((a) => `[${squash(a.textContent)}](${a.href})`).join("\n- ")];
   switch (e.localName) {
     case "h1": return ["# " + squash(e.textContent)];
     case "h2": return ["## " + squash(e.textContent)];
-    case "h3": return ["### " + squash(e.textContent)];
-    case "p": case "strong": return [squash(e.textContent)];
+    case "p": return [squash(e.textContent)];
     case "a": return [`[${squash(e.textContent)}](${e.href})`];
-    case "pre": return ["```\n" + e.textContent.trim() + "\n```"];
-    case "table": { const rows = [...e.rows].map((r) => "| " + [...r.cells].map((c) => squash(c.textContent)).join(" | ") + " |"); return [[rows[0], "|" + " --- |".repeat(e.rows[0].cells.length), ...rows.slice(1)].join("\n")]; }
-    case "ul": return [[...e.children].map((li) => "- " + (li.querySelector("h3") ? [...li.children].map((c) => squash(c.textContent)).join(": ") : squash(li.textContent))).join("\n")];
+    case "pre": return [pre()];
+    case "table": { const rows = [...e.rows].map((r) => "| " + keep(r.cells).map((c) => squash(c.textContent)).join(" | ") + " |"); return [[rows[0], "|" + " --- |".repeat(keep(e.rows[0].cells).length), ...rows.slice(1)].join("\n")]; }
+    case "ul": return [[...e.children].map((li) => "- " + (li.querySelector("h3") ? keep(li.children).map((c) => squash(c.textContent)).join(": ") : squash(li.textContent))).join("\n")];
+    case "svg": return [];
     default: return [...e.children].flatMap(blocks);
   }
 };
-const kb = (n) => (n / 1024).toFixed(1) + " KB";
-const places = { human: 0, agent: 0 }; let now = "human";
+const kb = (n) => (n / 1024).toFixed(1) + " KB", places = { human: 0, agent: 0 }; let now = "human";
 const show = (view) => {
   if (view === now) return;
   places[now] = scrollY; now = view;
   if (view === "agent") {
     const text = blocks(human).join("\n\n");
-    document.getElementById("markdown").textContent = text;
-    document.getElementById("saved").textContent = `${kb(document.documentElement.outerHTML.length)} of HTML, ${kb(text.length)} of Markdown.`;
+    $("markdown").textContent = text;
+    $("saved").textContent = `${kb(document.documentElement.outerHTML.length)} of HTML, ${kb(text.length)} of Markdown.`;
   }
   human.hidden = view !== "human"; agent.hidden = view !== "agent";
   for (const b of document.querySelectorAll("[data-view]")) b.setAttribute("aria-pressed", b.dataset.view === view);
   scrollTo({ top: places[view], behavior: "instant" });
 };
 for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => show(b.dataset.view));
-// The links in the bar lead to the human page.
-for (const a of document.querySelectorAll('.top a[href^="#"]')) a.addEventListener("click", () => show("human"));
+document.querySelector(".skip").addEventListener("click", () => show("human"));
 </script>
 </body>
 </html>

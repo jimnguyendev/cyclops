@@ -92,24 +92,39 @@ float visor(vec3 h) {
   return smax(max(d, -h.z + .004), abs(h.y - .028 + .10 * abs(h.x) * step(.05, abs(h.x)) * .3) - .021, .006);
 }
 float slit(vec3 h) { return max(abs(h.y - .028) - .0085, abs(h.x) - .066); }
+// Thick hair, swept up and back from his forehead, with sideburns.
+float hair(vec3 h) {
+  vec3 q = vec3(abs(h.x), h.yz);
+  float d = ball(h, vec3(0., .066, -.036), vec3(.097, .098, .106));
+  d = max(d, h.z - .058 + max(.075 - h.y, 0.) * 1.3);                                // the hairline
+  d = smin(d, limb(q, vec3(.084, .070, .010), vec3(.081, -.024, .012), .017, .006), .012);
+  for (int i = 0; i < 13; i++) {                                                       // locks, each to a point, all to his left
+    float f = float(i) - 6., w = sin(f * 2.4 + .6), x = f * .0132;
+    vec3 a = vec3(x, .100 - x * x * 5., .050 - x * x * 5.), b = vec3(x * 1.12 + .010, .150 + .007 * w - x * x * 6., .030), c = vec3(x * 1.22 + .020 + .010 * w, .176 + .014 * w - x * x * 11., -.030);
+    d = smin(d, min(limb(h, a, b, .012, .017), limb(h, b, c, .017, .002)), .010);
+  }
+  for (int i = 0; i < 4; i++) {                                                        // and a few that fell over his forehead
+    float f = float(i); vec3 a = vec3(-.030 + .020 * f, .128, .046), b = vec3(-.006 + .022 * f, .112 - .004 * f, .078 - .005 * f), c = vec3(.020 + .017 * f, .070 + .005 * sin(f * 2.), .090 - .008 * f);
+    d = smin(d, min(limb(h, a, b, .014, .011), limb(h, b, c, .011, .002)), .006);
+  }
+  return d - .007 * (fbm(vec3((h.x - h.y * .22) * 130., h.y * 7., h.z * 7.)) - .45);
+}
+float shout(vec3 h) { return ball(h, vec3(0., -.073, .092), vec3(.021, .019, .034)); }
 float head(vec3 h) {
   float x = abs(h.x); vec3 q = vec3(x, h.yz);
   float d = ball(h, vec3(0., .040, -.018), vec3(.080, .096, .100));                 // the skull
   d = smin(d, ball(h, vec3(0., -.012, .034), vec3(.062, .092, .064)), .04);          // the face
-  d = smin(d, limb(q, vec3(.056, -.040, -.004), vec3(.016, -.112, .066), .024, .020), .035); // the jaw
-  d = smin(d, ball(h, vec3(0., -.114, .074), vec3(.024, .018, .019)), .02);          // the chin
+  d = smin(d, limb(q, vec3(.056, -.040, -.004), vec3(.016, -.124, .062), .024, .020), .035); // the jaw
+  d = smin(d, ball(h, vec3(0., -.126, .070), vec3(.024, .018, .019)), .02);          // the chin
   d = smin(d, limb(q, vec3(.020, .032, .088), vec3(.052, .024, .068), .013, .011), .016);  // the brow
   d = smin(d, ball(q, vec3(.044, -.012, .066), vec3(.020, .018, .018)), .02);        // the cheekbones
   d = smin(d, limb(h, vec3(0., .022, .094), vec3(0., -.022, .116), .008, .012), .012); // the nose
   d = smin(d, ball(q, vec3(.009, -.026, .106), vec3(.009, .008, .010)), .006);
-  float m = h.y + .062 + 5. * h.x * h.x;                                              // the mouth, shut tight
-  d = smin(d, limb(q, vec3(0., -.054, .093), vec3(.021, -.058, .083), .0085, .005), .010);
-  d = smin(d, limb(q, vec3(0., -.071, .091), vec3(.018, -.071, .082), .0090, .005), .010);
-  d = smax(d, -max(max(abs(m) - .0016, x - .026), .085 - h.z), .003);
+  d = smin(d, limb(q, vec3(0., -.048, .096), vec3(.022, -.058, .083), .0085, .005), .010); // the mouth, wide open
+  d = smin(d, limb(q, vec3(0., -.098, .088), vec3(.020, -.086, .080), .0090, .005), .010);
+  d = smax(d, -shout(h), .004);
   d = smin(d, ball(q, vec3(.082, -.004, -.012), vec3(.010, .028, .018)), .010);      // the ears
-  float hair = ball(h, vec3(0., .052, -.030), vec3(.087, .098, .102)) - .008 * fbm(h * vec3(50., 18., 50.));
-  d = min(d, visor(h));
-  return min(d, max(hair, h.z - .062 + max(.06 - h.y, 0.) * 1.2));
+  return min(min(d, visor(h)), hair(h) * .8);
 }
 
 float ground(vec3 p) {
@@ -185,7 +200,7 @@ void main() {
   if (!hit) { color = vec4(0.); return; }
   vec3 p = o + dir * t, n = normal(p, .0009 * t), v = -dir;
   float ao = hollow(p, n), grain = fbm(p * (id > 1.5 ? 11. : 30.));
-  bool rock = id == 2., isLit = false;
+  bool rock = id == 2., isLit = false, isHair = false;
   vec3 skin = rock ? mix(vec3(.035, .018, .015), vec3(.13, .065, .05), grain) : mix(vec3(.016, .013, .017), vec3(.036, .029, .034), grain);
   float gloss = rock ? .5 * smoothstep(.45, .7, grain) : .8;
   if (!rock) {
@@ -193,8 +208,10 @@ void main() {
     bool isLeather = min(harness(q), belt(q)) < .0 && abs(q.x) < .24 && w.y > .9 || thighBand(w) < 0. && w.y < .75 && w.y > .6;
     if (isLeather) { skin = mix(vec3(.30, .12, .025), vec3(.62, .30, .07), grain) * (.85 + .3 * step(.42, abs(fract(atan(q.x, q.z) * 1.75 + .5) - .5))); gloss = .9; }
     if (buckle(q) < 0.) { skin = vec3(.45, .30, .17); gloss = 3.; }
-    if (min(head(h), neck(q)) < .016 && body(q) > .008) { skin = vec3(.17, .070, .045); gloss = .7; if (h.z < .055 && h.y > .03) skin = vec3(.03, .02, .02);
-      if (visor(h) < .002) { skin = vec3(.10, .055, .03); gloss = 2.5; }
+    if (min(head(h), neck(q)) < .016 && body(q) > .008) { skin = vec3(.17, .070, .045); gloss = .7;
+      if (hair(h) < .006) { isHair = true; skin = mix(vec3(.004, .002, .0015), vec3(.052, .021, .009), smoothstep(.25, .75, fbm(vec3((h.x - h.y * .22) * 150., h.yz * 8.)))); gloss = 1.6; }
+      if (visor(h) < .002) { skin = vec3(.34, .20, .07); gloss = 3.; }
+      if (shout(h) < .003 && h.z > .05) { skin = h.y > -.060 ? vec3(.5, .42, .36) : vec3(.012, .003, .003); gloss = .2; isHair = true; }
       isLit = visor(h) < .002 && slit(h) < 0. && h.z > 0.; }
   }
   vec3 c = vec3(0.), E = eye();
@@ -204,7 +221,7 @@ void main() {
   c += lamp(p, n, v, vec3(-.9, 1.5, 3.0), vec3(1., .34, .22) * 5.2, 1.7, gloss * .3, .25);        // what the air throws back at him
   c += vec3(.10, .018, .012) * (.5 + .5 * n.y);
   c *= skin * ao * 1.7;
-  if (!rock) c += vec3(1., .50, .24) * 2.6 * exp(-pow(distance(p, E) * 17., 1.7));              // the light on his own face
+  if (!rock) c += vec3(1., .50, .24) * (isHair ? .16 : 2.6) * exp(-pow(distance(p, E) * 17., 1.7));              // the light on his own face
   if (isLit) c += vec3(6., 2.2, 1.0);
   float haze = 1. - exp(-pow(max(t - 4.4, 0.) * .34, 1.5));
   c = mix(c, vec3(.13, .018, .012), haze * .8);

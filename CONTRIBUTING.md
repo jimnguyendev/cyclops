@@ -1,0 +1,72 @@
+# Working on Cyclops
+
+The most useful thing you can send is a page that comes out wrong: [open an issue](https://github.com/jimnguyendev/cyclops/issues/new) with its address, or better, with a few lines of HTML that show the same mistake. That decides what is done next more than the [roadmap](docs/roadmap.md) does.
+
+## Building
+
+You need [Blood](https://blood-lang.org/) 0.0.23, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
+
+```sh
+git clone https://github.com/jimnguyendev/cyclops && cd cyclops
+tools/dev.sh check          # a second: do the types fit?
+tools/dev.sh build          # for trying things out, prints the path of the binary
+tools/dev.sh release        # what is published, with the prelude already run
+```
+
+## Finding your way
+
+Cyclops was written to learn how a browser works, so it is meant to be read. [docs/tour.md](docs/tour.md) follows a page from its address to its pixels and names the files. [docs/blood.md](docs/blood.md) collects what was learned about the language.
+
+| Module | What it does | Lines |
+| --- | --- | ---: |
+| `src/url` | Addresses | 143 |
+| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 3,111 |
+| `src/packing` | Brotli, and the codes it shares with WebP | 589 |
+| `src/html` | Bytes to a tree | 2,098 |
+| `src/dom` | The tree | 655 |
+| `src/css` | Style sheets and selectors | 932 |
+| `src/layout` | The cascade, the boxes, and what is painted in which order | 7,674 |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,340 |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot | 2,700 |
+| `src/js` | A page's machine: what scripts can ask the browser for | 2,345 |
+| `src/js/prelude` | Web APIs, written in JavaScript | 5,678 |
+| `src/unicode` | Character tables, mostly generated | 3,821 |
+| `src/page` | Loading, history, timers | 1,738 |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,044 |
+
+The web APIs are in `src/js/prelude/*.js`. The build makes `src/js/prelude.blood` out of them, so do not edit that one.
+
+## Tests
+
+While working, `node tools/check.mjs changed --bin ./cyclops` runs only the tests near what you changed, in a few seconds. Before a pull request, run everything:
+
+```sh
+tools/dev.sh test                          # unit tests
+node tools/check.mjs --bin ./cyclops       # the groups below, several at a time, in about a minute
+node tools/check.mjs full --bin ./cyclops  # and the large public suites, see docs/tour.md
+```
+
+Each group is a program of its own, for example `node tools/pages.mjs`. They test `./cyclops`, or what `CYCLOPS` names. Most take a part of a name as well, to run only some cases.
+
+| `tools/` | |
+| --- | --- |
+| `pages.mjs` | Small pages with a known answer |
+| `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
+| `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
+| `boxes.mjs`, `hits.mjs`, `pictures.mjs` | Where everything is, what a click hits and what it looks like, against Chrome |
+| `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
+| `origins.mjs` | What a page must not see of another site |
+| `tls.mjs` | Servers that speak TLS in all kinds of ways, and somebody in between |
+| `hostile.mjs` | Pages that try to crash the browser |
+| `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
+| `houses.mjs` | Tabs on threads that must look like one browser |
+| `profiles.mjs` | What must still be there after a restart |
+| `files.mjs` | What lies in files to save memory must come back as it was |
+| `shots.mjs` | Pictures of pages with frames, and PDFs |
+| `leaks.mjs` | Memory that must come back |
+| `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
+| `bench.mjs`, `measure.mjs` | How fast it is, and what a page costs while it is open |
+| `gauge.mjs OLD NEW` | Whether a change made pages faster or smaller, and nothing else worse |
+| `profile.mjs` | Which functions of a page its scripts spend their time in |
+
+A change that should make pages faster or smaller needs a number: `node tools/gauge.mjs OLD NEW`, with two binaries from `tools/dev.sh release`. A test that has never failed proves little, so let it fail once without your change.

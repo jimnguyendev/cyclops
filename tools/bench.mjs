@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Compares Cyclops with obscura, moli and headless Chrome on pages served from this process.
 //
-//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--chrome PATH]
+//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--lightpanda PATH] [--chrome PATH]
 //                        [--full] [--runs N] [--only a,b] [--out DIR]
 //
-// The paths can also come from CYCLOPS_BIN, OBSCURA_BIN, MOLI_BIN and CHROME_BIN.
+// The paths can also come from CYCLOPS_BIN, OBSCURA_BIN, MOLI_BIN,
+// LIGHTPANDA_BIN and CHROME_BIN.
 // Needs macOS (/usr/bin/time -l, /usr/bin/top) and Node 22 or newer. No packages.
 // A default run takes two to three minutes.
 
@@ -47,6 +48,7 @@ const paths = {
   cyclops: option('--ours', process.env.CYCLOPS_BIN),
   obscura: option('--obscura', process.env.OBSCURA_BIN ?? '/tmp/bench/obscura/obscura'),
   moli: option('--moli', process.env.MOLI_BIN ?? findMoli()),
+  lightpanda: option('--lightpanda', process.env.LIGHTPANDA_BIN),
   chrome: option('--chrome', process.env.CHROME_BIN ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
 }
 
@@ -232,6 +234,13 @@ const BROWSERS = {
     page: (url, dir, name) => ['fetch', url, ...(name === 'app' ? ['--wait', 'idle'] : []), '--eval', EVAL, '--profile-dir', dir],
     serve: (port, dir) => ['serve', '--port', String(port), '--profile-dir', dir],
   },
+  lightpanda: {
+    // Its own wait ends when nothing is left to do. --wait-selector waits for the page's answer.
+    // It leaves style sheets out unless told to load them, and the others all load them.
+    text: (url) => ['fetch', '--load-resources', 'stylesheet', '--dump', 'markdown', url],
+    page: (url, _dir, name) => ['fetch', '--load-resources', 'stylesheet', ...(name === 'app' ? ['--wait-selector', '#done:not(:empty)'] : []), '--dump', 'html', url],
+    serve: (port) => ['serve', '--load-resources', 'stylesheet', '--host', '127.0.0.1', '--port', String(port)],
+  },
   chrome: {
     // Chrome has no text dump on the command line, so both kinds dump the DOM.
     // The virtual time budget makes it wait for the page's timers.
@@ -264,7 +273,7 @@ function removeDir(dir) {
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
   dirs.delete(dir)
 }
-const childEnv = (dir) => ({ HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' })
+const childEnv = (dir) => ({ HOME: dir, TMPDIR: dir, PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8', LIGHTPANDA_DISABLE_TELEMETRY: 'true' })
 
 function killGroup(pid) {
   try { process.kill(-pid, 'SIGKILL') } catch {}
