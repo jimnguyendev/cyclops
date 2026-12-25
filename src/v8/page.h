@@ -64,6 +64,7 @@ void answer(const X *info, const X *v);
 bool ask_blood(Page *p, const X **out);
 void install_host(Page *p, const X *host);
 void forget_modules(Page *p);
+void listen_for_modules(Page *p);
 void put(Page *p, const X *object, const char *name, const X *v);
 void fail_with(X *isolate, const char *text);
 X *new_buffers(void);

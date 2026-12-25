@@ -147,6 +147,8 @@ static void on_meta(const X *context, const X *module, const X *meta) {
 static void on_modules(Page *p, const X *info) {
   p->import_ = v8__Global__New(p->isolate, v8__FunctionCallbackInfo__Get(info, 0));
   p->meta = v8__Global__New(p->isolate, v8__FunctionCallbackInfo__Get(info, 1));
+}
+void listen_for_modules(Page *p) {
   v8__Isolate__SetHostImportModuleDynamicallyCallback(p->isolate, on_import);
   v8__Isolate__SetHostInitializeImportMetaObjectCallback(p->isolate, on_meta);
 }

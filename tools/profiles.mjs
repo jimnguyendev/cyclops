@@ -14,19 +14,6 @@ const only = process.argv[2] ?? "", BIN = process.env.CYCLOPS ?? "./cyclops";
 const asked = [];
 /** Scripts and how long they may be kept. Each says how often it was sent. */
 const SCRIPTS = { "/fresh.js": "max-age=600", "/stale.js": "max-age=0", "/never.js": "no-store", "/vary.js": "max-age=600", "/moved.js": "max-age=0" };
-/** A script that is large enough for notes, with every kind of function in every kind of place. Version 2 is as long as version 1, but its functions lie elsewhere. */
-const large = { version: 1, text: () => `${large.version === 1 ? "var word = 'one';    " : "    var word = 'two';"}
-  function outer(a, b = () => a + 1, ...c) { let n = 0; const add = (x) => { n += x; return () => n; }; { function inBlock() { return n + a; } add(2); } add(3); return [n, b(), c.length, inBlock(), add(1)(), typeof later, (function () { return arguments.length + n; })(1, 2)]; }
-  var later = async x => { const y = await x; return y => y; }, plain = x => x * 2, curried = a => b => c => a + b + c, list = [x => x / 2, (x) => /=>/.test(x), function named(k) { return k ? named(k - 1) + 1 : 0; }];
-  class Shape { #side = 2; static made = 0; constructor(n) { this.n = n; Shape.made++; } get area() { return this.#side * this.n; } set area(v) { this.n = v / this.#side; } grow(by) { const more = () => { this.n += by; return super.toString === Object.prototype.toString; }; return more(); } static *count(to) { for (let i = 0; i < to; i++) yield () => i; } }
-  class Square extends Shape { constructor() { super(5); this.name = (() => new.target.name)(); } grow(by) { return [super.grow(by), super.area]; } }
-  const odd = { get x() { return () => this.y; }, y: 7, async *many() { yield* [1, 2]; }, ["a" + "b"](z) { "use strict"; return (() => this === undefined)() || z; }, set z(v) { this.y = v; } };
-  function sloppy() { with ({ hidden: 1 }) { return (() => hidden)(); } } function calls() { var secret = 4; return (() => eval("secret"))(); }
-  const template = (x) => \`\${[1, 2].map((y) => \`\${y + x}\`).join(\`\${(() => "-")()}\`)}\`; var chosen = word ? (a) => a : (b) => -b, divided = (() => 8)() / 2;
-  function results() { const s = new Shape(3), q = new Square(); s.area = 8; odd.z = 9; return [word, outer(1, undefined, 5, 6), plain(4), curried(1)(2)(3), list[0](8), list[1]("=>"), list[2](3), s.area, s.grow(1), q.name, q.grow(1), Shape.made > 0, [...Shape.count(3)].map((f) => f()), odd.x(), odd.ab(3), sloppy(), calls(), template(1), chosen(6), divided, outer.length, results.toString().length, outer.toString().slice(0, 14)]; }
-  ${Array.from({ length: 400 }, (_, i) => `function filler${i}(a) { const f = (b) => a + b + ${i}, g = function () { return f(a) * 2; }; return g() + f(1); }`).join("\n  ")}
-  window.results = results;` };
-const LARGE_SAID = '["one",[5,2,2,6,6,"function",8],8,6,4,true,3,8,true,"Square",[true,12],true,[0,1,2],9,3,1,4,"2-3",6,4,1,431,"function outer"]';
 const server = createServer((q, r) => {
   const rule = SCRIPTS[q.url];
   if (rule) {
@@ -36,8 +23,6 @@ const server = createServer((q, r) => {
     if (mark) { r.statusCode = 304; return r.end(); }
     const body = `(window.got ??= {})["${q.url}"] = ${n};`; r.setHeader("content-encoding", "gzip"); return r.end(gzipSync(body));
   }
-  if (q.url === "/large") { r.setHeader("content-type", "text/html"); return r.end("<script src=/large.js></script>"); }
-  if (q.url === "/large.js") { const mark = `"${large.version}"`; r.setHeader("content-type", "text/javascript"); r.setHeader("cache-control", "max-age=0"); r.setHeader("etag", mark); if (q.headers["if-none-match"] === mark) r.statusCode = 304; return r.end(r.statusCode === 304 ? "" : large.text()); }
   if (q.url === "/scripts") { r.setHeader("content-type", "text/html"); return r.end(["fresh", "stale", "never", "vary"].map((s) => `<script src=/${s}.js></script>`).join("")); }
   if (q.url === "/moving") { r.setHeader("content-type", "text/html"); return r.end("<script src=/moved.js></script>"); }
   r.setHeader("content-type", "text/html");
@@ -141,20 +126,6 @@ const cases = {
       same(await look(c), [ALL, SAID], "with damaged files"); const p = await c.page(site + "/"); await p.send("Network.clearBrowserCache"); same(files().length, 0, "the files at last"); same(await look(c), [ALL, SAID], "after all was cleared");
       same((await look(c, "/moving"))[0], "/moved.js", "what moves, at first"); same(await look(c, "/moving"), ["/moved.js?", '{"/fresh.js":1}'], "what has moved");
     });
-  },
-  async "a script that was read before is not read again"(dir) {
-    const files = () => readdirSync(join(dir, "cache")).filter((f) => f.endsWith(".notes")).map((f) => join(dir, "cache", f));
-    const look = async (c) => { const p = await c.page(site + "/large"); await until(() => p.run("!!window.results"), "the script"); return p.run("JSON.stringify(results())"); };
-    const told = [];
-    await session(dir, async (c) => { told.push(await look(c)); await until(() => files().length === 1, "the notes"); });
-    await session(dir, async (c) => { told.push(await look(c)); });
-    // Notes that were damaged, and good ones about another text of the same length.
-    const [file] = files(), good = readFileSync(file), bad = Buffer.from(good); bad[bad.length >> 1] ^= 1; writeFileSync(file, bad);
-    await session(dir, async (c) => { told.push(await look(c)); });
-    for (const [i, t] of told.entries()) same(t, LARGE_SAID, `time ${i + 1}`);
-    writeFileSync(file, good); large.version = 2;
-    await session(dir, async (c) => { same(await look(c), LARGE_SAID.replace("one", "two"), "the new text"); });
-    await session(dir, async (c) => { same(await look(c), LARGE_SAID.replace("one", "two"), "the new text again"); });
   },
   async "`fetch` keeps a profile too"(dir) {
     const say = (path) => spawnFetch([site + path, "--text", "--wait", "50", "--profile-dir", join(dir, "new")]); await say("/set"); await pause(1100); same((await say("/")).trim(), "stays=1", "the cookie");

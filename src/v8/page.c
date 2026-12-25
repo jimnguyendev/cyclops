@@ -185,6 +185,7 @@ uint64_t cyv8_open(uint64_t most_memory, bool is_model) {
   page_in((uint64_t)p);
   v8__Isolate__SetMicrotasksPolicy(p->isolate, 0);
   v8__Isolate__SetPromiseRejectCallback(p->isolate, on_rejection);
+  listen_for_modules(p);
   v8__Isolate__AddNearHeapLimitCallback(p->isolate, nearly_full, p);
   v8__Isolate__AddGCPrologueCallback(p->isolate, before_collecting, p, 7);
   v8__Isolate__AddGCEpilogueCallback(p->isolate, after_collecting, p, 7); /* all but the steps in between */
