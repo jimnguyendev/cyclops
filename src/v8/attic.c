@@ -86,6 +86,17 @@ static int64_t write_own(int file, char *at, size_t size, bool all) {
   }
   return written;
 }
+size_t attic_owed(const Stored *s, char *at) {
+  size_t page = (size_t)sysconf(_SC_PAGESIZE), owed = 0;
+  if (!s->is_mapped) return 0;
+  for (size_t from = 0; from < s->size; from += SOME * page) {
+    size_t n = (s->size - from) / page; bool is_own[SOME];
+    if (n > SOME) n = SOME;
+    if (!look(at + from, n, page, is_own)) return owed;
+    for (size_t i = 0; i < n; i++) owed += is_own[i] ? page : 0;
+  }
+  return owed;
+}
 int64_t attic_store(Stored *s, char *at, size_t size, const char *folder) {
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
   if ((uintptr_t)at % page || size % page) return -1;

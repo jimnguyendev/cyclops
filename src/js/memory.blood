@@ -65,6 +65,9 @@ pub fn Vm.store_buffers(mut vm: Vm, dir: str) -> u64 needs { Engine } {
     Engine.store(vm.page, memories.ok() ?? .Undefined, dir)
 }
 
+/// About how many bytes `store_buffers` would have to write.
+pub fn Vm.unstored(vm: Vm) -> u64 needs { Engine } { if vm.page == 0 { 0 } else { Engine.unstored(vm.page) } }
+
 /// Frees the pixels of canvases that no script can reach any more.
 fn Vm.bury(mut vm: Vm) needs { Engine } {
     let dead = [0u32; 64]

@@ -130,6 +130,16 @@ uint64_t cyv8_store(uint64_t page, const Value *memories, const char *name, size
   pthread_mutex_unlock(&s->lock);
   return (uint64_t)written;
 }
+/* How many bytes of large buffers have no place in a file or have changed since. Memories that are new or
+ * have grown are not in the list yet, and only happen once in a while. */
+uint64_t cyv8_unstored(uint64_t page) {
+  Page *p = (Page *)page; uint64_t n = 0;
+  for (Memory *m = p->memories; m; m = m->next) n += attic_owed(&m->stored, m->at);
+  pthread_mutex_lock(&p->store->lock);
+  for (Large *l = p->store->large; l; l = l->next) n += l->stored.is_mapped ? attic_owed(&l->stored, l->at) : l->size;
+  pthread_mutex_unlock(&p->store->lock);
+  return n;
+}
 /* How many bytes have a place in a file. Some of them may have been read or changed since. */
 uint64_t cyv8_stored(uint64_t page) {
   Page *p = (Page *)page; uint64_t n = p->store->mapped;

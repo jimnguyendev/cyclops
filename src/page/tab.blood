@@ -150,11 +150,9 @@ pub struct Tab {
     /// How often scripts had run when it was last looked at, and since when it is that many.
     priv runs_seen: u64 = 0
     priv asleep_since: u64 = 0
-    /// How long nothing must run before large buffers go into files, when they last did, and how much
-    /// had to be written.
-    priv nap: u64 = ASLEEP
+    /// When large buffers last went into files, and when they may again; 0 as long as nobody has asked.
     priv stored_at: u64 = 0
-    priv written: u64 = 0
+    priv store_at: u64 = 0
 }
 
 pub enum Notice {
@@ -1015,17 +1013,20 @@ pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { cyclops.js.Eng
     if tab.runs_seen != tab.vm.runs() {
         tab.runs_seen = tab.vm.runs()
         tab.asleep_since = now
-        // Who is woken all the time and then changes much would have much written again and again.
-        if tab.stored_at != 0 { tab.nap = if tab.written > MUCH && now < tab.stored_at + SOUND { std.num.min(tab.nap * 2, LONGEST_NAP) } else { ASLEEP } }
-        tab.stored_at = 0
-    } else if now >= tab.asleep_since + tab.nap {
-        // Not again before something has run.
-        tab.asleep_since = std.u64.MAX - LONGEST_NAP
-        tab.written = tab.vm.store_buffers(dir)
-        tab.runs_seen = tab.vm.runs()
-        if tab.written > 0 {
-            tab.stored_at = now
-            return true
+        tab.store_at = 0
+    } else if now >= tab.asleep_since + ASLEEP {
+        // Somebody who is woken all the time and then changes much would have much written again and
+        // again. So every byte costs some time, counted from the last writing.
+        if tab.store_at == 0 { tab.store_at = if tab.stored_at == 0 { now } else { tab.stored_at + tab.vm.unstored() * BYTE } }
+        if now >= tab.store_at {
+            // Not again before something has run.
+            tab.store_at = std.u64.MAX
+            let written = tab.vm.store_buffers(dir)
+            tab.runs_seen = tab.vm.runs()
+            if written > 0 {
+                tab.stored_at = now
+                return true
+            }
         }
     }
     if tab.vm.has_made_much() {
@@ -1053,10 +1054,8 @@ priv const STILL: u64 = 1_500_000_000
 priv const BETWEEN: u64 = 15_000_000_000
 /// How long no script must have run before large buffers go into files. Writing them takes a moment.
 priv const ASLEEP: u64 = 20_000_000_000
-/// If this many bytes were written, it was worth it if the page then slept for so long.
-priv const MUCH: u64 = 32_000_000
-priv const SOUND: u64 = 600_000_000_000
-priv const LONGEST_NAP: u64 = 3_600_000_000_000
+/// The time for each byte after that: 250 KB in a second, and so never more than 22 GB in a day.
+priv const BYTE: u64 = 4_000
 /// A page on which looking is of no use is looked through less and less often.
 priv const LONGEST: u64 = 600_000_000_000
 
