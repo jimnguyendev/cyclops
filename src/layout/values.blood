@@ -266,21 +266,40 @@ fn Styles.custom(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32,
     ""
 }
 
+/// Whether a property that is mostly left alone has a value.
+fn Styles.says(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> bool {
+    let v = s.specified(doc, node, name)
+    v != NONE && v != V_NONE && v != V_INITIAL && !s.words.texts[v.to_u64()].is_empty()
+}
+
+const NOBODY: u64 = 0xffff_ffff
+
 /// The size of the text of an element, in pixels.
 fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 {
     // Up to the first size that needs no other, then down again.
     let chain: Vec<u32> = []
     let size: f64 = 16.0
+    // How many sizes in the chain are of elements within the outermost `code`.
+    let small = NOBODY
     let at = node
     while at != cyclops.dom.NIL {
         let v = s.declared(doc, at, P_FONT_SIZE)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, P_FONT_SIZE, v) }
         if v == NONE { v = s.hint(doc, at, P_FONT_SIZE) }
-        if v == V_REVERT || v == V_REVERT_LAYER || v == NONE { v = built_in(doc, at, P_FONT_SIZE) }
+        if v == V_REVERT || v == V_REVERT_LAYER { v = NONE }
+        let own = built_in(doc, at, P_FONT_SIZE)
+        if own == V_13PX {
+            // `code` is 13/16 of what it would be, as long as nobody names another font for it, or a
+            // size in pixels further out.
+            if s.specified(doc, at, P_FONT_FAMILY) == V_MONOSPACE { small = chain.len() }
+        } else if v == NONE { v = own }
         if v == V_INITIAL { break }
         if v != NONE && v != V_INHERIT && v != V_UNSET {
-            if s.words.length(v) is .Of(n, unit) && unit is .Px {
+            let length = s.words.length(v)
+            if length is .Of(_, .Rem) { small = NOBODY }
+            if length is .Of(n, .Px) {
                 size = n
+                small = NOBODY
                 break
             }
             chain.push(v)
@@ -288,8 +307,12 @@ fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 
         at = doc.above(at)
     }
     chain.reverse()
-    for v in chain { size = s.size_from(doc, v, size) }
-    size
+    let outer = if small == NOBODY { chain.len() } else { chain.len() - small }
+    for i in 0..chain.len() {
+        if i == outer { size *= 0.8125 }
+        size = s.size_from(doc, chain[i], size)
+    }
+    if small == 0 { size * 0.8125 } else { size }
 }
 
 /// A `font-size` where the text around is `base` large.
