@@ -13,7 +13,7 @@ const childrenOf = host.shown = (n) => { if (host.kind(n) === ELEMENT) { const s
 
 // Everything is worked out in `src/layout`. Boxes hold until the page or the window changes.
 
-const layout = () => { host.indexStyles(); const r = host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); return r; };
+const layout = () => { host.motionsAt?.(null); host.indexStyles(); const r = host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); return r; };
 /** Where an element is on the page, or `undefined` if it is not shown. */
 const boxAt = (e) => { const b = host.boxAt(e); return b === undefined ? undefined : { x: b[0], y: b[1], width: b[2], height: b[3], scroll: b[4] }; };
 /** The pieces of a text, one for each line. `at` and `length` count characters. */
@@ -89,7 +89,7 @@ const watchersOf = { size: new Set(), place: new Set() };
 let isChecking = false;
 const wantCheck = host.wantCheck = () => { if (isChecking || (watchersOf.size.size === 0 && watchersOf.place.size === 0)) return; isChecking = true; host.setTimer(() => { isChecking = false; checkWatchers(); }, 0, false); };
 const checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) w(); };
-host.onChildren = wantCheck;
+host.onChildren = () => { wantCheck(); if (host.wantsLook) host.lookSoon(); };
 for (const a of ["class", "style", "hidden"]) { const old = host.attrHooks.get(a); host.attrHooks.set(a, old === undefined ? wantCheck : (...x) => { old(...x); wantCheck(); }); }
 class ResizeObserver {
   #f; #on = new Map(); #run;

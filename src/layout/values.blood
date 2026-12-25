@@ -34,6 +34,11 @@ fn initial(name: str) -> str {
         "flex-wrap" => "nowrap",
         "transition-duration" | "transition-delay" | "animation-duration" | "animation-delay" => "0s",
         "transition-property" => "all",
+        "transition-timing-function" | "animation-timing-function" => "ease",
+        "transition-behavior" | "animation-direction" => "normal",
+        "animation-iteration-count" => "1",
+        "animation-fill-mode" => "none",
+        "animation-play-state" => "running",
         "text-overflow" => "clip",
         "mask" | "mask-image" => "none",
         "vertical-align" => "baseline",
@@ -113,6 +118,7 @@ fn is_mixed(parts: Vec<str>) -> bool {
 /// The part of a shorthand such as `border: 1px solid red` that is about this property.
 fn piece(name: str, plain: str) -> str {
     if name.starts_with("grid-") { return grid_piece(name, plain) }
+    if name.starts_with("transition-") || name.starts_with("animation-") { return motion_piece(name, plain) }
     let parts = cyclops.css.split(plain, ' ')
     if parts.len() < 2 && !(name is "font-size" | "line-height") { return plain.clone() }
     if name.starts_with("border-") || name.starts_with("outline-") {

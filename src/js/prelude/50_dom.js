@@ -423,7 +423,7 @@ const setAttr = host.changeAttr = (e, name, value) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName: localOf(e, name), attributeNamespace: spaceOf(e, name), oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, value, null);
-  host.attrHooks.get(name)?.(e, value, oldValue);
+  host.attrHooks.get(name)?.(e, value, oldValue); if (host.wantsLook) host.lookSoon();
 };
 const removeAttr = (e, name) => {
   const oldValue = host.attr(e, name);
@@ -435,7 +435,7 @@ const removeAttr = (e, name) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName, attributeNamespace, oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, null, null);
-  host.attrHooks.get(name)?.(e, null, oldValue);
+  host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
 };
 host.attrHooks = new Map();
 host.dropAttr = removeAttr;

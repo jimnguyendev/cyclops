@@ -119,7 +119,7 @@ The page in a frame of another origin is a tab of its own. For a picture, the pa
 
 A PDF needs two more things. `sheets.blood` cuts the page where no line of text is hurt, and `src/paint/pdf.blood` writes the file: numbered objects, and a table that says where each begins. A sheet is a picture under text that is not shown, the way scanned books are made searchable.
 
-`clips.blood` cuts a drawing along any outline, for `clipPath` and `clip-path: url(#id)`. `frames.blood` reads `@keyframes`: nothing moves here, so an element is shown the way its animation leaves it. Many pages start with everything transparent and fade it in, and without this they would be empty.
+`clips.blood` cuts a drawing along any outline, for `clipPath` and `clip-path: url(#id)`. `frames.blood` reads `@keyframes`: nothing moves here, so an element is shown the way its animation leaves it. Many pages start with everything transparent and fade it in, and without this they would be empty. A page may still wait for `transitionend` before it takes a menu away. `motions.blood` notices which elements have changed their rules since the last look, and `58_motions.js` in the prelude sets a timer for each event. The hard part is when to look: a page that sets a class and reads `offsetWidth` wants the values before and after to count as two.
 
 A `canvas` uses the same painter. `57_canvas.js` keeps the state that a page sets, `native_canvas.blood` takes a path as one list of numbers, and `blend.blood` lays the paint. A canvas writes at once and cannot wait for a font to be read from disk, which only the browser around the page may do. So the browser looks into every script that arrives, and reads the plain fonts before it runs one that mentions `getContext`.
 

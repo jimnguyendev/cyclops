@@ -5,14 +5,14 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt)
-        ("isInherited", .Inherits), ("initialOf", .Initial)
+        ("isInherited", .Inherits), ("initialOf", .Initial), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
     ]
 }
@@ -152,6 +152,20 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             let size = vm.layout.extent(vm.document)
             return vm.array([.Number(size.0), .Number(size.1)])
         },
+        // an element, or nothing for the whole page. Answers with an element, whether it has just come, what moves and what was before, and so on
+        .MovingAt => {
+            let found = vm.layout.styles.moving(vm.document, vm.node_of(a))
+            if vm.needs() is .Some(needs) { return needs }
+            if found.is_empty() { return .Undefined }
+            let out: Vec<Value> = []
+            for m in found {
+                out.push(vm.node(m.node))
+                out.push(.Bool(m.is_new))
+                out.push(vm.str_(m.text))
+                out.push(vm.str_(m.before))
+            }
+            return vm.array(out)
+        },
         .Inherits => {
             let name = vm.to_utf8(a)?
             return .Bool(cyclops.layout.inherits(name))
@@ -169,6 +183,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             vm.document.set_shadow(node, root)
             .Undefined
         },
+        .WasSeen => .Bool(vm.layout.styles.was_seen(node)),
         // element, name, name of a pseudo-element
         .Value => {
             let name = vm.to_utf8(b)?

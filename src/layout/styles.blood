@@ -48,7 +48,7 @@ struct Declaration { name: u32, value: u32, important: bool }
 enum Block { Unknown, Asked, Here(Vec<Declaration>) }
 
 /// What applies to all elements with the same rules and the same `style`.
-struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32> }
+struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32>, moves: bool }
 
 /// What is known about one element. It holds as long as nothing near the element changed.
 struct Known {
@@ -99,13 +99,14 @@ pub struct Styles {
     images: Map<u64, (f64, f64)>
     /// What of `:hover` and its like the sheets ask for.
     pub watched: u32
+    motions: Motions
     pub view: (f64, f64)
 }
 
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0
+        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new()
     }
 }
 
@@ -294,6 +295,8 @@ fn Styles.forget_tables(mut s: Styles) {
     s.merged_ids = Map.new()
     s.known = []
     s.ghosts = Map.new()
+    // The numbers of the tables start over and say nothing about what was seen.
+    for i in 0..s.motions.seen.len() { s.motions.seen[i].merged = NONE }
 }
 
 fn Styles.hits(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, list: Vec<u32>, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
@@ -475,7 +478,8 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
     if !is_complete { return NONE }
     for rule in frames { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, mut values, mut important) } }
     let id = s.merged.len().to_u32()
-    s.merged.push(Merged { rules: rules.clone(), own, values })
+    let moves = s.table_moves(values)
+    s.merged.push(Merged { rules: rules.clone(), own, values, moves })
     s.merged_ids.insert(hash, id)
     id
 }

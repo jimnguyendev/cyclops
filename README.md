@@ -154,7 +154,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 
 - HTTP/2 and HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
-- Animations do not move. An element is shown as it is when its animation is over, and `animationend` and `transitionend` do not come.
+- Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
 - In screenshots, AVIF images and filters. In a PDF, headers, footers and `@page` rules.
 - `Temporal`, and WebAssembly that waits for a promise (JSPI).
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation` and `fonts-dejavu`; without any, bars stand where the text is.

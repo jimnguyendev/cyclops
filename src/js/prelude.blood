@@ -2,7 +2,7 @@
 namespace cyclops.js
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 25] = [
+const PRELUDE: [(str, str); 26] = [
     ("00_core.js", r##"// Before anything of the web: small helpers for the other parts, and the few things of the language
 // that a browser has to see to itself. The rest of the language is V8.
 //
@@ -256,14 +256,15 @@ carrier("SubmitEvent", Event, { submitter: null });
 carrier("FormDataEvent", Event, { formData: null });
 carrier("ClipboardEvent", Event, { clipboardData: null });
 carrier("StorageEvent", Event, { key: null, oldValue: null, newValue: null, url: "", storageArea: null });
-carrier("AnimationEvent", Event, { animationName: "", elapsedTime: 0, pseudoElement: "" });
-carrier("TransitionEvent", Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" });
+carrier("AnimationEvent", Event, { animationName: "", elapsedTime: 0, pseudoElement: "", animation: null });
+carrier("TransitionEvent", Event, { propertyName: "", elapsedTime: 0, pseudoElement: "", animation: null });
 carrier("MediaQueryListEvent", Event, { media: "", matches: false });
 carrier("ToggleEvent", Event, { oldState: "", newState: "", source: null });
 carrier("CommandEvent", Event, { command: "", source: null });
 
 const LISTENERS = host.weakKey();
 const listenersOf = (target) => { let list = host.weakGet(target, LISTENERS); if (list === undefined) host.weakSet(target, LISTENERS, list = []); return list; };
+const MOTIONS = /^(transition|animation)(run|start|end|cancel|iteration)$/;
 const captureOf = (o) => typeof o === "boolean" ? o : !!o?.capture;
 /** Those that would hold up scrolling cannot, on the page as a whole, unless they say so. */
 const isPassive = (target, type) => /^(touchstart|touchmove|wheel|mousewheel)$/.test(type) && (target === window || target === window.document || target === window.document.documentElement || target === window.document.body);
@@ -277,7 +278,7 @@ class EventTarget {
     if (signal?.aborted) return;
     for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
     const entry = { type, listener, capture, once: !!options?.once, passive: options?.passive === undefined ? isPassive(target, type) : !!options.passive, removed: false };
-    list.push(entry);
+    list.push(entry); if (MOTIONS.test(type)) host.onMotionHeard?.();
     if (signal) signal.addEventListener("abort", () => drop(target, entry), { once: true });
   }
   removeEventListener(type, listener, options = undefined) {
@@ -358,7 +359,7 @@ host.handlers = (proto, names) => {
         if (known) { known.listener = f; return; }
         const entry = { type, listener: f, capture: false, once: false, passive: false, removed: false, isHandler: true };
         all[type] = entry;
-        listenersOf(target).push(entry);
+        listenersOf(target).push(entry); if (MOTIONS.test(type)) host.onMotionHeard?.();
       },
       enumerable: true, configurable: true,
     });
@@ -1509,7 +1510,7 @@ const setAttr = host.changeAttr = (e, name, value) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName: localOf(e, name), attributeNamespace: spaceOf(e, name), oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, value, null);
-  host.attrHooks.get(name)?.(e, value, oldValue);
+  host.attrHooks.get(name)?.(e, value, oldValue); if (host.wantsLook) host.lookSoon();
 };
 const removeAttr = (e, name) => {
   const oldValue = host.attr(e, name);
@@ -1521,7 +1522,7 @@ const removeAttr = (e, name) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName, attributeNamespace, oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, null, null);
-  host.attrHooks.get(name)?.(e, null, oldValue);
+  host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
 };
 host.attrHooks = new Map();
 host.dropAttr = removeAttr;
@@ -2239,6 +2240,7 @@ const { document, Element } = window;
 const attr = host.attr;
 
 const NAMES = ("accent-color align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat background-size block-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-image-outset border-image-repeat border-image-slice border-image-source border-image-width border-inline border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color color-scheme column-count column-fill column-gap column-rule column-span column-width columns contain container container-name container-type content content-visibility counter-increment counter-reset cursor direction display empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font ascent-override descent-override line-gap-override size-adjust unicode-range font-display font-family font-feature-settings font-kerning font-size font-size-adjust font-stretch font-style font-variant font-variation-settings font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering inline-size inset inset-block inset-inline isolation justify-content justify-items justify-self left letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-image mask-position mask-repeat mask-size max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x overscroll-behavior-y padding padding-block padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events position print-color-adjust quotes resize right rotate row-gap scale scroll-behavior scroll-margin scroll-margin-top scroll-padding scroll-snap-align scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-outside src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-wrap top touch-action transform transform-box transform-origin transform-style transition transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode z-index zoom").split(" ");
+NAMES.push("transition-behavior"); NAMES.sort();
 const PREFIXED = "animation animation-delay animation-duration animation-name appearance backdrop-filter box-orient box-shadow box-sizing filter flex font-smoothing line-clamp overflow-scrolling perspective tap-highlight-color text-fill-color text-size-adjust text-stroke touch-callout transform transform-origin transition transition-duration transition-property user-drag user-select".split(" ").map((n) => "-webkit-" + n);
 const KNOWN = new Set([...NAMES, ...PREFIXED]);
 const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
@@ -2246,6 +2248,7 @@ const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-ri
 const BOXES = { margin: SIDES.map((s) => "margin-" + s), padding: SIDES.map((s) => "padding-" + s), inset: SIDES, "border-width": SIDES.map((s) => `border-${s}-width`), "border-style": SIDES.map((s) => `border-${s}-style`), "border-color": SIDES.map((s) => `border-${s}-color`), "border-radius": CORNERS.map((c) => `border-${c}-radius`) };
 const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"] };
 const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height" };
+for (const n of NAMES) if (/^(animation|transition)(-|$)/.test(n)) ALIASES["-webkit-" + n] = n;
 const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|var|env|fit-content|minmax)\(/i;
 /** Splits at spaces (or commas), but not inside brackets or quotes. */
 const split = (text, by = " ") => host.splitCss(text, by);
@@ -2283,16 +2286,42 @@ const accept = (name, value) => {
   if (name === "opacity") return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%?$/i.test(value) ? (value.endsWith("%") ? value : String(+value)) : FUNCTION.test(value) ? value : null;
   if (name === "z-index" || name === "order") return /^[+-]?\d+$/.test(value) || value === "auto" || FUNCTION.test(value) ? value : null;
   if (name === "position") return /^(static|relative|absolute|fixed|sticky|-webkit-sticky)$/i.test(value) ? value.toLowerCase() : null;
+  if (/^(transition|animation)-(duration|delay)$/.test(name)) return split(value, ",").every((x) => IS_TIME.test(x = x.trim()) && !(name.endsWith("duration") && x[0] === "-") || /^calc\(/i.test(x) || x === "auto" && name === "animation-duration") ? value.toLowerCase() : null;
   if (name === "visibility") return /^(visible|hidden|collapse)$/i.test(value) ? value.toLowerCase() : null;
   if (LENGTHS.has(name)) { if (FUNCTION.test(value)) return value; if (/^[a-z-]+$/i.test(value)) return value.toLowerCase(); const m = IS_LENGTH.exec(value); if (m === null || (m[2] === undefined && +m[1] !== 0)) return null; if (/^-/.test(value) && !/^(margin|top|right|bottom|left)/.test(name)) return null; const n = String(+value.slice(0, value.length - (m[2] ?? "").length)); return n + (m[2] === undefined ? "px" : m[2].toLowerCase()); }
   return value;
 };
 /** What a shorthand with parts of different kinds sets. */
-const LONG = { background: ["background-color", "background-image", "background-rest"], flex: ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow": ["flex-direction", "flex-wrap"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"], "grid-template": ["grid-template-rows", "grid-template-columns", "grid-template-areas"], grid: ["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"], "list-style": ["list-style-type", "list-style-position", "list-style-image"], "text-decoration": ["text-decoration-line", "text-decoration-style", "text-decoration-color"], outline: ["outline-width", "outline-style", "outline-color"], border: SIDES.flatMap((s) => [`border-${s}-width`, `border-${s}-style`, `border-${s}-color`]) };
+const LONG = { background: ["background-color", "background-image", "background-rest"], flex: ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow": ["flex-direction", "flex-wrap"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"], "grid-template": ["grid-template-rows", "grid-template-columns", "grid-template-areas"], grid: ["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"], "list-style": ["list-style-type", "list-style-position", "list-style-image"], "text-decoration": ["text-decoration-line", "text-decoration-style", "text-decoration-color"], outline: ["outline-width", "outline-style", "outline-color"], transition: ["property", "duration", "timing-function", "delay", "behavior"].map((n) => "transition-" + n), animation: ["duration", "timing-function", "delay", "iteration-count", "direction", "fill-mode", "play-state", "name"].map((n) => "animation-" + n), border: SIDES.flatMap((s) => [`border-${s}-width`, `border-${s}-style`, `border-${s}-color`]) };
 for (const s of SIDES) LONG["border-" + s] = ["width", "style", "color"].map((k) => `border-${s}-${k}`);
 const FONT = /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d\d|(?:ultra-|extra-|semi-)?(?:condensed|expanded))\s+)*)((?:x{1,3}-)?(?:small|large)|medium|smaller|larger|[+]?[\d.]+(?:[a-z]+|%)|0|(?:calc|min|max|clamp)\((?:[^()]|\([^()]*\))*\))(?:\s*\/\s*([^\s,]+))?\s+(\S[^]*)$/i;
+const IS_TIME = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?m?s$/i, IS_EASE = /^(ease|linear|ease-in|ease-out|ease-in-out|step-start|step-end)$|^(cubic-bezier|steps|linear)\(/i, STILL = { "transition-property": "all", "transition-behavior": "normal", "animation-iteration-count": "1", "animation-direction": "normal", "animation-fill-mode": "none", "animation-play-state": "running", "animation-name": "none" };
+const stillOf = (name) => STILL[name] ?? (name.endsWith("function") ? "ease" : "0s");
+/** `transition` and `animation`: a list, and in each item the words in nearly any order. */
+const timesOf = (name, value) => {
+  const lists = LONG[name].map(() => []), items = split(value, ",");
+  for (const item of items) {
+    const found = {}, put = (n, x) => { if (found[n] !== undefined) return false; found[n] = x; return true; };
+    for (const x of split(item.trim())) {
+      const w = x.toLowerCase(); let ok;
+      if (IS_TIME.test(w) || /^calc\(/.test(w)) ok = !(found.duration === undefined && w[0] === "-") && (put("duration", w) || put("delay", w));
+      else if (IS_EASE.test(w)) ok = put("timing-function", w);
+      else if (name === "transition") ok = /^(normal|allow-discrete)$/.test(w) ? put("behavior", w) : /^-{0,2}[a-z_][\w-]*$/i.test(x) && !(w === "none" && items.length > 1) && put("property", x.startsWith("--") ? x : ALIASES[w] ?? w);
+      else ok = /^(infinite|[+]?(\d+\.?\d*|\.\d+))$/.test(w) && put("iteration-count", w) || /^(normal|reverse|alternate|alternate-reverse)$/.test(w) && put("direction", w) || /^(none|forwards|backwards|both)$/.test(w) && put("fill-mode", w) || /^(running|paused)$/.test(w) && put("play-state", w) || !/^[+-]?[\d.]/.test(x) && put("name", x);
+      if (!ok) return null;
+    }
+    LONG[name].forEach((n, i) => lists[i].push(found[n.slice(name.length + 1)] ?? stillOf(n)));
+  }
+  return items.length === 0 ? null : LONG[name].map((n, i) => [n, lists[i].join(", ")]);
+};
+/** The other way: `null` if the lists are not of the same length. */
+const timesText = (name, lists) => {
+  const l = lists.map((x) => split(x, ",").map((y) => y.trim())), n = l.at(name === "transition" ? 0 : -1).length; if (l.some((x) => x.length !== n)) return null;
+  return l[0].map((_, i) => { const out = []; LONG[name].forEach((p, k) => { const v = l[k][i]; if (v !== stillOf(p) || p.endsWith("duration") && l[LONG[name].indexOf(name + "-delay")][i] !== "0s") out.push(v); }); return out.join(" ") || (name === "transition" ? "all" : "none"); }).join(", ");
+};
 const parts = (name, value) => {
   const v = split(value);
+  if (name === "transition" || name === "animation") return timesOf(name, value);
   if (name === "font") { if (/^(caption|icon|menu|message-box|small-caption|status-bar)$/i.test(value)) return [["font-style", "normal"], ["font-weight", "400"], ["font-size", "13px"], ["line-height", "normal"], ["font-family", "system-ui"]]; const m = FONT.exec(value); if (m === null) return null; const w = /\b(bold|bolder|lighter|[1-9]\d\d)\b/i.exec(m[1]); return [["font-style", /\b(italic|oblique)\b/i.exec(m[1])?.[1] ?? "normal"], ["font-weight", w?.[1] ?? "400"], ["font-size", m[2]], ["line-height", m[3] ?? "normal"], ["font-family", m[4]]]; }
   if (name === "list-style") { const place = v.find((x) => /^(inside|outside)$/i.test(x)), image = v.find((x) => /^(url|.*gradient)\(/i.test(x)), type = v.find((x) => x !== place && x !== image); return [["list-style-type", type ?? "disc"], ["list-style-position", place ?? "outside"], ["list-style-image", image ?? "none"]]; }
   if (name === "text-decoration") { const lines = v.filter((x) => /^(none|underline|overline|line-through|blink)$/i.test(x)), style = v.find((x) => /^(solid|double|dotted|dashed|wavy)$/i.test(x)), color = v.find((x) => /^currentcolor$/i.test(x) || colorOf(x) !== null); return [["text-decoration-line", lines.join(" ") || "none"], ["text-decoration-style", style ?? "solid"], ["text-decoration-color", color ?? "currentcolor"]]; }
@@ -2350,6 +2379,7 @@ const read = (map, name) => {
   if (name === "list-style") { const [type, place, image] = LONG[name].map((n) => map.get(n)?.value); return type === undefined ? "" : [place === "outside" ? "" : place, image === "none" ? "" : image, type].filter(Boolean).join(" "); }
   if (/^grid-(area|row|column)$/.test(name)) { const v = LONG[name].map((n) => map.get(n)?.value); if (v.includes(undefined)) return ""; while (v.length > 1 && (v.at(-1) === "auto" || v.at(-1) === v[v.length > 2 ? v.length - 3 : 0]) && !/^(\d|span)/.test(v.at(-1))) v.pop(); return v.join(" / "); }
   if (name === "grid-template") { const [r, c, a] = LONG[name].map((n) => map.get(n)?.value); if (r === undefined || c === undefined) return ""; if (a === undefined || a === "none") return `${r} / ${c}`; const sizes = split(r); return split(a).map((x, i) => sizes[i] === undefined || sizes[i] === "auto" ? x : `${x} ${sizes[i]}`).join(" ") + (c === "none" ? "" : ` / ${c}`); }
+  if (name === "transition" || name === "animation") { const v = LONG[name].map((n) => map.get(n)?.value); return v.includes(undefined) || v.some((x) => WIDE.test(x)) ? "" : timesText(name, v) ?? ""; }
   if (name === "flex") { const g = map.get("flex-grow")?.value; return g === undefined || !map.has("flex-basis") ? "" : `${g} ${map.get("flex-shrink")?.value ?? 1} ${map.get("flex-basis").value}`; }
   return "";
 };
@@ -2368,6 +2398,7 @@ const writeBlock = (map) => {
     else for (const [s, names] of [...Object.entries(BOXES), ...Object.entries(PAIRS)]) if (names.includes(name) && names.every((n) => map.has(n) && map.get(n).important === important) && !/^(margin|padding)-(inline|block)$/.test(s)) { short = s; for (const n of names) done.add(n); break; }
     if (short === undefined && name.startsWith("background-") && map.has("background-rest") !== undefined && map.has("background-color") && map.has("background-image")) { short = "background"; for (const n of ["color", "image", "rest"]) done.add("background-" + n); }
     if (short === undefined && name.startsWith("flex-") && read(map, "flex") !== "" && name !== "flex-direction" && name !== "flex-wrap") { short = "flex"; for (const n of ["grow", "shrink", "basis"]) done.add("flex-" + n); }
+    for (const s of ["transition", "animation"]) if (short === undefined && name.startsWith(s + "-") && read(map, s) !== "" && LONG[s].every((n) => map.get(n)?.important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
     out.push(short === undefined ? `${name}: ${value}${mark};` : `${short}: ${read(map, short)}${mark};`);
   }
   return out.join(" ");
@@ -2385,11 +2416,11 @@ class CSSStyleDeclaration {
   get parentRule() { return ABOUT.get(this).rule ?? null; }
 }
 const fixed = (a) => { if (a.computed) throw fault("NoModificationAllowedError", "Failed to set the property on 'CSSStyleDeclaration': These styles are computed, and therefore the property is read-only."); };
-const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
+const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) host.motionsAt?.(a.element); return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
-  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : name === "flex" ? ["flex-grow", "flex-shrink", "flex-basis"] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
+  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
   if (put(map, name, value, important)) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -2575,6 +2606,8 @@ const computedValue = (e, name, pseudo) => {
   if (/^border-\w+-width$/.test(name) && /^(none|hidden)$/.test(specified(e, name.replace("width", "style")))) return "0px";
   if (name === "line-height") { if (/^[\d.]+$/.test(v)) return show(v * size()); const n = lengthOf(v, size(), size()); return n === null ? v : show(n); }
   if (name === "font-weight") return { bold: "700", normal: "400", bolder: "700", lighter: "100" }[v] ?? v;
+  if (/^(transition|animation)-(duration|delay)$/.test(name)) return split(v, ",").map((x) => { x = x.trim(); return IS_TIME.test(x) ? +(parseFloat(x) * (x.endsWith("ms") ? 0.001 : 1)).toPrecision(6) + "s" : x; }).join(", ");
+  if (name === "transition" || name === "animation") return timesText(name, LONG[name].map((n) => computedValue(e, n, ""))) ?? "";
   if (name === "opacity" && v.endsWith("%")) return String(parseFloat(v) / 100);
   if (name === "border-width" || /^(margin|padding|top|right|bottom|left|border|letter|word-spacing|min|max|row-gap|column-gap)/.test(name) && !v.endsWith("%")) { const n = lengthOf(v, null, size()); if (n !== null) return show(n); return v === "thin" ? "1px" : v === "medium" ? "3px" : v === "thick" ? "5px" : v; }
   if (v === "" && /^(border|outline|background|font|flex|transition|animation|text-decoration|list-style)$/.test(name)) { if (name === "flex") return ["flex-grow", "flex-shrink", "flex-basis"].map((n) => computedValue(e, n, "")).join(" "); if (name === "font") return `${computedValue(e, "font-style", "") === "normal" ? "" : "italic "}${computedValue(e, "font-weight", "") === "400" ? "" : computedValue(e, "font-weight", "") + " "}${show(size())} ${computedValue(e, "font-family", "")}`; if (name === "border") return `${computedValue(e, "border-top-width", "")} ${computedValue(e, "border-top-style", "")} ${computedValue(e, "border-top-color", "")}`; if (name === "background") return `${computedValue(e, "background-color", "")} none repeat scroll 0% 0% / auto padding-box border-box`; return "none"; }
@@ -2584,6 +2617,8 @@ host.computed = (e, name) => computedValue(e, name, "");
 const COMPUTED = field();
 host.def(window, { getComputedStyle(e, pseudo = null) { if (!host.isNode(e) || host.kind(e) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."); const p = pseudo === null ? "" : String(pseudo).replace(/^::?/, ""); if (p === "") return COMPUTED.get(e) ?? COMPUTED.set(e, declaration({ computed: true, element: e, pseudo: "" })); return declaration({ computed: true, element: e, pseudo: p }); } });
 host.indexStyles = index;
+/** Another number whenever a style may be another one. */
+host.stylesAt = () => host.changes() + sheetChanges * 2 ** 32;
 Object.assign(host, { split });
 })
 "##),
@@ -2828,7 +2863,7 @@ const childrenOf = host.shown = (n) => { if (host.kind(n) === ELEMENT) { const s
 
 // Everything is worked out in `src/layout`. Boxes hold until the page or the window changes.
 
-const layout = () => { host.indexStyles(); const r = host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); return r; };
+const layout = () => { host.motionsAt?.(null); host.indexStyles(); const r = host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); return r; };
 /** Where an element is on the page, or `undefined` if it is not shown. */
 const boxAt = (e) => { const b = host.boxAt(e); return b === undefined ? undefined : { x: b[0], y: b[1], width: b[2], height: b[3], scroll: b[4] }; };
 /** The pieces of a text, one for each line. `at` and `length` count characters. */
@@ -2904,7 +2939,7 @@ const watchersOf = { size: new Set(), place: new Set() };
 let isChecking = false;
 const wantCheck = host.wantCheck = () => { if (isChecking || (watchersOf.size.size === 0 && watchersOf.place.size === 0)) return; isChecking = true; host.setTimer(() => { isChecking = false; checkWatchers(); }, 0, false); };
 const checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) w(); };
-host.onChildren = wantCheck;
+host.onChildren = () => { wantCheck(); if (host.wantsLook) host.lookSoon(); };
 for (const a of ["class", "style", "hidden"]) { const old = host.attrHooks.get(a); host.attrHooks.set(a, old === undefined ? wantCheck : (...x) => { old(...x); wantCheck(); }); }
 class ResizeObserver {
   #f; #on = new Map(); #run;
@@ -4343,6 +4378,123 @@ host.loadFonts = (then, round = 0) => {
 };
 /** A canvas writes with what is there, and fetches the rest for the next time. */
 host.wantFont = (font, text) => { if (byNumber.size === 0) return; try { for (const f of facesFor(font, text, false)) fetchFace(f); } catch { /* No font at all. */ } };
+})
+"#),
+    ("58_motions.js", r#"// `transitionend` and its kind.
+//
+// Styles change at once here, there are no pictures in between. The page still gets the events at
+// their times. For that somebody has to notice the change: the page is looked at a moment after it
+// changed, and whenever somebody asks for a style or a place (`src/layout/motions.blood`). That
+// costs time, so it begins with the first such question, or when the page listens to such an event.
+// Many pages change a class first and listen then, so waiting for the listener alone is too late.
+(function (host, window) {
+"use strict";
+const { field, def, platform, colorOf, askStyle: ask, specified, lengthOf, fontSize } = host;
+const { document, Animation, KeyframeEffect } = window;
+const BAR = "\u0001", END = "\u0002";
+
+const VALUES = field(); // an element -> what its properties were at the last look
+const running = new Set(); // { e, isAnimation, name, to, last, wait, rounds, begun, timers, shown }, times in milliseconds
+let isLooking = false, lookedAt = -1, soon = false, cost = 0;
+host.wantsLook = false;
+host.onMotionHeard = () => { if (host.wantsLook) return; host.wantsLook = true; look(null); };
+/** After a change, like the next picture in a browser. A page that takes long to look at is looked at less often. */
+host.lookSoon = () => { if (soon) return; soon = true; host.setTimer(() => { soon = false; look(null); }, Math.max(16, Math.min(cost * 10, 500)), false); };
+/** Before a script gets to know a style of `e`, or a place if there is no `e`. */
+host.motionsAt = (e) => { if (!host.wantsLook) { host.wantsLook = true; look(null); } look(e); };
+
+const look = (e) => {
+  if (isLooking || e !== null && !host.isConnected(e)) return;
+  isLooking = true;
+  try {
+    host.indexStyles(e === null ? undefined : host.rootOf(e));
+    const now = host.stylesAt(); if (now === lookedAt) return;
+    const start = host.now(), found = ask(host.movingAt, e === null ? undefined : e);
+    if (e === null) lookedAt = now;
+    if (found !== undefined) for (let i = 0; i < found.length; i += 4) compare(found[i], found[i + 1], found[i + 2], found[i + 3]);
+    if (e === null) { for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); cost = host.now() - start; }
+  } finally { isLooking = false; }
+};
+
+const LENGTHS = /^(width|height|(min|max)-|top$|right$|bottom$|left$|margin|padding|border-.*-(width|radius)$|font-size|line-height|(letter|word)-spacing|text-indent|stroke-(width|dash)|outline-(width|offset)|flex-basis|(row|column)-gap)/;
+/** Whether something is to be seen between two values. A word like `auto` is no place to come from. */
+const canMove = (e, name, a, b) => {
+  if (a === b || a === "" || b === "") return false;
+  if (/color$|^(fill|stroke)$/.test(name)) { const x = colorOf(a), y = colorOf(b); return (x ?? a) !== (y ?? b); }
+  if (name === "visibility") return a === "visible" || b === "visible";
+  if (LENGTHS.test(name)) { if (/^[a-z-]+$/i.test(a) || /^[a-z-]+$/i.test(b)) return false; const size = fontSize(e), x = lengthOf(a, null, size), y = lengthOf(b, null, size); return x === null || y === null || x !== y; }
+  if (/^(opacity|flex-(grow|shrink)|z-index|font-weight)$/.test(name)) { const n = (t) => t === "normal" ? 400 : t === "bold" ? 700 : parseFloat(t) / (t.endsWith("%") ? 100 : 1); return !Number.isNaN(n(a) - n(b)) && n(a) !== n(b); }
+  return !/^grid/.test(name) || a !== "none" && b !== "none";
+};
+
+const compare = (e, isNew, text, before) => {
+  const isFirst = before !== "", old = isNew ? undefined : isFirst ? new Map(before.split(END).map((l) => l.split(BAR)).map(([n, v]) => [n, [v]])) : VALUES.get(e), now = new Map(), motions = []; let all;
+  for (const line of text.split(END)) { const [n, ...rest] = line.split(BAR); if (n === "@") motions.push(rest); else if (n === "*") all = rest; else if (n !== "") now.set(n, rest); }
+  VALUES.set(e, now);
+  if (isNew) for (const r of [...running]) if (r.e === e) cancel(r);
+  // Animations go by their name: one that was there already goes on.
+  const mine = [...running].filter((r) => r.e === e && r.isAnimation), known = isNew ? [] : NAMED.get(e) ?? [];
+  NAMED.set(e, motions.map((m) => m[0]));
+  for (const r of mine) if (!motions.some((m) => m[0] === r.name)) cancel(r);
+  for (const [name, last, wait, rounds, isPaused] of motions) {
+    const one = mine.find((r) => r.name === name);
+    if (one !== undefined) { if (isPaused !== "" && !one.isPaused) pause(one); else if (isPaused === "" && one.isPaused) resume(one); continue; }
+    if (known.includes(name)) continue;
+    begin({ e, isAnimation: true, name, last: last * 1000, wait: wait * 1000, rounds: rounds === "infinite" ? Infinity : +rounds, isPaused: isPaused !== "" });
+  }
+  const names = new Set([...now.keys(), ...(isFirst ? [] : old?.keys() ?? [])]);
+  for (const r of [...running]) if (r.e === e && !r.isAnimation && !now.has(r.name) && all === undefined) cancel(r);
+  if (old === undefined) return;
+  for (const name of names) {
+    // What has gone out of the rules or come into them went to or came from what it is without them.
+    const [to, last, wait] = now.get(name) ?? (all === undefined ? [] : [specified(e, name), ...all]); if (to === undefined) continue;
+    const from = old.has(name) ? old.get(name)[0] : isFirst || host.isInherited(name) ? to : host.initialOf(name), r = [...running].find((r) => r.e === e && !r.isAnimation && r.name === name);
+    if (from === to || r !== undefined && r.to === to) continue;
+    if (r !== undefined) cancel(r);
+    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from, to, last: last * 1000, wait: wait * 1000, rounds: 1 });
+  }
+};
+const NAMED = field(); // an element -> its animations at the last look, also those that are over
+
+// Their times
+
+const lengthIn = (r) => r.last === 0 || r.rounds === 0 ? 0 : r.last * r.rounds;
+const say = (r, what, seconds) => { host.fire(r.e, (r.isAnimation ? "animation" : "transition") + what, { bubbles: true, elapsedTime: +seconds.toFixed(6), [r.isAnimation ? "animationName" : "propertyName"]: r.name, animation: objectOf(r) }, r.isAnimation ? window.AnimationEvent : window.TransitionEvent); };
+const at = (r, ms, f) => { r.timers.push(host.setTimer(f, Math.max(0, ms), false)); };
+const watchGone = () => { if (running.size > 0) host.lookSoon(); };
+const begin = (r) => { host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };
+/** Sets the timers for what is still to come. `passed` is how much of the whole is over. */
+const go = (r) => {
+  r.begun = host.now() - r.passed; const end = r.wait + lengthIn(r), early = Math.min(Math.max(0, -r.wait), lengthIn(r)) / 1000;
+  if (!r.hasStarted) at(r, r.wait - r.passed, () => { r.hasStarted = true; say(r, "start", early); });
+  if (r.isAnimation && r.last >= 1 && r.rounds > 1) round(r, Math.floor(Math.max(0, r.passed - r.wait) / r.last) + 1);
+  if (end !== Infinity) at(r, end - r.passed, () => { stop(r); say(r, "end", lengthIn(r) / 1000); r.shown?.finish(); });
+};
+const round = (r, n) => { if (n < r.rounds) at(r, r.wait + n * r.last - (host.now() - r.begun), () => { round(r, n + 1); say(r, "iteration", n * r.last / 1000); }); };
+const stop = (r) => { for (const t of r.timers) host.clearTimer(t); r.timers = []; running.delete(r); };
+const cancel = (r) => { if (!running.has(r)) return; stop(r); const passed = Math.min(lengthIn(r), Math.max(0, (r.isPaused ? r.passed : host.now() - r.begun) - r.wait)) / 1000; host.setTimer(() => say(r, "cancel", passed), 0, false); r.shown?.cancel(); };
+const pause = (r) => { r.passed = host.now() - r.begun; r.isPaused = true; for (const t of r.timers) host.clearTimer(t); r.timers = []; if (r.shown) r.shown.playState = "paused"; };
+const resume = (r) => { r.isPaused = false; go(r); if (r.shown) r.shown.playState = "running"; };
+
+// As objects, for `getAnimations()`
+
+const RUN = field();
+const own = (C) => class extends C {
+  finish() { const r = RUN.get(this); if (r !== undefined && running.has(r)) { if (lengthIn(r) === Infinity) throw host.fault("InvalidStateError", "Failed to execute 'finish' on 'Animation': Cannot finish Animation with an infinite target effect end."); stop(r); host.setTimer(() => say(r, "end", lengthIn(r) / 1000), 0, false); } super.finish(); }
+  cancel() { const r = RUN.get(this); if (r !== undefined && running.has(r)) cancel(r); else super.cancel(); }
+  pause() { const r = RUN.get(this); if (r !== undefined && running.has(r) && !r.isPaused) pause(r); } play() { const r = RUN.get(this); if (r !== undefined && running.has(r) && r.isPaused) resume(r); }
+};
+const CSSTransition = { CSSTransition: class extends own(Animation) { get transitionProperty() { return RUN.get(this).name; } } }.CSSTransition, CSSAnimation = { CSSAnimation: class extends own(Animation) { get animationName() { return RUN.get(this).name; } } }.CSSAnimation;
+platform(CSSTransition); platform(CSSAnimation);
+const objectOf = (r) => {
+  if (r.shown !== undefined) return r.shown;
+  const key = r.name.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), a = new (r.isAnimation ? CSSAnimation : CSSTransition)(new KeyframeEffect(r.e, r.isAnimation ? [] : [{ [key]: r.from }, { [key]: r.to }], { duration: r.last, delay: r.wait, iterations: r.rounds }));
+  RUN.set(a, r); a.playState = r.isPaused ? "paused" : "running"; a.startTime = r.isPaused ? null : r.begun; a.currentTime = r.isPaused ? r.passed : host.now() - r.begun; return r.shown = a;
+};
+const moving = () => { host.motionsAt(null); return [...running].map(objectOf); };
+const scripted = { element: window.Element.prototype.getAnimations, page: window.Document.prototype.getAnimations };
+def(window.Element.prototype, { getAnimations(options) { const isDeep = !!options?.subtree; return [...moving().filter((a) => { const e = a.effect.target; return e === this || isDeep && host.holds(this, e); }), ...(isDeep ? host.call(scripted.page, document).filter((a) => a.effect?.target && host.holds(this, a.effect.target)) : host.call(scripted.element, this))]; } });
+def(window.Document.prototype, { getAnimations() { return [...moving(), ...host.call(scripted.page, document)]; } });
 })
 "#),
     ("58_wasm.js", r#"// WebAssembly is a part of V8. What V8 leaves to the browser is to take the bytes from the network.

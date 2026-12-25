@@ -1,0 +1,249 @@
+/// Which elements may have begun to move: `transition` and `animation`.
+///
+/// Nothing is drawn in between. But a page that waits for `transitionend` has to get it, and for that
+/// somebody must notice that a style has changed. The prelude looks now and then, and whenever a
+/// script asks for a style, as a browser does it before each picture. An element is only told about
+/// if it can move and if its rules, or those of something around it, are others than last time.
+namespace cyclops.layout
+
+/// What was last seen of an element. The numbers count the looks that were taken.
+@derive(Copy)
+struct Seen {
+    merged: u32
+    changed: u32
+    shown: u32
+    looked: u32
+    moves: bool
+    is_hidden: bool
+}
+
+struct Motions {
+    looks: u32
+    /// The last look at the whole page. What was not there then has come since.
+    last_full: u32
+    seen: Vec<Seen>
+    /// The properties that can go from one value to another.
+    names: Vec<u32>
+}
+
+fn Motions.new() -> Motions { Motions { looks: 0, last_full: 0, seen: [], names: [] } }
+
+/// `text` says what moves and how; `Styles.motion_text` makes it. `before` has the values from when
+/// the element could not move yet, for pages that set `transition` together with what it is for.
+pub struct Moving { pub node: u64, pub is_new: bool, pub text: str, pub before: str }
+
+/// Whether a table of declarations has a time or an animation in it.
+fn Styles.table_moves(mut s: Styles, values: Map<u32, u32>) -> bool {
+    for (name, still) in [("transition-duration", "0s"), ("transition-delay", "0s"), ("animation-name", "none")] {
+        let id = s.words.id(name)
+        let v = values.lookup(id) ?? continue
+        let text = s.words.text(v)
+        if text != still && text != "initial" { return true }
+    }
+    false
+}
+
+/// Takes a look at the whole page, or only at `upto` and what is around it. Empty as well while
+/// blocks are missing; then nothing is noted and the look has to be taken again.
+pub fn Styles.moving(mut s: Styles, doc: cyclops.dom.Document, upto: Option<u64>) -> Vec<Moving> {
+    // Each with the place of its parent in the line, counted from one.
+    let line: Vec<(u64, u64, bool)> = []
+    match upto {
+        .Some(node) => {
+            let above: Vec<u64> = []
+            let at = node
+            while at != cyclops.dom.NIL {
+                above.push(at)
+                at = doc.above(at)
+            }
+            for i in 0..above.len() {
+                let id = above[above.len() - 1 - i]
+                let is_hidden = s.is_away(doc, id)
+                line.push((id, i, is_hidden))
+                if is_hidden { break }
+            }
+        },
+        .None => {
+            let todo: Vec<(u64, u64)> = [(id, 0) for id in doc.children(cyclops.dom.ROOT)]
+            while todo.try_pop() is .Some(next) {
+                let (id, parent) = next
+                if !doc.is_element(id) || doc.is_ghost(id) { continue }
+                let is_hidden = s.is_away(doc, id)
+                line.push((id, parent, is_hidden))
+                if is_hidden { continue }
+                let place = line.len()
+                for child in doc.shown(id) { todo.push((child, place)) }
+            }
+        },
+    }
+    if !s.needs.is_empty() { return [] }
+    s.motions.looks += 1
+    let now = s.motions.looks
+    let out: Vec<Moving> = []
+    // For each in the line: when it or something around it last changed, and last came up.
+    let around: Vec<(u32, u32)> = []
+    for (id, parent, is_hidden) in line {
+        while s.motions.seen.len() <= id { s.motions.seen.push(Seen { merged: NONE, changed: 0, shown: 0, looked: 0, moves: false, is_hidden: true }) }
+        let merged = s.merged_of(doc, id)
+        let moves = merged != NONE && s.merged[merged.to_u64()].moves
+        let old = s.motions.seen[id]
+        let was_away = old.is_hidden || old.looked < s.motions.last_full
+        let above: (u32, u32) = if parent == 0 { (0, 0) } else { around[parent - 1] }
+        let changed = if old.merged != merged { now } else { old.changed }
+        let shown = if was_away { now } else { old.shown }
+        let last = (std.num.max(above.0, changed), std.num.max(above.1, shown))
+        around.push(last)
+        s.motions.seen[id] = Seen { merged, changed, shown, looked: now, moves, is_hidden }
+        if is_hidden || !(moves || old.moves) || (old.looked >= last.0 && old.looked >= last.1) { continue }
+        let text = s.motion_text(doc, id, merged)
+        let is_new = old.looked < last.1
+        let before = if is_new || old.moves || old.merged == NONE { "" } else { s.table_text(old.merged) }
+        out.push(Moving { node: id, is_new, text, before })
+    }
+    if upto is .None { s.motions.last_full = now }
+    out
+}
+
+/// Whether `node` was there and shown at the last look at the whole page, or since.
+pub fn Styles.was_seen(s: Styles, node: u64) -> bool {
+    node < s.motions.seen.len() && !s.motions.seen[node].is_hidden && s.motions.seen[node].looked >= s.motions.last_full
+}
+
+/// `display: none`. Such an element and all in it neither move nor begin to.
+fn Styles.is_away(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool { s.specified(doc, node, P_DISPLAY) == V_NONE }
+
+/// One line for each value that can change, `name|value|duration|delay`, with the times in seconds.
+/// Before them one with `*` if all properties move, and one with `@` for each animation:
+/// `@|name|duration|delay|rounds|whether it is paused`. The bar and the end of a line are characters
+/// that no value has.
+fn Styles.motion_text(mut s: Styles, doc: cyclops.dom.Document, node: u64, merged: u32) -> str {
+    let out = ""
+    let names = s.motion_list(doc, node, "animation-name")
+    let (lasts, waits) = (s.motion_list(doc, node, "animation-duration"), s.motion_list(doc, node, "animation-delay"))
+    let (rounds, states) = (s.motion_list(doc, node, "animation-iteration-count"), s.motion_list(doc, node, "animation-play-state"))
+    for i in 0..names.len() {
+        let name = name_in(names[i])
+        let id = s.words.id(name)
+        if s.frames.lookup(id) is .None { continue }
+        let (last, wait) = (seconds_in(turn(lasts, i)), seconds_in(turn(waits, i)))
+        let state = if turn(states, i) == "paused" { "1" } else { "" }
+        out.push("@\u{1}${name}\u{1}${last}\u{1}${wait}\u{1}${turn(rounds, i)}\u{1}${state}\u{2}")
+    }
+    let wanted = s.motion_list(doc, node, "transition-property")
+    let (lasts, waits) = (s.motion_list(doc, node, "transition-duration"), s.motion_list(doc, node, "transition-delay"))
+    let times: Vec<(f64, f64)> = [(seconds_in(turn(lasts, i)), seconds_in(turn(waits, i))) for i in 0..wanted.len()]
+    if !times.any({ t => t.0 + t.1 > 0.0 }) { return out }
+    for i in 0..wanted.len() { if wanted[i] == "all" { out.push("*\u{1}${times[i].0}\u{1}${times[i].1}\u{2}") } }
+    if s.motions.names.is_empty() { for name in MOVING { s.motions.names.push(s.words.id(name)) } }
+    for k in 0..s.motions.names.len() {
+        let id = s.motions.names[k]
+        let name = s.words.text(id)
+        // The last one in the list that means this property counts.
+        let found: Option<u64> = .None
+        for i in 0..wanted.len() { if wanted[i] == "all" || means(wanted[i], name) { found = .Some(i) } }
+        let .Some(i) = found else { continue }
+        // Of all properties, those that the element says something about, and two that come from above.
+        if wanted[i] == "all" && !(name is "color" | "visibility") && (merged == NONE || s.merged[merged.to_u64()].values.lookup(id) is .None) { continue }
+        let v = s.specified(doc, node, id)
+        out.push("${name}\u{1}${s.words.text(v)}\u{1}${times[i].0}\u{1}${times[i].1}\u{2}")
+    }
+    out
+}
+
+/// `name|value` for all that can change, out of a table alone. What it does not know is left out.
+fn Styles.table_text(mut s: Styles, table: u32) -> str {
+    let out = ""
+    for k in 0..s.motions.names.len() {
+        let id = s.motions.names[k]
+        let name = s.words.text(id)
+        let value = if s.merged[table.to_u64()].values.lookup(id) is .Some(v) { s.words.text(v) } else if is_inherited(name) { continue } else { initial(name) }
+        if value.contains("var(") || value is "inherit" | "unset" | "revert" | "revert-layer" { continue }
+        out.push("${name}\u{1}${if value == "initial" { initial(name) } else { value }}\u{2}")
+    }
+    out
+}
+
+fn Styles.motion_list(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> Vec<str> {
+    let id = s.words.id(name)
+    let v = s.specified(doc, node, id)
+    [part.trim().clone() for part in cyclops.css.split(s.words.text(v), ',')]
+}
+
+/// Lists that are shorter than the names start over.
+fn turn(list: Vec<str>, i: u64) -> str { if list.is_empty() { "" } else { list[i % list.len()].clone() } }
+
+fn seconds_in(text: str) -> f64 {
+    let (digits, scale): (str, f64) = if text.ends_with("ms") { (text[0..text.len() - 2].clone(), 0.001) } else if text.ends_with("s") { (text[0..text.len() - 1].clone(), 1.0) } else { return 0.0 }
+    let n = read_number(digits) ?? return 0.0
+    n * scale
+}
+
+/// Whether `transition-property: said` is about `name`: itself, or a shorthand with it.
+fn means(said: str, name: str) -> bool {
+    if said == name { return true }
+    match said {
+        "inset" => name is "top" | "right" | "bottom" | "left",
+        "gap" => name is "row-gap" | "column-gap",
+        "border-color" | "border-width" | "border-radius" => name.starts_with("border-") && name.ends_with(said[6..said.len()]),
+        "margin" | "padding" | "border" | "background" | "font" | "flex" | "outline" | "border-top" | "border-right" | "border-bottom" | "border-left" => name.starts_with(said) && name[said.len()..name.len()].starts_with("-") && !name.ends_with("-radius"),
+        _ => false,
+    }
+}
+
+const MOVING: [str; 66] = [
+    "opacity", "transform", "translate", "scale", "rotate", "color", "background-color", "visibility", "width", "height"
+    "min-width", "max-width", "min-height", "max-height", "top", "right", "bottom", "left"
+    "margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left"
+    "border-top-color", "border-right-color", "border-bottom-color", "border-left-color"
+    "border-top-width", "border-right-width", "border-bottom-width", "border-left-width"
+    "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "clip-path", "fill", "stroke", "stroke-width", "stroke-dashoffset", "stroke-dasharray"
+    "font-size", "font-weight", "line-height", "letter-spacing", "word-spacing", "text-indent", "text-decoration-color"
+    "outline-color", "outline-width", "outline-offset", "flex-grow", "flex-shrink", "flex-basis", "row-gap", "column-gap"
+    "grid-template-columns", "grid-template-rows", "z-index"
+]
+
+/// `opacity .3s ease-out 1s` or `fadeIn .3s 2 both` as the part that `name` is about.
+fn motion_piece(name: str, plain: str) -> str {
+    let items = cyclops.css.split(plain, ',')
+    // A list of words alone is a value of the property itself.
+    if items.all({ item => cyclops.css.split(item.trim(), ' ').len() < 2 }) { return plain.clone() }
+    let is_transition = name.starts_with("transition-")
+    let out: Vec<str> = []
+    for item in items {
+        let times: Vec<str> = []
+        let (ease, way, fill, state, count, own) = ("ease", "normal", "none", "running", "1", if is_transition { "all" } else { "none" })
+        for word in cyclops.css.split(item.trim(), ' ') {
+            if is_time(word) {
+                times.push(word.clone())
+                continue
+            }
+            match word {
+                "ease" | "linear" | "ease-in" | "ease-out" | "ease-in-out" | "step-start" | "step-end" => ease = word.clone(),
+                "normal" | "reverse" | "alternate" | "alternate-reverse" | "allow-discrete" => way = word.clone(),
+                "forwards" | "backwards" | "both" => fill = word.clone(),
+                "paused" | "running" => state = word.clone(),
+                _ => if word.contains("(") { ease = word.clone() } else if !is_transition && count_of(word).is_some() { count = word.clone() } else { own = word.clone() },
+            }
+        }
+        out.push(if name.ends_with("-duration") { turn_or(times, 0) } else if name.ends_with("-delay") { turn_or(times, 1) } else if name.ends_with("-function") { ease } else if name is "transition-property" | "animation-name" { own } else if name is "transition-behavior" | "animation-direction" { way } else if name == "animation-fill-mode" { fill } else if name == "animation-play-state" { state } else { count })
+    }
+    std.text.join(out, ", ")
+}
+
+fn turn_or(times: Vec<str>, i: u64) -> str { if i < times.len() { times[i].clone() } else { "0s" } }
+
+test "the parts of a shorthand with times" {
+    assert motion_piece("transition-duration", "opacity .3s ease 1s, transform 200ms") == ".3s, 200ms"
+    assert motion_piece("transition-delay", "opacity .3s ease 1s, transform 200ms") == "1s, 0s"
+    assert motion_piece("transition-property", "opacity .3s, 1s ease") == "opacity, all"
+    assert motion_piece("animation-name", "fade 1s 2 both") == "fade"
+    assert motion_piece("animation-iteration-count", "fade 1s 2 both") == "2"
+    assert motion_piece("transition-delay", "2s") == "2s"
+}
+
+test "which properties a transition is about" {
+    assert means("margin", "margin-left") && means("border-color", "border-top-color") && means("inset", "left") && means("border", "border-top-width")
+    assert !means("margin", "max-width") && !means("border", "border-top-left-radius") && !means("top", "border-top-color") && means("background", "background-color")
+    assert seconds_in("250ms") == 0.25 && seconds_in(".5s") == 0.5 && seconds_in("auto") == 0.0
+}
