@@ -42,10 +42,27 @@ host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") ===
 host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
 host.pageSize = () => { if (document.documentElement === null || boxOf(document.documentElement) === undefined) return { width: view.width, height: view.height }; const [width, height] = host.pageExtent(); return { width: Math.max(view.width, Math.round(width)), height: Math.max(view.height, Math.round(height)) }; };
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
-host.scrollPage = (x, y) => { const s = host.pageSize(), nx = limit(x ?? host.scroll.x, s.width - view.width), ny = limit(y ?? host.scroll.y, s.height - view.height); if (nx === host.scroll.x && ny === host.scroll.y) return; host.scroll.x = nx; host.scroll.y = ny; host.setTimer(() => { host.fire(document, "scroll", { bubbles: true }); checkWatchers(); }, 0, false); };
-host.scrollElement = (e, x, y) => { if (e === document.documentElement || e === document.body) { host.scrollPage(x, y); return; } const b = boxOf(e), old = host.scrolled.get(e) ?? [0, 0], nx = Math.max(0, x ?? old[0]), ny = b?.scroll === undefined ? 0 : limit(y ?? old[1], b.scroll - b.height); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); host.setTimer(() => { host.fire(e, "scroll", {}); checkWatchers(); }, 0, false); };
-host.scrollTo = (e) => { const r = host.rectOf(e); for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) { const b = boxOf(p); if (b?.scroll > b?.height && p !== document.documentElement && p !== document.body) { const c = boxAt(e); host.scrollElement(p, undefined, (host.scrolled.get(p)?.[1] ?? 0) + c.y - b.y); } } if (r.top < 0 || r.bottom > view.height) host.scrollPage(undefined, host.scroll.y + r.top - Math.max(0, (view.height - r.height) / 2)); };
-defineScroll("scrollWidth", (e) => e === document.documentElement || e === document.body ? host.pageSize().width : host.flatOf(e).width); defineScroll("scrollHeight", (e) => e === document.documentElement || e === document.body ? host.pageSize().height : boxOf(e)?.scroll ?? host.flatOf(e).height);
+/** What has been scrolled says so once, however often it moved. */
+const moving = new Set();
+const moved = (target) => { if (moving.has(target)) return; moving.add(target); host.setTimer(() => { moving.delete(target); const bubbles = target === document; host.fire(target, "scroll", { bubbles }); checkWatchers(); host.fire(target, "scrollend", { bubbles }); }, 0, false); };
+host.scrollPage = (x, y) => { const s = host.pageSize(), nx = limit(x ?? host.scroll.x, s.width - view.width), ny = limit(y ?? host.scroll.y, s.height - view.height); if (nx === host.scroll.x && ny === host.scroll.y) return; host.scroll.x = nx; host.scroll.y = ny; moved(document); };
+const isPage = (e) => e === document.documentElement || e === document.body;
+/** How large the content of an element is, and how much of it can be seen at once. */
+const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
+const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
+host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+/** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
+const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
+/** Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand. */
+host.reveal = (e, block, inline) => {
+  if (boxOf(e) === undefined) return;
+  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = host.rectOf(e), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
+  const c = host.rectOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
+};
+/** Brings something into view that is not, into the middle. */
+host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > view.height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
+defineScroll("scrollWidth", (e) => isPage(e) ? host.pageSize().width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) ? host.pageSize().height : reachOf(e)?.height ?? 0);
+defineScroll("clientTop", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "top")); defineScroll("clientLeft", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "left"));
 defineScroll("scrollTop", (e) => e === document.documentElement ? host.scroll.y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => e === document.documentElement ? host.scroll.x : host.scrolled.get(e)?.[0] ?? 0, 1);
 defineScroll("clientWidth", (e) => e === document.documentElement ? view.width : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => e === document.documentElement ? view.height : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
 function defineScroll(name, read) { const old = Object.getOwnPropertyDescriptor(window.Element.prototype, name); Object.defineProperty(window.Element.prototype, name, { ...old, get: Object.getOwnPropertyDescriptor({ get [name]() { return Math.round(read(this)); } }, name).get }); }
@@ -64,85 +81,7 @@ host.visibleText = (root) => {
   return out.replace(/\t+(?=\n|$)/g, "").replace(/^\n+|\n+$/g, "");
 };
 
-// Ranges and the selection
-
-const sizeOf = (n) => host.kind(n) === TEXT || host.kind(n) === 8 ? host.data(n).length : host.children(n).length;
-const indexOf = (n) => { let i = 0; while ((n = host.prev(n)) !== null) i++; return i; };
-const compare = (a, i, b, j) => { if (a === b) return Math.sign(i - j); if (host.holds(a, b)) { let c = b; while (host.parent(c) !== a) c = host.parent(c); return indexOf(c) < i ? 1 : -1; } if (host.holds(b, a)) return -compare(b, j, a, i); return host.compare(a, b) ?? -1; };
-class AbstractRange { constructor() { throw new TypeError("Illegal constructor"); } } platform(AbstractRange);
-class Range {
-  #a; #i = 0; #b; #j = 0;
-  constructor(doc = document) { this.#a = this.#b = host.isNode(doc) ? doc : document; }
-  get startContainer() { return this.#a; } get startOffset() { return this.#i; } get endContainer() { return this.#b; } get endOffset() { return this.#j; } get collapsed() { return this.#a === this.#b && this.#i === this.#j; } get commonAncestorContainer() { let n = this.#a; while (!host.holds(n, this.#b)) n = host.parent(n); return n; }
-  #check(n, i) { if (!host.isNode(n)) throw new TypeError("parameter 1 is not of type 'Node'."); if (host.kind(n) === 10) throw fault("InvalidNodeTypeError", "The node provided is of type '" + n.nodeName + "'."); if (i > sizeOf(n)) throw fault("IndexSizeError", `The offset ${i} is larger than the node's length (${sizeOf(n)}).`); }
-  setStart(n, i) { i = i >>> 0; this.#check(n, i); this.#a = n; this.#i = i; if (host.rootOf(n) !== host.rootOf(this.#b) || compare(n, i, this.#b, this.#j) > 0) { this.#b = n; this.#j = i; } } setEnd(n, i) { i = i >>> 0; this.#check(n, i); this.#b = n; this.#j = i; if (host.rootOf(n) !== host.rootOf(this.#a) || compare(this.#a, this.#i, n, i) > 0) { this.#a = n; this.#i = i; } }
-  #up(n) { const p = host.isNode(n) ? host.parent(n) : null; if (p === null) throw fault("InvalidNodeTypeError", "the given Node has no parent."); return p; }
-  setStartBefore(n) { this.setStart(this.#up(n), indexOf(n)); } setStartAfter(n) { this.setStart(this.#up(n), indexOf(n) + 1); } setEndBefore(n) { this.setEnd(this.#up(n), indexOf(n)); } setEndAfter(n) { this.setEnd(this.#up(n), indexOf(n) + 1); } collapse(toStart = false) { if (toStart) { this.#b = this.#a; this.#j = this.#i; } else { this.#a = this.#b; this.#i = this.#j; } } selectNode(n) { const p = this.#up(n), i = indexOf(n); this.setStart(p, i); this.setEnd(p, i + 1); } selectNodeContents(n) { this.#check(n, 0); this.setStart(n, 0); this.setEnd(n, sizeOf(n)); }
-  compareBoundaryPoints(how, r) { const [a, i] = how === 0 || how === 3 ? [r.startContainer, r.startOffset] : [r.endContainer, r.endOffset], [b, j] = how === 0 || how === 1 ? [this.#a, this.#i] : [this.#b, this.#j]; return how === 0 ? compare(this.#a, this.#i, r.startContainer, r.startOffset) : how === 1 ? compare(this.#b, this.#j, r.startContainer, r.startOffset) : how === 2 ? compare(this.#b, this.#j, r.endContainer, r.endOffset) : compare(this.#a, this.#i, r.endContainer, r.endOffset); }
-  comparePoint(n, i) { return compare(n, i, this.#a, this.#i) < 0 ? -1 : compare(n, i, this.#b, this.#j) > 0 ? 1 : 0; } isPointInRange(n, i) { return host.rootOf(n) === host.rootOf(this.#a) && this.comparePoint(n, i) === 0; } intersectsNode(n) { const p = host.parent(n); if (p === null) return true; const i = indexOf(n); return compare(p, i, this.#b, this.#j) < 0 && compare(p, i + 1, this.#a, this.#i) > 0; }
-  cloneRange() { const r = new Range(); r.setStart(this.#a, this.#i); r.setEnd(this.#b, this.#j); return r; } detach() {}
-  /** Goes over what is inside; `take` also removes it from the page. */
-  #copy(take) {
-    const f = host.ownerOf(this.#a).createDocumentFragment(); if (this.collapsed) return f;
-    const a = this.#a, b = this.#b, i = this.#i, j = this.#j, common = this.commonAncestorContainer;
-    if (take) { let n = a; if (!host.holds(a, b)) { while (host.parent(n) !== common) n = host.parent(n); this.#a = this.#b = common; this.#i = this.#j = indexOf(n) + 1; } else { this.#b = a; this.#j = i; } }
-    const part = (n, into) => { // the part of `n` that is inside goes into `into`
-      const s = compare(n, 0, a, i) >= 0 || (n !== a && !host.holds(n, a)), e = compare(n, sizeOf(n), b, j) <= 0;
-      if (host.kind(n) === TEXT || host.kind(n) === 8) { const from = n === a ? i : 0, to = n === b ? j : sizeOf(n), whole = from === 0 && to === sizeOf(n); if (whole && take && n !== a && n !== b) { into.appendChild(n); return; } const c = n.cloneNode(); host.setData(c, host.data(n).slice(from, to)); into.appendChild(c); if (take) host.setText(n, host.data(n).slice(0, from) + host.data(n).slice(to)); return; }
-      const inside = (n !== a || i === 0) && !host.holds(n, a) && !host.holds(n, b);
-      if (inside) { into.appendChild(take ? n : n.cloneNode(true)); return; }
-      const c = n.cloneNode(); into.appendChild(c); parts(n, c);
-    };
-    const parts = (n, into) => { host.children(n).forEach((c, k) => { const before = n === a && k < i || (n !== a && host.holds(n, a) && !host.holds(c, a) && host.compare(c, a) < 0), after = n === b && k >= j || (n !== b && host.holds(n, b) && !host.holds(c, b) && host.compare(c, b) > 0); if (!before && !after) part(c, into); }); };
-    if (host.kind(common) === TEXT) part(common, f); else parts(common, f);
-    return f;
-  }
-  cloneContents() { return this.#copy(false); } extractContents() { return this.#copy(true); } deleteContents() { this.#copy(true); }
-  insertNode(n) { let at = this.#a, before; if (host.kind(at) === TEXT) { before = this.#i === 0 ? at : this.#i >= sizeOf(at) ? host.next(at) : at.splitText(this.#i); at = host.parent(before ?? this.#a); } else before = host.children(at)[this.#i] ?? null; const wasEmpty = this.collapsed, count = host.kind(n) === 11 ? host.children(n).length : 1; at.insertBefore(n, before); if (wasEmpty) this.setEnd(at, (before === null ? sizeOf(at) : indexOf(before))); } surroundContents(n) { const f = this.extractContents(); n.replaceChildren(); this.insertNode(n); n.appendChild(f); this.selectNode(n); } createContextualFragment(html) { const f = host.fragmentOf(String(html), host.kind(this.#a) === ELEMENT ? this.#a : host.parentElement(this.#a) ?? document.body); for (const s of host.query(f, "script", true)) host.started.drop(s); return f; }
-  toString() { let out = ""; const walk = (n) => { if (host.kind(n) === TEXT) { if (this.intersectsNode(n)) out += host.data(n).slice(n === this.#a ? this.#i : 0, n === this.#b ? this.#j : undefined); } else for (const c of host.children(n)) walk(c); }; walk(this.commonAncestorContainer); return out; }
-  getClientRects() { layout(); const out = [], common = this.commonAncestorContainer, walk = (n) => { if (host.kind(n) === TEXT) { if (n !== common && !this.intersectsNode(n)) return; const a = n === this.#a ? this.#i : 0, b = n === this.#b ? this.#j : Infinity; for (const t of spotsAt(n)) { const from = Math.max(a, t.at) - t.at, to = Math.min(b, t.at + t.length) - t.at; if (to < from || (to === from && !this.collapsed)) continue; const each = t.width / Math.max(1, t.length); out.push(seenAt(n, t.x + from * each, t.y, (to - from) * each, t.height)); } } else for (const c of host.children(n)) { if (n === common && (n === this.#a && indexOf(c) < this.#i || n === this.#b && indexOf(c) >= this.#j)) continue; if (host.kind(c) === ELEMENT && !host.holds(c, this.#a) && !host.holds(c, this.#b) && host.hasBox(c) && this.intersectsNode(c)) out.push(host.rectOf(c)); else walk(c); } }; walk(common); return out; }
-  getBoundingClientRect() { const all = this.getClientRects(); if (all.length === 0) return new DOMRect(); const x = Math.min(...all.map((r) => r.left)), y = Math.min(...all.map((r) => r.top)); return new DOMRect(x, y, Math.max(...all.map((r) => r.right)) - x, Math.max(...all.map((r) => r.bottom)) - y); }
-}
-platform(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
-class StaticRange { constructor(i) { Object.assign(this, i); } } platform(StaticRange);
-class CaretPosition { constructor(n, i) { this.offsetNode = n; this.offset = i; } getClientRect() { const r = new Range(); r.setStart(this.offsetNode, this.offset); r.collapse(true); return r.getClientRects()[0] ?? null; } } platform(CaretPosition);
-const textsIn = (e, out = []) => { for (const c of childrenOf(e)) if (host.kind(c) === TEXT) out.push(c); else textsIn(c, out); return out; };
-const caretAt = (x, y) => { const e = host.elementsAt(document, x, y)[0]; if (e === undefined) return null; const [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); let best = null; for (const n of textsIn(e)) for (const t of spotsAt(n)) { const dy = py < t.y ? t.y - py : py > t.y + t.height ? py - t.y - t.height : 0, dx = px < t.x ? t.x - px : px > t.x + t.width ? px - t.x - t.width : 0, d = dy * 1000 + dx; if (best === null || d < best[0]) best = [d, n, t.at + Math.min(t.length, Math.max(0, Math.round((px - t.x) / Math.max(t.width / Math.max(1, t.length), 0.01))))]; } return best === null ? [e, 0] : [best[1], Math.min(best[2], sizeOf(best[1]))]; };
-def(window.Document.prototype, { caretPositionFromPoint(x, y) { const c = caretAt(+x, +y); return c === null ? null : new CaretPosition(c[0], c[1]); }, caretRangeFromPoint(x = 0, y = 0) { const c = caretAt(+x, +y); if (c === null) return null; const r = new Range(); r.setStart(c[0], c[1]); r.collapse(true); return r; } });
-class Selection {
-  #r = null; #back = false;
-  constructor(key) { if (key !== RECT) throw new TypeError("Illegal constructor"); }
-  get rangeCount() { return this.#r === null ? 0 : 1; } get anchorNode() { return this.#r === null ? null : this.#back ? this.#r.endContainer : this.#r.startContainer; } get anchorOffset() { return this.#r === null ? 0 : this.#back ? this.#r.endOffset : this.#r.startOffset; } get focusNode() { return this.#r === null ? null : this.#back ? this.#r.startContainer : this.#r.endContainer; } get focusOffset() { return this.#r === null ? 0 : this.#back ? this.#r.startOffset : this.#r.endOffset; } get isCollapsed() { return this.#r === null || this.#r.collapsed; } get type() { return this.#r === null ? "None" : this.#r.collapsed ? "Caret" : "Range"; }
-  #set(r, back = false) { this.#r = r; this.#back = back; host.setTimer(() => host.fire(document, "selectionchange", {}), 0, false); }
-  getRangeAt(i) { if (this.#r === null || i !== 0) throw fault("IndexSizeError", `${i} is not a valid index.`); return this.#r; } addRange(r) { if (this.#r === null) this.#set(r); } removeRange(r) { if (r === this.#r) this.#set(null); } removeAllRanges() { if (this.#r !== null) this.#set(null); } empty() { this.removeAllRanges(); }
-  collapse(n, i = 0) { if (n === null) { this.removeAllRanges(); return; } const r = new Range(); r.setStart(n, i); r.collapse(true); this.#set(r); } setPosition(n, i = 0) { this.collapse(n, i); } collapseToStart() { const r = this.getRangeAt(0).cloneRange(); r.collapse(true); this.#set(r); } collapseToEnd() { const r = this.getRangeAt(0).cloneRange(); r.collapse(false); this.#set(r); }
-  selectAllChildren(n) { const r = new Range(); r.selectNodeContents(n); this.#set(r); } extend(n, i = 0) { this.setBaseAndExtent(this.anchorNode, this.anchorOffset, n, i); } setBaseAndExtent(a, i, b, j) { const r = new Range(), back = compare(a, i, b, j) > 0; if (back) { r.setStart(b, j); r.setEnd(a, i); } else { r.setStart(a, i); r.setEnd(b, j); } this.#set(r, back); }
-  containsNode(n, partly = false) { return this.#r !== null && this.#r.intersectsNode(n) && (partly || compare(host.parent(n), indexOf(n), this.#r.startContainer, this.#r.startOffset) >= 0 && compare(host.parent(n), indexOf(n) + 1, this.#r.endContainer, this.#r.endOffset) <= 0); } deleteFromDocument() { this.#r?.deleteContents(); } modify() {} toString() { return this.#r === null ? "" : this.#r.toString(); }
-}
-platform(Selection);
-const selection = new Selection(RECT);
-def(window, { getSelection() { return selection; } });
-
-// Walking through a tree
-
-const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024 };
-expose({ NodeFilter });
-class TreeWalker {
-  constructor(key, root, what, filter) { if (key !== RECT) throw new TypeError("Illegal constructor"); this.root = root; this.whatToShow = what; this.filter = filter; this.currentNode = root; }
-  #ask(n) { if (((1 << (host.kind(n) - 1)) & this.whatToShow) === 0) return 3; const f = this.filter; return f === null ? 1 : typeof f === "function" ? call(f, undefined, n) : f.acceptNode(n); }
-  #child(first) { let n = first ? host.first(this.currentNode) : host.last(this.currentNode); const step = first ? host.next : host.prev; while (n !== null) { const r = this.#ask(n); if (r === 1) return this.currentNode = n; if (r === 3) { const c = first ? host.first(n) : host.last(n); if (c !== null) { n = c; continue; } } while (n !== null) { const s = step(n); if (s !== null) { n = s; break; } const p = host.parent(n); if (p === null || p === this.root || p === this.currentNode) return null; n = p; } } return null; }
-  firstChild() { return this.#child(true); } lastChild() { return this.#child(false); }
-  #sibling(fwd) { let n = this.currentNode; if (n === this.root) return null; const step = fwd ? host.next : host.prev; for (;;) { let s = step(n); while (s !== null) { n = s; const r = this.#ask(n); if (r === 1) return this.currentNode = n; s = fwd ? host.first(n) : host.last(n); if (r === 2 || s === null) s = step(n); } n = host.parent(n); if (n === null || n === this.root || this.#ask(n) === 1) return null; } }
-  nextSibling() { return this.#sibling(true); } previousSibling() { return this.#sibling(false); } parentNode() { let n = this.currentNode; while (n !== null && n !== this.root) { n = host.parent(n); if (n !== null && this.#ask(n) === 1) return this.currentNode = n; } return null; }
-  nextNode() { let n = this.currentNode, r = 1; for (;;) { while (r !== 2 && host.first(n) !== null) { n = host.first(n); r = this.#ask(n); if (r === 1) return this.currentNode = n; } let t = n; for (;;) { if (t === this.root) return null; const s = host.next(t); if (s !== null) { n = s; break; } t = host.parent(t); if (t === null) return null; } r = this.#ask(n); if (r === 1) return this.currentNode = n; } }
-  previousNode() { let n = this.currentNode; while (n !== this.root) { let s = host.prev(n); while (s !== null) { n = s; let r = this.#ask(n); while (r !== 2 && host.last(n) !== null) { n = host.last(n); r = this.#ask(n); } if (r === 1) return this.currentNode = n; s = host.prev(n); } if (n === this.root || host.parent(n) === null) return null; n = host.parent(n); if (this.#ask(n) === 1) return this.currentNode = n; } return null; }
-}
-platform(TreeWalker);
-class NodeIterator { #w; #before = true; constructor(key, root, what, filter) { this.#w = new TreeWalker(key, root, what, filter); this.referenceNode = root; } get root() { return this.#w.root; } get whatToShow() { return this.#w.whatToShow; } get filter() { return this.#w.filter; } get pointerBeforeReferenceNode() { return this.#before; } #ok(n) { const f = this.filter; return ((1 << (host.kind(n) - 1)) & this.whatToShow) !== 0 && (f === null || (typeof f === "function" ? call(f, undefined, n) : f.acceptNode(n)) === 1); }
-  nextNode() { let n = this.referenceNode; for (;;) { if (this.#before) this.#before = false; else { let t = host.first(n); while (t === null && n !== null) { if (n === this.root) return null; t = host.next(n); if (t === null) n = host.parent(n); } if (t === null) return null; n = t; } if (this.#ok(n)) return this.referenceNode = n; } } previousNode() { let n = this.referenceNode; for (;;) { if (!this.#before) this.#before = true; else { if (n === this.root) return null; let t = host.prev(n); if (t === null) t = host.parent(n); else while (host.last(t) !== null) t = host.last(t); if (t === null) return null; n = t; } if (this.#ok(n)) return this.referenceNode = n; } } detach() {} }
-platform(NodeIterator);
-const forWalk = (root, what, filter) => { if (!host.isNode(root)) throw new TypeError("parameter 1 is not of type 'Node'."); return [RECT, root, what === undefined || what === null ? 0xffffffff : what >>> 0, filter ?? null]; };
-host.walker = (...a) => new TreeWalker(...forWalk(...a)); host.nodeIterator = (...a) => new NodeIterator(...forWalk(...a));
+window.DOMRect ??= DOMRect; Object.assign(host, { layOut: layout, spotsOf: spotsAt, seenRect: seenAt });
 
 // Observers of size and place
 

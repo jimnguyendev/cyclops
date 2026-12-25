@@ -5,13 +5,13 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
-        ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent)
+        ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt)
         ("isInherited", .Inherits), ("initialOf", .Initial)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
     ]
@@ -37,6 +37,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
             let selectors = vm.to_utf8(d)?
             if vm.layout.styles.add_rule(index, rule, layer, selectors) { vm.document.style_is_matched = true }
+            vm.document.watched = vm.layout.styles.watched
             return .Undefined
         },
         // name, numbers of the first and the last frame
@@ -183,6 +184,10 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
         .FontSize => {
             let size = vm.layout.styles.text_size(vm.document, node)
             vm.needs() ?? .Number(size)
+        },
+        .ExtentAt => {
+            let .Some(size) = vm.layout.extent_in(vm.document, node) else { return .Undefined }
+            return vm.array([.Number(size.0), .Number(size.1)])
         },
         .BoxAt => {
             let .Some((r, scroll)) = vm.layout.box_of(node) else { return .Undefined }

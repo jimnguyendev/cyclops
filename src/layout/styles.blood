@@ -97,13 +97,15 @@ pub struct Styles {
     root_size_at: u64
     /// The sizes of images that were loaded.
     images: Map<u64, (f64, f64)>
+    /// What of `:hover` and its like the sheets ask for.
+    pub watched: u32
     pub view: (f64, f64)
 }
 
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0)
+        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0
     }
 }
 
@@ -127,19 +129,30 @@ fn put(mut map: Map<str, Vec<u32>>, move key: str, item: u32) {
     map.insert(move key, move list)
 }
 
-/// Adds rule number `rule`. Selectors that cannot be read are left out. Answers whether one of them
+/// Adds rule number `rule`, if all its selectors can be read. Answers whether one of them
 /// looks at `style` attributes.
 pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str) -> bool {
     let reads_style = selectors.contains("[style")
     while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
+    // One that cannot be read spoils the whole rule.
+    let ready: Vec<(cyclops.css.Selector, str, bool)> = []
+    let across: Vec<str> = []
     for part in cyclops.css.split(selectors, ',') {
-        if s.add_across(index, rule, layer, part) { continue }
+        if part.contains("::part(") || part.contains("::slotted(") {
+            across.push(part.clone())
+            continue
+        }
         let (plain, pseudo) = without_pseudo(part)
+        if !pseudo.is_empty() && !cyclops.css.is_known_element(pseudo) { return reads_style }
         // Alone, it is about an element outside the tree. In `:host([open]) p` it says where `p` stands.
         let is_host = is_host_only(plain)
         if is_host { plain = if plain == ":host" { "*" } else { plain[6..plain.len() - 1].clone() } }
         let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(plain)
-        let selector = match move parsed { .Ok(good) => good, .Err(_) => continue }
+        match move parsed { .Ok(good) => ready.push((good, pseudo, is_host)), .Err(_) => return reads_style }
+    }
+    for part in across { let _ = s.add_across(index, rule, layer, part) }
+    for (selector, pseudo, is_host) in move ready {
+        s.watched |= selector.moods()
         let far = selector.looks_around()
         let weight = selector.weight() + (if pseudo.is_empty() { 0 } else { 1 })
         let key = selector.key()
@@ -167,7 +180,7 @@ fn is_host_only(text: str) -> bool {
 }
 
 /// Adds a rule with `::slotted(...)` or `::part(...)`, and answers whether it was one. Nothing may
-/// follow these but words like `:hover`, which hold for nobody here.
+/// follow these but words like `:hover`, and such rules are left out.
 fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str) -> bool {
     let is_part = text.contains("::part(")
     let mark = if is_part { "::part(" } else { "::slotted(" }

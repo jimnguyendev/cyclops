@@ -12,12 +12,15 @@ pub enum AttrTest { Exists, Equals, Prefix, Suffix, Contains, Word, Dash }
 
 pub enum Simple {
     Any,
-    Tag(str),
+    /// The name as it is written, and in small letters for the elements of HTML.
+    Tag(str, str),
     Id(str),
     Class(str),
-    Attr { name: str, op: AttrTest, value: str, any_case: bool },
-    /// `:nth-child(2n+1)` and its relatives: every `step`th from `start`.
-    Nth { step: i64, start: i64, from_end: bool, same_type: bool },
+    /// `low` is the name in small letters. `has_any_space` stands for `[*|name]`, whatever is in front.
+    Attr { name: str, low: str, op: AttrTest, value: str, case: Case, has_any_space: bool },
+    /// `:nth-child(2n+1)` and its relatives: every `step`th from `start`. `of` is the place in
+    /// `Selector.inner` of those that count, or `NIL` for all.
+    Nth { step: i64, start: i64, from_end: bool, same_type: bool, of: u64 },
     /// `:is(...)` and `:not(...)`, by place in `Selector.inner`.
     Is(u64),
     /// Like `Is`, but counts for nothing when rules are compared.
@@ -26,6 +29,8 @@ pub enum Simple {
     Has(u64),
     Root,
     Scope,
+    /// The element that `:has(...)` is asked about.
+    Anchor,
     Empty,
     Checked,
     Disabled,
@@ -37,11 +42,37 @@ pub enum Simple {
     Link,
     PlaceholderShown,
     Defined,
+    Open,
+    Default,
+    Indeterminate,
+    /// `:lang(de, "*-CH")`
+    Lang(Vec<str>),
+    /// `:dir(rtl)`
+    Dir(bool),
+    /// What only the page knows, like `:hover`, `:focus` and `:invalid`, see `Document.set_mood`.
+    Mood(u32),
     /// `:host` and `:host(...)`: the element that holds the shadow tree, by place in `Selector.inner`.
     /// Only the way up out of the tree leads there, see `Selector.matches_host`.
     Host(u64),
-    /// `:hover`, `:focus` and others that hold for nothing without a user at the screen.
+    /// `::before` and its like, which are no elements that a script could get.
+    Beside,
+    /// Holds for nothing here, like `:visited` or anything about a playing film.
     Never,
+}
+
+/// How a value is compared: letter by letter, unless there is an `i`. `Usual`: some attributes of HTML
+/// are kinder, and `[type=TEXT]` finds `text`. `Exact` is what an `s` asks for.
+@derive(Copy, Eq)
+pub enum Case { Plain, Exact, Any, Usual }
+
+/// What `:hover` and others are called in a set of them.
+pub fn mood(name: str) -> u32 {
+    match name {
+        "hover" => 1, "active" => 2, "focus" => 4, "focus-within" => 8, "focus-visible" => 16, "target" => 32, "indeterminate" => 64, "modal" => 128, "popover-open" => 256
+        "valid" => 512, "invalid" => 1024, "in-range" => 2048, "out-of-range" => 4096, "user-valid" => 8192, "user-invalid" => 16384, "undefined" => 32768, "raised" => 65536
+        "validity" => 32256,
+        _ => 0,
+    }
 }
 
 pub struct Compound { pub simples: Vec<Simple>, pub link: Combinator }
@@ -50,7 +81,8 @@ pub struct Compound { pub simples: Vec<Simple>, pub link: Combinator }
 pub struct Selector {
     pub alternatives: Vec<Vec<Compound>>
     pub inner: Vec<Selector>
-    /// Set for `:has(> a)`: how the first compound is joined to the element itself.
+    /// Set for `:has(> a)`: how the first compound is joined to the element itself, which is the
+    /// compound before it.
     pub starts: Vec<Combinator>
 }
 
@@ -59,19 +91,35 @@ pub struct BadSelector { pub at: u64 }
 
 pub fn parse(s: str) -> Selector fails { BadSelector } {
     let at: u64 = 0
-    let sel = list(s, mut at, false, 0)?
-    if at < s.len() { fail BadSelector { at } }
+    let text = if s.contains("/*") { bare(s) } else { s.clone() }
+    let sel = list(text, mut at, false, 0)?
+    if at < text.len() { fail BadSelector { at } }
     sel
+}
+
+/// Without comments, unless there are quotes, which may hold what only looks like one.
+fn bare(s: str) -> str {
+    if s.contains("\"") || s.contains("'") { return s.clone() }
+    let out = ""
+    let rest = s.clone()
+    while rest.contains("/*") {
+        let from = rest.find("/*") ?? 0
+        out.push(rest[0..from])
+        let to = rest.find_from("*/", from + 2) ?? return out
+        rest = rest[to + 2..rest.len()].clone()
+    }
+    out.push(rest)
+    out
 }
 
 /// Reads up to the end or an unmatched `)`.
 fn list(s: str, mut at: u64, relative: bool, depth: u64) -> Selector fails { BadSelector } {
-    if depth > 20 { fail BadSelector { at } }
+    if depth % HAS > 20 { fail BadSelector { at } }
     let sel = Selector { alternatives: [], inner: [], starts: [] }
     let compounds: Vec<Compound> = []
     let link: Combinator = .Descendant
     at = skip_spaces(s, at)
-    if relative { sel.starts.push(combinator(s, mut at) ?? .Descendant) }
+    if relative { link = sel.start(mut compounds, combinator(s, mut at)) }
     while true {
         let simples = compound(s, mut at, mut sel, depth)?
         compounds.push(Compound { simples, link })
@@ -84,15 +132,26 @@ fn list(s: str, mut at: u64, relative: bool, depth: u64) -> Selector fails { Bad
             sel.alternatives.push(std.mem.take(mut compounds))
             at = skip_spaces(s, next + 1)
             link = .Descendant
-            if relative { sel.starts.push(combinator(s, mut at) ?? .Descendant) }
+            if relative { link = sel.start(mut compounds, combinator(s, mut at)) }
             continue
         }
+        for simple in compounds[compounds.len() - 1].simples { if simple is .Beside { fail BadSelector { at: next } } }
         let spaced = next > at
         at = next
         link = if combinator(s, mut at) is .Some(found) { found } else if spaced { .Descendant } else { fail BadSelector { at } }
     }
     sel.alternatives.push(move compounds)
     sel
+}
+
+/// Added to the depth inside of `:has`, where another one is not allowed.
+const HAS: u64 = 1000
+
+fn Selector.start(mut sel: Selector, mut compounds: Vec<Compound>, found: Option<Combinator>) -> Combinator {
+    let link = found ?? .Descendant
+    sel.starts.push(link)
+    compounds.push(Compound { simples: [.Anchor], link: .Descendant })
+    link
 }
 
 fn combinator(s: str, mut at: u64) -> Option<Combinator> {
@@ -104,13 +163,29 @@ fn combinator(s: str, mut at: u64) -> Option<Combinator> {
 
 fn compound(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Vec<Simple> fails { BadSelector } {
     let simples: Vec<Simple> = []
+    let is_beside = false // behind a pseudo-element
+    if at < s.len() && s.byte(at) == '|' {
+        // `|a`: an element of no language at all.
+        at += 1
+        simples.push(.Never)
+        if at < s.len() && s.byte(at) == '*' { at += 1 } else { let _ = ident(s, mut at)? }
+    }
     while at < s.len() {
         let c = s.byte(at)
+        if is_beside && c != ':' && !(c is ' ' | ',' | ')' | '\n' | '\t' | '\r' | 12) { fail BadSelector { at } }
         if c == '*' {
-            simples.push(.Any)
+            if !simples.is_empty() { fail BadSelector { at } }
             at += 1
-            // `*|a` and `svg|a`: names are not kept by language here.
-            if at < s.len() && s.byte(at) == '|' && !(at + 1 < s.len() && s.byte(at + 1) == '=') { at += 1 }
+            // `*|a`: of any language, as without it.
+            if at < s.len() && s.byte(at) == '|' {
+                at += 1
+                if at < s.len() && s.byte(at) == '*' { at += 1 } else {
+                    let name = ident(s, mut at)?
+                    simples.push(.Tag(name.clone(), cyclops.html.lower(name)))
+                    continue
+                }
+            }
+            simples.push(.Any)
         } else if c == '#' || c == '.' {
             at += 1
             let name = ident(s, mut at)?
@@ -120,52 +195,120 @@ fn compound(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Vec<Simple> f
             simples.push(attribute(s, mut at)?)
         } else if c == ':' {
             at += 1
-            simples.push(pseudo(s, mut at, mut sel, depth)?)
+            if at < s.len() && s.byte(at) == ':' { is_beside = true }
+            simples.push(if is_beside { beside(s, mut at)? } else { pseudo(s, mut at, mut sel, depth)? })
         } else if is_ident(c) || c == '\\' {
             if !simples.is_empty() { fail BadSelector { at } }
-            simples.push(.Tag(ident(s, mut at)?))
+            let name = ident(s, mut at)?
+            simples.push(.Tag(name.clone(), cyclops.html.lower(name)))
         } else { break }
     }
     if simples.is_empty() { fail BadSelector { at } }
     simples
 }
 
+/// A pseudo-element, or what follows it and tells more about it.
+fn beside(s: str, mut at: u64) -> Simple fails { BadSelector } {
+    let from = at
+    let is_element = s.byte(at) == ':'
+    if is_element { at += 1 }
+    let name = cyclops.html.lower(ident(s, mut at)?)
+    if at < s.len() && s.byte(at) == '(' { at = closing(s, at) ?? fail BadSelector { at } }
+    if is_element && !is_known_element(name) { fail BadSelector { at: from } }
+    .Beside
+}
+
+pub fn is_known_element(name: str) -> bool {
+    match name {
+        "before" | "after" | "first-line" | "first-letter" | "marker" | "placeholder" | "selection" | "backdrop" | "file-selector-button" | "cue" | "part" | "slotted" => true,
+        "highlight" | "target-text" | "search-text" | "spelling-error" | "grammar-error" | "details-content" | "picker" | "picker-icon" | "checkmark" | "column" => true,
+        "scroll-marker" | "scroll-marker-group" | "scroll-button" => true,
+        _ => name.starts_with("-webkit-") || name.starts_with("view-transition"),
+    }
+}
+
+/// Behind the bracket that closes the one at `at`.
+fn closing(s: str, at: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let i = at
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' { i += 1 } else if quote != 0 { if c == quote { quote = 0 } } else if c is '"' | '\'' { quote = c } else if c is '(' | '[' { depth += 1 } else if c is ')' | ']' {
+            depth -= 1
+            if depth == 0 { return .Some(i + 1) }
+        }
+        i += 1
+    }
+    .None
+}
+
 fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { BadSelector } {
     let from = at
-    if at < s.len() && s.byte(at) == ':' {
-        // `::before` is no element a script could get.
-        at += 1
-        let _ = ident(s, mut at)?
-        return .Never
-    }
     let name = cyclops.html.lower(ident(s, mut at)?)
     if at < s.len() && s.byte(at) == '(' {
         at += 1
-        if name is "is" | "where" | "not" | "matches" | "-webkit-any" | "has" | "host" {
-            let inner = list(s, mut at, name == "has", depth + 1)?
-            if at >= s.len() { fail BadSelector { at } }
-            at += 1
+        if name is "is" | "where" | "matches" | "-webkit-any" {
+            // What cannot be read in there is left out, and the rest still counts.
+            let end = closing(s, at - 1) ?? s.len() + 1
+            let all = Selector { alternatives: [], inner: [], starts: [] }
+            for part in split(s[at..end - 1].clone(), ',') {
+                let i: u64 = 0
+                let one: Result<Selector, BadSelector> = try list(part, mut i, false, depth + 1)
+                if move one is .Ok(good) && i >= part.len() {
+                    all.inner.push(move good)
+                    all.alternatives.push([Compound { simples: [.Is(all.inner.len() - 1)], link: .Descendant }])
+                }
+            }
+            at = std.num.min(end, s.len())
+            sel.inner.push(move all)
+            let i = sel.inner.len() - 1
+            return if name == "where" { .Where(i) } else { .Is(i) }
+        }
+        if name is "not" | "has" | "host" {
+            if name == "has" && depth >= HAS { fail BadSelector { at: from } }
+            let inner = list(s, mut at, name == "has", depth + (if name == "has" { HAS } else { 1 }))?
+            // At the end of the text everything is closed by itself.
+            if at < s.len() { at += 1 }
             sel.inner.push(move inner)
             let i = sel.inner.len() - 1
-            return match name { "not" => .Not(i), "has" => .Has(i), "where" => .Where(i), "host" => .Host(i), _ => .Is(i) }
+            return match name { "not" => .Not(i), "has" => .Has(i), _ => .Host(i) }
         }
-        let end = s.find_from(")", at) ?? fail BadSelector { at }
-        let inside = cyclops.html.lower(s[at..end]).trim().clone()
-        at = end + 1
-        if name is "lang" | "dir" | "host-context" | "slotted" | "part" { return .Never }
+        let end = closing(s, at - 1) ?? s.len() + 1
+        let inside = s[at..end - 1].trim().clone()
+        at = std.num.min(end, s.len())
+        if name == "lang" {
+            let ranges: Vec<str> = []
+            for part in split(inside, ',') { ranges.push(cyclops.html.lower(part.trim().replace("\"", "").replace("'", "").replace("\\", ""))) }
+            if inside.is_empty() { fail BadSelector { at: from } }
+            return .Lang(ranges)
+        }
+        if name == "dir" {
+            if inside.is_empty() { fail BadSelector { at: from } }
+            return match cyclops.html.lower(inside) { "rtl" => .Dir(true), "ltr" => .Dir(false), _ => .Never }
+        }
+        if name is "host-context" | "state" | "active-view-transition-type" { return .Never }
         if !(name is "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type") { fail BadSelector { at: from } }
-        let (step, start) = every(inside) ?? fail BadSelector { at: from }
-        return .Nth { step, start, from_end: name.contains("last"), same_type: name.contains("type") }
+        let of = cyclops.dom.NIL
+        let low = cyclops.html.lower(inside)
+        if name.ends_with("child") && low.contains(" of ") {
+            let middle = low.find(" of ") ?? 0
+            sel.inner.push(parse(inside[middle + 4..inside.len()].clone())?)
+            of = sel.inner.len() - 1
+            low = low[0..middle].clone()
+        }
+        let (step, start) = every(low.trim().clone()) ?? fail BadSelector { at: from }
+        return .Nth { step, start, from_end: name.contains("last"), same_type: name.contains("type"), of }
     }
     match name {
-        "first-child" => .Nth { step: 0, start: 1, from_end: false, same_type: false },
-        "last-child" => .Nth { step: 0, start: 1, from_end: true, same_type: false },
-        "first-of-type" => .Nth { step: 0, start: 1, from_end: false, same_type: true },
-        "last-of-type" => .Nth { step: 0, start: 1, from_end: true, same_type: true },
+        "first-child" => .Nth { step: 0, start: 1, from_end: false, same_type: false, of: cyclops.dom.NIL },
+        "last-child" => .Nth { step: 0, start: 1, from_end: true, same_type: false, of: cyclops.dom.NIL },
+        "first-of-type" => .Nth { step: 0, start: 1, from_end: false, same_type: true, of: cyclops.dom.NIL },
+        "last-of-type" => .Nth { step: 0, start: 1, from_end: true, same_type: true, of: cyclops.dom.NIL },
         "only-child" | "only-of-type" => {
             // Both first and last: written as one inner selector.
             let same_type = name == "only-of-type"
-            let both: Vec<Simple> = [.Nth { step: 0, start: 1, from_end: false, same_type }, .Nth { step: 0, start: 1, from_end: true, same_type }]
+            let both: Vec<Simple> = [.Nth { step: 0, start: 1, from_end: false, same_type, of: cyclops.dom.NIL }, .Nth { step: 0, start: 1, from_end: true, same_type, of: cyclops.dom.NIL }]
             sel.inner.push(Selector { alternatives: [[Compound { simples: both, link: .Descendant }]], inner: [], starts: [] })
             .Is(sel.inner.len() - 1)
         },
@@ -183,12 +326,16 @@ fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { 
         "read-write" => .ReadWrite,
         "required" => .Required,
         "optional" => .Optional,
-        "link" | "any-link" => .Link,
+        "link" | "any-link" | "-webkit-any-link" => .Link,
         "placeholder-shown" => .PlaceholderShown,
         "defined" => .Defined,
-        "hover" | "focus" | "active" | "focus-within" | "focus-visible" | "visited" | "target" | "invalid" | "valid" | "in-range" => .Never,
-        "out-of-range" | "indeterminate" | "default" | "autofill" | "-webkit-autofill" | "fullscreen" | "modal" | "open" | "popover-open" => .Never,
-        "user-invalid" | "user-valid" | "before" | "after" | "first-line" | "first-letter" | "playing" | "paused" => .Never,
+        "open" => .Open,
+        "default" => .Default,
+        "indeterminate" => .Indeterminate,
+        "hover" | "focus" | "active" | "focus-within" | "focus-visible" | "target" | "invalid" | "valid" | "in-range" | "out-of-range" => .Mood(mood(name)),
+        "modal" | "popover-open" | "user-invalid" | "user-valid" => .Mood(mood(name)),
+        "visited" | "autofill" | "-webkit-autofill" | "fullscreen" | "-webkit-full-screen" | "picture-in-picture" | "before" | "after" | "first-line" | "first-letter" => .Never,
+        "playing" | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "active-view-transition" | "target-current" | "-webkit-drag" => .Never,
         _ => fail BadSelector { at: from },
     }
 }
@@ -196,38 +343,44 @@ fn pseudo(s: str, mut at: u64, mut sel: Selector, depth: u64) -> Simple fails { 
 /// `odd`, `even`, `3`, `2n+1`, `-n + 3`
 fn every(text: str) -> Option<(i64, i64)> {
     match text { "odd" => return .Some((2, 1)), "even" => return .Some((2, 0)), _ => {} }
-    let t = text.replace(" ", "")
-    let n = t.find("n") ?? t.len()
-    if n == t.len() { return if number(t) is .Some(only) { .Some((0, only)) } else { .None } }
-    let step = match t[0..n] { "" | "+" => 1, "-" => -1, _ => number(t[0..n].clone()) ?? return .None }
-    let rest = t[n + 1..t.len()].clone()
-    .Some((step, if rest.is_empty() { 0 } else { number(rest) ?? return .None }))
+    let n = text.find("n") ?? return if number(text) is .Some(only) { .Some((0, only)) } else { .None }
+    let step = match text[0..n] { "" | "+" => 1, "-" => -1, _ => number(text[0..n].clone()) ?? return .None }
+    let at = skip_spaces(text, n + 1)
+    if at >= text.len() { return .Some((step, 0)) }
+    if !(text.byte(at) is '+' | '-') { return .None }
+    let from = skip_spaces(text, at + 1)
+    if from >= text.len() || text.byte(from) is '+' | '-' { return .None }
+    .Some((step, number("${text[at..at + 1]}${text[from..text.len()]}") ?? return .None))
 }
 
 fn number(text: str) -> Option<i64> {
     let is_negative = text.starts_with("-")
     let digits = if is_negative || text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
     let n: i64 = 0
-    if digits.is_empty() || digits.len() > 9 { return .None }
+    if digits.is_empty() { return .None }
     for i in 0..digits.len() {
         if digits.byte(i) < '0' || digits.byte(i) > '9' { return .None }
-        n = n * 10 + (digits.byte(i) - '0').to_i64()
+        // Larger ones than any page has children all mean the same.
+        n = std.num.min(n * 10 + (digits.byte(i) - '0').to_i64(), 2147483647)
     }
     .Some(if is_negative { -n } else { n })
 }
 
 fn attribute(s: str, mut at: u64) -> Simple fails { BadSelector } {
     at = skip_spaces(s, at)
+    // `[*|name]` and `[|name]`
+    let has_any_space = at + 1 < s.len() && s.byte(at) == '*' && s.byte(at + 1) == '|'
+    if has_any_space { at += 2 } else if at < s.len() && s.byte(at) == '|' { at += 1 }
     let name = ident(s, mut at)?
-    at = skip_spaces(s, at)
-    if at < s.len() && s.byte(at) == '|' && at + 1 < s.len() && s.byte(at + 1) != '=' {
+    if !has_any_space && at + 1 < s.len() && s.byte(at) == '|' && s.byte(at + 1) != '=' {
         at += 1
         name = "${name}:${ident(s, mut at)?}"
     }
-    if at >= s.len() { fail BadSelector { at } }
-    if s.byte(at) == ']' {
-        at += 1
-        return .Attr { name, op: .Exists, value: "", any_case: false }
+    at = skip_spaces(s, at)
+    let low = cyclops.html.lower(name)
+    if at >= s.len() || s.byte(at) == ']' {
+        at = std.num.min(at + 1, s.len())
+        return .Attr { name, low, op: .Exists, value: "", case: .Plain, has_any_space }
     }
     let op: AttrTest = match s.byte(at) {
         '=' => .Equals,
@@ -249,11 +402,24 @@ fn attribute(s: str, mut at: u64) -> Simple fails { BadSelector } {
         inside
     } else { ident(s, mut at)? }
     at = skip_spaces(s, at)
-    let any_case = at < s.len() && (s.byte(at) is 'i' | 'I')
-    if at < s.len() && (s.byte(at) is 'i' | 'I' | 's' | 'S') { at = skip_spaces(s, at + 1) }
-    if at >= s.len() || s.byte(at) != ']' { fail BadSelector { at } }
-    at += 1
-    .Attr { name, op, value: if any_case { cyclops.html.lower(value) } else { value }, any_case }
+    let case: Case = if is_loose(low) { .Usual } else { .Plain }
+    if at < s.len() && (s.byte(at) is 'i' | 'I' | 's' | 'S') {
+        case = if s.byte(at) is 'i' | 'I' { .Any } else { .Exact }
+        at = skip_spaces(s, at + 1)
+    }
+    if at < s.len() && s.byte(at) != ']' { fail BadSelector { at } }
+    at = std.num.min(at + 1, s.len())
+    .Attr { name, low, op, value, case, has_any_space }
+}
+
+/// Attributes of HTML whose values may be in large or small letters.
+fn is_loose(name: str) -> bool {
+    match name {
+        "accept" | "accept-charset" | "align" | "alink" | "axis" | "bgcolor" | "charset" | "checked" | "clear" | "codetype" | "color" | "compact" | "declare" | "defer" | "dir" => true,
+        "direction" | "disabled" | "enctype" | "face" | "frame" | "hreflang" | "http-equiv" | "lang" | "language" | "link" | "media" | "method" | "multiple" | "nohref" => true,
+        "noresize" | "noshade" | "nowrap" | "readonly" | "rel" | "rev" | "rules" | "scope" | "scrolling" | "selected" | "shape" | "target" | "text" | "type" | "valign" | "valuetype" | "vlink" => true,
+        _ => false,
+    }
 }
 
 fn quoted(s: str, mut at: u64, quote: u8) -> str fails { BadSelector } {
@@ -267,21 +433,21 @@ fn quoted(s: str, mut at: u64, quote: u8) -> str fails { BadSelector } {
         while at < s.len() && s.byte(at) != quote && s.byte(at) != '\\' { at += 1 }
         out.push(s[from..at])
     }
-    if at >= s.len() { fail BadSelector { at } }
-    at += 1
+    if at < s.len() { at += 1 }
     out
 }
 
 /// `\:` is a colon; `\3a ` too.
 fn escaped(s: str, mut at: u64) -> str fails { BadSelector } {
     at += 1
-    if at >= s.len() { fail BadSelector { at } }
+    if at >= s.len() { return "\u{fffd}" }
+    if s.byte(at) is '\n' | '\r' | 12 { fail BadSelector { at } }
     let from = at
     while at < s.len() && at - from < 6 && cyclops.html.parse_digits(s[at..at + 1].clone(), 0, 16).is_some() { at += 1 }
     if at > from {
         let code = cyclops.html.parse_digits(s[from..at].clone(), 0, 16) ?? 0xfffd
-        if at < s.len() && s.byte(at) == ' ' { at += 1 }
-        return cyclops.html.char_str(code)
+        if at < s.len() && (s.byte(at) is ' ' | '\n' | '\t' | '\r' | 12) { at += 1 }
+        return cyclops.html.char_str(if code == 0 || code > 0x10ffff || (code >= 0xd800 && code < 0xe000) { 0xfffd } else { code })
     }
     let size: u64 = match s.byte(at) { c if c < 0x80 => 1, c if c < 0xe0 => 2, c if c < 0xf0 => 3, _ => 4 }
     at += size
@@ -303,7 +469,8 @@ fn ident(s: str, mut at: u64) -> str fails { BadSelector } {
         }
         return out
     }
-    if at == from || (s.byte(from) >= '0' && s.byte(from) <= '9') { fail BadSelector { at: from } }
+    let first = if at > from && s.byte(from) == '-' { from + 1 } else { from }
+    if first >= at || (s.byte(first) >= '0' && s.byte(first) <= '9') { fail BadSelector { at: from } }
     s[from..at].clone()
 }
 
@@ -385,7 +552,7 @@ pub fn Selector.key(sel: Selector) -> Key {
         match simple {
             .Id(name) => return .Id(name.clone()),
             .Class(name) => if class.is_empty() { class = name.clone() },
-            .Tag(name) => tag = name.clone(),
+            .Tag(name, _) => tag = name.clone(),
             _ => {},
         }
     }
@@ -401,11 +568,12 @@ pub fn Selector.weight(sel: Selector) -> u64 {
         for compound in compounds {
             for simple in compound.simples {
                 sum += match simple {
-                    .Any | .Where(_) => 0,
-                    .Tag(_) => 1,
+                    .Any | .Anchor | .Where(_) => 0,
+                    .Tag(_, _) => 1,
                     .Id(_) => 1_000_000,
                     .Is(i) | .Not(i) | .Has(i) => sel.inner[i].weight(),
                     .Host(i) => 1000 + sel.inner[i].weight(),
+                    .Nth { step: _, start: _, from_end: _, same_type: _, of } => 1000 + if of == cyclops.dom.NIL { 0 } else { sel.inner[of].weight() },
                     _ => 1000,
                 }
             }
@@ -415,11 +583,19 @@ pub fn Selector.weight(sel: Selector) -> u64 {
     most
 }
 
-/// Whether a change below or beside an element can matter, as with `:has`.
+/// Whether a change below or beside an element can matter, as with `:has` and `:empty + a`.
 pub fn Selector.looks_around(sel: Selector) -> bool {
-    for compounds in sel.alternatives { for compound in compounds { for simple in compound.simples { if simple is .Has(_) { return true } } } }
+    for compounds in sel.alternatives { for compound in compounds { for simple in compound.simples { if simple is .Has(_) | .Empty { return true } } } }
     for inner in sel.inner { if inner.looks_around() { return true } }
     false
+}
+
+/// What of `:hover` and its like is asked for, as `mood` numbers them.
+pub fn Selector.moods(sel: Selector) -> u32 {
+    let all: u32 = 0
+    for compounds in sel.alternatives { for compound in compounds { for simple in compound.simples { all |= match simple { .Mood(bit) => bit, .Indeterminate => mood("indeterminate"), .Defined => mood("undefined"), _ => 0 } } } }
+    for inner in sel.inner { all |= inner.moods() }
+    all
 }
 
 /// The next element among the siblings, to the left or right.
@@ -432,15 +608,22 @@ pub fn neighbour(doc: cyclops.dom.Document, id: u64, back: bool) -> u64 {
 fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Document, id: u64, scope: u64) -> bool {
     match simple {
         .Any => true,
-        .Tag(name) => doc.nodes[id].name == name || (doc.nodes[id].space == cyclops.dom.Space.Html && doc.nodes[id].name == cyclops.html.lower(name)),
-        .Id(want) => matches_attr(doc, id, "id", .Equals, want, false),
-        .Class(want) => matches_attr(doc, id, "class", .Word, want, false),
-        .Attr { name, op, value, any_case } => matches_attr(doc, id, name, op, value, any_case) || (doc.nodes[id].space == cyclops.dom.Space.Html && matches_attr(doc, id, cyclops.html.lower(name), op, value, any_case)),
-        .Nth { step, start, from_end, same_type } => {
+        .Tag(name, low) => doc.nodes[id].name == name || (doc.nodes[id].space == cyclops.dom.Space.Html && doc.nodes[id].name == low),
+        .Id(want) => matches_attr(doc, id, "id", .Equals, want, .Plain),
+        .Class(want) => matches_attr(doc, id, "class", .Word, want, .Plain),
+        .Attr { name, low, op, value, case, has_any_space } => {
+            if has_any_space {
+                for attr in doc.nodes[id].attrs { if attr.name == name || attr.name == low || attr.name.ends_with(":${name}") { return fits(attr.value, op, value, case) } }
+                return false
+            }
+            matches_attr(doc, id, name, op, value, case) || (low != name && doc.nodes[id].space == cyclops.dom.Space.Html && matches_attr(doc, id, low, op, value, case))
+        },
+        .Nth { step, start, from_end, same_type, of } => {
+            if of != cyclops.dom.NIL && !sel.inner[of].matches_in(doc, id, scope) { return false }
             let place: i64 = 1
             let at = neighbour(doc, id, !from_end)
             while at != cyclops.dom.NIL {
-                if !same_type || doc.nodes[at].name == doc.nodes[id].name { place += 1 }
+                if (!same_type || (doc.nodes[at].name == doc.nodes[id].name && doc.nodes[at].space == doc.nodes[id].space)) && (of == cyclops.dom.NIL || sel.inner[of].matches_in(doc, at, scope)) { place += 1 }
                 at = neighbour(doc, at, !from_end)
             }
             let off = place - start
@@ -449,6 +632,7 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
         .Is(i) | .Where(i) => sel.inner[i].matches_in(doc, id, scope),
         .Not(i) => !sel.inner[i].matches_in(doc, id, scope),
         .Has(i) => has(sel.inner[i], doc, id),
+        .Anchor => id == scope,
         .Root => doc.nodes[id].parent != cyclops.dom.NIL && doc.nodes[doc.nodes[id].parent].kind == cyclops.dom.Kind.Document,
         .Scope => if scope == cyclops.dom.NIL || !doc.is_element(scope) { sel.matches_simple(.Root, doc, id, scope) } else { id == scope },
         .Empty => {
@@ -456,7 +640,7 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
             true
         },
         .Checked => match doc.nodes[id].name {
-            "input" => if doc.state(id, .Checked) is .Some(now) { now == "true" } else { doc.has_attr(id, "checked") },
+            "input" => is_on(doc, id),
             "option" => if doc.state(id, .Selected) is .Some(now) { now == "true" } else { doc.has_attr(id, "selected") },
             _ => false,
         },
@@ -467,9 +651,15 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
         .Required => (doc.nodes[id].name is "input" | "select" | "textarea") && doc.has_attr(id, "required"),
         .Optional => (doc.nodes[id].name is "input" | "select" | "textarea") && !doc.has_attr(id, "required"),
         .Link => (doc.nodes[id].name is "a" | "area") && doc.has_attr(id, "href"),
-        .PlaceholderShown => doc.has_attr(id, "placeholder") && (doc.state(id, .Value) ?? doc.attr(id, "value") ?? "").is_empty(),
-        .Defined => true,
-        .Host(_) | .Never => false,
+        .PlaceholderShown => (doc.nodes[id].name is "input" | "textarea") && doc.has_attr(id, "placeholder") && (doc.state(id, .Value) ?? doc.attr(id, "value") ?? "").is_empty(),
+        .Defined => doc.nodes[id].space != cyclops.dom.Space.Html || !doc.nodes[id].name.contains("-") || doc.defined.contains(doc.nodes[id].name),
+        .Open => (doc.nodes[id].name is "details" | "dialog") && doc.has_attr(id, "open"),
+        .Default => is_default(doc, id),
+        .Indeterminate => is_undecided(doc, id),
+        .Lang(ranges) => speaks(doc, id, ranges),
+        .Dir(is_rtl) => is_rtl == is_right_to_left(doc, id),
+        .Mood(bit) => doc.has_mood(id, bit),
+        .Host(_) | .Beside | .Never => false,
     }
 }
 
@@ -478,17 +668,125 @@ fn is_control(name: str) -> bool { name is "button" | "input" | "select" | "text
 fn is_disabled(doc: cyclops.dom.Document, id: u64) -> bool {
     if !is_control(doc.nodes[id].name) { return false }
     if doc.has_attr(id, "disabled") { return true }
+    let from = id
     let at = doc.nodes[id].parent
+    if doc.nodes[id].name is "option" | "optgroup" { return doc.is_element(at) && doc.nodes[at].name == "optgroup" && doc.has_attr(at, "disabled") }
     while doc.is_element(at) {
-        if (doc.nodes[at].name is "fieldset" | "optgroup" | "select") && doc.has_attr(at, "disabled") { return doc.nodes[at].name != "select" }
+        // What is in the legend of a field set can still be used.
+        if doc.nodes[at].name == "fieldset" && doc.has_attr(at, "disabled") && !(doc.nodes[from].name == "legend" && first_named(doc, at, "legend") == from) { return true }
+        from = at
         at = doc.nodes[at].parent
     }
     false
 }
 
+fn first_named(doc: cyclops.dom.Document, id: u64, name: str) -> u64 {
+    for child in doc.children(id) { if doc.nodes[child].name == name { return child } }
+    cyclops.dom.NIL
+}
+
 fn is_editable(doc: cyclops.dom.Document, id: u64) -> bool {
-    if doc.nodes[id].name is "input" | "textarea" { return !doc.has_attr(id, "readonly") && !is_disabled(doc, id) }
-    doc.attr(id, "contenteditable") is .Some(value) && value != "false"
+    if doc.nodes[id].name is "input" | "textarea" {
+        if doc.nodes[id].name == "input" && (kind_of(doc, id) is "hidden" | "range" | "color" | "checkbox" | "radio" | "file" | "submit" | "image" | "reset" | "button") { return false }
+        return !doc.has_attr(id, "readonly") && !is_disabled(doc, id)
+    }
+    let at = id
+    while doc.is_element(at) {
+        if doc.attr(at, "contenteditable") is .Some(value) { return cyclops.html.lower(value) != "false" }
+        at = doc.nodes[at].parent
+    }
+    false
+}
+
+fn kind_of(doc: cyclops.dom.Document, id: u64) -> str { cyclops.html.lower(doc.attr(id, "type") ?? "") }
+
+/// The nearest element called `name` around `id`.
+fn around(doc: cyclops.dom.Document, id: u64, name: str) -> u64 {
+    let at = doc.nodes[id].parent
+    while doc.is_element(at) {
+        if doc.nodes[at].name == name { return at }
+        at = doc.nodes[at].parent
+    }
+    cyclops.dom.NIL
+}
+
+fn is_sender(doc: cyclops.dom.Document, id: u64) -> bool {
+    match doc.nodes[id].name { "button" => !(kind_of(doc, id) is "button" | "reset"), "input" => kind_of(doc, id) is "submit" | "image", _ => false }
+}
+
+/// What was chosen at first, and the button that Enter presses.
+fn is_default(doc: cyclops.dom.Document, id: u64) -> bool {
+    if doc.nodes[id].name == "option" { return doc.has_attr(id, "selected") }
+    if doc.nodes[id].name == "input" && (kind_of(doc, id) is "checkbox" | "radio") { return doc.has_attr(id, "checked") }
+    if !is_sender(doc, id) { return false }
+    let form = around(doc, id, "form")
+    if form == cyclops.dom.NIL { return false }
+    for at in doc.descendants(form) { if doc.is_element(at) && is_sender(doc, at) { return at == id } }
+    false
+}
+
+/// A bar without a value, a box that is neither on nor off, and a group of which nothing is chosen.
+fn is_undecided(doc: cyclops.dom.Document, id: u64) -> bool {
+    if doc.nodes[id].name == "progress" { return !doc.has_attr(id, "value") }
+    if doc.nodes[id].name != "input" { return false }
+    let kind = kind_of(doc, id)
+    if kind == "checkbox" { return doc.has_mood(id, mood("indeterminate")) }
+    if kind != "radio" { return false }
+    let name = doc.attr(id, "name") ?? ""
+    let form = around(doc, id, "form")
+    if is_on(doc, id) { return false }
+    if name.is_empty() { return true }
+    for at in doc.descendants(if form == cyclops.dom.NIL { doc.root_of(id) } else { form }) {
+        if doc.is_element(at) && doc.nodes[at].name == "input" && kind_of(doc, at) == "radio" && (doc.attr(at, "name") ?? "") == name && around(doc, at, "form") == form && is_on(doc, at) { return false }
+    }
+    true
+}
+
+fn is_on(doc: cyclops.dom.Document, id: u64) -> bool { if doc.state(id, .Checked) is .Some(now) { now == "true" } else { doc.has_attr(id, "checked") } }
+
+/// `:lang(de)` also finds `de-CH`, and `*-CH` does so too.
+fn speaks(doc: cyclops.dom.Document, id: u64, ranges: Vec<str>) -> bool {
+    let at = id
+    while at != cyclops.dom.NIL {
+        if doc.is_element(at) && (doc.has_attr(at, "lang") || doc.has_attr(at, "xml:lang")) {
+            let value = doc.attr(at, "lang") ?? doc.attr(at, "xml:lang") ?? ""
+            let mine = cyclops.html.lower(value)
+            for range in ranges {
+                if range.is_empty() || mine.is_empty() {
+                    if range == mine { return true }
+                    continue
+                }
+                let have = split(mine, '-')
+                let want = split(range, '-')
+                if want[0] != "*" && want[0] != have[0] { continue }
+                let i: u64 = 1
+                let j: u64 = 1
+                while i < want.len() && j < have.len() {
+                    if want[i] == "*" || want[i] == have[j] {
+                        i += 1
+                        if want[i - 1] != "*" { j += 1 }
+                    } else if have[j].len() == 1 { break } else { j += 1 }
+                }
+                if i >= want.len() { return true }
+            }
+            return false
+        }
+        let parent = doc.nodes[at].parent
+        at = if parent == cyclops.dom.NIL { doc.holder_of(at) } else { parent }
+    }
+    false
+}
+
+fn is_right_to_left(doc: cyclops.dom.Document, id: u64) -> bool {
+    let at = id
+    while at != cyclops.dom.NIL {
+        if doc.is_element(at) && doc.attr(at, "dir") is .Some(value) {
+            match cyclops.html.lower(value) { "rtl" => return true, "ltr" => return false, _ => {} }
+        }
+        let parent = doc.nodes[at].parent
+        at = if parent == cyclops.dom.NIL { doc.holder_of(at) } else { parent }
+    }
+    false
 }
 
 /// `:has(...)`: whether anything below or beside `id` matches.
@@ -501,7 +799,7 @@ fn has(sel: Selector, doc: cyclops.dom.Document, id: u64) -> bool {
                 while sibling != cyclops.dom.NIL {
                     if sel.matches_below(i, doc, sibling, id) { return true }
                     for at in doc.descendants(sibling) { if doc.is_element(at) && sel.matches_below(i, doc, at, id) { return true } }
-                    if sel.starts[i] == Combinator.Next { break }
+                    if sel.starts[i] == Combinator.Next && sel.alternatives[i].len() == 2 { break }
                     sibling = neighbour(doc, sibling, false)
                 }
             },
@@ -510,26 +808,23 @@ fn has(sel: Selector, doc: cyclops.dom.Document, id: u64) -> bool {
     false
 }
 
-/// Matches one alternative of `:has` whose first compound must hang on `anchor`.
+/// Matches one alternative of `:has`, whose first compound is `anchor` itself.
 fn Selector.matches_below(sel: Selector, i: u64, doc: cyclops.dom.Document, id: u64, anchor: u64) -> bool {
     let compounds = sel.alternatives[i]
-    if !sel.matches_from(compounds, compounds.len() - 1, doc, id, anchor) { return false }
-    if compounds.len() > 1 { return true }
-    match sel.starts[i] {
-        .Child => doc.nodes[id].parent == anchor,
-        .Next => neighbour(doc, id, true) == anchor,
-        .Later => doc.nodes[id].parent == doc.nodes[anchor].parent,
-        .Descendant => true,
-    }
+    sel.matches_from(compounds, compounds.len() - 1, doc, id, anchor)
 }
 
-fn matches_attr(doc: cyclops.dom.Document, id: u64, name: str, op: AttrTest, want: str, any_case: bool) -> bool {
+fn matches_attr(doc: cyclops.dom.Document, id: u64, name: str, op: AttrTest, want: str, case: Case) -> bool {
     for attr in doc.nodes[id].attrs {
         if attr.name != name { continue }
-        if any_case { return test_value(cyclops.html.lower(attr.value), op, want) }
-        return test_value(attr.value, op, want)
+        return fits(attr.value, op, want, if case == Case.Usual && doc.nodes[id].space != cyclops.dom.Space.Html { .Plain } else { case })
     }
     false
+}
+
+fn fits(value: str, op: AttrTest, want: str, case: Case) -> bool {
+    if case is .Exact | .Plain || test_value(value, op, want) { return test_value(value, op, want) }
+    test_value(cyclops.html.lower(value), op, cyclops.html.lower(want))
 }
 
 fn test_value(value: str, op: AttrTest, want: str) -> bool {

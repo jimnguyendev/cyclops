@@ -97,10 +97,34 @@ pub fn Layout.extent(mut l: Layout, doc: cyclops.dom.Document) -> (f64, f64) {
     ends
 }
 
+/// How far the content of an element reaches, as the size of a box that begins where its padding
+/// does. Nothing where it is not laid out.
+pub fn Layout.extent_in(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<(f64, f64)> {
+    if node >= l.placed.len() || l.placed[node].run != l.runs { return .None }
+    let look = l.look(doc, node)
+    let r = l.placed[node].rect
+    let from = (r.x + look.border.left, r.y + look.border.top)
+    let by: (f64, f64) = (0.0, 0.0)
+    if l.scrolled.lookup(node) is .Some(known) { by = known }
+    let ends: (f64, f64) = (0.0 - 1.0e9, 0.0 - 1.0e9)
+    l.reach_out(doc, node, mut ends, 0)
+    let inside = (r.width - look.border.left - look.border.right, r.height - look.border.top - look.border.bottom)
+    let high = if is_known(l.placed[node].scroll) { l.placed[node].scroll - look.border.top - look.border.bottom } else { 0.0 }
+    .Some((std.f64.max(inside.0, ends.0 + by.0 - from.0), std.f64.max(std.f64.max(inside.1, high), ends.1 + by.1 - from.1)))
+}
+
 fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: (f64, f64), depth: u64) {
     if depth > DEEPEST { return }
     for child in doc.shown(node) {
-        if !doc.is_element(child) { continue }
+        if !doc.is_element(child) {
+            if child < l.texts.len() && l.texts[child].0 == l.runs {
+                for spot in l.spots[l.texts[child].1] {
+                    ends.0 = std.f64.max(ends.0, spot.x + spot.width)
+                    ends.1 = std.f64.max(ends.1, spot.y + spot.height)
+                }
+            }
+            continue
+        }
         let look = l.look(doc, child)
         if look.outer == Outer.None || look.position == V_FIXED { continue }
         let is_body = doc.nodes[child].name == "body"
@@ -126,10 +150,22 @@ pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops
     if doc.first_by_tag("html") is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.paint_ground(doc, mut s, root)
         l.paint_whole(doc, mut s, root)
+        for node in l.on_top(doc) {
+            let shade = cyclops.css.color(l.styles.pseudo_value(doc, node, "backdrop", "background-color") ?? "")
+            if shade is .Some(color) && color.a > 0.0 { s.canvas.fill_rect(s.canvas.area(), .Plain(color)) }
+            l.paint_whole(doc, mut s, node)
+        }
     }
     let Scene { canvas, fonts: used, .. } = move s
     fonts = used
     canvas
+}
+
+/// Open popovers and modal dialogs that can be seen, the lowest first.
+fn Layout.on_top(mut l: Layout, doc: cyclops.dom.Document) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for node in doc.raised { if node < l.placed.len() && l.placed[node].run == l.runs && doc.root_of(node) == cyclops.dom.ROOT && l.look(doc, node).outer != Outer.None { out.push(node) } }
+    out
 }
 
 /// The background of `html`, or else of `body`, is that of everything.
@@ -166,7 +202,7 @@ fn Layout.collect(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut out: 
     for child in doc.shown(node) {
         if !doc.is_element(child) || child >= l.placed.len() { continue }
         let look = l.look(doc, child)
-        if look.outer == Outer.None { continue }
+        if look.outer == Outer.None || (!doc.raised.is_empty() && doc.raised.contains(child)) { continue }
         if l.depth_of(doc, child) is .Some((z, is_whole)) {
             out.push((z, child, is_whole))
             if is_whole { continue }

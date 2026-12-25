@@ -1,0 +1,149 @@
+/// Selectors the way browsers write them back: `selectorText` of `a>B , [x=y]` is `a > b, [x="y"]`.
+namespace cyclops.css
+
+/// The text of a selector in its usual form. `None` if it cannot be read.
+pub fn canonical(s: str) -> Option<str> {
+    let text = bare(s)
+    let read: Result<Selector, BadSelector> = try parse(text)
+    if read.is_err() { return .None }
+    let at: u64 = 0
+    let written: Result<str, BadSelector> = try tidy(text, mut at)
+    match move written { .Ok(out) => .Some(out), .Err(_) => .None }
+}
+
+fn tidy(s: str, mut at: u64) -> str fails { BadSelector } {
+    let out = ""
+    let is_new = true // nothing of the compound is written yet
+    at = skip_spaces(s, at)
+    while at < s.len() && s.byte(at) != ')' {
+        let c = s.byte(at)
+        if c is ' ' | '\n' | '\t' | '\r' | 12 | '>' | '+' | '~' {
+            at = skip_spaces(s, at)
+            if at >= s.len() || s.byte(at) is ',' | ')' { continue }
+            if s.byte(at) is '>' | '+' | '~' {
+                out.push(if out.is_empty() || out.ends_with(", ") { "${s[at..at + 1]} " } else { " ${s[at..at + 1]} " })
+                at = skip_spaces(s, at + 1)
+            } else { out.push(" ") }
+            is_new = true
+        } else if c == ',' {
+            out.push(", ")
+            at = skip_spaces(s, at + 1)
+            is_new = true
+        } else if c == '*' {
+            at += 1
+            // It says nothing if more follows.
+            let is_alone = at >= s.len() || !(s.byte(at) is '.' | '#' | '[' | ':' | '|')
+            if at < s.len() && s.byte(at) == '|' {
+                at += 1
+                if at < s.len() && s.byte(at) == '*' {
+                    at += 1
+                    is_alone = at >= s.len() || !(s.byte(at) is '.' | '#' | '[' | ':')
+                } else { is_alone = false }
+            }
+            if is_alone { out.push("*") }
+        } else if c == '|' {
+            out.push("|")
+            at += 1
+        } else if c == '#' || c == '.' {
+            at += 1
+            out.push(if c == '#' { "#" } else { "." })
+            out.push(name_text(ident(s, mut at)?))
+        } else if c == '[' {
+            at += 1
+            out.push(attribute_text(attribute(s, mut at)?))
+        } else if c == ':' { out.push(pseudo_text(s, mut at)?) } else {
+            let from = at
+            let name = ident(s, mut at)?
+            if at == from { fail BadSelector { at } }
+            out.push(name_text(if is_new { cyclops.html.lower(name) } else { name }))
+        }
+        if !(c is ' ' | ',' | '>' | '+' | '~' | '\n' | '\t' | '\r' | 12) { is_new = false }
+    }
+    out
+}
+
+fn attribute_text(simple: Simple) -> str {
+    let .Attr { name, low: _, op, value, case, has_any_space } = simple else { return "" }
+    let head = "${if has_any_space { "*|" } else { "" }}${name_text(name).replace("\\:", "|")}"
+    let sign = match op { .Exists => return "[${head}]", .Equals => "=", .Prefix => "^=", .Suffix => "$=", .Contains => "*=", .Word => "~=", .Dash => "|=" }
+    "[${head}${sign}\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\"${if case == Case.Any { " i" } else if case == Case.Exact { " s" } else { "" }}]"
+}
+
+fn pseudo_text(s: str, mut at: u64) -> str fails { BadSelector } {
+    at += 1
+    let is_element = at < s.len() && s.byte(at) == ':'
+    if is_element { at += 1 }
+    let name = cyclops.html.lower(ident(s, mut at)?)
+    let head = "${if is_element || (name is "before" | "after" | "first-line" | "first-letter") { "::" } else { ":" }}${name_text(name)}"
+    if at >= s.len() || s.byte(at) != '(' { return head }
+    let end = closing(s, at) ?? s.len() + 1
+    let inside = s[at + 1..end - 1].trim().clone()
+    at = std.num.min(end, s.len())
+    match name {
+        "is" | "where" | "not" | "has" | "host" | "host-context" | "slotted" | "matches" | "-webkit-any" | "cue" => {
+            let i: u64 = 0
+            // What cannot be read is left out of `:is()`.
+            if name is "is" | "where" {
+                let good: Vec<str> = []
+                for part in split(inside, ',') { if canonical(part) is .Some(text) { good.push(text) } }
+                return "${head}(${std.text.join(good, ", ")})"
+            }
+            "${head}(${tidy(inside, mut i)?})"
+        },
+        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let low = cyclops.html.lower(inside)
+            let of = ""
+            if low.contains(" of ") {
+                let middle = low.find(" of ") ?? 0
+                of = " of ${canonical(inside[middle + 4..inside.len()].clone()) ?? ""}"
+                low = low[0..middle].clone()
+            }
+            let (step, start) = every(low.trim().clone()) ?? fail BadSelector { at }
+            "${head}(${every_text(step, start)}${of})"
+        },
+        "lang" => {
+            let all: Vec<str> = []
+            for part in split(inside, ',') { all.push(part.trim().clone()) }
+            "${head}(${std.text.join(all, ", ")})"
+        },
+        _ => "${head}(${inside})",
+    }
+}
+
+fn every_text(step: i64, start: i64) -> str {
+    let n = match step { 0 => return "${start}", 1 => "n", -1 => "-n", _ => "${step}n" }
+    if start == 0 { n } else if start > 0 { "${n}+${start}" } else { "${n}${start}" }
+}
+
+/// A name as it must be written to be read as the same again.
+pub fn name_text(name: str) -> str {
+    let out = ""
+    let from: u64 = 0 // what is not copied yet; bytes of one character stay together
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_digit = c >= '0' && c <= '9'
+        let is_number = c < 32 || c == 127 || (is_digit && (i == 0 || (i == 1 && name.byte(0) == '-')))
+        if !is_number && !(c == '-' && name.len() == 1) && is_ident(c) { continue }
+        out.push(name[from..i])
+        if is_number { out.push("\\${digits_of(c)} ") } else { out.push("\\${name[i..i + 1]}") }
+        from = i + 1
+    }
+    out.push(name[from..name.len()])
+    out
+}
+
+fn digits_of(c: u8) -> str {
+    let digits = "0123456789abcdef"
+    let (high, low) = ((c / 16).to_u64(), (c % 16).to_u64())
+    if high == 0 { digits[low..low + 1].clone() } else { "${digits[high..high + 1]}${digits[low..low + 1]}" }
+}
+
+test "written in the usual form" {
+    let cases = [
+        ("a>B , [x=y]", "a > b, [x=\"y\"]"), ("*.c", ".c"), ("li:NTH-child( 2N + 1 )", "li:nth-child(2n+1)"), (":nth-child(1n+0)", ":nth-child(n)"), ("a:before", "a::before")
+        (":is(a , ::foo)", ":is(a)"), ("#a\\:b", "#a\\:b"), ("[type=A i]", "[type=\"A\" i]"), ("p:not( .a,.b ) q", "p:not(.a, .b) q"), (":has(> a)", ":has(> a)"), (".é", ".é"),
+    ]
+    for (from, to) in cases { assert (canonical(from) ?? "") == to }
+    assert canonical("a{") is .None
+    assert canonical("[foo[") is .None
+}

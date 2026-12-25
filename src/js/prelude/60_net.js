@@ -26,7 +26,7 @@ const giveUp = host.giveUp = (id) => { if (waiting.delete(id) && !host.cancel(id
  * instead of as bytes, and so does everything with `seal`: then `host.load` and `host.readPicture` can
  * take it, and nothing here can.
  */
-host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "no-cors", credentials = "include", seal = false } = {}) => ask("fetch", { url, method, mode, credentials, seal, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
+host.loadFile = (url, type, then, { method = "GET", body, type: bodyType, mode = "no-cors", credentials = "include", seal = false, charset = "" } = {}) => ask("fetch", { url, method, mode, credentials, seal, charset, headers: [["Accept", "*/*"], ...(bodyType ? [["Content-Type", bodyType]] : [])], type, redirect: "follow" }, body, (what, about, body) => { if (what === "head") then.head = about; else if (what === "end") then(null, then.head, body ?? new Uint8Array()); else if (what === "fail") then(about.error ?? "failed"); });
 
 // Streams
 
@@ -60,8 +60,18 @@ class WritableStream {
 }
 platform(WritableStream);
 class TransformStream { constructor(t = {}) { let c; this.readable = new ReadableStream({ start(k) { c = k; } }, { highWaterMark: Infinity }); const ctl = { enqueue: (v) => c.enqueue(v), error: (e) => c.error(e), terminate: () => c.close(), get desiredSize() { return c.desiredSize; } }; this.writable = new WritableStream({ start: () => t.start?.(ctl), write: (v) => t.transform ? t.transform(v, ctl) : ctl.enqueue(v), async close() { await t.flush?.(ctl); try { c.close(); } catch {} }, abort: (r) => c.error(r) }); } } platform(TransformStream);
-class TextDecoderStream { constructor(label, o) { const d = new window.TextDecoder(label, o), t = new TransformStream({ transform(v, c) { const s = d.decode(v, { stream: true }); if (s) c.enqueue(s); }, flush(c) { const s = d.decode(); if (s) c.enqueue(s); } }); this.readable = t.readable; this.writable = t.writable; } } platform(TextDecoderStream);
-class TextEncoderStream { constructor() { const t = new TransformStream({ transform(v, c) { c.enqueue(encode(String(v))); } }); this.readable = t.readable; this.writable = t.writable; } } platform(TextEncoderStream);
+const CODING = field();
+class TextDecoderStream {
+  constructor(label = "utf-8", options = undefined) { const d = new window.TextDecoder(label, options), t = new TransformStream({ transform(v, c) { const s = d.decode(v, { stream: true }); if (s) c.enqueue(s); }, flush(c) { const s = d.decode(); if (s) c.enqueue(s); } }); CODING.set(this, { d, t }); }
+  get encoding() { return CODING.get(this).d.encoding; } get fatal() { return CODING.get(this).d.fatal; } get ignoreBOM() { return CODING.get(this).d.ignoreBOM; } get readable() { return CODING.get(this).t.readable; } get writable() { return CODING.get(this).t.writable; }
+}
+platform(TextDecoderStream);
+class TextEncoderStream {
+  // Half of a character may come at the end of one piece, and the other half with the next.
+  constructor() { let half = ""; const t = new TransformStream({ transform(v, c) { let s = half + String(v); half = /[\ud800-\udbff]$/.test(s) ? s.slice(-1) : ""; if (half) s = s.slice(0, -1); if (s) c.enqueue(encode(s)); }, flush(c) { if (half) c.enqueue(encode("\ufffd")); } }); CODING.set(this, { t }); }
+  get encoding() { return "utf-8"; } get readable() { return CODING.get(this).t.readable; } get writable() { return CODING.get(this).t.writable; }
+}
+platform(TextEncoderStream);
 /** Both ways work on everything at once: the data is there when its stream ends. */
 for (const [name, work] of [["CompressionStream", host.pack], ["DecompressionStream", host.unpack]]) {
   const C = { [name]: class { constructor(format) {
@@ -86,6 +96,46 @@ class Blob {
 platform(Blob); host.isBlob = (v) => isObject(v) && BLOB.has(v); host.blobBytes = (b) => BLOB.get(b).bytes;
 class File extends Blob { #name; #at; constructor(parts, name, options = {}) { if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + " present."); super(parts, options); this.#name = String(name); this.#at = options?.lastModified ?? Date.now(); } get name() { return this.#name; } get lastModified() { return this.#at; } get lastModifiedDate() { return new Date(this.#at); } get webkitRelativePath() { return ""; } } platform(File);
 class FileList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } } platform(FileList);
+// What is dragged or pasted: texts by their type, and files
+
+const CARGO = field(); // { items: [{ kind, type, text or file }], mayWrite }
+const typeName = (t) => { t = String(t).toLowerCase(); return t === "text" ? "text/plain" : t === "url" ? "text/uri-list" : t; };
+class DataTransferItem {
+  constructor() { throw new TypeError("Illegal constructor"); }
+  get kind() { return CARGO.get(this).kind; } get type() { return CARGO.get(this).type; } getAsFile() { return CARGO.get(this).file ?? null; } webkitGetAsEntry() { return null; }
+  getAsString(f) { const { text } = CARGO.get(this); if (f !== null && f !== undefined && text !== undefined) host.setTimer(() => { f(text); }, 0, false); }
+}
+platform(DataTransferItem);
+class DataTransferItemList {
+  constructor() { throw new TypeError("Illegal constructor"); }
+  add(data, type = undefined) {
+    const { of } = CARGO.get(this); let item; if (!CARGO.get(of).mayWrite) return null;
+    if (data instanceof File) item = { kind: "file", type: data.type, file: data };
+    else { if (type === undefined) throw new TypeError("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'."); item = { kind: "string", type: String(type).toLowerCase(), text: String(data) }; if (CARGO.get(of).items.some((i) => i.kind === "string" && i.type === item.type)) throw fault("NotSupportedError", `Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${item.type}'.`); }
+    CARGO.get(of).items.push(item); shown(of); return this[this.length - 1];
+  }
+  remove(i) { const { of } = CARGO.get(this), c = CARGO.get(of); if (!c.mayWrite) throw fault("InvalidStateError", "Failed to execute 'remove' on 'DataTransferItemList': The data is read-only."); c.items.splice(i >>> 0, 1); shown(of); }
+  clear() { const { of } = CARGO.get(this), c = CARGO.get(of); if (c.mayWrite) { c.items.length = 0; shown(of); } }
+  get length() { return CARGO.get(CARGO.get(this).of).items.length; }
+}
+defineProperty(DataTransferItemList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true }); platform(DataTransferItemList);
+/** Keeps the numbered places of the list in step. */
+const shown = (d) => { const c = CARGO.get(d), l = c.list; for (let i = c.items.length; i in l; i++) delete l[i]; c.items.forEach((item, i) => { let v = item.shown; if (v === undefined) { v = item.shown = host.create(DataTransferItem.prototype); CARGO.set(v, item); } defineProperty(l, i, { value: v, enumerable: true, configurable: true }); }); c.files = undefined; };
+class DataTransfer {
+  #effect = "none"; #allowed = "none";
+  constructor() { const list = host.create(DataTransferItemList.prototype); CARGO.set(this, { items: [], list, mayWrite: true }); CARGO.set(list, { of: this }); }
+  get dropEffect() { return this.#effect; } set dropEffect(v) { if (/^(none|copy|link|move)$/.test(v)) this.#effect = String(v); }
+  get effectAllowed() { return this.#allowed; } set effectAllowed(v) { if (/^(none|copy|copyLink|copyMove|link|linkMove|move|all|uninitialized)$/.test(v)) this.#allowed = String(v); }
+  get items() { return CARGO.get(this).list; } get files() { const c = CARGO.get(this); return c.files ??= host.fileList(c.items.filter((i) => i.kind === "file").map((i) => i.file)); }
+  get types() { const { items } = CARGO.get(this), t = items.filter((i) => i.kind === "string").map((i) => i.type); if (items.some((i) => i.kind === "file")) t.push("Files"); return Object.freeze(t); }
+  getData(type) { type = typeName(type); const isAddress = String(arguments[0]).toLowerCase() === "url", text = CARGO.get(this).items.find((i) => i.kind === "string" && i.type === type)?.text ?? ""; return isAddress ? text.split(/\r?\n/).find((l) => l !== "" && l[0] !== "#") ?? "" : text; }
+  setData(type, text) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'setData' on 'DataTransfer': 2 arguments required, but only ${arguments.length} present.`); const c = CARGO.get(this); if (!c.mayWrite) return; type = typeName(type); c.items = c.items.filter((i) => i.kind !== "string" || i.type !== type); c.items.push({ kind: "string", type, text: String(text) }); shown(this); }
+  clearData(type = undefined) { const c = CARGO.get(this); if (!c.mayWrite) return; c.items = c.items.filter((i) => i.kind === "file" || type !== undefined && i.type !== typeName(type)); shown(this); }
+  setDragImage() {}
+}
+platform(DataTransfer);
+/** What a file says: in the encoding that is asked for, or else the one its type names. */
+host.readAs = (bytes, label, type) => { const name = label === undefined ? undefined : host.encodingName(String(label)); return host.readPart(bytes, name === undefined ? type : "", name ?? "")[0]; };
 defineProperty(FileList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 host.fileList = (files) => { const l = host.create(FileList.prototype); files.forEach((f, i) => { l[i] = f; }); defineProperty(l, "length", { value: files.length }); return l; };
 /** Files a debugger puts into `<input type=file>`: [{ name, type, data: base64 }]. */
@@ -93,7 +143,7 @@ host.setHook("files", (node, json) => { const files = JSON.parse(json).map((f) =
 class FileReader extends EventTarget {
   #state = 0; #result = null; #error = null; #run = 0; get readyState() { return this.#state; } get result() { return this.#result; } get error() { return this.#error; }
   #read(b, make) { if (!host.isBlob(b)) throw new TypeError("Failed to execute 'readAs' on 'FileReader': parameter 1 is not of type 'Blob'."); if (this.#state === 1) throw fault("InvalidStateError", "The object is already busy reading Blobs."); this.#state = 1; this.#result = null; const run = ++this.#run, n = b.size; host.setTimer(() => { if (run !== this.#run) return; const P = window.ProgressEvent; host.fire(this, "loadstart", { loaded: 0, total: n, lengthComputable: true }, P); this.#result = make(BLOB.get(b).bytes); this.#state = 2; host.fire(this, "progress", { loaded: n, total: n, lengthComputable: true }, P); host.fire(this, "load", { loaded: n, total: n, lengthComputable: true }, P); host.fire(this, "loadend", { loaded: n, total: n, lengthComputable: true }, P); }, 0, false); }
-  readAsText(b, label = "utf-8") { this.#read(b, (x) => decode(x, label)); } readAsArrayBuffer(b) { this.#read(b, (x) => x.slice().buffer); } readAsDataURL(b) { this.#read(b, (x) => `data:${b.type || "application/octet-stream"};base64,${base64(x)}`); } readAsBinaryString(b) { this.#read(b, binary); } abort() { if (this.#state !== 1) return; this.#run++; this.#state = 2; this.#result = null; host.fire(this, "abort", {}, window.ProgressEvent); host.fire(this, "loadend", {}, window.ProgressEvent); }
+  readAsText(b, label = undefined) { this.#read(b, (x) => host.readAs(x, label, b.type)); } readAsArrayBuffer(b) { this.#read(b, (x) => x.slice().buffer); } readAsDataURL(b) { this.#read(b, (x) => `data:${b.type || "application/octet-stream"};base64,${base64(x)}`); } readAsBinaryString(b) { this.#read(b, binary); } abort() { if (this.#state !== 1) return; this.#run++; this.#state = 2; this.#result = null; host.fire(this, "abort", {}, window.ProgressEvent); host.fire(this, "loadend", {}, window.ProgressEvent); }
 }
 host.handlers(FileReader.prototype, ["onload", "onloadstart", "onloadend", "onprogress", "onerror", "onabort"]); platform(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
 const binary = (b) => host.latinText(b.buffer, b.byteOffset, b.length), base64 = (b) => window.btoa(binary(b));
@@ -101,7 +151,7 @@ const binary = (b) => host.latinText(b.buffer, b.byteOffset, b.length), base64 =
 host.giveReaderSync = () => {
   class FileReaderSync {
     #read(b, how) { if (!host.isBlob(b)) throw new TypeError(`Failed to execute '${how}' on 'FileReaderSync': parameter 1 is not of type 'Blob'.`); return BLOB.get(b).bytes; }
-    readAsText(b, label = "utf-8") { return decode(this.#read(b, "readAsText"), label); } readAsArrayBuffer(b) { return this.#read(b, "readAsArrayBuffer").slice().buffer; } readAsBinaryString(b) { return binary(this.#read(b, "readAsBinaryString")); } readAsDataURL(b) { return `data:${b.type || "application/octet-stream"};base64,${base64(this.#read(b, "readAsDataURL"))}`; }
+    readAsText(b, label = undefined) { return host.readAs(this.#read(b, "readAsText"), label, b.type); } readAsArrayBuffer(b) { return this.#read(b, "readAsArrayBuffer").slice().buffer; } readAsBinaryString(b) { return binary(this.#read(b, "readAsBinaryString")); } readAsDataURL(b) { return `data:${b.type || "application/octet-stream"};base64,${base64(this.#read(b, "readAsDataURL"))}`; }
   }
   platform(FileReaderSync);
 };
@@ -117,7 +167,7 @@ class FormData {
   forEach(f, self = undefined) { for (const [k, v] of PAIRS.get(this)) call(f, self, v, k, this); } *entries() { for (const p of PAIRS.get(this)) yield [...p]; } *keys() { for (const p of PAIRS.get(this)) yield p[0]; } *values() { for (const p of PAIRS.get(this)) yield p[1]; }
 }
 defineProperty(FormData.prototype, Symbol.iterator, { value: FormData.prototype.entries, writable: true, configurable: true }); platform(FormData);
-const multipart = (list) => { const mark = "----WebKitFormBoundary" + window.crypto.randomUUID().replace(/-/g, "").slice(0, 16), safe = (s) => s.replace(/\r\n?|\n/g, "%0D%0A").replace(/"/g, "%22"), all = []; for (const [k, v] of list) { if (typeof v === "string") all.push(encode(`--${mark}\r\nContent-Disposition: form-data; name="${safe(k)}"\r\n\r\n${v.replace(/\r\n?|\n/g, "\r\n")}\r\n`)); else all.push(encode(`--${mark}\r\nContent-Disposition: form-data; name="${safe(k)}"; filename="${safe(v.name)}"\r\nContent-Type: ${v.type || "application/octet-stream"}\r\n\r\n`), BLOB.get(v).bytes, encode("\r\n")); } all.push(encode(`--${mark}--\r\n`)); return [join(all), "multipart/form-data; boundary=" + mark]; };
+const multipart = (list, charset) => { const encode = (t) => host.bytesAs(t, charset); const mark = "----WebKitFormBoundary" + window.crypto.randomUUID().replace(/-/g, "").slice(0, 16), safe = (s) => s.replace(/\r\n?|\n/g, "%0D%0A").replace(/"/g, "%22"), all = []; for (const [k, v] of list) { if (typeof v === "string") all.push(encode(`--${mark}\r\nContent-Disposition: form-data; name="${safe(k)}"\r\n\r\n${v.replace(/\r\n?|\n/g, "\r\n")}\r\n`)); else all.push(encode(`--${mark}\r\nContent-Disposition: form-data; name="${safe(k)}"; filename="${safe(v.name)}"\r\nContent-Type: ${v.type || "application/octet-stream"}\r\n\r\n`), BLOB.get(v).bytes, encode("\r\n")); } all.push(encode(`--${mark}--\r\n`)); return [join(all), "multipart/form-data; boundary=" + mark]; };
 /** A body in any of its forms as bytes and a content type. */
 const bodyOf = (v) => { if (v === null || v === undefined) return [null, null]; if (typeof v === "string") return [encode(v), "text/plain;charset=UTF-8"]; if (host.isBlob(v)) return [BLOB.get(v).bytes, v.type || null]; const b = bytesOf(v); if (b !== null) return [b.slice(), null]; if (v instanceof FormData) return multipart(PAIRS.get(v)); if (v instanceof URLSearchParams) return [encode(v.toString()), "application/x-www-form-urlencoded;charset=UTF-8"]; if (v instanceof ReadableStream) return [v, null]; if (host.isNode(v)) return [encode(v.documentElement ? new window.XMLSerializer().serializeToString(v) : String(v)), "text/html;charset=UTF-8"]; return [encode(String(v)), "text/plain;charset=UTF-8"]; };
 host.bodyOf = bodyOf;
@@ -249,10 +299,10 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
   }
   abort() { const was = this.#sent; this.#off?.(); if (was) this.#end("abort"); this.#answer = null; this.#state = 0; }
   overrideMimeType(m) { this.#mime = String(m); } getResponseHeader(k) { k = String(k).toLowerCase(); const l = (this.#answer?.headers ?? []).filter((h) => h[0].toLowerCase() === k && !/^set-cookie/.test(k)).map((h) => h[1]); return l.length ? l.join(", ") : null; } getAllResponseHeaders() { return [...headersWith((this.#answer?.headers ?? []).filter((h) => !/^set-cookie/i.test(h[0])), "none")].map(([k, v]) => `${k}: ${v}\r\n`).join(""); }
-  get #kind() { return this.#mime ?? this.getResponseHeader("content-type") ?? "text/xml"; } #text() { return this.#bytes === null ? "" : decode(this.#bytes, /charset="?([^";\s]+)/i.exec(this.#kind)?.[1] ?? "utf-8"); }
+  get #kind() { return this.#mime ?? this.getResponseHeader("content-type") ?? "text/xml"; } #text() { return this.#bytes === null ? "" : host.readPart(this.#bytes, this.#kind, "")[0]; }
   get responseText() { if (this.#type !== "" && this.#type !== "text") throw fault("InvalidStateError", `Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '${this.#type}').`); return this.#state < 3 ? "" : (this.#cached ??= this.#text()); }
   get response() { if (this.#type === "" || this.#type === "text") return this.responseText; if (this.#state !== 4 || this.#bytes === null) return null; if (this.#cached === undefined) { const b = this.#bytes; this.#cached = this.#type === "arraybuffer" ? b.slice().buffer : this.#type === "blob" ? new Blob([b], { type: this.#kind }) : this.#type === "document" ? this.#document() : (() => { try { return JSON.parse(this.#text()); } catch { return null; } })(); } return this.#cached; }
-  #document() { const k = this.#kind; if (this.#bytes === null || !/html|xml/i.test(k)) return null; return /html/i.test(k) ? host.newDocument(this.#text()) : host.parseXml(this.#text(), "application/xml"); }
+  #document() { const k = this.#kind; if (this.#bytes === null || !/html|xml/i.test(k)) return null; return /html/i.test(k) ? host.newDocument(host.readPage(this.#bytes, k, "UTF-8")[0]) : host.parseXml(this.#text(), "application/xml"); }
   get responseXML() { return this.#type === "document" ? this.response : this.#type === "" && this.#state === 4 && /xml/i.test(this.#kind) ? this.#document() : null; }
 }
 host.handlers(XMLHttpRequest.prototype, ["onreadystatechange"]); platform(XMLHttpRequest, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });

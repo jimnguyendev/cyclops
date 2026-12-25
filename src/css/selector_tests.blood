@@ -25,7 +25,7 @@ test "attributes" {
 }
 
 test "what is not a selector is refused" {
-    for bad in ["", "div >", "..a", "a[", "a[b", "a[b=", "a:nope", ",", "a:not(", "a b)", "1a"] {
+    for bad in ["", "div >", "..a", "a[", "a[b=", "a:nope", "a::nope", ",", "a:not(", "a b)", "1a", "b::before a", ":has(:has(a))", ":nth-child(2 n)"] {
         assert (try parse(bad)).is_err()
     }
 }
@@ -41,6 +41,21 @@ test "pseudo classes" {
     assert ids(page, ":checked")? == "k"
     assert ids(page, "b:only-child")? == "d"
     assert ids(page, "li:hover")? == ""
+    assert ids(page, "li:nth-child(1 of :not(.x))")? == "a"
+    assert ids(page, "li:has(~ li > b)")? == "a b"
+    assert ids(page, ":is(::nope, #a), li[id=c")? == "a c"
+}
+
+test "what the page knows about its elements" {
+    let page = "<form id=f><input id=a readonly><input id=r type=radio name=n><input id=s type=radio name=n><button id=b>x</button></form><p id=p lang=de-CH dir=rtl><x-y id=x></x-y></p><details id=d open></details>"
+    assert ids(page, ":indeterminate")? == "r s"
+    assert ids(page, ":default")? == "b"
+    assert ids(page, ":lang(de)")? == "p x"
+    assert ids(page, ":lang('*-ch')")? == "p x"
+    assert ids(page, "p:dir(rtl)")? == "p"
+    assert ids(page, ":not(:defined)")? == "x"
+    assert ids(page, ":open")? == "d"
+    assert ids(page, "input:read-write")? == ""
 }
 
 test "names with escapes, as Tailwind writes them" {

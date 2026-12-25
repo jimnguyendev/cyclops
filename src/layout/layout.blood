@@ -468,8 +468,14 @@ fn Layout.absolute(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: 
     let d = l.block(doc, e, from.0, from.1, around.width, Holder { node: holder, known: around.height }, true, given)
     let dx = if !is_known(left) && is_known(right) { around.x + around.width - right - d.width - x } else { 0.0 }
     let dy = if !is_known(top) && is_known(bottom) { around.y + around.height - bottom - d.height - y } else { 0.0 }
+    // Held at both ends, `margin: auto` takes what is left over.
+    if is_known(left) && is_known(right) { dx += std.f64.max(0.0, spare(look.margin.3, look.margin.1, around.width - left - right - d.width)) }
+    if is_known(top) && is_known(bottom) { dy += spare(look.margin.0, look.margin.2, around.height - top - bottom - d.height) }
     l.move_by(doc, e, dx, dy, 0)
 }
+
+/// How much of `rest` comes before a box with these margins.
+fn spare(before: u32, after: u32, rest: f64) -> f64 { if before != V_AUTO { 0.0 } else if after == V_AUTO { rest / 2.0 } else { rest } }
 
 // Blocks and lines
 

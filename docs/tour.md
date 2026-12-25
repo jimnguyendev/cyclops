@@ -82,6 +82,10 @@ Broken HTML still has to become a tree. A new `<p>` closes the one before it. Th
 
 The test `a truncated page never traps` cuts a page at every byte and parses each piece. That is a cheap way to find input that breaks a parser.
 
+`src/encodings`
+
+Not every page is UTF-8. What a page is written in stands in its first bytes, in a header or in a `<meta>`, and `content.blood` in `src/page` looks for it in that order. Everything is turned into UTF-8 at the door, so nothing further in knows of other encodings. The way back is needed too: a form in a Japanese page sends its text in the encoding of the page.
+
 ## 5. Selectors
 
 `src/css/selector.blood`

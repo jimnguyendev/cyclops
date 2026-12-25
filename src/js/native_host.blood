@@ -5,6 +5,7 @@ namespace cyclops.js
 enum HostFn {
     SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
     SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, CssRules, BytesOf, TextOf, FromBase64, ToBase64
+    EncodingName, ReadText, EncodeText, ReadPage, ReadPart
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
@@ -14,6 +15,7 @@ fn host_table() -> Vec<(str, HostFn)> {
         ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
         ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
+        ("encodingName", .EncodingName), ("readText", .ReadText), ("encodeAs", .EncodeText), ("readPage", .ReadPage), ("readPart", .ReadPart)
     ]
 }
 
@@ -144,6 +146,36 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let part = bytes[std.num.min(from, end)..end]
             return if f == HostFn.TextOf { vm.latin(part) } else { vm.str_(std.enc.base64_str(part, .Standard)) }
         },
+        // What pages call an encoding by any name.
+        .EncodingName => {
+            let label = vm.to_utf8(a)?
+            return if cyclops.encodings.named(label) is .Some(name) { vm.str_(name) } else { .Undefined }
+        },
+        // name, bytes, the mode the last piece ended in, whether there is no more: the text, how much of it was used, the mode, the errors
+        .ReadText => {
+            let name = vm.to_utf8(a)?
+            let bytes = vm.need_bytes(b)?
+            let mode = vm.to_number(vm.arg(args, 2))?.to_u32()
+            let is_last = vm.truthy(vm.arg(args, 3))
+            let r = cyclops.encodings.Reader { name, mode: mode & 3, is_switched: mode > 3 }
+            let (text, used) = r.push(bytes[..], is_last)
+            let out: Vec<Value> = [vm.str_(text), .Number(used.to_f64()), .Number((r.mode + if r.is_switched { 4u32 } else { 0u32 }).to_f64()), .Number(r.bad.to_f64())]
+            return vm.array(out)
+        },
+        .EncodeText => {
+            let name = vm.to_utf8(a)?
+            let text = vm.to_utf8(b)?
+            return .Object(vm.new_buffer(cyclops.encodings.write(name, text, vm.truthy(vm.arg(args, 2)))))
+        },
+        // A page, or a script or a style sheet: bytes, its type, the encoding around it. Gives the text and its encoding.
+        .ReadPage | .ReadPart => {
+            let bytes = vm.need_bytes(a)?
+            let kind = vm.to_utf8(b)?
+            let around = vm.to_utf8(vm.arg(args, 2))?
+            let (text, name) = if f == HostFn.ReadPage { cyclops.page.read_page(bytes, kind, around) } else { cyclops.page.read_part(bytes, kind, around) }
+            let out: Vec<Value> = [vm.str_(text), vm.str_(name)]
+            return vm.array(out)
+        },
         .SplitCss => {
             // Splits CSS at a character (a space stands for any white space) outside brackets and quotes.
             let text = vm.to_utf8(a)?
@@ -218,7 +250,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Special
+    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, IsInside, Copy, Content, ParsePage, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
@@ -227,7 +259,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
         ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
         ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById)
-        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("special", .Special),
+        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
 
@@ -240,7 +272,7 @@ pub fn Vm.node(mut vm: Vm, id: u64) -> Value needs { Engine } {
     let proto = vm.protos.get_view(match kind { .Element => "element", .Text => "text", .Document => "document", .Fragment => "fragment", .Comment | .Doctype => "comment" })
     Engine.new_thing(vm.page, value, if proto is .Some(p) { p.to_owned() } else { .Undefined })
     // Which class an element gets depends on its name, and the prelude knows the classes.
-    if kind is .Element | .Doctype { let _ = try vm.call_hook("adopt", [value]) }
+    if kind is .Element | .Doctype || (kind is .Text | .Comment && !vm.document.nodes[id].name.is_empty()) { let _ = try vm.call_hook("adopt", [value]) }
     value
 }
 
@@ -248,18 +280,45 @@ pub fn Vm.node_of(vm: Vm, value: Value) -> Option<u64> { if value is .Node(node)
 
 fn Vm.need_node(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } { vm.node_of(value) ?? fail vm.type_error("Illegal invocation: this is not a node") }
 
+fn Vm.ids_of(vm: Vm, list: Value) -> Vec<u64> needs { Engine } {
+    let ids: Vec<u64> = []
+    for item in vm.list_of(list) { if vm.node_of(item) is .Some(id) { ids.push(id) } }
+    ids
+}
+
 fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     match f {
         .Document => return vm.node(cyclops.dom.ROOT),
         .Changes => return .Number(vm.document.changes.to_f64()),
+        // name, nodes: from now on these are the ones
+        .SetMood => {
+            vm.document.set_mood(cyclops.css.mood(vm.to_utf8(a)?), vm.ids_of(b))
+            return .Undefined
+        },
+        .SetRaised => {
+            vm.document.raised = vm.ids_of(a)
+            vm.document.changes += 1
+            return .Undefined
+        },
+        // a selector in its usual form, or `null`
+        .SelectorText => return if cyclops.css.canonical(vm.to_utf8(a)?) is .Some(text) { vm.str_(text) } else { .Null },
+        // the name of a custom element
+        .Define => {
+            vm.document.define(vm.to_utf8(a)?)
+            return .Undefined
+        },
+        // whether a style sheet asks for one of these
+        .Watched => return .Bool(vm.document.watched & cyclops.css.mood(vm.to_utf8(a)?) != 0),
         .Create => {
-            // kind, name or text, language
+            // kind, name or text, language. Two kinds are rare and only marked by a name: a CDATA section
+            // is a text, and a processing instruction a comment with its target as the third argument.
             let text = vm.to_utf8(b)?
-            let kind: cyclops.dom.Kind = match vm.to_integer(a)?.to_u64() { 1 => .Element, 3 => .Text, 8 => .Comment, 9 => .Document, 10 => .Doctype, _ => .Fragment }
+            let kind: cyclops.dom.Kind = match vm.to_integer(a)?.to_u64() { 1 => .Element, 3 | 4 => .Text, 7 | 8 => .Comment, 9 => .Document, 10 => .Doctype, _ => .Fragment }
             let id = if kind is .Element | .Doctype { vm.document.add(kind, text, "") } else { vm.document.add(kind, "", text) }
             let space = vm.arg(args, 2)
+            if kind is .Text | .Comment && !(space is .Undefined) { vm.document.nodes[id].name = vm.to_utf8(space)? }
             if space is .Number(n) { vm.document.nodes[id].space = if n == 1.0 { .Svg } else if n == 2.0 { .Math } else { .Html } }
             if kind == cyclops.dom.Kind.Element && text == "template" {
                 let content = vm.document.add(.Fragment, "", "")
@@ -277,7 +336,7 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
     }
     let node = vm.need_node(a)?
     match f {
-        .Kind => .Number(match vm.document.nodes[node].kind { .Element => 1.0, .Text => 3.0, .Comment => 8.0, .Document => 9.0, .Doctype => 10.0, .Fragment => 11.0 }),
+        .Kind => .Number(match vm.document.nodes[node].kind { .Element => 1.0, .Text => if vm.document.nodes[node].name.is_empty() { 3.0 } else { 4.0 }, .Comment => if vm.document.nodes[node].name.is_empty() { 8.0 } else { 7.0 }, .Document => 9.0, .Doctype => 10.0, .Fragment => 11.0 }),
         .Name => {
             // Names repeat all the time, and so each is made once.
             let name = vm.document.nodes[node].name.clone()
@@ -419,6 +478,16 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
                 at = vm.document.nodes[at].next
             }
             .Number(1.0)
+        },
+        // How many nodes stand before it.
+        .Index => {
+            let count: f64 = 0.0
+            let at = vm.document.nodes[node].prev
+            while at != cyclops.dom.NIL {
+                count += 1.0
+                at = vm.document.nodes[at].prev
+            }
+            .Number(count)
         },
         .Copy => vm.node(vm.document.duplicate(node, vm.truthy(b))),
         _ => .Undefined,

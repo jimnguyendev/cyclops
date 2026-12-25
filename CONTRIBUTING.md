@@ -68,6 +68,8 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `shots.mjs` | Pictures of pages with frames, and PDFs |
 | `leaks.mjs` | Memory that must come back |
 | `test262.mjs`, `html_spec.mjs`, `wasm_spec.mjs` | The official suites for JavaScript, HTML and WebAssembly |
+| `wpt.mjs CHECKOUT [FOLDER …]` | The tests for the DOM and CSS that browsers share. `--save` keeps the results, and `--against` says what a change made better or worse |
+| `encodings.mjs` | Makes `src/encodings/tables.blood` out of the tables of the Encoding Standard |
 | `bench.mjs`, `measure.mjs` | How fast it is, and what a page costs while it is open |
 | `gauge.mjs OLD NEW` | Whether a change made pages faster or smaller, and nothing else worse |
 | `pack.mjs VERSION` | Makes the packages for Homebrew and npm out of a published version, and publishes nothing. `packaging/` has the Dockerfile |

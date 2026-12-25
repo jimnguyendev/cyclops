@@ -75,8 +75,8 @@ host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
   const doc = host.newDocument(""), local = Object.create(null); f = { document: doc, url: "about:blank", element: e, number: ++windowCount, isFar: false, isAwaited: false };
   const base = { get document() { return f.document; }, get location() { return f.location; }, set location(v) { e.src = v; }, get parent() { return window; }, get top() { return window.top; }, get frameElement() { return e; }, get name() { return attr(e, "name") ?? ""; }, get innerWidth() { return host.contentSize(e).width; }, get innerHeight() { return host.contentSize(e).height; }, get length() { return 0; }, get closed() { return !host.isConnected(e); }, opener: null, postMessage(data) { const v = host.clone(data); later(() => host.fire(target, "message", { data: v, origin: location.origin, source: window }, window.MessageEvent)); }, eval: (t) => (0, eval)(String(t)) };
-  const target = new EventTarget();
-  f.location = { get href() { return f.url; }, set href(v) { e.src = v; }, assign(v) { e.src = v; }, replace(v) { e.src = v; }, reload() { loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return f.url.split(":")[0] + ":"; }, get hash() { return ""; }, get search() { return ""; }, get pathname() { return f.url === "about:blank" ? "blank" : new window.URL(f.url).pathname; }, get host() { return ""; }, get hostname() { return ""; }, get port() { return ""; } };
+  const target = new EventTarget(), part = (name) => new window.URL(f.url)[name];
+  f.location = { get href() { return f.url; }, set href(v) { e.src = v; }, assign(v) { e.src = v; }, replace(v) { e.src = v; }, reload() { loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } };
   const near = { get(t, k) { if (k === "window" || k === "self" || k === "frames" || k === "globalThis") return f.window; if (k in local) return local[k]; if (k in base) return base[k]; return k in EventTarget.prototype ? t[k] : window[k]; }, set(t, k, v) { if (k === "location") base.location = v; else local[k] = v; return true; }, has: (t, k) => k in local || k in base || k in window, getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k), ownKeys: (t) => Reflect.ownKeys(t), defineProperty: (t, k, d) => Reflect.defineProperty(t, k, d), deleteProperty: (t, k) => delete local[k], getPrototypeOf: () => window.Window.prototype, setPrototypeOf: (t, p) => Reflect.setPrototypeOf(t, p) };
   // One window for as long as the frame is there, whatever page is in it.
   const far = farTraps({ window: f.number }, (url) => { visitFar(f, host.resolve(String(url), e)); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => window, top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
@@ -85,43 +85,53 @@ host.frameOf = (e) => {
   f.window = new Proxy(target, traps);
   host.infoOf(doc).window = f.window; host.infoOf(doc).isFrame = true; FRAME.set(e, f); return f;
 };
+/** What a file of some type looks like as a page. */
+const documentOf = (text, type = "text/html") => {
+  type = type.split(";")[0].trim().toLowerCase(); let isBad = false;
+  if (type === "text/html" || type === "") return host.newDocument(text);
+  if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text) : d; }
+  const d = host.newDocument("<!DOCTYPE html><pre></pre>"); d.body.firstChild.textContent = text; host.infoOf(d).type = type; return d;
+};
+const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);
 /** The page wants to see what is in the frame. */
-const comeNear = (f) => { const { html, url } = f.page, wasAwaited = f.isAwaited, d = host.newDocument(html); f.isNear = true; f.document = d; host.infoOf(d).url = url; host.infoOf(d).window = f.window; leaveFar(f); f.url = url; if (wasAwaited) later(() => loaded(f.element)); };
+const comeNear = (f) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; f.document = d; host.infoOf(d).charset = charset; host.infoOf(d).window = f.window; host.startImages(d); host.infoOf(d).url = url; host.infoOf(d).window = f.window; leaveFar(f); f.url = url; if (wasAwaited) later(() => loaded(f.element)); };
 const await_ = (f, yes) => { if (f.isAwaited !== yes) { f.isAwaited = yes; host.holdLoad(yes ? 1 : -1); } };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body } = {}) => {
   f.page = undefined; f.loads = 0;
   if (!f.isFar && windows.size >= MAX_WINDOWS) { later(() => loaded(f.element)); return; }
-  const box = host.contentSize(f.element); f.isFar = true; f.url = url; windows.set(f.number, f); host.onRemove = dropFrames; await_(f, true);
+  const box = host.contentSize(f.element); f.isFar = true; f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
   ask("frame", { window: f.number, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
 };
 const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
 const dropFrames = () => { for (const f of [...windows.values()]) if (f.element && !host.isConnected(f.element)) { leaveFar(f); FRAME.drop(f.element); } };
 const loaded = (e) => { if (host.isConnected(e)) host.fire(e, "load", {}); };
-const showNear = (e, html, url) => { const f = host.frameOf(e), d = host.newDocument(html); f.document = d; f.url = url; host.infoOf(d).url = url; host.infoOf(d).window = f.window; loaded(e); };
+const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); f.document = d; f.url = url; host.infoOf(d).url = url; host.infoOf(d).charset = charset; host.infoOf(d).window = f.window; host.startImages(d); host.infoOf(d).window = f.window; loaded(e); };
 const loadFrame = host.loadFrame = (e) => {
   const f = host.frameOf(e);
   if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"); later(() => showNear(e, t, "about:srcdoc")); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { leaveFar(f); later(() => loaded(e)); return; }
+  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { leaveFar(f); if (/^javascript:/i.test(src ?? "")) later(() => loaded(e)); else loaded(e); return; } // a blank page is there at once
   visitFrame(e, e.src);
 };
+/** What a page is in if nothing else says it: the same as the page around it. XML is UTF-8. */
+const charsetAround = (type) => /xml/i.test(type) ? "" : info.charset ?? "";
 const isOther = (url) => /^https?:/.test(url) && !host.sameOrigin(url, info.url);
 /** Shows another page in a frame. `options` are for forms: a method, a type and a body. */
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
   const f = host.frameOf(e), known = host.localAnswer(url);
   if (known === null && isOther(url)) { visitFar(f, url, options); return; }
   leaveFar(f); host.holdLoad(1);
-  if (known !== null) { later(() => { showNear(e, host.decode(known.bytes ?? new Uint8Array()), url); host.holdLoad(-1); }); return; }
+  if (known !== null) { later(() => { const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); host.holdLoad(-1); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
-    const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isHtml = error === null && /html/i.test(type);
+    const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isShown = error === null && isText(type);
     // The page of another origin is sealed, and only the browser knows where it has come from.
     if (head?.opaque && error === null) { if (host.isConnected(e)) visitFar(f, url, { body: bytes }); }
-    else if (!isHtml) loaded(e);
+    else if (!isShown) loaded(e);
     else {
       // A page without scripts needs no machine, unless a debugger wants to see the frame.
-      const html = host.decode(bytes);
-      if (f.isNear || bytes.length === 0 || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url); else if (host.isConnected(e)) { visitFar(f, head.url, { type, body: bytes }); if (f.isFar) f.page = { html, url: head.url }; }
+      const [html, charset] = host.readPage(bytes, type, charsetAround(type));
+      if (f.isNear || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset); else if (host.isConnected(e)) { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
     }
     host.holdLoad(-1);
   }, options);

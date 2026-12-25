@@ -8,8 +8,8 @@ const { JSON } = host; // not the page's
 const { def, platform, fault, isObject, call, needFunction: need, STATE, weakKey, iteratorClass } = host;
 const { defineProperty, setPrototypeOf, getPrototypeOf } = Object;
 const EventTarget = window.EventTarget;
-const ELEMENT = 1, TEXT = 3, COMMENT = 8, DOCUMENT = 9, DOCTYPE = 10, FRAGMENT = 11;
-const HTML = "http://www.w3.org/1999/xhtml", SVG = "http://www.w3.org/2000/svg", MATH = "http://www.w3.org/1998/Math/MathML";
+const ELEMENT = 1, TEXT = 3, CDATA = 4, INSTRUCTION = 7, COMMENT = 8, DOCUMENT = 9, DOCTYPE = 10, FRAGMENT = 11;
+const XML = "http://www.w3.org/XML/1998/namespace", XMLNS = "http://www.w3.org/2000/xmlns/", XLINK = "http://www.w3.org/1999/xlink", HTML = "http://www.w3.org/1999/xhtml", SVG = "http://www.w3.org/2000/svg", MATH = "http://www.w3.org/1998/Math/MathML";
 const isNode = (v) => host.isClass(v, "Node");
 const illegal = () => { throw new TypeError("Illegal constructor"); };
 /** A hidden field of a node that the tree in Blood does not know. */
@@ -22,7 +22,7 @@ const deepRootOf = (n) => { for (;;) { n = rootOf(n); const h = HOST.get(n); if 
 const isConnected = host.isConnected = (n) => host.kind(deepRootOf(n)) === DOCUMENT;
 /** Whether `node` is `top` or somewhere below it. */
 const holds = host.holds = (top, node) => host.isInside(node, top);
-const needNode = (v, method) => { if (!isNode(v)) throw new TypeError(`Failed to execute '${method}' on 'Node': parameter 1 is not of type 'Node'.`); return v; };
+const needNode = (v, method) => { if (!isNode(v) && !ATTR.has(v)) throw new TypeError(`Failed to execute '${method}' on 'Node': parameter 1 is not of type 'Node'.`); return v; };
 
 // Watching for changes
 
@@ -117,6 +117,7 @@ const live = host.liveList = (find, C = HTMLCollection, kids = undefined) => {
 /** For lists that depend on more than the tree, like the chosen options: found anew each time. */
 host.freshList = (find, C = HTMLCollection) => { const o = host.create(C.prototype); LIVE.set(o, find); const p = new Proxy(o, liveHandler); LIVE.set(p, find); return p; };
 host.shareList = (to, from) => { LIVE.set(to, LIVE.get(from)); };
+host.sizeOfList = (l) => sizeOf(l);
 const cachedLive = (key, find, C) => (node) => key.get(node) ?? key.set(node, live(() => find(node), C));
 const childList = (key, find, C, elements) => (node) => key.get(node) ?? key.set(node, live(() => find(node), C, [node, elements]));
 
@@ -128,40 +129,92 @@ const customs = new Map(); // name -> definition
 /** What an element does by itself once it is in the document: scripts run, styles "load". */
 const inserted = (node) => { for (const e of host.special(node)) { if (host.name(e).includes("-")) { upgrade(e); react(e, "connectedCallback"); } else host.onInsert?.(e); } };
 const removed = (node) => { if (customs.size > 0) for (const e of host.special(node)) react(e, "disconnectedCallback"); host.onRemove?.(node); };
+const leavers = new Set();
+/** `f` hears of every node that leaves the page. Listening costs time, so it only begins when somebody must know. */
+host.whenRemoved = (f) => { leavers.add(f); host.onRemove = (n) => { for (const l of leavers) l(n); }; };
 const react = (e, name, ...args) => { const d = CUSTOM.get(e); if (d === undefined || d[name] === undefined) return; try { call(d[name], e, ...args); } catch (x) { host.report(x); } };
-const check = (parent, child, before, method) => {
+const isElement = (n) => host.kind(n) === ELEMENT, isDoctype = (n) => host.kind(n) === DOCTYPE;
+/** The rules for where a node may go. `old` is the one it is to replace, if any. */
+const check = host.checkInsert = (parent, child, before, method, old = null) => {
   const say = (name, why) => { throw fault(name, `Failed to execute '${method}' on 'Node': ${why}`); };
-  if (!canHold(parent)) say("HierarchyRequestError", "This node type does not support this method.");
-  const k = host.kind(child);
-  if (child === parent || (k === ELEMENT || k === FRAGMENT) && host.first(child) !== null && holds(child, parent)) say("HierarchyRequestError", "The new child element contains the parent.");
-  if (k === DOCUMENT) say("HierarchyRequestError", "Nodes of type '#document' may not be inserted inside nodes of type '" + parent.nodeName + "'.");
-  if (before !== null && host.parent(before) !== parent) say("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.");
-  if (host.kind(parent) === DOCUMENT) {
-    if (k === TEXT) say("HierarchyRequestError", "Nodes of type '#text' may not be inserted inside nodes of type '#document'.");
-    const news = k === FRAGMENT ? childrenOf(child).filter((n) => host.kind(n) === ELEMENT).length : k === ELEMENT ? 1 : 0;
-    if (news > 0 && news + childrenOf(parent).filter((n) => host.kind(n) === ELEMENT && n !== child).length > 1) say("HierarchyRequestError", "Only one element on document allowed.");
-  } else if (k === DOCTYPE) say("HierarchyRequestError", "Nodes of type 'html' may not be inserted here.");
+  if (isAttr(parent) || !canHold(parent)) say("HierarchyRequestError", "This node type does not support this method.");
+  const k = kindOf(child), next = old ?? before;
+  if (child === parent || (k === ELEMENT || k === FRAGMENT) && (host.first(child) !== null || SHADOW.has(child))) for (let p = parent; p !== undefined; p = HOST.get(rootOf(p)) ?? CONTENT.get(rootOf(p))) if (holds(child, p)) say("HierarchyRequestError", "The new child element contains the parent.");
+  if (next !== null && parentOf(next) !== parent) say("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.");
+  if (k === DOCUMENT || k === 2) say("HierarchyRequestError", `Nodes of type '${child.nodeName}' may not be inserted inside nodes of type '${parent.nodeName}'.`);
+  if (host.kind(parent) !== DOCUMENT) { if (k === DOCTYPE) say("HierarchyRequestError", "Nodes of type 'html' may not be inserted here."); return; }
+  if (k === TEXT || k === CDATA) say("HierarchyRequestError", "Nodes of type '#text' may not be inserted inside nodes of type '#document'.");
+  const kids = childrenOf(parent), others = old === null ? kids : kids.filter((n) => n !== old), at = next === null ? kids.length : kids.indexOf(next), news = k === FRAGMENT ? childrenOf(child) : [child], count = news.filter(isElement).length;
+  if (k === FRAGMENT && news.some((n) => host.kind(n) === TEXT || host.kind(n) === CDATA)) say("HierarchyRequestError", "A document holds no text.");
+  if (count > 0 && (count > 1 || others.some(isElement))) say("HierarchyRequestError", "Only one element on document allowed.");
+  if (count > 0 && kids.slice(at).some((n) => n !== old && isDoctype(n))) say("HierarchyRequestError", "The element would stand before the doctype.");
+  if (k === DOCTYPE && (others.some(isDoctype) || kids.slice(0, at).some(isElement))) say("HierarchyRequestError", "There is a doctype already, or an element before it.");
 };
-const remove = host.remove = (child) => {
+const CONTENT = host.contentHost = field(); // the content of a template knows it
+const isAttr = host.isAttr = (n) => ATTR.has(n), kindOf = host.kindOf = (n) => isAttr(n) ? 2 : host.kind(n), parentOf = host.parentOf = (n) => isAttr(n) ? null : host.parent(n);
+const isText = host.isText = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA; }, isData = host.isData = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA || k === COMMENT || k === INSTRUCTION; };
+host.firstOf = (n) => isAttr(n) ? null : host.first(n); host.lastOf = (n) => isAttr(n) ? null : host.last(n); host.needNode = needNode; host.deepRootOf = (n) => isAttr(n) ? n : deepRootOf(n);
+const indexOf = host.indexOf = (n) => host.index(n);
+/** How many places a node has for the end of a range: letters, or children. */
+host.sizeOf = (n) => { const k = kindOf(n); return k === 2 || k === DOCTYPE ? 0 : isData(n) ? host.data(n).length : host.childCount(n, false); };
+
+// Ranges and iterators stay with their nodes when these move. Nobody tells us when a script has let
+// go of one, so they are held loosely.
+
+const Loose = WeakRef, ranges = new Set(), iterators = new Set();
+host.followRange = (s) => { ranges.add(new Loose(s)); }; host.followIterator = (w) => { iterators.add(new Loose(w)); };
+const each = (all, f) => { for (const loose of all) { const s = loose.deref(); if (s === undefined) all.delete(loose); else f(s); } };
+/** `child` is about to leave `parent`. */
+const left = (parent, child) => {
+  if (ranges.size > 0) { let i = -1; each(ranges, (s) => { if (rootOf2(s.a) !== rootOf(parent)) return; if (i < 0) i = indexOf(child); if (inside(child, s.a)) { s.a = parent; s.i = i; } else if (s.a === parent && s.i > i) s.i--; if (inside(child, s.b)) { s.b = parent; s.j = i; } else if (s.b === parent && s.j > i) s.j--; }); }
+  if (iterators.size > 0) each(iterators, (w) => host.stepAside(w, child));
+};
+const inside = (top, n) => !isAttr(n) && holds(top, n), rootOf2 = (n) => isAttr(n) ? n : rootOf(n);
+/** `count` nodes come into `parent`, in front of `before`. */
+const joined = (parent, before, count) => { if (ranges.size === 0 || before === null) return; const i = indexOf(before); each(ranges, (s) => { if (s.a === parent && s.i > i) s.i += count; if (s.b === parent && s.j > i) s.j += count; }); };
+/** Puts `v` in the place of `count` letters. */
+const replaceData = host.replaceData = (node, at, count, v) => {
+  const d = host.data(node); setData(node, at === 0 && count >= d.length ? v : d.slice(0, at) + v + d.slice(at + count)); if (ranges.size === 0) return;
+  const move = (i) => i <= at ? i : i <= at + count ? at : i + v.length - count; each(ranges, (s) => { if (s.a === node) s.i = move(s.i); if (s.b === node) s.j = move(s.j); });
+};
+const splitText = host.splitText = (node, at) => {
+  const d = host.data(node), doc = ownerOf(node), rest = host.kind(node) === CDATA ? cdata(doc, d.slice(at)) : doc.createTextNode(d.slice(at)), p = host.parent(node); if (host.kind(node) === TEXT && getPrototypeOf(rest) !== Text.prototype) setPrototypeOf(rest, Text.prototype);
+  if (p !== null) { insert(p, rest, host.next(node)); if (ranges.size > 0) { const i = indexOf(node); each(ranges, (s) => { if (s.a === node && s.i > at) { s.a = rest; s.i -= at; } if (s.b === node && s.j > at) { s.b = rest; s.j -= at; } if (s.a === p && s.i === i + 1) s.i++; if (s.b === p && s.j === i + 1) s.j++; }); } }
+  replaceData(node, at, d.length - at, ""); return rest;
+};
+const cdata = (doc, data) => { const n = host.createNode(TEXT, data, "#cdata-section"); if (doc !== document) OWNER.set(n, doc); return n; };
+
+const remove = host.remove = (child, isQuiet = false) => {
   const parent = host.parent(child);
   if (parent === null) return;
   const wasConnected = (customs.size > 0 || host.onRemove) && isConnected(child), previousSibling = watchers.size ? host.prev(child) : null, nextSibling = watchers.size ? host.next(child) : null;
-  if (watchers.size) record("childList", parent, () => ({ removedNodes: list([child]), previousSibling, nextSibling }));
+  if (ranges.size > 0 || iterators.size > 0) left(parent, child);
+  if (watchers.size && !isQuiet) record("childList", parent, () => ({ removedNodes: list([child]), previousSibling, nextSibling }));
   host.detach(child);
   if (wasConnected) removed(child);
 };
 const insert = host.put = (parent, child, before, method = "insertBefore") => {
   check(parent, child, before, method);
-  if (before === child) before = host.next(child);
-  const nodes = host.kind(child) === FRAGMENT ? childrenOf(child) : [child];
-  if (host.kind(child) === FRAGMENT && nodes.length && watchers.size) record("childList", child, () => ({ removedNodes: list(nodes) }));
-  for (const n of nodes) if (host.kind(child) !== FRAGMENT) remove(n);
+  return place(parent, child, before === child ? host.next(child) : before);
+};
+/** Puts a node where it may go. */
+const place = (parent, child, before, isQuiet = false) => {
+  const isMany = host.kind(child) === FRAGMENT, nodes = isMany ? childrenOf(child) : [child];
+  if (isMany && nodes.length > 0 && (ranges.size > 0 || iterators.size > 0)) for (const n of nodes) left(child, n);
+  if (isMany && nodes.length && watchers.size) record("childList", child, () => ({ removedNodes: list(nodes) }));
+  if (nodes.length > 0) joined(parent, before, nodes.length);
+  if (!isMany) remove(child);
   const doc = ownerOf(parent), previousSibling = watchers.size ? (before === null ? host.last(parent) : host.prev(before)) : null;
   for (const n of nodes) { if (OWNER.has(n) || doc !== document) own(n, doc); host.insert(parent, n, before); }
-  if (nodes.length && watchers.size) record("childList", parent, () => ({ addedNodes: list(nodes), previousSibling, nextSibling: before }));
+  if (nodes.length && watchers.size && !isQuiet) record("childList", parent, () => ({ addedNodes: list(nodes), previousSibling, nextSibling: before }));
   if (nodes.length && isConnected(parent)) for (const n of nodes) if (host.kind(n) === ELEMENT) inserted(n);
   host.onChildren?.(parent);
   return child;
+};
+const swap = (parent, child, old) => {
+  check(parent, child, null, "replaceChild", old); let next = host.next(old); if (next === child) next = host.next(child);
+  const previousSibling = host.prev(old), isThere = child !== old; if (isThere) remove(old, true); const added = host.kind(child) === FRAGMENT ? childrenOf(child) : [child];
+  place(parent, child, next, true); if (watchers.size) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(isThere ? [old] : []), previousSibling, nextSibling: next })); return old;
 };
 const own = (n, doc) => { OWNER.set(n, doc); if (host.first(n)) for (const c of childrenOf(n)) own(c, doc); };
 const ownerOf = (n) => { if (host.kind(n) === DOCUMENT) return n; const o = OWNER.get(n); if (o !== undefined) return o; const r = deepRootOf(n); return host.kind(r) === DOCUMENT ? r : OWNER.get(r) ?? document; };
@@ -169,21 +222,15 @@ const ownerOf = (n) => { if (host.kind(n) === DOCUMENT) return n; const o = OWNE
 const gather = (items, doc) => { const nodes = items.map((v) => isNode(v) ? v : doc.createTextNode(String(v))); if (nodes.length === 1) return nodes[0]; const f = doc.createDocumentFragment(); for (const n of nodes) insert(f, n, null); return f; };
 /** All children go and `node` comes: one record, not one for each child. */
 const replaceAll = (parent, node) => {
-  if (node !== null) check(parent, node, null, "replaceChildren");
-  const added = node === null ? [] : host.kind(node) === FRAGMENT ? childrenOf(node) : [node];
-  for (const n of added) if (host.parent(n) !== parent) remove(n);
-  const old = childrenOf(parent), connected = isConnected(parent);
-  for (const c of old) { host.detach(c); if (connected) removed(c); }
-  const doc = ownerOf(parent);
-  for (const n of added) { if (OWNER.has(n) || doc !== document) own(n, doc); host.insert(parent, n, null); }
-  if (old.length || added.length) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(old) }));
-  if (connected) for (const n of added) if (host.kind(n) === ELEMENT) inserted(n);
-  host.onChildren?.(parent);
+  const added = node === null ? [] : host.kind(node) === FRAGMENT ? childrenOf(node) : [node], old = childrenOf(parent);
+  for (const c of old) remove(c, true);
+  if (node !== null) place(parent, node, null, true); else host.onChildren?.(parent);
+  if (watchers.size && (old.length || added.length)) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(old) }));
 };
 /** `context` says what the text is parsed inside of, which for the content of a template is the template. */
 const setInner = (node, html, context = node) => {
-  const old = watchers.size || customs.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
-  if (old.length) { for (const c of old) { host.detach(c); if (connected) removed(c); } }
+  const old = watchers.size || customs.size || ranges.size || iterators.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
+  if (old.length) { for (const c of old) { if (ranges.size > 0 || iterators.size > 0) left(node, c); host.detach(c); if (connected) removed(c); } }
   host.setInner(context, html);
   // Scripts that came in as text never run, by the standard.
   if (/<script/i.test(html)) for (const s of host.byTag(node, "script")) STARTED.set(s, true);
@@ -199,11 +246,11 @@ const childNodesOf = childList(field(), childrenOf, NodeList, false);
 class Node extends EventTarget {
   constructor() { illegal(); }
   get nodeType() { return host.kind(this); }
-  get nodeName() { const k = host.kind(this); return k === ELEMENT ? this.tagName : k === TEXT ? "#text" : k === COMMENT ? "#comment" : k === DOCUMENT ? "#document" : k === DOCTYPE ? host.name(this) : "#document-fragment"; }
-  get nodeValue() { const k = host.kind(this); return k === TEXT || k === COMMENT ? host.data(this) : null; }
-  set nodeValue(v) { const k = host.kind(this); if (k === TEXT || k === COMMENT) setData(this, v === null ? "" : String(v)); }
-  get textContent() { const k = host.kind(this); return k === TEXT || k === COMMENT ? host.data(this) : k === DOCUMENT || k === DOCTYPE ? null : host.text(this); }
-  set textContent(v) { const k = host.kind(this); v = v === null || v === undefined ? "" : String(v); if (k === TEXT || k === COMMENT) setData(this, v); else if (k === ELEMENT || k === FRAGMENT) replaceAll(this, v === "" ? null : ownerOf(this).createTextNode(v)); }
+  get nodeName() { const k = host.kind(this); return k === ELEMENT ? this.tagName : k === TEXT ? "#text" : k === COMMENT ? "#comment" : k === DOCUMENT ? "#document" : k === DOCTYPE || k === CDATA || k === INSTRUCTION ? host.name(this) : "#document-fragment"; }
+  get nodeValue() { return isData(this) ? host.data(this) : null; }
+  set nodeValue(v) { if (isData(this)) replaceData(this, 0, Infinity, v === null || v === undefined ? "" : String(v)); }
+  get textContent() { const k = host.kind(this); return isData(this) ? host.data(this) : k === DOCUMENT || k === DOCTYPE ? null : host.text(this); }
+  set textContent(v) { const k = host.kind(this); v = v === null || v === undefined ? "" : String(v); if (isData(this)) replaceData(this, 0, Infinity, v); else if (k === ELEMENT || k === FRAGMENT) replaceAll(this, v === "" ? null : ownerOf(this).createTextNode(v)); }
   get parentNode() { return host.parent(this); }
   get parentElement() { const p = host.parent(this); return p !== null && host.kind(p) === ELEMENT ? p : null; }
   get childNodes() { return childNodesOf(this); }
@@ -214,28 +261,40 @@ class Node extends EventTarget {
   get baseURI() { return ownerOf(this).baseURI; }
   hasChildNodes() { return host.first(this) !== null; }
   appendChild(child) { return insert(this, needNode(child, "appendChild"), null, "appendChild"); }
-  insertBefore(child, before) { needNode(child, "insertBefore"); if (arguments.length < 2) throw new TypeError("Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only 1 present."); return insert(this, child, before ?? null); }
-  removeChild(child) { needNode(child, "removeChild"); if (host.parent(child) !== this) throw fault("NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."); remove(child); return child; }
-  replaceChild(child, old) { needNode(child, "replaceChild"); if (!isNode(old) || host.parent(old) !== this) throw fault("NotFoundError", "Failed to execute 'replaceChild' on 'Node': The node to be replaced is not a child of this node."); if (child === old) return old; if (child === this || holds(child, this)) throw fault("HierarchyRequestError", "Failed to execute 'replaceChild' on 'Node': The new child element contains the parent."); let next = host.next(old); if (next === child) next = host.next(child); remove(old); insert(this, child, next, "replaceChild"); return old; }
+  insertBefore(child, before) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only ${arguments.length} present.`); needNode(child, "insertBefore"); if (before !== null && before !== undefined && !isNode(before)) throw new TypeError("Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'."); return insert(this, child, before ?? null); }
+  removeChild(child) { needNode(child, "removeChild"); if (parentOf(child) !== this) throw fault("NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."); remove(child); return child; }
+  replaceChild(child, old) { needNode(child, "replaceChild"); return swap(this, child, needNode(old, "replaceChild")); }
   cloneNode(deep = false) { const copy = host.copyNode(this, !!deep); const doc = ownerOf(this); if (doc !== document || OWNER.has(this)) own(copy, doc); if (host.kind(this) === ELEMENT) { host.onClone?.(this, copy); if (customs.size) for (const e of host.special(copy)) if (host.name(e).includes("-")) upgrade(e); } else if (host.kind(this) === DOCUMENT) host.onCloneDocument?.(this, copy); return copy; }
-  contains(other) { return other !== null && other !== undefined && holds(this, other); }
-  compareDocumentPosition(other) { if (ATTR.has(this) || ATTR.has(other)) return compareAttributes(this, other); needNode(other, "compareDocumentPosition"); if (this === other) return 0; const r = host.compare(this, other); if (r === undefined) return 37; if (holds(this, other)) return 20; if (holds(other, this)) return 10; return r < 0 ? 4 : 2; }
+  contains(other) { if (other === null || other === undefined) return false; needNode(other, "contains"); return this === other || !isAttr(this) && !isAttr(other) && holds(this, other); }
+  compareDocumentPosition(other) { if (ATTR.has(this) || ATTR.has(other)) return compareAttributes(this, other); needNode(other, "compareDocumentPosition"); if (this === other) return 0; const r = host.compare(this, other); if (r === undefined) return serial(other) < serial(this) ? 35 : 37; if (holds(this, other)) return 20; if (holds(other, this)) return 10; return r < 0 ? 4 : 2; }
   getRootNode(options = undefined) { return options?.composed ? deepRootOf(this) : rootOf(this); }
   isSameNode(other) { return this === other; }
   isEqualNode(other) {
-    if (other === null || host.kind(this) !== host.kind(other)) return false;
-    const k = host.kind(this);
-    if (k === ELEMENT || k === DOCTYPE) { if (host.name(this) !== host.name(other) || host.space(this) !== host.space(other)) return false; const a = host.attrNames(this); if (a.length !== host.attrNames(other).length || a.some((n) => host.attr(this, n) !== host.attr(other, n))) return false; }
-    if ((k === TEXT || k === COMMENT) && host.data(this) !== host.data(other)) return false;
-    const a = childrenOf(this), b = childrenOf(other);
-    return a.length === b.length && a.every((c, i) => c.isEqualNode(b[i]));
+    if (other === null || other === undefined) return false; needNode(other, "isEqualNode"); if (this === other) return true;
+    const k = kindOf(this); if (k !== kindOf(other)) return false; if (k === 2) return other.localName === this.localName && other.namespaceURI === this.namespaceURI && other.value === this.value;
+    if (isData(this)) return host.data(this) === host.data(other) && host.name(this) === host.name(other);
+    if (k === ELEMENT) { if (this.localName !== other.localName || this.prefix !== other.prefix || this.namespaceURI !== other.namespaceURI) return false; const a = host.attrNames(this); if (a.length !== host.attrNames(other).length || a.some((n) => { const m = nameIn(other, spaceOf(this, n), localOf(this, n)); return m === undefined || host.attr(this, n) !== host.attr(other, m); })) return false; }
+    if (k === DOCTYPE && (host.name(this) !== host.name(other) || this.publicId !== other.publicId || this.systemId !== other.systemId)) return false;
+    const a = childrenOf(this), b = childrenOf(other); return a.length === b.length && a.every((c, i) => c.isEqualNode(b[i]));
   }
-  normalize() { for (const c of childrenOf(this)) { if (host.kind(c) === TEXT) { if (host.data(c) === "") { remove(c); continue; } let n; while ((n = host.next(c)) !== null && host.kind(n) === TEXT) { setData(c, host.data(c) + host.data(n)); remove(n); } } else c.normalize(); } }
-  lookupNamespaceURI(prefix) { const e = host.kind(this) === DOCUMENT ? this.documentElement : host.kind(this) === ELEMENT ? this : this.parentElement; return e && (prefix === null || prefix === "" || prefix === undefined) ? e.namespaceURI : null; }
-  lookupPrefix() { return null; }
-  isDefaultNamespace(ns) { return this.lookupNamespaceURI(null) === (ns || null); }
+  normalize() {
+    for (const c of childrenOf(this)) {
+      if (host.kind(c) !== TEXT) { if (host.first(c) !== null) c.normalize(); continue; } if (host.parent(c) !== this) continue; let length = host.data(c).length; if (length === 0) { remove(c); continue; }
+      const more = []; for (let n = host.next(c); n !== null && host.kind(n) === TEXT; n = host.next(n)) more.push(n); if (more.length === 0) continue;
+      replaceData(c, length, 0, more.map((n) => host.data(n)).join(""));
+      for (const n of more) { if (ranges.size > 0) { const i = indexOf(n); each(ranges, (s) => { if (s.a === n) { s.a = c; s.i += length; } else if (s.a === this && s.i === i) { s.a = c; s.i = length; } if (s.b === n) { s.b = c; s.j += length; } else if (s.b === this && s.j === i) { s.b = c; s.j = length; } }); } length += host.data(n).length; }
+      for (const n of more) remove(n);
+    }
+  }
+  lookupNamespaceURI(prefix) { return findSpace(this, prefix === undefined || prefix === null || prefix === "" ? null : String(prefix)); }
+  lookupPrefix(ns) { if (ns === null || ns === undefined || ns === "") return null; ns = String(ns); for (let e = scopeOf(this); e !== null; e = this2(e)) { if (e.namespaceURI === ns && e.prefix !== null) return e.prefix; for (const n of host.attrNames(e)) if (n.startsWith("xmlns:") && host.attr(e, n) === ns) return n.slice(6); } return null; }
+  isDefaultNamespace(ns) { return findSpace(this, null) === (ns === undefined || ns === null || ns === "" ? null : String(ns)); }
 }
 platform(Node, NODE);
+const this2 = (e) => { const p = host.parent(e); return p !== null && host.kind(p) === ELEMENT ? p : null; };
+/** The element whose names hold for a node. */
+const scopeOf = (n) => { const k = kindOf(n); return k === ELEMENT ? n : k === 2 ? n.ownerElement : k === DOCUMENT ? n.documentElement : k === DOCTYPE || k === FRAGMENT ? null : this2(n); };
+const findSpace = (n, prefix) => { for (let e = scopeOf(n); e !== null; e = this2(e)) { if (prefix === "xml") return XML; if (prefix === "xmlns") return XMLNS; if (e.namespaceURI !== null && e.prefix === prefix) return e.namespaceURI; const v = host.attr(e, prefix === null ? "xmlns" : `xmlns:${prefix}`); if (v !== null) return v === "" ? null : v; } return null; };
 
 // The parts several classes share
 
@@ -248,11 +307,11 @@ const Parent = {
   get firstElementChild() { const f = host.first(this); return f === null || host.kind(f) === ELEMENT ? f : nextElement(f, host.next); },
   get lastElementChild() { const f = host.last(this); return f === null || host.kind(f) === ELEMENT ? f : nextElement(f, host.prev); },
   get childElementCount() { return elementsIn(this).length; },
-  querySelector(s) { return host.query(this, String(s), false); },
-  querySelectorAll(s) { return list(host.query(this, String(s), true)); },
+  querySelector(s) { s = String(s); host.beforeMatch(s); return host.query(this, s, false); },
+  querySelectorAll(s) { s = String(s); host.beforeMatch(s); return list(host.query(this, s, true)); },
   append(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), null, "append"); },
   prepend(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), host.first(this), "prepend"); },
-  replaceChildren(...items) { const n = items.length ? gather(items, ownerOf(this)) : null; replaceAll(this, n); },
+  replaceChildren(...items) { const n = items.length ? gather(items, ownerOf(this)) : null; if (n !== null) check(this, n, null, "replaceChildren"); replaceAll(this, n); },
   moveBefore(child, before) { insert(this, child, before ?? null, "moveBefore"); },
 };
 const Child = {
@@ -264,6 +323,7 @@ const Child = {
 const Sibling = { get nextElementSibling() { return nextElement(this, host.next); }, get previousElementSibling() { return nextElement(this, host.prev); } };
 const byTag = (root, name) => { name = String(name); return live(() => name === "*" ? host.byTag(root, "*") : byName(root, name)); };
 const byName = (root, name) => { const lower = name.toLowerCase(), found = host.byTag(root, lower); return lower === name ? found : [...found.filter((e) => host.space(e) === 0), ...host.byTag(root, name).filter((e) => host.space(e) !== 0)]; };
+const byTagIn = (root, ns, name) => { ns = ns === "" || ns === null || ns === undefined ? null : String(ns); name = String(name); return live(() => host.byTag(root, "*").filter((e) => (name === "*" || e.localName === name) && (ns === "*" || e.namespaceURI === ns))); };
 const byClass = (root, names) => { const wanted = String(names).split(/[\t\n\f\r ]+/).filter(Boolean); if (wanted.length === 0) return live(() => []); const selector = wanted.map((n) => "." + escapeCss(n)).join(""); return live(() => host.query(root, selector, true)); };
 const escapeCss = host.escapeCss = (text) => { text = String(text); let out = ""; for (let i = 0; i < text.length; i++) { const c = text[i], n = text.charCodeAt(i); if (n === 0) out += "\ufffd"; else if (n < 32 || n === 127 || (n >= 48 && n <= 57 && (i === 0 || (i === 1 && text[0] === "-")))) out += `\\${n.toString(16)} `; else if (i === 0 && c === "-" && text.length === 1) out += "\\-"; else if (n >= 128 || /[\w-]/.test(c)) out += c; else out += "\\" + c; } return out; };
 
@@ -271,27 +331,28 @@ const escapeCss = host.escapeCss = (text) => { text = String(text); let out = ""
 
 const setData = host.setText = (node, v) => { const oldValue = host.data(node); host.setData(node, v); if (watchers.size) record("characterData", node, () => ({ oldValue })); const p = host.parent(node); if (p) host.onChildren?.(p); };
 const checkRange = function (at, count) { const d = host.data(this); at = at >>> 0; if (at > d.length) throw fault("IndexSizeError", `The offset ${at} is greater than the node's length (${d.length}).`); return [d, at, Math.min(at + (count >>> 0), d.length)]; };
+const enough = (args, n, what) => { if (args.length < n) throw new TypeError(`Failed to execute '${what}: ${n} argument${n > 1 ? "s" : ""} required, but only ${args.length} present.`); };
 class CharacterData extends Node {
-  get data() { return host.data(this); } set data(v) { setData(this, v === null ? "" : String(v)); }
+  get data() { return host.data(this); } set data(v) { replaceData(this, 0, Infinity, v === null ? "" : String(v)); }
   get length() { return host.data(this).length; }
-  substringData(at, count) { const [d, a, b] = call(checkRange, this, at, count); return d.slice(a, b); }
-  appendData(v) { setData(this, host.data(this) + v); }
-  insertData(at, v) { const [d, a] = call(checkRange, this, at, 0); setData(this, d.slice(0, a) + v + d.slice(a)); }
-  deleteData(at, count) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + d.slice(b)); }
-  replaceData(at, count, v) { const [d, a, b] = call(checkRange, this, at, count); setData(this, d.slice(0, a) + v + d.slice(b)); }
+  substringData(at, count) { enough(arguments, 2, "substringData' on 'CharacterData'"); const [d, a, b] = call(checkRange, this, at, count); return d.slice(a, b); }
+  appendData(v) { enough(arguments, 1, "appendData' on 'CharacterData'"); replaceData(this, host.data(this).length, 0, String(v)); }
+  insertData(at, v) { enough(arguments, 2, "insertData' on 'CharacterData'"); v = String(v); const [, a] = call(checkRange, this, at, 0); replaceData(this, a, 0, v); }
+  deleteData(at, count) { enough(arguments, 2, "deleteData' on 'CharacterData'"); const [, a, b] = call(checkRange, this, at, count); replaceData(this, a, b - a, ""); }
+  replaceData(at, count, v) { enough(arguments, 3, "replaceData' on 'CharacterData'"); v = String(v); const [, a, b] = call(checkRange, this, at, count); replaceData(this, a, b - a, v); }
 }
 mix(CharacterData, Child); mix(CharacterData, Sibling); platform(CharacterData);
 class Text extends CharacterData {
   constructor(data = "") { return setPrototypeOf(host.createNode(TEXT, String(data)), new.target.prototype); }
-  get wholeText() { let a = this; while (host.prev(a) && host.kind(host.prev(a)) === TEXT) a = host.prev(a); let out = ""; for (; a && host.kind(a) === TEXT; a = host.next(a)) out += host.data(a); return out; }
-  splitText(at) { const d = host.data(this); if (at > d.length) throw fault("IndexSizeError", "The offset is larger than the Text node's length."); const rest = ownerOf(this).createTextNode(d.slice(at)); const p = host.parent(this); if (p) insert(p, rest, host.next(this)); setData(this, d.slice(0, at)); return rest; }
+  get wholeText() { let a = this, p; while ((p = host.prev(a)) !== null && isText(p)) a = p; let out = ""; for (; a !== null && isText(a); a = host.next(a)) out += host.data(a); return out; }
+  splitText(at) { enough(arguments, 1, "splitText' on 'Text'"); at = at >>> 0; if (at > host.data(this).length) throw fault("IndexSizeError", "The offset is larger than the Text node's length."); return splitText(this, at); }
   get assignedSlot() { return null; }
 }
 platform(Text);
-class CDATASection extends Text {} platform(CDATASection);
+class CDATASection extends Text { constructor() { illegal(); } } platform(CDATASection);
 class Comment extends CharacterData { constructor(data = "") { return setPrototypeOf(host.createNode(COMMENT, String(data)), new.target.prototype); } }
 platform(Comment);
-class ProcessingInstruction extends CharacterData {} platform(ProcessingInstruction);
+class ProcessingInstruction extends CharacterData { constructor() { illegal(); } get target() { return host.name(this); } get sheet() { return null; } } platform(ProcessingInstruction);
 class DocumentType extends Node { get name() { return host.name(this); } get publicId() { return host.attr(this, "public") ?? ""; } get systemId() { return host.attr(this, "system") ?? ""; } }
 mix(DocumentType, Child); platform(DocumentType);
 class DocumentFragment extends Node { constructor() { return setPrototypeOf(host.createNode(FRAGMENT, ""), new.target.prototype); } getElementById(id) { return host.byId(this, String(id)); } }
@@ -310,13 +371,12 @@ platform(ShadowRoot);
 
 class Attr extends Node {
   constructor() { illegal(); }
-  get nodeType() { return 2; } get nodeName() { return this.name; } get name() { return ATTR.get(this).name; } get localName() { const n = this.name; return n.slice(n.indexOf(":") + 1); } get prefix() { const n = this.name, i = n.indexOf(":"); return i < 0 ? null : n.slice(0, i); }
-  get namespaceURI() { const a = ATTR.get(this); return (a.element ? NS.get(a.element)?.get(a.name) : a.ns) ?? (a.element && host.space(a.element) === 0 ? null : this.prefix === "xlink" ? "http://www.w3.org/1999/xlink" : this.prefix === "xml" ? "http://www.w3.org/XML/1998/namespace" : null); } get specified() { return true; }
+  get nodeType() { return 2; } get nodeName() { return this.name; } get name() { return ATTR.get(this).name; } get localName() { const n = this.name; return this.namespaceURI === null ? n : n.slice(n.indexOf(":") + 1); } get prefix() { const n = this.name, i = n.indexOf(":"); return i < 0 || this.namespaceURI === null ? null : n.slice(0, i); }
+  get namespaceURI() { const a = ATTR.get(this); return a.element ? spaceOf(a.element, a.name) : a.ns; } get specified() { return true; }
   get ownerElement() { return ATTR.get(this).element; } get ownerDocument() { const a = ATTR.get(this); return a.element ? ownerOf(a.element) : a.doc; } getRootNode() { return this; } get parentNode() { return null; } get parentElement() { return null; } get childNodes() { return list([]); } get firstChild() { return null; } get isConnected() { return false; }
   get value() { const a = ATTR.get(this); return a.element ? host.attr(a.element, a.name) ?? "" : a.value; }
   set value(v) { const a = ATTR.get(this); if (a.element) setAttr(a.element, a.name, String(v)); else a.value = String(v); }
   cloneNode() { return newAttr(this.name, null, this.value, this.namespaceURI, this.ownerDocument); }
-  isEqualNode(o) { return ATTR.has(o) && o.localName === this.localName && o.namespaceURI === this.namespaceURI && o.value === this.value; }
   get nodeValue() { return this.value; } set nodeValue(v) { this.value = v; } get textContent() { return this.value; } set textContent(v) { this.value = v; }
 }
 const ATTR = field(), ATTRS = field(), NS = field();
@@ -339,16 +399,28 @@ const SERIAL = field();
 let serials = 0;
 const serial = (n) => SERIAL.get(n) ?? SERIAL.set(n, ++serials);
 const attrOf = (e, name) => { if (!host.hasAttr(e, name)) return null; const known = ATTRS.get(e) ?? ATTRS.set(e, new Map()); let a = known.get(name); if (a === undefined) known.set(name, a = newAttr(name, e)); return a; };
-class NamedNodeMap { constructor() { illegal(); } get length() { return host.attrNames(LIVE.get(this)).length; } item(i) { const e = LIVE.get(this), n = host.attrNames(e)[i]; return n === undefined ? null : attrOf(e, n); } getNamedItem(n) { return attrOf(LIVE.get(this), String(n)); } getNamedItemNS(_, n) { return attrOf(LIVE.get(this), String(n)); } setNamedItem(a) { return LIVE.get(this).setAttributeNode(a); } setNamedItemNS(a) { return LIVE.get(this).setAttributeNode(a); } removeNamedItem(n) { const e = LIVE.get(this), a = attrOf(e, String(n)); if (a === null) throw fault("NotFoundError", `No item with name '${n}' was found.`); e.removeAttributeNode(a); return a; } }
+class NamedNodeMap { constructor() { illegal(); } get length() { return host.attrNames(LIVE.get(this)).length; } item(i) { const e = LIVE.get(this), n = host.attrNames(e)[i]; return n === undefined ? null : attrOf(e, n); } getNamedItem(n) { return attrOf(LIVE.get(this), String(n)); } getNamedItemNS(ns, n) { const e = LIVE.get(this), name = nameIn(e, ns, String(n)); return name === undefined ? null : attrOf(e, name); } setNamedItem(a) { return LIVE.get(this).setAttributeNode(a); } setNamedItemNS(a) { return LIVE.get(this).setAttributeNode(a); } removeNamedItem(n) { const e = LIVE.get(this), a = attrOf(e, String(n)); if (a === null) throw fault("NotFoundError", `No item with name '${n}' was found.`); e.removeAttributeNode(a); return a; } removeNamedItemNS(ns, n) { const e = LIVE.get(this), a = this.getNamedItemNS(ns, n); if (a === null) throw fault("NotFoundError", `No item with name '${n}' was found.`); e.removeAttributeNode(a); return a; } }
 platform(NamedNodeMap);
 defineProperty(NamedNodeMap.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 const attrMap = { get(t, k) { if (typeof k === "string") { if (String(+k >>> 0) === k) return t.item(+k) ?? undefined; if (!(k in t)) return attrOf(LIVE.get(t), k) ?? undefined; } return Reflect.get(t, k, t); }, has(t, k) { return k in t || (typeof k === "string" && (String(+k >>> 0) === k ? +k < t.length : host.hasAttr(LIVE.get(t), k))); }, ownKeys(t) { const names = host.attrNames(LIVE.get(t)); return [...names.map((_, i) => String(i)), ...names]; }, getOwnPropertyDescriptor(t, k) { const v = typeof k === "string" ? attrMap.get(t, k) : undefined; return v === undefined ? undefined : { value: v, configurable: true, enumerable: String(+k >>> 0) === k, writable: false }; } };
+/** The namespace of an attribute, and its name without the prefix. */
+const spaceOf = (e, name) => { const known = NS.get(e)?.get(name); if (known !== undefined) return known; if (host.space(e) === 0 && !NAMESPACE.has(e)) return null; return name === "xmlns" || name === "xmlns:xlink" ? XMLNS : /^xlink:(actuate|arcrole|href|role|show|title|type)$/.test(name) ? XLINK : /^xml:(lang|space)$/.test(name) ? XML : null; };
+const localOf = (e, name) => name.includes(":") && spaceOf(e, name) !== null ? name.slice(name.indexOf(":") + 1) : name;
+/** The full name of the attribute of `e` with this namespace and local name. */
+const nameIn = (e, ns, local) => { ns = ns === "" || ns === undefined ? null : ns; if (ns !== null) ns = String(ns); return host.attrNames(e).find((n) => localOf(e, n) === local && spaceOf(e, n) === ns); };
+/** `[namespace, prefix, local name]` of a name with a prefix, if it is a good one. */
+const extract = (ns, name, isGood) => {
+  ns = ns === "" || ns === null || ns === undefined ? null : String(ns); const i = name.indexOf(":"), prefix = i < 0 ? null : name.slice(0, i), local = i < 0 ? name : name.slice(i + 1), bad = (why) => { throw fault("NamespaceError", `The namespace URI provided ('${ns ?? ""}') is not valid for the qualified name provided ('${name}')${why}.`); };
+  if (prefix !== null && (prefix === "" || /[\0\t\n\f\r />]/.test(prefix)) || !isGood(local)) throw fault("InvalidCharacterError", `The qualified name provided ('${name}') contains an invalid character.`);
+  if (prefix !== null && ns === null || prefix === "xml" && ns !== XML || (name === "xmlns" || prefix === "xmlns") !== (ns === XMLNS)) bad(""); return [ns, prefix, local];
+};
+const isAttrName = (n) => n !== "" && !/[\0\t\n\f\r />=]/.test(n), isTagName = (n) => /^[A-Za-z][^\0\t\n\f\r />]*$/.test(n) || /^[:_\u0080-\u{10ffff}][-.:\w\u0080-\u{10ffff}]*$/u.test(n);
 const checkName = (n) => { if (n === "" || /[\0\t\n\f\r />=]/.test(n)) throw fault("InvalidCharacterError", `'${n}' is not a valid attribute name.`); };
 /** `on...`, `style`, `class` and custom elements want to know. */
 const setAttr = host.changeAttr = (e, name, value) => {
   const oldValue = watchers.size || CUSTOM.has(e) || host.attrHooks.has(name) ? host.attr(e, name) : null;
   host.setAttr(e, name, value);
-  if (watchers.size) record("attributes", e, () => ({ attributeName: name, oldValue }));
+  if (watchers.size) record("attributes", e, () => ({ attributeName: localOf(e, name), attributeNamespace: spaceOf(e, name), oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, value, null);
   host.attrHooks.get(name)?.(e, value, oldValue);
@@ -358,9 +430,9 @@ const removeAttr = (e, name) => {
   if (oldValue === null) return;
   const node = ATTRS.get(e)?.get(name);
   if (node) { ATTR.set(node, { name, element: null, value: oldValue, ns: NS.get(e)?.get(name) ?? null, doc: ownerOf(e) }); ATTRS.get(e).delete(name); }
-  NS.get(e)?.delete(name);
+  const attributeName = localOf(e, name), attributeNamespace = spaceOf(e, name); NS.get(e)?.delete(name);
   host.removeAttr(e, name);
-  if (watchers.size) record("attributes", e, () => ({ attributeName: name, oldValue }));
+  if (watchers.size) record("attributes", e, () => ({ attributeName, attributeNamespace, oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, null, null);
   host.attrHooks.get(name)?.(e, null, oldValue);
@@ -391,7 +463,7 @@ const TOKENS = field();
 
 // Element
 
-const serialize = (e) => host.outer(e);
+const serialize = (e) => host.outer(e), isXml = (e) => host.hasXml && !infoOf(ownerOf(e)).isHtml;
 const putBeside = function (where, make) {
     where = String(where).toLowerCase();
     const p = host.parent(this);
@@ -401,9 +473,11 @@ const putBeside = function (where, make) {
     if (p === null || host.kind(p) === DOCUMENT) { if (p === null) return null; throw fault("NoModificationAllowedError", "The element has no parent."); }
     return insert(p, make(p), where === "beforebegin" ? this : host.next(this));
   };
+const upper = (n) => n.replace(/[a-z]+/g, (m) => m.toUpperCase()), lower = (n) => n.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+const PREFIXED = host.PREFIXED = field(); // elements whose name has a prefix that means something
 class Element extends Node {
-  get tagName() { const n = host.name(this); return host.space(this) === 0 && host.isHtmlDocument(ownerOf(this)) ? n.toUpperCase() : n; }
-  get localName() { const n = host.name(this); return host.prefixes ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this), i = host.prefixes ? n.indexOf(":") : -1; return i < 0 ? null : n.slice(0, i); }
+  get tagName() { const n = host.name(this); return host.space(this) === 0 && !(host.foreign && NAMESPACE.has(this)) && host.isHtmlDocument(ownerOf(this)) ? upper(n) : n; }
+  get localName() { const n = host.name(this); return host.prefixes && PREFIXED.has(this) ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this); return host.prefixes && PREFIXED.has(this) ? n.slice(0, n.indexOf(":")) : null; }
   get namespaceURI() { return NAMESPACE.has(this) ? NAMESPACE.get(this) : [HTML, SVG, MATH][host.space(this)]; }
   get id() { return host.attr(this, "id") ?? ""; } set id(v) { setAttr(this, "id", String(v)); }
   get className() { return host.attr(this, "class") ?? ""; } set className(v) { setAttr(this, "class", String(v)); }
@@ -412,27 +486,27 @@ class Element extends Node {
   get part() { return tokenList(this, "part"); }
   get attributes() { let m = MAPS.get(this); if (m === undefined) { m = host.create(NamedNodeMap.prototype); LIVE.set(m, this); MAPS.set(this, m = new Proxy(m, attrMap)); LIVE.set(m, this); } return m; }
   getAttribute(name) { return host.attr(this, nameFor(this, name)); }
-  getAttributeNS(_, name) { return host.attr(this, String(name)) ?? host.attrNames(this).filter((n) => n.endsWith(":" + name)).map((n) => host.attr(this, n))[0] ?? null; }
+  getAttributeNS(ns, name) { const n = nameIn(this, ns, String(name)); return n === undefined ? null : host.attr(this, n); }
   getAttributeNames() { return host.attrNames(this); }
-  hasAttribute(name) { return host.hasAttr(this, nameFor(this, name)); } hasAttributeNS(_, name) { return this.getAttributeNS(_, name) !== null; } hasAttributes() { return host.attrNames(this).length > 0; }
+  hasAttribute(name) { return host.hasAttr(this, nameFor(this, name)); } hasAttributeNS(ns, name) { return nameIn(this, ns, String(name)) !== undefined; } hasAttributes() { return host.attrNames(this).length > 0; }
   setAttribute(name, value) { if (arguments.length < 2) throw new TypeError("Failed to execute 'setAttribute' on 'Element': 2 arguments required, but only " + arguments.length + " present."); name = nameFor(this, name); checkName(name); setAttr(this, name, String(value)); }
-  setAttributeNS(ns, name, value) { name = String(name); checkName(name); if (ns) (NS.get(this) ?? NS.set(this, new Map())).set(name, String(ns)); setAttr(this, name, String(value)); }
-  removeAttribute(name) { removeAttr(this, nameFor(this, name)); } removeAttributeNS(_, name) { removeAttr(this, String(name)); }
+  setAttributeNS(ns, name, value) { enough(arguments, 3, "setAttributeNS' on 'Element'"); name = String(name); value = String(value); const [space, , local] = extract(ns, name, isAttrName), there = nameIn(this, space, local) ?? name; if (space !== null && there === name) host.prefixes = true, (NS.get(this) ?? NS.set(this, new Map())).set(name, space); setAttr(this, there, value); }
+  removeAttribute(name) { removeAttr(this, nameFor(this, name)); } removeAttributeNS(ns, name) { const n = nameIn(this, ns, String(name)); if (n !== undefined) removeAttr(this, n); }
   toggleAttribute(name, force = undefined) { name = nameFor(this, name); checkName(name); if (host.hasAttr(this, name)) { if (force === undefined || !force) { removeAttr(this, name); return false; } return true; } if (force === undefined || force) { setAttr(this, name, ""); return true; } return false; }
-  getAttributeNode(name) { return attrOf(this, nameFor(this, name)); } getAttributeNodeNS(_, name) { return attrOf(this, String(name)); }
-  setAttributeNode(a) { const s = ATTR.get(a); if (s.element && s.element !== this) throw fault("InUseAttributeError", "The node provided is an attribute node that is already an attribute of another Element"); const old = attrOf(this, s.name), value = a.value; if (old === a) return a; if (old) removeAttr(this, s.name); ATTR.set(a, { name: s.name, element: this }); (ATTRS.get(this) ?? ATTRS.set(this, new Map())).set(s.name, a); setAttr(this, s.name, value); return old; }
+  getAttributeNode(name) { return attrOf(this, nameFor(this, name)); } getAttributeNodeNS(ns, name) { const n = nameIn(this, ns, String(name)); return n === undefined ? null : attrOf(this, n); }
+  setAttributeNode(a) { const s = ATTR.get(a); if (s === undefined) throw new TypeError("Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'."); if (s.element && s.element !== this) throw fault("InUseAttributeError", "The node provided is an attribute node that is already an attribute of another Element"); const old = attrOf(this, s.name), value = a.value; if (old === a) return a; if (old) removeAttr(this, s.name); if (s.ns) host.prefixes = true, (NS.get(this) ?? NS.set(this, new Map())).set(s.name, s.ns); ATTR.set(a, { name: s.name, element: this }); (ATTRS.get(this) ?? ATTRS.set(this, new Map())).set(s.name, a); setAttr(this, s.name, value); return old; }
   setAttributeNodeNS(a) { return this.setAttributeNode(a); } removeAttributeNode(a) { if (ATTR.get(a)?.element !== this) throw fault("NotFoundError", "The attribute is not on this element"); removeAttr(this, a.name); return a; }
-  get innerHTML() { return host.inner(this); }
-  set innerHTML(v) { setInner(host.content(this) ?? this, v === null ? "" : String(v), this); }
-  get outerHTML() { return serialize(this); }
+  get innerHTML() { return isXml(this) ? host.innerXml(this) : host.inner(this); }
+  set innerHTML(v) { v = v === null ? "" : String(v); if (isXml(this)) replaceAll(host.content(this) ?? this, host.xmlFragment(v, this)); else setInner(host.content(this) ?? this, v, this); }
+  get outerHTML() { return isXml(this) ? host.writeXml(this) : serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
   getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
   insertAdjacentHTML(where, html) { call(putBeside, this, where, (p) => fragmentOf(String(html), p)); }
   insertAdjacentElement(where, e) { return call(putBeside, this, where, () => needNode(e, "insertAdjacentElement")); }
   insertAdjacentText(where, text) { call(putBeside, this, where, () => ownerOf(this).createTextNode(String(text))); }
-  matches(s) { return host.matches(this, String(s)); } webkitMatchesSelector(s) { return host.matches(this, String(s)); }
-  closest(s) { s = String(s); for (let e = this; e !== null && host.kind(e) === ELEMENT; e = host.parent(e)) if (host.matches(e, s)) return e; return null; }
-  getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTag(this, name); } getElementsByClassName(names) { return byClass(this, names); }
+  matches(s) { enough(arguments, 1, "matches' on 'Element'"); s = String(s); host.beforeMatch(s); return host.matches(this, s); } webkitMatchesSelector(s) { enough(arguments, 1, "webkitMatchesSelector' on 'Element'"); return this.matches(s); }
+  closest(s) { enough(arguments, 1, "closest' on 'Element'"); s = String(s); host.beforeMatch(s); for (let e = this; e !== null && host.kind(e) === ELEMENT; e = host.parent(e)) if (host.matches(e, s)) return e; return null; }
+  getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTagIn(this, ns, name); } getElementsByClassName(names) { return byClass(this, names); }
   attachShadow(init) {
     if (!isObject(init) || (init.mode !== "open" && init.mode !== "closed")) throw new TypeError("Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value is not a valid enum value of type ShadowRootMode.");
     if (host.space(this) !== 0 || !(host.name(this).includes("-") || /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(host.name(this)))) throw fault("NotSupportedError", "This element does not support attachShadow");
@@ -448,7 +522,7 @@ class Element extends Node {
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
   get scrollTop() { return SCROLL.get(this)?.[1] ?? 0; } set scrollTop(v) { host.scrollElement(this, undefined, +v || 0); } get scrollLeft() { return SCROLL.get(this)?.[0] ?? 0; } set scrollLeft(v) { host.scrollElement(this, +v || 0, undefined); }
   scroll(...a) { this.scrollTo(...a); } scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollElement(this, x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); } scrollBy(x, y) { if (isObject(x)) { y = x.top ?? 0; x = x.left ?? 0; } this.scrollTo(this.scrollLeft + x, this.scrollTop + y); }
-  scrollIntoView() { host.scrollTo(this); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
+  scrollIntoView(how = undefined) { const o = isObject(how) ? how : {}, at = (v, usual) => /^(start|center|end|nearest)$/.test(v) ? v : usual; host.reveal(this, how === false ? "end" : at(o.block, "start"), at(o.inline, "nearest")); } scrollIntoViewIfNeeded() { host.scrollTo(this); }
   requestFullscreen() { return Promise.resolve(); } requestPointerLock() {} setPointerCapture() {} releasePointerCapture() {} hasPointerCapture() { return false; }
   animate(frames, options) { return host.animation(this, options); } getAnimations() { return []; }
 }
@@ -456,7 +530,7 @@ const MAPS = field(), NAMESPACE = field(), SCROLL = host.scrolled = field(); hos
 mix(Element, Parent); mix(Element, Child); mix(Element, Sibling); platform(Element);
 for (const name of ["role", "ariaLabel", "ariaHidden", "ariaExpanded", "ariaChecked", "ariaSelected", "ariaDisabled", "ariaPressed", "ariaCurrent", "ariaHasPopup", "ariaLive", "ariaModal", "ariaValueNow", "ariaValueText", "ariaRoleDescription"]) { const attr = name === "role" ? name : "aria-" + name.slice(4).toLowerCase(); defineProperty(Element.prototype, name, { get() { return host.attr(this, attr); }, set(v) { if (v === null) removeAttr(this, attr); else setAttr(this, attr, String(v)); }, enumerable: true, configurable: true }); }
 /** Parses a piece of HTML the way it would be read inside `context`. */
-const fragmentOf = host.fragmentOf = (html, context) => { const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html); if (/<script/i.test(html)) for (const s of host.byTag(t, "script")) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
+const fragmentOf = host.fragmentOf = (html, context) => { if (isXml(context)) return host.xmlFragment(html, context); const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html); if (/<script/i.test(html)) for (const s of host.byTag(t, "script")) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
 
 // Custom elements
 
@@ -492,7 +566,7 @@ class CustomElementRegistry {
     const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [] };
     for (const k of ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"]) if (typeof p[k] === "function") d[k] = p[k];
     if (d.attributeChangedCallback && C.observedAttributes) d.observed = [...C.observedAttributes].map(String);
-    customs.set(name, d);
+    customs.set(name, d); host.define(name);
     for (const e of d.base === undefined ? host.query(document, escapeCss(name), true) : host.query(document, `${d.base}[is="${name}"]`, true)) { upgrade(e); react(e, "connectedCallback"); }
     promises.get(name)?.resolve(C); promises.delete(name);
   }
@@ -520,11 +594,12 @@ const make = (doc, name, space, options) => {
   }
   return e;
 };
+const instruction = (doc, target, data) => { const n = host.createNode(COMMENT, data, target); if (doc !== document) OWNER.set(n, doc); return n; };
 const tagged = (name) => (d) => host.query(d, name, true);
 const [formsOf, imagesOf, linksOf, scriptsOf, embedsOf, anchorsOf] = ["form", "img", "a[href], area[href]", "script", "embed", "a[name]"].map((s) => cachedLive(field(), tagged(s), HTMLCollection));
 const EVENTS = { event: "Event", events: "Event", htmlevents: "Event", customevent: "CustomEvent", mouseevent: "MouseEvent", mouseevents: "MouseEvent", uievent: "UIEvent", uievents: "UIEvent", keyboardevent: "KeyboardEvent", messageevent: "MessageEvent", focusevent: "FocusEvent", hashchangeevent: "HashChangeEvent", storageevent: "StorageEvent", touchevent: "TouchEvent", compositionevent: "CompositionEvent", dragevent: "DragEvent", beforeunloadevent: "BeforeUnloadEvent" };
 class Document extends Node {
-  constructor() { const d = setPrototypeOf(host.createNode(DOCUMENT, ""), Document.prototype); INFO.set(d, { url: "about:blank", ready: "complete", type: "application/xml", isHtml: false }); return d; }
+  constructor() { host.hasXml = true; const d = setPrototypeOf(host.createNode(DOCUMENT, ""), Document.prototype); INFO.set(d, { url: "about:blank", ready: "complete", type: "application/xml", isHtml: false }); return d; }
   get documentElement() { return elementsIn(this)[0] ?? null; }
   get head() { const r = this.documentElement; return r === null ? null : childrenOf(r).find((c) => host.kind(c) === ELEMENT && host.name(c) === "head") ?? null; }
   get body() { const r = this.documentElement; return r === null ? null : childrenOf(r).find((c) => host.kind(c) === ELEMENT && (host.name(c) === "body" || host.name(c) === "frameset")) ?? null; }
@@ -532,23 +607,24 @@ class Document extends Node {
   get doctype() { return childrenOf(this).find((c) => host.kind(c) === DOCTYPE) ?? null; }
   get title() { const t = host.query(this, "title", false); return t === null ? "" : host.text(t).replace(/[\t\n\f\r ]+/g, " ").trim(); }
   set title(v) { let t = host.query(this, "title", false); if (t === null) { if (!this.head) return; t = this.createElement("title"); this.head.appendChild(t); } t.textContent = v; }
-  createElement(name, options = undefined) { name = String(name); if (!/^[A-Za-z_:\u0080-\u{10ffff}][^\0\t\n\f\r />]*$/u.test(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); return make(this, infoOf(this).isHtml ? name.toLowerCase() : name, 0, options); }
-  createElementNS(ns, name, options = undefined) { name = String(name); if (!/^[A-Za-z_:\u0080-\u{10ffff}][^\0\t\n\f\r />]*$/u.test(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElementNS' on 'Document': The qualified name provided ('${name}') contains the invalid character.`); ns = ns === "" || ns === null || ns === undefined ? null : String(ns); if (name.includes(":")) host.prefixes = true; const e = make(this, name, ns === SVG ? 1 : ns === MATH ? 2 : 0, options); if (ns !== HTML && ns !== SVG && ns !== MATH) { host.foreign = true; NAMESPACE.set(e, ns); setPrototypeOf(e, Element.prototype); } return e; }
+  createElement(name, options = undefined) { enough(arguments, 1, "createElement' on 'Document'"); name = String(name); if (!isTagName(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); const { isHtml, type } = infoOf(this), e = make(this, isHtml ? lower(name) : name, 0, options); if (!isHtml && type !== "application/xhtml+xml") { host.foreign = true; NAMESPACE.set(e, null); setPrototypeOf(e, Element.prototype); } return e; }
+  createElementNS(ns, name, options = undefined) { enough(arguments, 2, "createElementNS' on 'Document'"); name = String(name); const [space, prefix] = extract(ns, name, isTagName), e = make(this, name, space === SVG ? 1 : space === MATH ? 2 : 0, options); if (prefix !== null) { host.prefixes = true; PREFIXED.set(e, true); } if (space !== HTML && space !== SVG && space !== MATH) { host.foreign = true; NAMESPACE.set(e, space); setPrototypeOf(e, Element.prototype); } return e; }
   createTextNode(data) { const n = host.createNode(TEXT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
   createComment(data) { const n = host.createNode(COMMENT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
-  createCDATASection(data) { return this.createTextNode(data); } createProcessingInstruction(target, data) { return this.createComment(`?${target} ${data}`); }
+  createCDATASection(data) { enough(arguments, 1, "createCDATASection' on 'Document'"); data = String(data); if (infoOf(this).isHtml) throw fault("NotSupportedError", "This operation is not supported for HTML documents."); if (data.includes("]]>")) throw fault("InvalidCharacterError", "String cannot contain ']]>' since that is the end delimiter of a CData section."); return cdata(this, data); }
+  createProcessingInstruction(target, data) { enough(arguments, 2, "createProcessingInstruction' on 'Document'"); target = String(target); data = String(data); if (!/^[:A-Z_a-z\u00c0-\u{effff}][-.:\w\u00b7\u00c0-\u{effff}]*$/u.test(target) || /[\u00d7\u00f7]/.test(target)) throw fault("InvalidCharacterError", `The target provided ('${target}') is not a valid name.`); if (data.includes("?>")) throw fault("InvalidCharacterError", "The data provided contains '?>'."); return instruction(this, target, data); }
   createDocumentFragment() { const n = host.createNode(FRAGMENT, ""); if (this !== document) OWNER.set(n, this); return n; }
-  createAttribute(name) { name = String(name); checkName(name); return newAttr(infoOf(this).isHtml ? name.toLowerCase() : name, null, "", null, this); } createAttributeNS(ns, name) { return newAttr(String(name), null, "", ns ? String(ns) : null, this); }
-  createEvent(type) { const name = EVENTS[String(type).toLowerCase()]; if (name === undefined) throw fault("NotSupportedError", `The provided event type ('${type}') is invalid.`); const e = new window[name](""); return e; }
-  importNode(n, deep = false) { const c = needNode(n, "importNode").cloneNode(deep); own(c, this); return c; }
-  adoptNode(n) { needNode(n, "adoptNode"); remove(n); own(n, this); return n; }
+  createAttribute(name) { name = String(name); checkName(name); return newAttr(infoOf(this).isHtml ? name.toLowerCase() : name, null, "", null, this); } createAttributeNS(ns, name) { enough(arguments, 2, "createAttributeNS' on 'Document'"); name = String(name); return newAttr(name, null, "", extract(ns, name, isAttrName)[0], this); }
+  createEvent(type) { const name = EVENTS[String(type).toLowerCase()]; if (name === undefined) throw fault("NotSupportedError", `The provided event type ('${type}') is invalid.`); const e = new window[name](""); e[STATE].isBlank = true; return e; }
+  importNode(n, deep = false) { const k = kindOf(needNode(n, "importNode")); if (k === DOCUMENT || k === FRAGMENT && HOST.has(n)) throw fault("NotSupportedError", "The node provided is a document or a shadow root, which may not be imported."); if (isObject(deep)) deep = !deep.selfOnly; const c = n.cloneNode(deep); if (k === 2) ATTR.get(c).doc = this; else own(c, this); return c; }
+  adoptNode(n) { const k = kindOf(needNode(n, "adoptNode")); if (k === DOCUMENT) throw fault("NotSupportedError", "The node provided is of type '#document', which may not be adopted."); if (k === FRAGMENT && HOST.has(n)) throw fault("HierarchyRequestError", "The node provided is a shadow root, which may not be adopted."); if (k === 2) { n.ownerElement?.removeAttributeNode(n); ATTR.get(n).doc = this; return n; } remove(n); own(n, this); return n; }
   getElementById(id) { return host.byId(this, String(id)); }
-  getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTag(this, name); } getElementsByClassName(names) { return byClass(this, names); }
+  getElementsByTagName(name) { return byTag(this, name); } getElementsByTagNameNS(ns, name) { return byTagIn(this, ns, name); } getElementsByClassName(names) { return byClass(this, names); }
   getElementsByName(name) { name = String(name); return live(() => host.query(this, "[name]", true).filter((e) => host.attr(e, "name") === name), NodeList); }
   get forms() { return formsOf(this); } get images() { return imagesOf(this); } get links() { return linksOf(this); } get scripts() { return scriptsOf(this); } get embeds() { return embedsOf(this); } get plugins() { return embedsOf(this); } get anchors() { return anchorsOf(this); }
   get readyState() { return infoOf(this).ready; } get URL() { return infoOf(this).url; } get documentURI() { return infoOf(this).url; } get contentType() { return infoOf(this).type; }
   get baseURI() { const b = host.query(this, "base[href]", false), own = infoOf(this).url === "about:blank" ? document === this ? infoOf(this).url : infoOf(document).url : infoOf(this).url; if (b === null) return own; const u = host.parseUrl(host.attr(b, "href"), host.parseUrl(own)); return u === null ? own : host.writeUrl(u); }
-  get characterSet() { return "UTF-8"; } get charset() { return "UTF-8"; } get inputEncoding() { return "UTF-8"; } get compatMode() { const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
+  get characterSet() { return infoOf(this).charset ?? "UTF-8"; } get charset() { return infoOf(this).charset ?? "UTF-8"; } get inputEncoding() { return infoOf(this).charset ?? "UTF-8"; } get compatMode() { if (!infoOf(this).isHtml) return "CSS1Compat"; const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   get cookie() { return this === document ? host.getCookies() : ""; } set cookie(v) { if (this === document) host.setCookie(String(v)); }
@@ -559,7 +635,7 @@ class Document extends Node {
   write(...parts) { host.write(this, parts.join("")); } writeln(...parts) { host.write(this, parts.join("") + "\n"); }
   open() { host.openDocument(this); return this; } close() { host.closeDocument(this); }
   elementFromPoint(x, y) { return host.elementsAt(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return host.elementsAt(this, x, y); }
-  createRange() { return new window.Range(this); } getSelection() { return window.getSelection(); } createTreeWalker(root, what, filter) { return host.walker(root, what, filter); } createNodeIterator(root, what, filter) { return host.nodeIterator(root, what, filter); }
+  createRange() { return host.rangeIn(this); } getSelection() { return host.selectionOf(this); } createTreeWalker(root, what, filter) { return host.walker(root, what, filter); } createNodeIterator(root, what, filter) { return host.nodeIterator(root, what, filter); }
   execCommand() { return false; } queryCommandSupported(c) { String(c); return false; } queryCommandEnabled() { return false; } queryCommandState() { return false; } queryCommandValue() { return ""; }
   get fonts() { return infoOf(this).fonts ??= host.fontSet(); } get timeline() { return { currentTime: host.now() }; } getAnimations() { return []; } startViewTransition(f) { const done = Promise.resolve().then(() => f?.()); return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} }; }
   hasStorageAccess() { return Promise.resolve(true); } requestStorageAccess() { return Promise.resolve(); }
@@ -572,43 +648,12 @@ const newDocument = host.newDocument = (html, type = "text/html", isDead = false
 class DOMImplementation {
   constructor() { illegal(); }
   createHTMLDocument(title = undefined) { const d = newDocument(`<!DOCTYPE html><html><head>${title === undefined ? "" : "<title></title>"}</head><body></body></html>`); if (title !== undefined) d.title = title; return d; }
-  createDocument(ns, name, doctype = null) { const d = new Document(); setPrototypeOf(d, XMLDocument.prototype); if (doctype) d.appendChild(doctype); if (name) d.appendChild(d.createElementNS(ns, name)); return d; }
-  createDocumentType(name, pub, sys) { const t = host.createNode(DOCTYPE, String(name)); if (pub) host.setAttr(t, "public", String(pub)); if (sys) host.setAttr(t, "system", String(sys)); return t; }
+  createDocument(ns, name, doctype = null) { enough(arguments, 2, "createDocument' on 'DOMImplementation'"); if (doctype !== null && doctype !== undefined && !host.isClass(doctype, "DocumentType")) { if (!isNode(doctype) || kindOf(doctype) !== DOCTYPE) throw new TypeError("Failed to execute 'createDocument' on 'DOMImplementation': parameter 3 is not of type 'DocumentType'."); } const d = new Document(); setPrototypeOf(d, XMLDocument.prototype); infoOf(d).type = ns === HTML ? "application/xhtml+xml" : ns === SVG ? "image/svg+xml" : "application/xml"; name = name === null ? "" : String(name); const e = name === "" ? null : d.createElementNS(ns, name); if (doctype) d.appendChild(doctype); if (e !== null) d.appendChild(e); return d; }
+  createDocumentType(name, pub, sys) { enough(arguments, 3, "createDocumentType' on 'DOMImplementation'"); name = String(name); pub = String(pub); sys = String(sys); if (/[\0\t\n\f\r >]/.test(name)) throw fault("InvalidCharacterError", `The qualified name provided ('${name}') contains an invalid character.`); const t = host.createNode(DOCTYPE, name), doc = OWNER.get(this); if (doc !== undefined && doc !== document) OWNER.set(t, doc); setPrototypeOf(t, DocumentType.prototype); if (pub) host.setAttr(t, "public", String(pub)); if (sys) host.setAttr(t, "system", String(sys)); return t; }
   hasFeature() { return true; }
 }
 platform(DOMImplementation);
-class DOMParser { parseFromString(text, type) { type = String(type); if (!/^(text\/html|text\/xml|application\/xml|application\/xhtml\+xml|image\/svg\+xml)$/.test(type)) throw new TypeError(`Failed to execute 'parseFromString' on 'DOMParser': The provided value '${type}' is not a valid enum value of type SupportedType.`); return type === "text/html" ? newDocument(String(text), type, true) : host.parseXml(String(text), type); } }
-platform(DOMParser);
 /** XML, read strictly: names keep their case and every element has to be closed. */
-host.parseXml = (text, type) => {
-  host.prefixes = true;
-  const d = new Document(); setPrototypeOf(d, XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: false });
-  const names = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" }, plain = (s) => s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (m, h, n, w) => h ? String.fromCodePoint(parseInt(h, 16)) : n ? String.fromCodePoint(+n) : names[w] ?? m);
-  const bad = (why) => { for (const c of childrenOf(d)) host.detach(c); const e = d.createElementNS("http://www.mozilla.org/newlayout/xml/parsererror.xml", "parsererror"); e.appendChild(d.createTextNode(why)); host.insert(d, e, null); return d; };
-  const open = [d], spaces = [{}], token = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--([\s\S]*?)-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?>|<\/([^\s>]+)\s*>|<([^\s/>!?]+)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)|(<)/g;
-  let m;
-  while ((m = token.exec(text)) !== null) {
-    const top = open[open.length - 1];
-    if (m[8] !== undefined) return bad("error on line 1: StartTag: invalid element name");
-    if (m[1] !== undefined) host.insert(top, d.createTextNode(m[1]), null);
-    else if (m[2] !== undefined) host.insert(top, d.createComment(m[2]), null);
-    else if (m[3] !== undefined) { if (open.length < 2 || host.name(top) !== m[3]) return bad(`error on line 1: Opening and ending tag mismatch: ${open.length < 2 ? "" : host.name(top)} and ${m[3]}`); open.pop(); spaces.pop(); }
-    else if (m[4] !== undefined) {
-      const scope = { ...spaces[spaces.length - 1] }, attrs = [];
-      for (const a of m[5].matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) { const v = plain(a[2] ?? a[3]); attrs.push([a[1], v]); if (a[1] === "xmlns") scope[""] = v; else if (a[1].startsWith("xmlns:")) scope[a[1].slice(6)] = v; }
-      const colon = m[4].indexOf(":"), e = d.createElementNS(scope[colon < 0 ? "" : m[4].slice(0, colon)] ?? null, m[4]);
-      for (const [k, v] of attrs) host.setAttr(e, k, v);
-      if (open.length === 1 && d.documentElement) return bad("error on line 1: Extra content at the end of the document");
-      host.insert(top, e, null);
-      if (!m[6]) { open.push(e); spaces.push(scope); }
-    } else if (m[7] !== undefined && open.length > 1) host.insert(top, d.createTextNode(plain(m[7])), null);
-  }
-  return open.length > 1 || !d.documentElement ? bad("error on line 1: Premature end of data") : d;
-};
-const xml = (n) => { const k = host.kind(n), safe = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); if (k === TEXT) return safe(host.data(n)); if (k === COMMENT) return `<!--${host.data(n)}-->`; if (k === DOCTYPE) return `<!DOCTYPE ${host.name(n)}>`; const inner = childrenOf(n).map(xml).join(""); if (k !== ELEMENT) return inner; const p = host.parent(n), ns = n.namespaceURI, attrs = host.attrNames(n).map((a) => ` ${a}="${safe(host.attr(n, a)).replace(/"/g, "&quot;")}"`).join(""); const space = ns && !host.hasAttr(n, "xmlns") && !(p && host.kind(p) === ELEMENT && p.namespaceURI === ns) ? ` xmlns="${ns}"` : ""; return inner === "" && ns !== HTML ? `<${host.name(n)}${space}${attrs}/>` : `<${host.name(n)}${space}${attrs}>${inner}</${host.name(n)}>`; };
-class XMLSerializer { serializeToString(n) { return xml(needNode(n, "serializeToString")); } }
-platform(XMLSerializer);
-
 for (const [name, C] of [["element", Element], ["text", Text], ["comment", Comment], ["document", HTMLDocument], ["fragment", DocumentFragment]]) host.setProto(name, C.prototype);
 const document = host.document();
 // The prelude runs once for all pages, so the address comes later.
@@ -616,7 +661,8 @@ host.setHook("address", (url) => { INFO.get(document).url = url; });
 INFO.set(document, { url: "about:blank", ready: "loading", type: "text/html", isHtml: true, window, referrer: "" });
 host.upgrade = upgrade;
 host.setInnerOf = setInner;
-host.setHook("adopt", (node) => { if (host.kind(node) === DOCTYPE) setPrototypeOf(node, DocumentType.prototype); else if (host.space(node) === 0 && customs.size && host.name(node).includes("-")) { /* upgraded once it is in the document */ } });
+/** Nodes that are not elements, but are of a class of their own. */
+host.adoptOther = (node) => { const k = host.kind(node); setPrototypeOf(node, (k === DOCTYPE ? DocumentType : k === CDATA ? CDATASection : ProcessingInstruction).prototype); };
 host.eventParent = (node, event) => {
   if (!isNode(node)) return null;
   const p = host.parent(node);
@@ -628,5 +674,5 @@ host.eventParent = (node, event) => {
 host.describeNode = (n) => { const k = host.kind(n); return k === ELEMENT ? host.outer(n).slice(0, 300) : k === TEXT ? JSON.stringify(host.data(n)) : k === DOCUMENT ? "#document" : n.nodeName; };
 host.expose({ document });
 defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: true });
-Object.assign(host, { own, NAMESPACE, insertNode: insert, childrenOf, elementsIn, HTML, SVG, isNode, setAttr2: setAttr, ownerOf, HTMLCollection, NodeList, Element, Document, live, cachedLive, SHADOW, HOST, infoOf, replaceAll });
+Object.assign(host, { own, attrSpace: spaceOf, NAMESPACE, NS, insertNode: insert, childrenOf, elementsIn, HTML, SVG, isNode, setAttr2: setAttr, ownerOf, rootOf: rootOf2, HTMLCollection, NodeList, Element, Document, live, cachedLive, SHADOW, HOST, infoOf, replaceAll });
 })

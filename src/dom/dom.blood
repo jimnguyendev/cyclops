@@ -48,6 +48,16 @@ pub struct Document {
     pub style_is_matched: bool
     /// Written for the browsers of the nineties, which had rules of their own.
     pub is_quirky: bool
+    /// Which of `:hover`, `:focus` and others hold for a node, as bits, see `cyclops.css.mood`.
+    pub moods: Map<u64, u32>
+    /// Those that a style sheet asks for. Others may change without a new look.
+    pub watched: u32
+    /// The names of custom elements that a script has defined.
+    pub defined: Set<str>
+    /// Open popovers and modal dialogs, which lie above everything else, the highest last.
+    pub raised: Vec<u64>
+    /// Where the pointer and the focus are, with all around it. What leaves the page has neither.
+    lively: Vec<u64>
     /// Shadow trees: from the element to the root of its tree and back.
     shadows: Map<u64, u64>
     hosts: Map<u64, u64>
@@ -70,7 +80,7 @@ struct Place { parent: u64, elements: bool, changes: u64, count: u64, index: u64
 const PLACES: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), places: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), places: [], moods: Map.new(), watched: 0, defined: std.Set.new(), raised: [], lively: [] }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -98,6 +108,7 @@ pub fn Document.is_element(doc: Document, id: u64) -> bool { id != NIL && doc.no
 pub fn Document.detach(mut doc: Document, id: u64) {
     let parent = doc.nodes[id].parent
     if parent == NIL { return }
+    if !doc.lively.is_empty() { doc.calm(id) }
     doc.changes += 1
     doc.nodes[parent].touched = doc.changes
     let prev = doc.nodes[id].prev
@@ -227,6 +238,44 @@ fn Document.touch(mut doc: Document, id: u64, name: view str) {
         let parent = doc.nodes[id].parent
         doc.nodes[if parent == NIL { id } else { parent }].touched = doc.changes
     }
+}
+
+pub fn Document.has_mood(doc: Document, id: u64, bit: u32) -> bool { doc.moods.len() > 0 && ((doc.moods.lookup(id) ?? 0) & bit) != 0 }
+
+/// Takes the pointer and the focus from everything in `top`.
+fn Document.calm(mut doc: Document, top: u64) {
+    let rest: Vec<u64> = []
+    for id in std.mem.take(mut doc.lively) {
+        let at = id
+        while at != NIL && at != top { at = doc.nodes[at].parent }
+        let bits = (doc.moods.lookup(id) ?? 0) & ~31
+        if at == NIL { rest.push(id) } else if bits == 0 { let _ = doc.moods.remove(id) } else { doc.moods.insert(id, bits) }
+    }
+    doc.lively = rest
+}
+
+/// From now on `bit` holds for `ids` and for nothing else.
+pub fn Document.set_mood(mut doc: Document, bit: u32, ids: Vec<u64>) {
+    let fresh: u32 = 0x80000000
+    for id in ids { doc.moods.insert(id, (doc.moods.lookup(id) ?? 0) | fresh) }
+    let all: Vec<(u64, u32)> = []
+    doc.moods.for_each({ id, bits => all.push((id, bits)) })
+    for (id, bits) in all {
+        let is = bits & fresh != 0
+        let was = bits & bit != 0
+        if !is && !was { continue }
+        let now = (bits & ~(fresh | bit)) | (if is { bit } else { 0 })
+        if now == 0 { let _ = doc.moods.remove(id) } else { doc.moods.insert(id, now) }
+        if is != was && doc.watched & bit != 0 { doc.touch(id, "") }
+    }
+    if bit < 32 { for id in ids { if !doc.lively.contains(id) { doc.lively.push(id) } } }
+}
+
+pub fn Document.define(mut doc: Document, move name: str) {
+    doc.defined.insert(name)
+    doc.changes += 1
+    // `:not(:defined)` may have hidden some.
+    if doc.watched & 32768 != 0 { doc.nodes[ROOT].touched = doc.changes }
 }
 
 pub fn Document.set_shadow(mut doc: Document, id: u64, root: u64) {

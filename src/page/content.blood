@@ -1,41 +1,157 @@
 /// Bytes from a server as a page, and the JSON that goes between Blood and the prelude.
 namespace cyclops.page
 
-/// The HTML to show for an answer. A picture or plain text gets a small page of its own.
-pub fn page_source(mime: str, content_type: str, body: Vec<u8>, url: str) -> str {
-    if mime is "text/html" | "application/xhtml+xml" { return decode(body, content_type) }
-    if mime.starts_with("image/") { return "<!DOCTYPE html><html><head><title>${escape(url)}</title></head><body><img src=\"${escape(url)}\"></body></html>" }
+/// The HTML to show for an answer, and its encoding. A picture or plain text gets a small page of its own.
+pub fn page_source(mime: str, content_type: str, body: Vec<u8>, url: str) -> (str, str) {
+    if mime is "text/html" | "application/xhtml+xml" { return read_page(body, content_type, "") }
+    if mime.starts_with("image/") { return ("<!DOCTYPE html><html><head><title>${escape(url)}</title></head><body><img src=\"${escape(url)}\"></body></html>", "UTF-8") }
     if mime.starts_with("text/") || mime.contains("json") || mime.contains("javascript") || mime.contains("xml") {
-        return "<!DOCTYPE html><html><head></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">${escape(decode(body, content_type))}</pre></body></html>"
+        let (text, name) = read_page(body, content_type, "")
+        return ("<!DOCTYPE html><html><head></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">${escape(text)}</pre></body></html>", name)
     }
-    "<!DOCTYPE html><html><head></head><body></body></html>"
+    ("<!DOCTYPE html><html><head></head><body></body></html>", "UTF-8")
 }
 
 priv fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
 
-/// Bytes to text, by the charset of the header or of a `<meta>` near the top.
-pub fn decode(body: Vec<u8>, content_type: str) -> str {
-    let charset = charset_in(cyclops.html.lower(content_type))
-    if charset.is_empty() { charset = charset_in(cyclops.html.lower(std.text.from_utf8_lossy(body.view_of()[0..std.num.min(body.len(), 2048u64)]))) }
-    if charset is "iso-8859-1" | "windows-1252" | "latin1" | "us-ascii" {
-        let out = ""
-        for b in body { out.push(cyclops.html.char_str(if b >= 0x80 && b < 0xa0 { cyclops.html.WINDOWS_1252[(b - 0x80).to_u64()] } else { b.to_u32() })) }
-        return out
-    }
-    let start: u64 = if body.len() >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf { 3 } else { 0 }
-    std.text.from_utf8_lossy(body.view_of()[start..body.len()])
+/// The text of a page and the encoding it was in: what the first bytes say, or else the header, a
+/// `<meta>` near the top or the page around it. Pages that say nothing are UTF-8 if they can be.
+pub fn read_page(body: Vec<u8>, content_type: str, around: str) -> (str, str) {
+    let bytes = body[..]
+    if marked(bytes) is .Some((name, size)) { return (cyclops.encodings.read(name, bytes[size..bytes.len]), name) }
+    let name = charset_of(content_type) ?? declared(bytes[0..std.num.min(bytes.len, 8192)]) ?? if is_vague(around) { "" } else { around.clone() }
+    if name.is_empty() && content_type.contains("xml") { name = "UTF-8" }
+    if !name.is_empty() { return (cyclops.encodings.read(name, bytes), name) }
+    // Other browsers call it so too, though they look less closely at what is there.
+    if !std.bytes.is_valid_utf8(body) { return (cyclops.encodings.read("windows-1252", bytes), "windows-1252") }
+    let is_plain = true
+    for b in bytes { if b >= 128 {
+        is_plain = false
+        break
+    } }
+    (std.text.from_utf8_lossy(body), if is_plain { "windows-1252" } else { "UTF-8" })
 }
 
-priv fn charset_in(text: str) -> str {
-    let at = text.find("charset=") ?? return ""
-    let out = ""
-    for i in at + 8..text.len() {
-        let c = text.byte(i)
-        if c is '"' | '\'' { if out.is_empty() { continue } else { break } }
-        if c is ' ' | ';' | '>' | '/' { break }
-        out.push(text[i..i + 1])
+/// Pages that do not say what they are in are taken for this one, so it says little about what is around them.
+priv fn is_vague(name: str) -> bool { name.is_empty() || name == "windows-1252" }
+
+/// The same for what belongs to a page. A style sheet may say it in its first line.
+pub fn read_part(body: Vec<u8>, content_type: str, around: str) -> (str, str) {
+    let bytes = body[..]
+    if marked(bytes) is .Some((name, size)) { return (cyclops.encodings.read(name, bytes[size..bytes.len]), name) }
+    let name = charset_of(content_type) ?? sheet_charset(bytes) ?? if around.is_empty() || (is_vague(around) && std.bytes.is_valid_utf8(body)) { "UTF-8" } else { around.clone() }
+    (cyclops.encodings.read(name, bytes), name)
+}
+
+priv fn sheet_charset(bytes: [u8]) -> Option<str> {
+    let start = "@charset \""
+    if bytes.len < 12 || bytes[0] != '@' { return .None }
+    let line = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len, 1024)])
+    if !line.starts_with(start) { return .None }
+    let end = line.find("\";") ?? return .None
+    if end < start.len() { return .None }
+    .Some(readable(cyclops.encodings.named(line[start.len()..end].clone()) ?? return .None))
+}
+
+/// The encoding that the first bytes give away, and how many of them do only that.
+pub fn marked(bytes: [u8]) -> Option<(str, u64)> {
+    if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { return .Some(("UTF-8", 3)) }
+    if bytes.len >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff { return .Some(("UTF-16BE", 2)) }
+    if bytes.len >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe { return .Some(("UTF-16LE", 2)) }
+    .None
+}
+
+/// The encoding in `text/html; charset=sjis`.
+pub fn charset_of(content_type: str) -> Option<str> {
+    let text = cyclops.html.lower(content_type)
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..text.len()].clone()
+        at += (rest.find("charset") ?? return .None) + 7
+        while at < text.len() && is_space(text.byte(at)) { at += 1 }
+        if at >= text.len() || text.byte(at) != '=' { continue }
+        at += 1
+        while at < text.len() && is_space(text.byte(at)) { at += 1 }
+        if at >= text.len() { return .None }
+        let quote = text.byte(at)
+        let from = if quote is '"' | '\'' { at + 1 } else { at }
+        let to = from
+        while to < text.len() && (if from > at { text.byte(to) != quote } else { !is_space(text.byte(to)) && !(text.byte(to) is ';' | ',') }) { to += 1 }
+        if from > at && to == text.len() { return .None }
+        return cyclops.encodings.named(text[from..to].clone())
     }
-    out
+    .None
+}
+
+priv fn is_space(c: u8) -> bool { c is ' ' | '\t' | '\n' | '\r' | 12 }
+
+/// What the page says about itself, in a `<meta>` or as XML does.
+priv fn declared(bytes: [u8]) -> Option<str> {
+    if bytes.len >= 4 && bytes[0] == '<' && bytes[1] == 0 && bytes[2] == '?' && bytes[3] == 0 { return .Some("UTF-16LE") }
+    if bytes.len >= 4 && bytes[0] == 0 && bytes[1] == '<' && bytes[2] == 0 && bytes[3] == '?' { return .Some("UTF-16BE") }
+    let head = cyclops.html.lower(std.text.from_utf8_lossy(bytes))
+    let at: u64 = 0
+    while at < head.len() {
+        if head.byte(at) != '<' {
+            at += 1
+            continue
+        }
+        let rest = head[at..head.len()]
+        if rest.starts_with("<!--") {
+            at += (rest.find("-->") ?? break) + 3
+            continue
+        }
+        if rest.starts_with("<body") { break }
+        if rest.starts_with("<meta") && rest.len() > 5 && (is_space(rest.byte(5)) || rest.byte(5) == '/') {
+            at += 5
+            if meta_charset(head, mut at) is .Some(name) { return .Some(readable(name)) }
+            continue
+        }
+        at += 1
+    }
+    if !head.starts_with("<?xml") { return .None }
+    let first: str = head[0..head.find(">") ?? return .None].clone()
+    let line: str = first.replace("'", "\"")
+    let from = line.find("encoding") ?? return .None
+    let parts: Vec<str> = [part.clone() for part in line.split("\"")]
+    if parts.len() < 3 { return .None }
+    .Some(readable(cyclops.encodings.named(parts[1]) ?? return .None))
+}
+
+/// Whoever can read what a page says about itself reads no UTF-16.
+priv fn readable(name: str) -> str { if name is "UTF-16LE" | "UTF-16BE" { "UTF-8" } else if name == "x-user-defined" { "windows-1252" } else { name.clone() } }
+
+priv fn meta_charset(head: str, mut at: u64) -> Option<str> {
+    let (is_type, content, charset): (bool, str, str) = (false, "", "")
+    while at < head.len() && head.byte(at) != '>' {
+        while at < head.len() && (is_space(head.byte(at)) || head.byte(at) == '/') { at += 1 }
+        let from = at
+        while at < head.len() && !is_space(head.byte(at)) && !(head.byte(at) is '=' | '>' | '/') { at += 1 }
+        let name = head[from..at].clone()
+        while at < head.len() && is_space(head.byte(at)) { at += 1 }
+        let value = ""
+        if at < head.len() && head.byte(at) == '=' {
+            at += 1
+            while at < head.len() && is_space(head.byte(at)) { at += 1 }
+            if at < head.len() {
+                let quote = head.byte(at)
+                let is_quoted = quote is '"' | '\''
+                if is_quoted { at += 1 }
+                let start = at
+                while at < head.len() && (if is_quoted { head.byte(at) != quote } else { !is_space(head.byte(at)) && head.byte(at) != '>' }) { at += 1 }
+                value = head[start..at].clone()
+                if is_quoted && at < head.len() { at += 1 }
+            }
+        }
+        match name {
+            "http-equiv" => is_type = value == "content-type",
+            "content" => if content.is_empty() { content = value },
+            "charset" => if charset.is_empty() { charset = value },
+            _ => {},
+        }
+    }
+    if !charset.is_empty() { return cyclops.encodings.named(charset) }
+    if is_type { charset_of(content) } else { .None }
 }
 
 /// What a file is, by its name.

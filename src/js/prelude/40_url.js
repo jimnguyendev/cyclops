@@ -99,9 +99,12 @@ const parseHost = (text, special) => {
 
 // Addresses
 
+/** Pages in old encodings send the query of a link in theirs. Characters it does not have come as `%26%23` and a number. */
+const queryIn = (text, charset) => { let out = ""; for (const b of new Uint8Array(host.encodeAs(host.outputOf(charset), text, true))) out += b > 0x20 && b < 0x7f && !(b === 0x22 || b === 0x23 || b === 0x27 || b === 0x3c || b === 0x3e) ? String.fromCharCode(b) : "%" + (b < 16 ? "0" : "") + b.toString(16).toUpperCase(); return out; };
+
 const isDrive = (s) => /^[A-Za-z][:|]$/.test(s), one = (s) => /^(\.|%2e)$/i.test(s), two = (s) => /^(\.|%2e){2}$/i.test(s);
 /** The parts of an address, or `null`. `base` is a parsed one. */
-const parse = host.parseUrl = (input, base) => {
+const parse = host.parseUrl = (input, base, charset = "UTF-8") => {
   input = input.replace(/^[\0-\x20]+|[\0-\x20]+$/g, "").replace(/[\t\n\r]/g, "");
   let fragment = null, query = null;
   const u = { scheme: "", user: "", password: "", host: null, port: "", path: [], opaque: null, query: null, fragment: null };
@@ -110,7 +113,7 @@ const parse = host.parseUrl = (input, base) => {
   const m = /^([A-Za-z][A-Za-z0-9+\-.]*):/.exec(input);
   let rest = input;
   const cut = () => { const q = rest.indexOf("?"); if (q >= 0) { query = rest.slice(q + 1); rest = rest.slice(0, q); } };
-  const finish = () => { if (query !== null) u.query = isSpecial(u.scheme) ? encodeSpecialQuery(query) : encodeQuery(query); u.fragment = fragment; return u; };
+  const finish = () => { if (query !== null) u.query = !isSpecial(u.scheme) ? encodeQuery(query) : charset === "UTF-8" || /^wss?$/.test(u.scheme) || (charset === "ISO-2022-JP" ? /^[\t -~]*$/ : /^[\0-\x7f]*$/).test(query) ? encodeSpecialQuery(query) : queryIn(query, charset); u.fragment = fragment; return u; };
   const copy = (withPath) => { u.scheme = base.scheme; u.user = base.user; u.password = base.password; u.host = base.host; u.port = base.port; if (withPath) u.path = base.path.slice(); };
   const walk = (text) => {
     const special = isSpecial(u.scheme), parts = (special ? text.replace(/\\/g, "/") : text).split("/");
@@ -184,7 +187,7 @@ const originOf = host.originOf = (u) => u.scheme === "blob" ? (() => { const inn
 
 // The query as a list
 
-const formEncode = (text) => { let out = ""; for (const b of new Uint8Array(host.encodeText(text))) { const c = String.fromCharCode(b); out += /[A-Za-z0-9*\-._]/.test(c) ? c : c === " " ? "+" : "%" + (b < 16 ? "0" : "") + b.toString(16).toUpperCase(); } return out; };
+const formEncode = host.formEncode = (text) => { let out = ""; for (const b of typeof text === "string" ? new Uint8Array(host.encodeText(text)) : text) { const c = String.fromCharCode(b); out += /[A-Za-z0-9*\-._]/.test(c) ? c : c === " " ? "+" : "%" + (b < 16 ? "0" : "") + b.toString(16).toUpperCase(); } return out; };
 const readQuery = host.readQuery = (text) => text.split("&").filter((p) => p !== "").map((p) => { const i = p.indexOf("="), get = (s) => textOf(decode(s.replace(/\+/g, " "))); return i < 0 ? [get(p), ""] : [get(p.slice(0, i)), get(p.slice(i + 1))]; });
 class URLSearchParams {
   #list = []; #owner = null;

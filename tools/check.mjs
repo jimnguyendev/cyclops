@@ -21,7 +21,7 @@ const QUICK = [
   ["images", ["images.mjs"], 10], ["fonts", ["fonts.mjs"], 10], ["profiles", ["profiles.mjs"], 5], ["files", ["files.mjs"], 5], ["tls", ["tls.mjs"], 10], ["sandbox", ["sandbox.mjs"], 5], ["origins", ["origins.mjs"], 8], ["proxies", ["proxies.mjs"], 4], ["mcp", ["mcp.mjs"], 17], ["leaks", ["leaks.mjs"], 25], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
 ];
 const FULL = [
-  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 40368], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1874],
+  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 40368], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1875],
   ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
 ];
 

@@ -24,7 +24,7 @@ host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "
 const info = host.infoOf(document);
 const here = () => host.parseUrl(info.url);
 /** Another address for the same page: the document stays. */
-const moveTo = (url, how, by = 0) => { info.url = url; host.setUrl(url); ask("sameDocument", { url, how, by }); };
+const moveTo = (url, how, by = 0) => { info.url = url; host.setUrl(url); host.setTarget(url); ask("sameDocument", { url, how, by }); };
 const navigate = host.navigate = (url, options = {}) => {
   const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined);
   if (u === null) throw fault("SyntaxError", `Failed to set the 'href' property on 'Location': '${url}' is not a valid URL.`);
@@ -62,11 +62,13 @@ class History {
 platform(History); own({ history: host.create(History.prototype) });
 host.setHook("go", (n) => { window.history.go(n); });
 host.followLink = (e, event) => { const target = attr(e, "target") ?? "", href = attr(e, "href"); if (href === null) return; if (has(e, "download")) { ask("download", { url: e.href, name: attr(e, "download") }); return; } if (/^(mailto|tel|sms|intent):/i.test(href)) return; if (target === "_blank" || event.ctrlKey || event.metaKey) { ask("open", { url: e.href, opener: false }); return; } const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined; if (frame) frame.src = e.href; else if (!event.isTrusted || !host.leaveTo(target, e.href)) navigate(e.href); };
+/** What a form sends its text in: the first encoding it names that there is, or that of the page. */
+const charsetOf = (form) => { for (const label of (attr(form, "accept-charset") ?? "").split(/\s+/)) { const name = label === "" ? undefined : host.encodingName(label); if (name !== undefined) return host.outputOf(name); } return host.outputOf(host.infoOf(host.ownerOf(form)).charset); };
 host.submitForm = (form, { method, action, target, encoding, data }) => {
-  const list = host.PAIRS.get(data), u = new window.URL(action), plain = list.map(([k, v]) => [k, typeof v === "string" ? v.replace(/\r\n?|\n/g, "\r\n") : v.name]), query = new window.URLSearchParams(plain).toString();
+  const charset = charsetOf(form), list = host.PAIRS.get(data).map(([k, v]) => [k, k.toLowerCase() === "_charset_" && host.isHidden(form, k) ? charset : v]), u = new window.URL(action), clean = (t) => t.replace(/\r\n?|\n/g, "\r\n"), plain = list.map(([k, v]) => [clean(k), clean(typeof v === "string" ? v : v.name)]), query = plain.map((p) => p.map((t) => host.formEncode(host.bytesAs(t, charset))).join("=")).join("&");
   const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined;
   if (method === "get") { u.search = query; if (frame) host.visitFrame(frame, u.href); else if (!host.leaveTo(target ?? "", u.href)) navigate(u.href); return; }
-  const [body, type] = encoding === "multipart/form-data" ? host.multipart(list) : encoding === "text/plain" ? [host.encode(plain.map(([k, v]) => `${k}=${v}\r\n`).join("")), encoding] : [host.encode(query), encoding];
+  const [body, type] = encoding === "multipart/form-data" ? host.multipart(list, charset) : encoding === "text/plain" ? [host.bytesAs(plain.map(([k, v]) => `${k}=${v}\r\n`).join(""), charset), encoding] : [host.encode(query), encoding];
   if (frame) host.visitFrame(frame, u.href, { method: "POST", type, body }); else if (!host.leaveTo(target ?? "", u.href, { method: "POST", type, body })) navigate(u.href, { method: "POST", type, body });
 };
 def(window, {
@@ -119,9 +121,9 @@ const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
 /** Runs the text of a script; its errors belong to the page. With no other script around it (`isAlone`), its promises come before anything else. */
 const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript; host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { const bad = host.load(text, url); if (typeof text !== "string" && bad !== undefined) host.report(bad); } catch (e) { host.report(e); } if (isAlone) host.runJobs(); host.currentScript = before; };
-const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => host.kind(n) === 3).map(host.data).join("");
+const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => { const k = host.kindOf(n); return k === 3 || k === 4; }).map(host.data).join("");
 /** Fetches a script. `then(file, url)`, with `null` for the file if it failed. Only the engine gets to read it. */
-const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true }); };
+const fetchScript = (s, then) => { const url = s.src, known = attr(s, "src") === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true, charset: host.encodingName(attr(s, "charset") ?? "") ?? info.charset }); };
 const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } runScript(s, text, url, true); host.fire(s, "load", {}); };
 let loadBlockers = 0, isParsed = false, isLoaded = false;
 const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
@@ -139,18 +141,20 @@ const startScript = (s) => {
 };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
 const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, has(s, "src") ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (has(s, "src")) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
-const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url, isClosed); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || !head.isGood ? null : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin" }); };
+const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { if (text === null) host.fire(e, "error", {}); else { host.setSheet(e, text, url, isClosed); host.fire(e, "load", {}); } pendingLoad(-1); }; pendingLoad(1); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || !head.isGood ? null : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", charset: host.encodingName(attr(e, "charset") ?? "") ?? info.charset }); };
 /**
  * Pictures are not fetched, and pages that wait for one are told it is there. It is different where
  * scripts paint: they need the pixels of what they load, for the most part without showing it.
  */
-const loadImage = (e, src) => {
-  const token = {}, url = host.resolve(src, e), known = host.localAnswer(url), isOver = () => host.images.get(e)?.token !== token;
-  const done = (own) => { host.images.set(e, { done: true, ...own }); host.setImage(e, own.width, own.height); host.fire(e, "load", {}); };
-  const broken = () => { host.images.set(e, { done: true, width: 0, height: 0 }); host.fire(e, "error", {}); };
-  const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || 1), height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) });
-  host.images.set(e, { done: false, token });
-  if (src.trim() === "") { later(() => { if (!isOver()) broken(); }); return; }
+const loadImage = (e) => {
+  const from = host.pickSource(e), url = from?.url ?? "", density = from === null || from.density === Infinity ? 1 : from.density || 1, known = from === null ? null : host.localAnswer(url), old = host.images.get(e), token = {}, isOver = () => host.images.get(e)?.token !== token;
+  const end = (now, name) => { const waits = host.images.get(e)?.waits; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); host.fire(e, name, {}); };
+  const done = ({ width, height, ...own }) => { width /= density; height /= density; host.setImage(e, width, height); end({ width, height, ...own }, "load"); }, broken = () => { end({ width: 0, height: 0 }, "error"); };
+  // A picture that is not fetched is as wide as the page says it will be.
+  const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || (from?.width || 1)) * density, height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) * density });
+  if (from === null && !has(e, "src")) { old?.waits?.forEach((f) => f(false)); host.images.drop(e); return; }
+  host.images.set(e, { done: false, token, url, waits: old?.done ? undefined : old?.waits });
+  if (from === null) { later(() => { if (!isOver()) broken(); }); return; }
   if (known !== null || !/^(https?|file):/.test(url) || !host.mayDraw() || !host.draws && host.isConnected(e)) { later(() => { if (isOver()) return; const size = known?.bytes ? host.pictureSize(known.bytes) ?? null : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
   const cors = attr(e, "crossorigin"); let head;
   pendingLoad(1);
@@ -164,9 +168,22 @@ const loadImage = (e, src) => {
     pendingLoad(-1);
   });
 };
-host.onSource = (e, name, value) => { if (name === "img") loadImage(e, value); else if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
+const changing = new Set();
+/** The page is not done with an `<img>` while its script still runs. `isAnew` loads the same picture once more. */
+host.changeImage = (e, isAnew) => {
+  if (changing.has(e)) return;
+  if (!isAnew && (host.pickSource(e)?.url ?? "") === (host.images.get(e)?.url ?? "")) return;
+  const old = host.images.get(e); if (isAnew || old === undefined) { old?.waits?.forEach((f) => f(false)); host.images.set(e, { ...old, done: false, token: undefined, waits: undefined }); }
+  changing.add(e); host.defer(() => { changing.delete(e); loadImage(e); });
+};
+host.changeSource = (e) => {
+  if (isHtml(e, "img")) { host.changeImage(e, true); return; }
+  const box = host.parent(e); if (box !== null && isHtml(box, "picture")) for (const i of host.childrenOf(box)) if (isHtml(i, "img")) host.changeImage(i, true);
+};
+host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
-host.onInsert = (e) => { if (host.ownerOf(e) !== document) return; switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if (has(e, "src") && !host.images.has(e)) loadImage(e, attr(e, "src")); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document || info.ready === "complete" || WRITING.has(doc)) { if (!WRITING.has(doc)) host.openDocument(doc); const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c); const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); } for (const s of host.byTag(doc, "script")) { host.started.drop(s); if (doc === document) startScript(s); else if (host.infoOf(doc).isFrame) { host.started.set(s, true); if (kindOf(s) === "classic" && !has(s, "src")) runInFrame(doc, childText(s)); } } return; }
   const s = host.currentScript, parent = s !== undefined && s !== null && host.isConnected(s) ? host.parent(s) : document.body ?? document.documentElement, before = s && host.isConnected(s) ? (WRITTEN.get(s) !== undefined && host.parent(WRITTEN.get(s)) === parent ? host.next(WRITTEN.get(s)) : host.next(s)) : null;
@@ -183,6 +200,7 @@ const ready = (state) => { info.ready = state; host.fire(document, "readystatech
 const finishLoad = () => { if (isLoaded || loadBlockers > 0) return; isLoaded = true; ready("complete"); ask("loaded", {}); host.fire(window, "load", {}); host.fire(window, "pageshow", { persisted: false }, window.PageTransitionEvent); ask("afterLoad", {}); };
 /** Runs the page: its scripts in their order, then the events that say it is there. */
 const start = () => {
+  host.setTarget(info.url);
   for (const e of host.query(document, "link, iframe, img", true)) host.onInsert(e);
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
   const all = host.query(document, "script", true).filter((s) => !host.started.has(s)), blocking = [], deferred = [], texts = new Map();
@@ -200,7 +218,7 @@ const start = () => {
 /** Who the browser is, and who a client wants it to be. */
 const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
 host.setHook("agent", (json) => introduce(JSON.parse(json)));
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.charset) info.charset = c.charset; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

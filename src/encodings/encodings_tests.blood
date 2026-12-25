@@ -1,0 +1,43 @@
+namespace cyclops.encodings
+
+test "an encoding has many names" {
+    assert named(" SJIS\n") == .Some("Shift_JIS")
+    assert named("latin1") == .Some("windows-1252")
+    assert named("x-x-big5") == .Some("Big5")
+    assert named("866") == .Some("IBM866")
+    assert named("utf-7") is .None
+}
+
+test "old text is read" {
+    let cases: Vec<(str, Vec<u8>, str)> = [
+        ("Shift_JIS", [0x93, 0xfa, 0x96, 0x7b, 0xb1, 0x41], "日本ｱA"), ("EUC-JP", [0xc6, 0xfc, 0x8e, 0xb1, 0x8f, 0xb0, 0xa1], "日ｱ丂"), ("ISO-2022-JP", [0x1b, 0x24, 0x42, 0x46, 0x7c, 0x1b, 0x28, 0x42, 0x41], "日A")
+        ("GBK", [0xd6, 0xd0, 0x80], "中€"), ("gb18030", [0x81, 0x30, 0x81, 0x30, 0x90, 0x30, 0x81, 0x30], "\u{80}\u{10000}"), ("Big5", [0xa4, 0xa4, 0x88, 0x62], "中\u{ca}\u{304}"), ("EUC-KR", [0xc7, 0xd1], "한")
+        ("windows-1258", [0xd0, 0xfe], "Đ₫"), ("KOI8-R", [0xf0], "П"), ("UTF-16BE", [0xd8, 0x3d, 0xde, 0x00], "😀"), ("x-user-defined", [0x80], "\u{f780}"),
+    ]
+    for (name, bytes, text) in cases {
+        assert read(name, bytes) == text
+        // It may be cut anywhere.
+        for cut in 0..bytes.len() {
+            let r = Reader { name: name.clone() }
+            let (first, used) = r.push(bytes[0..cut], false)
+            let (second, _) = r.push(bytes[used..bytes.len()], true)
+            assert "${first}${second}" == text
+            assert r.bad == 0
+        }
+        if !(name is "UTF-16BE" | "Big5") { assert write(name, text, false) == bytes || name is "EUC-JP" }
+    }
+}
+
+test "what cannot be read costs as little as it may" {
+    assert read("Shift_JIS", [0x81, 0x41, 0x81, 0x0a, 0x41]) == "、\u{fffd}\nA"
+    assert read("gb18030", [0x81, 0x30, 0x41]) == "\u{fffd}0A"
+    assert read("GBK", [0x81, 0x20, 0x41]) == "\u{fffd} A"
+    assert read("EUC-KR", [0x81, 0x20, 0x81]) == "\u{fffd} \u{fffd}"
+    assert read("ISO-2022-JP", [0x1b, 0x24]) == "\u{fffd}$"
+    assert read("replacement", [0x41, 0x42]) == "\u{fffd}"
+}
+
+test "what cannot be written becomes a number" {
+    assert write("Shift_JIS", "a한", false) == std.bytes.of_str("a&#54620;")
+    assert write("windows-1252", "€日", true) == [0x80, '%', '2', '6', '%', '2', '3', '2', '6', '0', '8', '5', '%', '3', 'B']
+}

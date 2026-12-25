@@ -253,6 +253,7 @@ const mouse = (target, type, p, more = {}) => {
 const moveTo = (p) => {
   const target = host.elementsAt(document, p.x, p.y)[0] ?? document.documentElement, old = pointer.over;
   if (target !== old) {
+    host.setHovered(target);
     const now = path(target), was = old !== null && host.isConnected(old) ? path(old) : [];
     if (was.length) { for (const t of ["pointerout", "mouseout"]) mouse(old, t, p, { relatedTarget: target }); for (const e of was) if (!now.includes(e)) for (const t of ["pointerleave", "mouseleave"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: target }); }
     pointer.over = target;
@@ -263,17 +264,18 @@ const moveTo = (p) => {
 };
 const focusFrom = (target) => { for (let e = target; e !== null; e = above(e)) if (host.canFocus(e) || host.hasAttr(e, "tabindex")) { if (host.focusedElement() !== e) e.focus(); return e; } if (host.focusedElement() !== null) host.moveFocus(null); return null; };
 const isEditable = (e) => { for (; e !== null; e = above(e)) { const v = attr(e, "contenteditable"); if (v !== null) return v !== "false" ? e : null; } return null; };
-const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if ((o === "auto" || o === "scroll") && e.scrollHeight > e.clientHeight) { const was = e.scrollTop; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== was) return; } } window.scrollBy(dx, dy); };
+const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } window.scrollBy(dx, dy); };
 const nearestCommon = (a, b) => { const p = path(a); return path(b).find((e) => p.includes(e)) ?? null; };
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
     if (p.type === "mouseMoved") { mouse(target, "pointermove", p); mouse(target, "mousemove", p); }
     else if (p.type === "mousePressed") {
-      pointer.down = target; const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p);
+      pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); host.dismiss(target, p.x, p.y);
       if (go) { const e = focusFrom(target); if (e !== null && isHtml(e, "input", "textarea") && host.caret.get(e) === undefined && e.value !== undefined) host.caret.set(e, [e.value.length, e.value.length, "none"]); if (p.clickCount === 3 && e?.select) e.select(); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
+      host.setActive(null);
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
       const down = pointer.down; pointer.down = null; const at = down === null || !host.isConnected(down) || !host.isConnected(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }
@@ -289,6 +291,7 @@ const input = {
   },
   "Input.emulateTouchFromMouseEvent"(p) { return input["Input.dispatchMouseEvent"](p); },
   "Input.dispatchKeyEvent"(p) {
+    host.onPress(true);
     const target = host.focusedElement() ?? document.body ?? document.documentElement, key = p.key ?? p.text ?? "", init = { bubbles: true, cancelable: true, composed: true, view: window, key, code: p.code ?? "", location: p.location ?? 0, repeat: !!p.autoRepeat, keyCode: p.windowsVirtualKeyCode ?? 0, which: p.windowsVirtualKeyCode ?? 0, ...flags(p) };
     const send = (type, more) => host.dispatch(target, host.trust(new window.KeyboardEvent(type, { ...init, ...more })));
     if (p.type === "keyUp") { send("keyup"); if (key === " " && isHtml(target, "button", "input") && /^(button|submit|reset|checkbox|radio)$/.test(target.type)) target.click(); return {}; }
@@ -349,7 +352,7 @@ const walkCaret = (e, step, init) => { if (!isField(e)) return; const [a, b] = s
 const arrows = (e, by) => { if (isHtml(e, "select")) { const next = e.selectedIndex + by; if (next >= 0 && next < e.options.length) { e.selectedIndex = next; host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); } } else if (isHtml(e, "input") && e.type === "number") { by < 0 ? e.stepUp() : e.stepDown(); host.fire(e, "input", { bubbles: true }); } };
 const EDITS = Object.assign(Object.create(null), {
   Backspace: (e) => erase(e, -1), Delete: (e) => erase(e, 1), ArrowLeft: (e, i) => walkCaret(e, -1, i), ArrowRight: (e, i) => walkCaret(e, 1, i), Home: (e, i) => walkCaret(e, -Infinity, i), End: (e, i) => walkCaret(e, Infinity, i), ArrowUp: (e) => arrows(e, -1), ArrowDown: (e) => arrows(e, 1),
-  Escape: () => { const d = [...document.querySelectorAll("dialog")].filter((x) => x.open).pop(); if (d && host.fire(d, "cancel", { cancelable: true })) d.close(); },
+  Escape: () => { host.escape(); },
   Tab: (e, init) => { const all = host.query(document, "a[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]", true).filter((x) => host.canFocus(x) || host.hasAttr(x, "tabindex") && !(parseInt(attr(x, "tabindex")) < 0)).filter((x) => { const r = host.rectOf(x); return r.width > 0 || r.height > 0; }); const at = all.indexOf(e), next = all[init.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length]; if (next) { next.focus(); if (isField(next)) next.select(); } },
 });
 

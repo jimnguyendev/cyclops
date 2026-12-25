@@ -20,6 +20,8 @@ struct Asked {
     wants_seal: bool = false
     /// A script wants to follow redirects itself.
     is_manual: bool = false
+    /// What scripts and style sheets are in if they do not say it themselves. Empty: UTF-8, always.
+    charset: str = ""
     how: How = .Drop
     note: str = ""
 }
@@ -108,7 +110,7 @@ fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key: u64,
     let kind = text(about, "type")
     let how = text(about, "redirect")
     if key % KEYS == 0 { return }
-    if kind != "Ping" { tab.asked.insert(key, Asked { kind: kind.clone(), wants_seal: flag(about, "seal"), is_manual: how == "manual" }) }
+    if kind != "Ping" { tab.asked.insert(key, Asked { kind: kind.clone(), wants_seal: flag(about, "seal"), is_manual: how == "manual", charset: text(about, "charset") }) }
     if url.starts_with("file:") { return tab.fetch_file(key, url, kind, text(about, "mode")) }
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(url)
     let .Ok(address) = parsed else { return tab.answer(key, "fail", "{\"error\":\"net::ERR_INVALID_URL\"}", .None) }
@@ -218,6 +220,11 @@ fn Tab.answer_part(mut tab: Tab, key: u64, move bytes: Vec<u8>) needs { cyclops.
 
 fn Tab.answer_end(mut tab: Tab, key: u64, move bytes: Vec<u8>) needs { cyclops.js.Engine } {
     let .Some(a) = tab.asked.remove(key) else { return tab.answer(key, "end", "", .None) }
+    // The page and the engine know UTF-8 only.
+    if !a.charset.is_empty() && a.how != How.Drop && bytes.any({ b => b >= 128 }) {
+        let (text, name) = read_part(bytes, a.note[2..a.note.find("\n") ?? 2].clone(), a.charset)
+        if name != "UTF-8" { bytes = std.bytes.of_str(text) }
+    }
     match a.how {
         .Give => tab.answer(key, "end", "", .Some(bytes)),
         .Seal => tab.answer_sealed(key, bytes, a.note),

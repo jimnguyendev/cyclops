@@ -59,7 +59,7 @@ class Event {
   stopPropagation() { this[STATE].stopped = true; }
   stopImmediatePropagation() { this[STATE].stopped = this[STATE].stoppedNow = true; }
   composedPath() { return this[STATE].current === null ? [] : this[STATE].path.map((p) => p.node); }
-  initEvent(type, bubbles = false, cancelable = false) { if (this[STATE].dispatching) return; this.#type = String(type); this.#bubbles = !!bubbles; this.#cancelable = !!cancelable; this.#prevented = false; }
+  initEvent(type, bubbles = false, cancelable = false) { if (arguments.length === 0) throw new TypeError("Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present."); if (this[STATE].dispatching) return; Object.assign(this[STATE], { isBlank: false, stopped: false, stoppedNow: false, trusted: false, target: null }); this.#type = String(type); this.#bubbles = !!bubbles; this.#cancelable = !!cancelable; this.#prevented = false; }
 }
 platform(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
 
@@ -76,11 +76,14 @@ const carrier = host.eventClass = (name, Base, fields, body = NOTHING) => {
   def(C.prototype, typeof body === "function" ? body(read) : body);
   return platform(C);
 };
-carrier("CustomEvent", Event, { detail: null }, (read) => ({ initCustomEvent(type, bubbles, cancelable, detail = null) { this.initEvent(type, bubbles, cancelable); read(this).detail = detail; } }));
+carrier("CustomEvent", Event, { detail: null }, (read) => ({ initCustomEvent(type, bubbles = false, cancelable = false, detail = null) { if (arguments.length === 0) throw new TypeError("Failed to execute 'initCustomEvent' on 'CustomEvent': 1 argument required, but only 0 present."); if (this[STATE].dispatching) return; this.initEvent(type, bubbles, cancelable); read(this).detail = detail; } }));
 const UIEvent = carrier("UIEvent", Event, { view: null, detail: 0 }, { get which() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; } });
 const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, hasModifier = { getModifierState(k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; } };
 const MouseEvent = carrier("MouseEvent", UIEvent, { ...keys, screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 }, { ...hasModifier, get x() { return this.clientX; }, get y() { return this.clientY; }, get pageX() { return this.clientX; }, get pageY() { return this.clientY; }, get offsetX() { return this.clientX; }, get offsetY() { return this.clientY; } });
-Object.defineProperties(MouseEvent.prototype, Object.fromEntries([["x", "clientX"], ["y", "clientY"], ["pageX", "clientX"], ["pageY", "clientY"], ["offsetX", "clientX"], ["offsetY", "clientY"]].map(([a, b]) => [a, { get() { return this[b]; }, enumerable: true, configurable: true }])));
+/** Where the mouse is on the page, and on the element it is over: from inside its border. */
+const onPage = (e, i) => (i ? e.clientY : e.clientX) + (host.scroll ? i ? host.scroll.y : host.scroll.x : 0);
+const onTarget = (e, i) => { const t = e.target, b = host.isNode?.(t) && host.kind(t) === 1 && host.isConnected(t) ? host.boxAt(t) : undefined; return b === undefined || b === null ? onPage(e, i) : Math.round((onPage(e, i) - b[i] - (i ? t.clientTop : t.clientLeft)) * 100) / 100; };
+Object.defineProperties(MouseEvent.prototype, Object.fromEntries([["x", (e) => e.clientX], ["y", (e) => e.clientY], ["pageX", (e) => onPage(e, 0)], ["pageY", (e) => onPage(e, 1)], ["offsetX", (e) => onTarget(e, 0)], ["offsetY", (e) => onTarget(e, 1)]].map(([a, f]) => [a, { get() { return f(this); }, enumerable: true, configurable: true }])));
 Object.defineProperty(UIEvent.prototype, "which", { get() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; }, enumerable: true, configurable: true });
 carrier("WheelEvent", MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 carrier("PointerEvent", MouseEvent, { pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0, tiltY: 0, twist: 0, pointerType: "", isPrimary: false });
@@ -89,7 +92,19 @@ carrier("KeyboardEvent", UIEvent, { ...keys, key: "", code: "", location: 0, rep
 carrier("InputEvent", UIEvent, { data: null, inputType: "", isComposing: false, dataTransfer: null }, { getTargetRanges() { return []; } });
 carrier("CompositionEvent", UIEvent, { data: "" });
 carrier("FocusEvent", UIEvent, { relatedTarget: null });
-carrier("TouchEvent", UIEvent, { ...keys, touches: null, targetTouches: null, changedTouches: null });
+const TOUCH = ["screenX", "screenY", "clientX", "clientY", "pageX", "pageY", "radiusX", "radiusY", "rotationAngle", "force"];
+class Touch {
+  #i = {};
+  constructor(init) { if (!isObject(init) || init.identifier === undefined || !host.isNode?.(init.target)) throw new TypeError("Failed to construct 'Touch': Failed to read the 'identifier' or 'target' property from 'TouchInit': Required member is undefined."); this.#i.identifier = init.identifier | 0; this.#i.target = init.target; for (const k of TOUCH) this.#i[k] = +init[k] || 0; }
+  static read(t) { return t.#i; }
+}
+const readTouch = Touch.read; delete Touch.read;
+for (const k of ["identifier", "target", ...TOUCH]) defineProperty(Touch.prototype, k, { get() { return readTouch(this)[k]; }, enumerable: true, configurable: true });
+class TouchList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } }
+platform(Touch); platform(TouchList); defineProperty(TouchList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+const touchList = (list) => { const l = host.create(TouchList.prototype); list.forEach((t, i) => { l[i] = t; }); defineProperty(l, "length", { value: list.length }); return l; }, noTouches = touchList([]);
+const TouchEvent = carrier("TouchEvent", UIEvent, { ...keys, touches: noTouches, targetTouches: noTouches, changedTouches: noTouches });
+for (const k of ["touches", "targetTouches", "changedTouches"]) { const { get } = getOwnPropertyDescriptor(TouchEvent.prototype, k), made = new WeakMap(); defineProperty(TouchEvent.prototype, k, { get() { const l = call(get, this); if (!Array.isArray(l)) return l; let t = made.get(l); if (t === undefined) made.set(l, t = touchList(l)); return t; }, enumerable: true, configurable: true }); }
 const MessageEvent = carrier("MessageEvent", Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] });
 carrier("ErrorEvent", Event, { message: "", filename: "", lineno: 0, colno: 0, error: undefined });
 carrier("PromiseRejectionEvent", Event, { promise: undefined, reason: undefined });
@@ -106,11 +121,14 @@ carrier("StorageEvent", Event, { key: null, oldValue: null, newValue: null, url:
 carrier("AnimationEvent", Event, { animationName: "", elapsedTime: 0, pseudoElement: "" });
 carrier("TransitionEvent", Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" });
 carrier("MediaQueryListEvent", Event, { media: "", matches: false });
-carrier("ToggleEvent", Event, { oldState: "", newState: "" });
+carrier("ToggleEvent", Event, { oldState: "", newState: "", source: null });
+carrier("CommandEvent", Event, { command: "", source: null });
 
 const LISTENERS = host.weakKey();
 const listenersOf = (target) => { let list = host.weakGet(target, LISTENERS); if (list === undefined) host.weakSet(target, LISTENERS, list = []); return list; };
 const captureOf = (o) => typeof o === "boolean" ? o : !!o?.capture;
+/** Those that would hold up scrolling cannot, on the page as a whole, unless they say so. */
+const isPassive = (target, type) => /^(touchstart|touchmove|wheel|mousewheel)$/.test(type) && (target === window || target === window.document || target === window.document.documentElement || target === window.document.body);
 class EventTarget {
   addEventListener(type, listener, options = undefined) {
     const target = this ?? window;
@@ -120,7 +138,7 @@ class EventTarget {
     const capture = captureOf(options), list = listenersOf(target), signal = options?.signal;
     if (signal?.aborted) return;
     for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
-    const entry = { type, listener, capture, once: !!options?.once, passive: !!options?.passive, removed: false };
+    const entry = { type, listener, capture, once: !!options?.once, passive: options?.passive === undefined ? isPassive(target, type) : !!options.passive, removed: false };
     list.push(entry);
     if (signal) signal.addEventListener("abort", () => drop(target, entry), { once: true });
   }
@@ -131,7 +149,7 @@ class EventTarget {
   }
   dispatchEvent(event) {
     if (!(event instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
-    if (event[STATE].dispatching) throw fault("InvalidStateError", "The event is already being dispatched.");
+    if (event[STATE].dispatching || event[STATE].isBlank) throw fault("InvalidStateError", "Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched, or was never initialized.");
     event[STATE].trusted = false;
     return dispatch(this ?? window, event);
   }
@@ -404,27 +422,28 @@ class TextEncoder {
   encodeInto(text, target) { let read = 0, written = 0; for (const c of String(text)) { const b = this.encode(c); if (written + b.length > target.length) break; target.set(b, written); written += b.length; read += c.length; } return { read, written }; }
 }
 platform(TextEncoder);
-const LABELS = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", "utf-16be": "utf-16be", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252", "windows-1252": "windows-1252" };
+const output = { "UTF-16LE": "UTF-8", "UTF-16BE": "UTF-8", replacement: "UTF-8" };
+/** What a page in this encoding sends its text in. */
+host.outputOf = (name) => name === undefined ? "UTF-8" : output[name] ?? name;
+host.bytesAs = (text, charset) => new Uint8Array(charset === undefined || charset === "UTF-8" ? host.encodeText(text) : host.encodeAs(charset, text, false));
 class TextDecoder {
-  #label; #fatal; #ignore; #left = new Uint8Array(0); #started = false;
-  constructor(label = "utf-8", options = undefined) { const known = LABELS[String(label).trim().toLowerCase()]; if (known === undefined) throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is invalid.`); this.#label = known; this.#fatal = !!options?.fatal; this.#ignore = !!options?.ignoreBOM; }
-  get encoding() { return this.#label; } get fatal() { return this.#fatal; } get ignoreBOM() { return this.#ignore; }
+  #name; #fatal; #ignore; #left = new Uint8Array(0); #started = false; #goesOn = false; #mode = 0;
+  constructor(label = "utf-8", options = undefined) { const name = host.encodingName(String(label)); if (name === undefined || name === "replacement") throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is invalid.`); this.#name = name; this.#fatal = !!options?.fatal; this.#ignore = !!options?.ignoreBOM; }
+  get encoding() { return this.#name.toLowerCase(); } get fatal() { return this.#fatal; } get ignoreBOM() { return this.#ignore; }
   decode(input = undefined, options = undefined) {
     let bytes = input === undefined ? new Uint8Array(0) : bytesOf(input);
     if (bytes === undefined) throw new TypeError("Failed to execute 'decode' on 'TextDecoder': parameter 1 is not of type 'ArrayBuffer'.");
+    if (!this.#goesOn) { this.#left = new Uint8Array(0); this.#started = false; this.#mode = 0; }
+    this.#goesOn = !!options?.stream;
     if (this.#left.length) { const all = new Uint8Array(this.#left.length + bytes.length); all.set(this.#left); all.set(bytes, this.#left.length); bytes = all; this.#left = new Uint8Array(0); }
-    let n = bytes.length, text;
-    if (this.#label === "utf-8") {
-      if (options?.stream) { let k = 1; for (; k <= 3 && k <= n; k++) { const b = bytes[n - k]; if (b < 0x80) { k = 0; break; } if (b >= 0xc0) { const size = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2; if (size <= k) k = 0; break; } } if (k > 3 || k > n) k = 0; if (k) { this.#left = bytes.slice(n - k); n -= k; } }
-      text = host.decodeText(bytes.buffer, bytes.byteOffset, n, this.#fatal);
-    } else {
-      const out = [];
-      if (this.#label === "windows-1252") for (let i = 0; i < n; i++) out.push(String.fromCharCode(bytes[i] >= 0x80 && bytes[i] < 0xa0 ? "\u20ac\x81\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\x8d\u017d\x8f\x90\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\x9d\u017e\u0178".charCodeAt(bytes[i] - 0x80) : bytes[i]));
-      else { if (n % 2 && options?.stream) { this.#left = bytes.slice(n - 1); n--; } const big = this.#label === "utf-16be"; for (let i = 0; i + 1 < n; i += 2) out.push(String.fromCharCode(big ? bytes[i] << 8 | bytes[i + 1] : bytes[i + 1] << 8 | bytes[i])); if (n % 2) out.push("\ufffd"); }
-      text = out.join("");
+    let text;
+    if (this.#name === "UTF-8" && !this.#goesOn) { try { text = host.decodeText(bytes.buffer, bytes.byteOffset, bytes.length, this.#fatal); } catch (e) { this.#goesOn = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); } }
+    else {
+      const [read, used, mode, bad] = host.readText(this.#name, bytes, this.#mode, !this.#goesOn);
+      if (bad > 0 && this.#fatal) { this.#goesOn = false; throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid."); }
+      text = read; this.#mode = mode; if (used < bytes.length) this.#left = bytes.slice(used);
     }
-    if (!this.#ignore && !this.#started && text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    this.#started = !!options?.stream && (this.#started || text.length > 0);
+    if (!this.#started && text.length > 0) { this.#started = true; if (!this.#ignore && text.charCodeAt(0) === 0xfeff && /^utf/i.test(this.#name)) text = text.slice(1); }
     return text;
   }
 }

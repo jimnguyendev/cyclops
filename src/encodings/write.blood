@@ -1,0 +1,221 @@
+/// Text into old encodings: what forms send, and the query of links, on pages that use one.
+namespace cyclops.encodings
+
+/// The numbers of an encoding by character. For one or two characters the table is searched, for
+/// more of them turned around.
+struct Turned {
+    table: [u16]
+    places: Vec<u32> = []
+}
+
+fn Turned.at(t: Turned, c: u32) -> Option<u64> {
+    if c == 0 || c > 0xffff { return .None }
+    if t.places.is_empty() {
+        for i in 0..t.table.len { if t.table[i].to_u32() == c { return .Some(i) } }
+        return .None
+    }
+    let number = t.places[c.to_u64()]
+    if number == 0 { .None } else { .Some(number.to_u64() - 1) }
+}
+
+/// `skip` says which numbers nothing is written with.
+fn turned(table: [u16], text: str) -> Turned {
+    let t = Turned { table }
+    let count: u64 = 0
+    for i in 0..text.len() { if text.byte(i) >= 0xc0 { count += 1 } }
+    if count < 12 { return t }
+    t.places = Vec.filled<u32>(0x10000, 0)
+    for i in 0..table.len {
+        let c = table[table.len - 1 - i].to_u64()
+        if c != 0 { t.places[c] = (table.len - i).to_u32() }
+    }
+    t
+}
+
+/// What a page sends in this encoding: UTF-8 for those that nothing is written in.
+pub fn output_of(name: str) -> str { if name is "UTF-16LE" | "UTF-16BE" | "replacement" { "UTF-8" } else { name.clone() } }
+
+/// A character the encoding does not have becomes `&#1234;`, in a query with the signs escaped.
+pub fn write(name: str, text: str, is_query: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(text.len() + 8)
+    match output_of(name) {
+        "UTF-8" => return std.bytes.of_str(text),
+        "ISO-2022-JP" => {
+            write_iso_2022_jp(text, is_query, mut out)
+            return out
+        },
+        _ => {},
+    }
+    let from = single(name)
+    let table: [u16] = match name { "GBK" | "gb18030" => GB18030[..], "Big5" => BIG5[..], "EUC-KR" => EUC_KR[..], "EUC-JP" | "Shift_JIS" => JIS0208[..], _ => BIG5_FAR[0..0] }
+    let places = turned(table, text)
+    for c: u32 in text.chars() {
+        if c < 128 {
+            out.push(c.to_u8())
+            continue
+        }
+        let is_written = match name {
+            "GBK" | "gb18030" => write_chinese(places, c, name == "GBK", mut out),
+            "Big5" => write_big5(places, c, mut out),
+            "EUC-KR" => if places.at(c) is .Some(number) { two(mut out, number / 190 + 0x81, number % 190 + 0x41) } else { false },
+            "EUC-JP" => write_euc_jp(places, c, mut out),
+            "Shift_JIS" => write_shift_jis(places, c, mut out),
+            _ => {
+                let found = false
+                if from is .Some(start) {
+                    for i in start..start + 128 {
+                        if SINGLE[i].to_u32() == c {
+                            out.push((i - start + 128).to_u8())
+                            found = true
+                            break
+                        }
+                    }
+                } else if c >= 0xf780 && c <= 0xf7ff {
+                    out.push((c - 0xf700).to_u8())
+                    found = true
+                }
+                found
+            },
+        }
+        if !is_written { put_number(mut out, c, is_query) }
+    }
+    out
+}
+
+fn put_number(mut out: Vec<u8>, c: u32, is_query: bool) { out.push_bytes(std.bytes.of_str(if is_query { "%26%23${c}%3B" } else { "&#${c};" })) }
+
+fn two(mut out: Vec<u8>, first: u64, second: u64) -> bool {
+    out.push(first.to_u8())
+    out.push(second.to_u8())
+    true
+}
+
+fn write_chinese(places: Turned, c: u32, is_gbk: bool, mut out: Vec<u8>) -> bool {
+    if c == 0xe5e5 { return false }
+    if is_gbk && c == 0x20ac {
+        out.push(0x80)
+        return true
+    }
+    // Eighteen characters have moved since 2005 and are still written where they were.
+    match c {
+        0xe78d | 0xe78e | 0xe78f | 0xe790 | 0xe791 | 0xe792 | 0xe793 => return two(mut out, 0xa6, 0xd9 + (c - 0xe78d).to_u64()),
+        0xe794 | 0xe795 => return two(mut out, 0xa6, 0xec + (c - 0xe794).to_u64()),
+        0xe796 => return two(mut out, 0xa6, 0xf3),
+        0xe81e => return two(mut out, 0xfe, 0x59),
+        0xe826 => return two(mut out, 0xfe, 0x61),
+        0xe82b | 0xe82c => return two(mut out, 0xfe, 0x66 + (c - 0xe82b).to_u64()),
+        0xe832 => return two(mut out, 0xfe, 0x6d),
+        0xe843 => return two(mut out, 0xfe, 0x7e),
+        0xe854 => return two(mut out, 0xfe, 0x90),
+        0xe864 => return two(mut out, 0xfe, 0xa0),
+        _ => {},
+    }
+    if places.at(c) is .Some(number) {
+        let trail = number % 190
+        return two(mut out, number / 190 + 0x81, trail + (if trail < 0x3f { 0x40 } else { 0x41 }))
+    }
+    if is_gbk { return false }
+    let number: u64 = 7457
+    if c != 0xe7c7 {
+        let (low, high): (u64, u64) = (0, GB18030_RUNS.len / 2)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if GB18030_RUNS[middle * 2 + 1] <= c { low = middle } else { high = middle }
+        }
+        number = (GB18030_RUNS[low * 2] + c - GB18030_RUNS[low * 2 + 1]).to_u64()
+    }
+    let _ = two(mut out, number / 12600 + 0x81, number % 12600 / 1260 + 0x30)
+    two(mut out, number % 1260 / 10 + 0x81, number % 10 + 0x30)
+}
+
+fn write_big5(places: Turned, c: u32, mut out: Vec<u8>) -> bool {
+    // What Hong Kong added is read only, and of characters that are there twice six are written the second way.
+    let found: Option<u64> = .None
+    let least: u64 = (0xa1 - 0x81) * 157
+    if c > 0xffff { if c >> 16 == 2 { for far in BIG5_FAR { if far.to_u64() >= least && BIG5[far.to_u64()].to_u32() == c & 0xffff { return write_big5_number(far.to_u64(), mut out) } } } } else if c is 0x2550 | 0x255e | 0x2561 | 0x256a | 0x5341 | 0x5345 {
+        for i in least..BIG5.len { if BIG5[i].to_u32() == c && !is_far(i) { found = .Some(i) } }
+    } else {
+        found = places.at(c)
+        // The first place may be one that is read only, or belong to a character far away.
+        if found is .Some(first) { if first < least || is_far(first) {
+            found = .None
+            for i in std.num.max(first, least)..BIG5.len { if BIG5[i].to_u32() == c && !is_far(i) {
+                found = .Some(i)
+                break
+            } }
+        } }
+    }
+    if found is .Some(number) { write_big5_number(number, mut out) } else { false }
+}
+
+fn write_big5_number(number: u64, mut out: Vec<u8>) -> bool {
+    let trail = number % 157
+    two(mut out, number / 157 + 0x81, trail + (if trail < 0x3f { 0x40 } else { 0x62 }))
+}
+
+fn write_euc_jp(places: Turned, c: u32, mut out: Vec<u8>) -> bool {
+    if c is 0xa5 | 0x203e {
+        out.push(if c == 0xa5 { 0x5c } else { 0x7e })
+        return true
+    }
+    if c >= 0xff61 && c <= 0xff9f { return two(mut out, 0x8e, (c - 0xff61 + 0xa1).to_u64()) }
+    if places.at(if c == 0x2212 { 0xff0d } else { c }) is .Some(number) { if number < 8836 { return two(mut out, number / 94 + 0xa1, number % 94 + 0xa1) } }
+    false
+}
+
+fn write_shift_jis(places: Turned, c: u32, mut out: Vec<u8>) -> bool {
+    if c is 0x80 | 0xa5 | 0x203e || (c >= 0xff61 && c <= 0xff9f) {
+        out.push(if c == 0x80 { 0x80 } else if c == 0xa5 { 0x5c } else if c == 0x203e { 0x7e } else { (c - 0xff61 + 0xa1).to_u8() })
+        return true
+    }
+    let wanted = if c == 0x2212 { 0xff0d } else { c }
+    let number = places.at(wanted) ?? return false
+    // NEC's row of IBM characters is read only. They are there a second time.
+    if number >= 8272 && number <= 8835 {
+        number = 0
+        for i in 8836..JIS0208.len { if JIS0208[i].to_u32() == wanted {
+            number = i
+            break
+        } }
+        if number == 0 { return false }
+    }
+    let (lead, trail) = (number / 188, number % 188)
+    two(mut out, lead + (if lead < 0x1f { 0x81 } else { 0xc1 }), trail + (if trail < 0x3f { 0x40 } else { 0x41 }))
+}
+
+fn write_iso_2022_jp(text: str, is_query: bool, mut out: Vec<u8>) {
+    let places = turned(JIS0208, text)
+    let mode: u32 = 0 // as in Reader
+    for given: u32 in text.chars() {
+        let c = given
+        let is_control = mode != 3 && (c is 0x0e | 0x0f | 0x1b)
+        if c < 128 && !is_control {
+            if mode == 3 || (mode == 1 && (c is 0x5c | 0x7e)) { switch_to(mut out, mut mode, 0) }
+            // They could be taken for a sign, coming after kanji too.
+            if c is 0x0e | 0x0f | 0x1b { put_number(mut out, BAD, is_query) } else { out.push(c.to_u8()) }
+            continue
+        }
+        if c is 0xa5 | 0x203e {
+            if mode != 1 { switch_to(mut out, mut mode, 1) }
+            out.push(if c == 0xa5 { 0x5c } else { 0x7e })
+            continue
+        }
+        if c == 0x2212 { c = 0xff0d }
+        if c >= 0xff61 && c <= 0xff9f { c = KATAKANA[(c - 0xff61).to_u64()].to_u32() }
+        let number = if is_control { 8836 } else { places.at(c) ?? 8836 }
+        if number >= 8836 {
+            if mode == 3 { switch_to(mut out, mut mode, 0) }
+            put_number(mut out, if is_control { BAD } else { c }, is_query)
+            continue
+        }
+        if mode != 3 { switch_to(mut out, mut mode, 3) }
+        let _ = two(mut out, number / 94 + 0x21, number % 94 + 0x21)
+    }
+    if mode != 0 { switch_to(mut out, mut mode, 0) }
+}
+
+fn switch_to(mut out: Vec<u8>, mut mode: u32, wanted: u32) {
+    mode = wanted
+    out.push(0x1b)
+    let _ = if wanted == 3 { two(mut out, 0x24, 0x42) } else { two(mut out, 0x28, if wanted == 1 { 0x4a } else { 0x42 }) }
+}

@@ -18,14 +18,16 @@ const load = (url, then) => {
   return ask("fetch", { url: url.split("#")[0], method: "GET", headers: [["Accept", ACCEPT]], type: "Image", redirect: "follow" }, undefined, (what, about, bytes) => { if (what === "end") then(bytes); else if (what === "fail") then(); });
 };
 
-/** What an `img` shows: its address, or the first one it offers. */
+/** What an `img` shows. */
 const sourceOf = (e) => {
+  if (isHtml(e, "img")) { const from = host.pickSource(e); if (from !== null) return from.url; }
   const src = attr(e, isHtml(e, "video") ? "poster" : "src"); if (src) return host.resolve(src, e);
-  const first = (attr(e, "srcset") ?? attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
+  const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
 /** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
 const gather = (area, scale, patience, then) => {
+  for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
   for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
   for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
@@ -37,7 +39,7 @@ const gather = (area, scale, patience, then) => {
   const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e); if (isHtml(e, "img") && (known?.width !== size[0] || known?.height !== size[1])) { host.images.set(e, { ...known, done: true, width: size[0], height: size[1] }); host.setImage(e, size[0], size[1]); } } };
+  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, done: true, width, height }); host.setImage(e, width, height); } } };
   const timer = host.setTimer(finish, patience, false);
   // The page in a frame paints itself, a little faster than this one waits.
   for (const [e, number] of frames) {

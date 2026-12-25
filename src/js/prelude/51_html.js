@@ -15,7 +15,7 @@ const brand = (e, name) => { if (!isHtml(e, name)) throw new TypeError("Illegal 
 // Properties that mirror an attribute
 
 const integer = (text) => { const m = /^[\t\n\f\r ]*([+-]?\d+)/.exec(text ?? ""); return m === null ? null : +m[1] || 0; };
-const resolve = host.resolve = (text, node = document) => { const base = host.parseUrl(host.ownerOf(node).baseURI), u = host.parseUrl(text, base ?? undefined); return u === null ? text : host.writeUrl(u); };
+const resolve = host.resolve = (text, node = document) => { const d = host.ownerOf(node), base = host.parseUrl(d.baseURI), u = host.parseUrl(text, base ?? undefined, host.infoOf(d).charset); return u === null ? text : host.writeUrl(u); };
 const KINDS = {
   text: (a, by = "") => [(e) => attr(e, a) ?? by, (e, v) => setAttr(e, a, String(v))],
   bool: (a) => [(e) => has(e, a), (e, v) => { if (v) setAttr(e, a, ""); else removeAttr(e, a); }],
@@ -97,18 +97,19 @@ const canFocus = (e) => { const n = nameOf(e); if (host.space(e) !== 0) return f
 const focusOn = (e) => { if (focused.element === e || !host.isConnected(e) || !(canFocus(e) || has(e, "tabindex")) || isDisabled(e)) return; moveFocus(e); };
 const moveFocus = (next) => {
   const old = focused.element, F = window.FocusEvent;
-  focused.element = next; if (next !== null) host.onFocus?.();
+  focused.element = next; host.onFocusMoved(next); if (next !== null) host.onFocus?.();
   if (old !== null && host.isConnected(old)) { commit(old); host.fire(old, "blur", { relatedTarget: next, composed: true }, F); host.fire(old, "focusout", { relatedTarget: next, bubbles: true, composed: true }, F); }
   if (next !== null && focused.element === next) { BEFORE.set(next, valueOf(next)); host.fire(next, "focus", { relatedTarget: old, composed: true }, F); host.fire(next, "focusin", { relatedTarget: old, bubbles: true, composed: true }, F); }
 };
 /** Typing says "input" at once and "change" when the field is left. */
 const BEFORE = field(), TYPED = host.typed = field();
-const commit = host.commit = (e) => { if (TYPED.get(e)) { TYPED.set(e, false); if (valueOf(e) !== BEFORE.get(e)) host.fire(e, "change", { bubbles: true }); } };
+const USED = field(); host.wasUsed = (e) => USED.has(e);
+const commit = host.commit = (e) => { if (TYPED.get(e)) { TYPED.set(e, false); USED.set(e, true); if (valueOf(e) !== BEFORE.get(e)) host.fire(e, "change", { bubbles: true }); } };
 const valueOf = (e) => isHtml(e, "input", "textarea", "select") ? e.value : undefined;
 host.focused = (doc) => { const e = focused.element; if (e !== null && host.isConnected(e) && host.ownerOf(e) === doc) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
 host.focusedElement = () => focused.element !== null && host.isConnected(focused.element) ? focused.element : null;
 /** Something inside a frame has the focus; the frame itself hears nothing of it. */
-host.setFocused = (e) => { if (focused.element !== e) { moveFocus(null); focused.element = e; host.onFocus?.(); } };
+host.setFocused = (e) => { if (focused.element !== e) { moveFocus(null); focused.element = e; host.onFocusMoved(e); host.onFocus?.(); } };
 host.moveFocus = moveFocus; host.canFocus = canFocus;
 
 // The classes
@@ -148,13 +149,13 @@ class HTMLLinkElement extends HTMLElement { get sheet() { return host.sheetOf(th
 
 class HTMLImageElement extends HTMLElement {
   get width() { return integer(attr(this, "width")) ?? this.naturalWidth; } set width(v) { setAttr(this, "width", String(v >>> 0)); } get height() { return integer(attr(this, "height")) ?? this.naturalHeight; } set height(v) { setAttr(this, "height", String(v >>> 0)); }
-  get naturalWidth() { return IMAGE.get(this)?.width ?? 0; } get naturalHeight() { return IMAGE.get(this)?.height ?? 0; } get complete() { return !has(this, "src") || attr(this, "src") === "" || !!IMAGE.get(this)?.done; } get currentSrc() { return IMAGE.has(this) ? this.src : ""; } get x() { return this.offsetLeft; } get y() { return this.offsetTop; }
-  decode() { return this.complete ? Promise.resolve() : new Promise((yes, no) => { this.addEventListener("load", () => yes(), { once: true }); this.addEventListener("error", () => no(fault("EncodingError", "The source image cannot be decoded.")), { once: true }); }); }
+  get naturalWidth() { return IMAGE.get(this)?.width ?? 0; } get naturalHeight() { return IMAGE.get(this)?.height ?? 0; } get complete() { return !has(this, "srcset") && (attr(this, "src") ?? "") === "" || !!IMAGE.get(this)?.done; } get currentSrc() { return IMAGE.get(this)?.url ?? ""; } get x() { return this.offsetLeft; } get y() { return this.offsetTop; }
+  decode() { const now = IMAGE.get(this), bad = () => fault("EncodingError", "The source image cannot be decoded."); return now === undefined || now.done && now.width === 0 ? Promise.reject(bad()) : now.done ? Promise.resolve() : new Promise((yes, no) => { (now.waits ??= []).push((isGood) => { if (isGood) yes(); else no(bad()); }); }); }
 }
 const IMAGE = host.images = field();
 kind(HTMLImageElement, "img", { url: "src lowsrc longDesc", text: "alt srcset sizes useMap name align border referrerPolicy fetchPriority", bool: "isMap", maybe: "crossOrigin", one: [["loading", ["eager", "lazy"], "eager"], ["decoding", ["sync", "async", "auto"], "auto"]], int: "hspace vspace" });
-host.attrHooks.set("src", (e, value) => { if (value !== null && host.space(e) === 0) host.onSource?.(e, nameOf(e), value); });
-host.attrHooks.set("srcset", (e, value) => { if (value !== null && isHtml(e, "img") && !has(e, "src")) host.onSource?.(e, "img", value.trim().split(/\s/)[0]); });
+host.attrHooks.set("src", (e, value) => { if (isHtml(e, "img")) host.changeImage?.(e, value !== null); else if (value !== null && host.space(e) === 0) host.onSource?.(e, nameOf(e), value); });
+for (const name of ["srcset", "sizes", "media", "type"]) host.attrHooks.set(name, (e) => { if (isHtml(e, "img", "source")) host.changeSource?.(e); });
 // Subtitles are not fetched: a track knows what it is for and never gets any cues.
 class TextTrack extends EventTarget { constructor(key, e) { if (key !== TRACKS) throw new TypeError("Illegal constructor"); super(); TRACKED.set(this, { e, mode: "disabled" }); } get kind() { return attr(TRACKED.get(this).e, "kind") ?? "subtitles"; } get label() { return attr(TRACKED.get(this).e, "label") ?? ""; } get language() { return attr(TRACKED.get(this).e, "srclang") ?? ""; } get id() { return attr(TRACKED.get(this).e, "id") ?? ""; } get mode() { return TRACKED.get(this).mode; } set mode(v) { if (["disabled", "hidden", "showing"].includes(v)) TRACKED.get(this).mode = v; } get cues() { return null; } get activeCues() { return null; } addCue() {} removeCue() {} }
 const TRACKS = field(), TRACKED = new WeakMap(), trackOf = (e) => TRACKS.get(e) ?? TRACKS.set(e, new TextTrack(TRACKS, e)); platform(TextTrack);
@@ -175,7 +176,7 @@ class HTMLIFrameElement extends HTMLElement { get contentWindow() { return host.
 kind(HTMLIFrameElement, "iframe", { url: "src", text: "srcdoc name width height align allow scrolling frameBorder marginHeight marginWidth referrerPolicy", tokens: "sandbox", bool: "allowFullscreen", one: [["loading", ["eager", "lazy"], "eager"]] });
 class HTMLDetailsElement extends HTMLElement {} kind(HTMLDetailsElement, "details", { bool: "open", text: "name" });
 host.attrHooks.set("open", (e, value, old) => { if (isHtml(e, "details") && (value === null) !== (old === null)) host.setTimer(() => host.fire(e, "toggle", {}), 0, false); });
-class HTMLDialogElement extends HTMLElement { get returnValue() { return RETURNED.get(this) ?? ""; } set returnValue(v) { RETURNED.set(this, String(v)); } show() { setAttr(this, "open", ""); } showModal() { if (has(this, "open")) throw fault("InvalidStateError", "Failed to execute 'showModal' on 'HTMLDialogElement': The element already has an 'open' attribute, and therefore cannot be opened modally."); if (!host.isConnected(this)) throw fault("InvalidStateError", "The element is not in a Document."); setAttr(this, "open", ""); } close(v = undefined) { if (!has(this, "open")) return; removeAttr(this, "open"); if (v !== undefined) this.returnValue = v; host.setTimer(() => host.fire(this, "close", {}), 0, false); } requestClose(v) { if (host.fire(this, "cancel", { cancelable: true })) this.close(v); } }
+class HTMLDialogElement extends HTMLElement { get returnValue() { return RETURNED.get(this) ?? ""; } set returnValue(v) { RETURNED.set(this, String(v)); } }
 const RETURNED = field(); kind(HTMLDialogElement, "dialog", { bool: "open" });
 
 // Tables
@@ -206,7 +207,8 @@ kind(HTMLTableElement, "table", { text: "align border frame rules summary width 
 
 /** A field that style sheets and pictures of the page want to know as well. */
 const told = (name) => { const f = field(); return { ...f, set: (e, v) => { host.setState(e, name, String(v)); return f.set(e, v); }, drop: (e) => { if (f.has(e)) host.setState(e, name); f.drop(e); } }; };
-const VALUE = told("value"), CHECKED = told("checked"), SELECTED = told("selected"), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = field();
+const mixed = new Set(), mixing = (e, v) => { if (mixed.has(e) !== v) { if (v) mixed.add(e); else mixed.delete(e); host.setMood("indeterminate", [...mixed]); } };
+const VALUE = told("value"), CHECKED = told("checked"), SELECTED = told("selected"), FILES = field(), CUSTOM_ERROR = field(), CARET = field(), MIXED = { has: (e) => mixed.has(e), get: (e) => mixed.has(e) || undefined, set: (e, v) => { mixing(e, v === true); return v; }, drop: (e) => { mixing(e, false); } };
 const isDisabled = host.isDisabled = (e) => isHtml(e, "input", "select", "textarea", "button", "option", "optgroup", "fieldset") && (has(e, "disabled") || above(e, (p) => isHtml(p, "fieldset") && has(p, "disabled") && !holdsLegend(p, e)) !== null);
 const holdsLegend = (set, e) => { const l = elementsIn(set).find((c) => isHtml(c, "legend")); return l !== undefined && host.holds(l, e); };
 const formOf = host.formOf = (e) => { const id = attr(e, "form"); if (id !== null && host.isConnected(e)) { const f = host.byId(host.rootOf(e), id); return isHtml(f, "form") ? f : null; } return above(e, (p) => isHtml(p, "form")); };
@@ -248,17 +250,36 @@ const clean = (type, v) => {
 const TYPES = ["hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button"];
 const groupOf = (e) => { const name = attr(e, "name"), form = formOf(e); return name ? host.query(host.rootOf(e), "input", true).filter((r) => r.type === "radio" && attr(r, "name") === name && formOf(r) === form) : [e]; };
 /** Where the caret is: shared by `<input>` and `<textarea>`. */
-const caret = (C, works) => host.mix(C, {
-  get selectionStart() { return works(this) ? Math.min(CARET.get(this)?.[0] ?? this.value.length, this.value.length) : null; }, set selectionStart(v) { this.setSelectionRange(v, Math.max(v, this.selectionEnd)); }, get selectionEnd() { return works(this) ? Math.min(CARET.get(this)?.[1] ?? this.value.length, this.value.length) : null; }, set selectionEnd(v) { this.setSelectionRange(Math.min(this.selectionStart, v), v); }, get selectionDirection() { return works(this) ? CARET.get(this)?.[2] ?? "none" : null; }, set selectionDirection(v) { CARET.set(this, [this.selectionStart, this.selectionEnd, v]); },
-  setSelectionRange(a, b, d = "none") { if (!works(this)) throw fault("InvalidStateError", `Failed to execute 'setSelectionRange' on 'HTMLInputElement': The input element's type ('${this.type}') does not support selection.`); const n = this.value.length; b = Math.min(b >>> 0, n); CARET.set(this, [Math.min(a >>> 0, b), b, d]); }, select() { if (works(this)) CARET.set(this, [0, this.value.length, "none"]); },
-  setRangeText(text, a = this.selectionStart, b = this.selectionEnd, mode = "preserve") { const v = this.value; if (a > b) throw fault("IndexSizeError", "The provided start value is larger than the end value."); VALUE.set(this, v.slice(0, a) + text + v.slice(b)); const end = a + String(text).length; CARET.set(this, mode === "select" ? [a, end, "none"] : mode === "start" ? [a, a, "none"] : [end, end, "none"]); },
-});
+const spanIn = (e) => { const n = e.value.length, c = CARET.get(e); return c === undefined ? [0, 0, "none"] : [Math.min(c[0], n), Math.min(c[1], n), c[2]]; }, telling = new Set();
+/** Moves it. That is told a little later, and once however often it moved. */
+const span = (e, a, b, d = "none") => {
+  const was = spanIn(e), n = e.value.length; b = Math.min(b, n); a = Math.min(a, b); d = d === "forward" || d === "backward" ? d : "none"; CARET.set(e, [a, b, d]);
+  if ((was[0] !== a || was[1] !== b || was[2] !== d) && !telling.has(e)) { telling.add(e); host.setTimer(() => { telling.delete(e); host.fire(e, "select", { bubbles: true }); }, 0, false); }
+};
+const caretToEnd = (e, was) => { const v = e.value; if (v !== was) CARET.set(e, [v.length, v.length, "none"]); };
+const caret = (C, works) => {
+  const need = (e, name) => { if (!works(e)) throw fault("InvalidStateError", `Failed to execute '${name}' on '${C.name}': The input element's type ('${e.type}') does not support selection.`); };
+  host.mix(C, {
+    get selectionStart() { return works(this) ? spanIn(this)[0] : null; }, set selectionStart(v) { need(this, "selectionStart"); const c = spanIn(this); v >>>= 0; span(this, v, Math.max(v, c[1]), c[2]); },
+    get selectionEnd() { return works(this) ? spanIn(this)[1] : null; }, set selectionEnd(v) { need(this, "selectionEnd"); const c = spanIn(this); span(this, c[0], v >>> 0, c[2]); },
+    get selectionDirection() { return works(this) ? spanIn(this)[2] : null; }, set selectionDirection(v) { need(this, "selectionDirection"); const c = spanIn(this); span(this, c[0], c[1], String(v)); },
+    setSelectionRange(a, b, d = undefined) { need(this, "setSelectionRange"); span(this, a >>> 0, b >>> 0, d); }, select() { if (works(this)) span(this, 0, this.value.length); },
+    setRangeText(text, from = undefined, to = undefined, mode = "preserve") {
+      if (arguments.length === 0) throw new TypeError(`Failed to execute 'setRangeText' on '${C.name}': 1 argument required, but only 0 present.`);
+      need(this, "setRangeText"); text = String(text); const v = this.value, [s, e, d] = spanIn(this); from = from === undefined ? s : from >>> 0; to = to === undefined ? e : to >>> 0;
+      if (from > to) throw fault("IndexSizeError", "The provided start value is larger than the end value.");
+      from = Math.min(from, v.length); to = Math.min(to, v.length); VALUE.set(this, v.slice(0, from) + text + v.slice(to)); const end = from + text.length, by = text.length - (to - from);
+      if (mode === "select") span(this, from, end); else if (mode === "start") span(this, from, from); else if (mode === "end") span(this, end, end);
+      else span(this, s > to ? s + by : s > from ? from : s, e > to ? e + by : e > from ? end : e, d);
+    },
+  });
+};
 host.caret = CARET;
 const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }
   get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return VALUE.has(this) ? clean(t, VALUE.get(this)) : clean(t, attr(this, "value") ?? ""); }
-  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } VALUE.set(this, clean(t, v)); CARET.set(this, undefined); }
+  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } const was = this.value; VALUE.set(this, clean(t, v)); caretToEnd(this, was); }
   get checked() { return CHECKED.has(this) ? CHECKED.get(this) : has(this, "checked"); } set checked(v) { check(this, !!v); }
   get indeterminate() { return MIXED.get(this) === true; } set indeterminate(v) { MIXED.set(this, !!v); }
   get files() { return this.type === "file" ? FILES.get(this) ?? FILES.set(this, host.fileList([])) : null; } set files(v) { if (this.type === "file" && v) FILES.set(this, v); }
@@ -270,7 +291,7 @@ const check = (e, v) => { if (v && e.type === "radio") for (const r of groupOf(e
 const TEXTUAL = /^(text|search|tel|url|password)$/;
 control(HTMLInputElement); caret(HTMLInputElement, (e) => TEXTUAL.test(e.type));
 kind(HTMLInputElement, "input", { text: "name placeholder pattern min max step accept alt dirName defaultValue:value formTarget align useMap", bool: "disabled required readOnly multiple defaultChecked:checked formNoValidate", url: "src formAction", int: [["maxLength", -1], ["minLength", -1]], size: [["size", 20, 1]], one: [["formMethod", ["get", "post", "dialog"]], ["formEnctype", ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]]] }); mirror(HTMLInputElement, "text", "autocomplete");
-class HTMLTextAreaElement extends HTMLElement { get type() { return "textarea"; } get value() { return (VALUE.has(this) ? VALUE.get(this) : host.text(this)).replace(/\r\n?/g, "\n"); } set value(v) { VALUE.set(this, v === null ? "" : String(v)); CARET.set(this, undefined); } get defaultValue() { return host.text(this); } set defaultValue(v) { this.textContent = v; } get textLength() { return this.value.length; } }
+class HTMLTextAreaElement extends HTMLElement { get type() { return "textarea"; } get value() { return (VALUE.has(this) ? VALUE.get(this) : host.text(this)).replace(/\r\n?/g, "\n"); } set value(v) { const was = this.value; VALUE.set(this, v === null ? "" : String(v)); caretToEnd(this, was); } get defaultValue() { return host.text(this); } set defaultValue(v) { this.textContent = v; } get textLength() { return this.value.length; } }
 control(HTMLTextAreaElement); caret(HTMLTextAreaElement, () => true); kind(HTMLTextAreaElement, "textarea", { text: "name placeholder wrap dirName autocomplete", bool: "disabled required readOnly", int: [["maxLength", -1], ["minLength", -1]], size: [["cols", 20, 1], ["rows", 2, 1]] });
 class HTMLButtonElement extends HTMLElement {} control(HTMLButtonElement); kind(HTMLButtonElement, "button", { text: "name value formTarget", bool: "disabled formNoValidate", url: "formAction", one: [["type", ["submit", "reset", "button"], "submit"], ["formMethod", ["get", "post", "dialog"]], ["formEnctype", ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]]] });
 class HTMLLabelElement extends HTMLElement { get control() { const id = attr(this, "for"); if (id !== null) { const e = host.byId(host.rootOf(this), id); return e !== null && isLabelable(e) ? e : null; } return host.query(this, "*", true).find(isLabelable) ?? null; } get form() { return this.control === null ? null : formOf(this.control); } }
@@ -360,6 +381,8 @@ host.entriesOf = (form, button) => {
   }
   return out;
 };
+/** The field `_charset_` is filled in by the browser if nobody can see it. */
+host.isHidden = (form, name) => listed(form, form).some((e) => attr(e, "name") === name && e.type === "hidden");
 const send = (form, button) => {
   const own = (a) => button !== null && has(button, "form" + a) ? button : form, method = own("method") === form ? form.method : button.formMethod || "get";
   if (method === "dialog") { above(form, (p) => isHtml(p, "dialog"))?.close(button?.value); return; }
@@ -390,7 +413,7 @@ host.settle = (target, event, before, proceed) => {
   if (n === "label") { const c = e.control; if (c !== null && c !== target && !host.holds(c, target) && !isDisabled(c)) { focusOn(c); c.click(); } }
   else if (n === "summary") { const p = parentElement(e); if (isHtml(p, "details") && elementsIn(p).find((x) => isHtml(x, "summary")) === e) p.open = !p.open; }
   else if (n === "a" || n === "area") host.followLink(e, event);
-  else { const form = formOf(e), type = e.type; if (form === null) return; if (type === "submit" || type === "image") trySubmit(form, e); else if (type === "reset") form.reset(); }
+  else { const form = isHtml(e, "button") && has(e, "commandfor") ? null : formOf(e), type = e.type; if (form !== null && (type === "submit" || type === "image")) trySubmit(form, e); else if (form !== null && type === "reset") form.reset(); else host.obey(e); }
 };
 /** Enter in a text field presses the first submit button. */
 host.submitImplicitly = (e) => { const form = formOf(e); if (form === null) return; const button = listed(form, form).find((b) => b.type === "submit"); if (button) { if (!isDisabled(button)) button.click(); } else trySubmit(form, null); };
@@ -428,15 +451,15 @@ for (const [name, names, Base] of [["SVGGElement", "g", SVGGraphicsElement], ["S
 class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, ALL_HANDLERS); platform(MathMLElement);
 
 const KNOWN = new Set("abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr".split(" "));
-const DocumentType = window.DocumentType.prototype, Unknown = window.HTMLUnknownElement.prototype;
+const Unknown = window.HTMLUnknownElement.prototype;
 host.setProto("element", HTMLElement.prototype);
 host.setHook("adopt", (node) => {
-  if (host.kind(node) === 10) { setPrototypeOf(node, DocumentType); return; }
+  if (host.kind(node) !== 1) { host.adoptOther(node); return; }
   const space = host.space(node), name = nameOf(node);
   if (space === 0) { if (name === "form") setPrototypeOf(node, formProto); else { const p = PROTOS[name]; if (p !== undefined) setPrototypeOf(node, p); else if (!KNOWN.has(name) && !/^[a-z][^A-Z]*-/.test(name)) setPrototypeOf(node, Unknown); } }
   else setPrototypeOf(node, space === 1 ? SVG_PROTOS[name] ?? SVGElement.prototype : MathMLElement.prototype);
 });
 // The state of controls goes along with a copy.
-host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, ready: "complete" }); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea", true)], b = [to, ...host.query(to, "input, textarea", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
+host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, ready: "complete" }); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea", true)], b = [to, ...host.query(to, "input, textarea", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
 Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optionsOf, focusOn, HTMLElement });
 })

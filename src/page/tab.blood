@@ -390,9 +390,11 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
     if mime.is_empty() { mime = "text/html" }
     if tab.is_profiled { tab.end_profile() }
-    let source = if tab.is_worker() { BLANK } else { page_source(mime, kind, arrival.body, arrival.url) }
+    let (source, charset) = if tab.is_worker() { (BLANK, "UTF-8") } else { page_source(mime, kind, arrival.body, arrival.url) }
     tab.vm.close()
-    tab.vm = machine(source, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
+    // XML is read as HTML at first. That stays if it turns out to be broken.
+    let is_xml = mime == "application/xhtml+xml" && !tab.is_worker()
+    tab.vm = machine(if is_xml { "<!DOCTYPE html>${source}" } else { source.clone() }, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
     if shared.ends != 0 { tab.vm.limit_time(std.num.min(cyclops.js.PATIENCE_MS, (shared.ends - std.num.min(shared.ends, std.sys.Clock.now())) / 1_000_000 + 40)) }
     if shared.is_live { tab.vm.set_clock(0.0) }
     // Nobody waits for a worker on a thread of its own, so it may take its time.
@@ -427,8 +429,9 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
-    tab.hook("start", ["{${tab.who()},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
+    tab.hook("start", ["{${tab.who()},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"charset\":\"${charset}\",\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
     if tab.is_worker() { return tab.work(move arrival.body) }
+    if is_xml { tab.hook("xml", [source]) }
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }
