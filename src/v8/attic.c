@@ -40,7 +40,7 @@ static bool look(char *at, size_t n, size_t page, bool *is_own) {
   return true;
 }
 
-static int new_file(const char *folder) {
+int attic_file(const char *folder) {
   char name[1024];
   if (snprintf(name, sizeof name, "%s/cyclops-XXXXXX", *folder ? folder : "/tmp") >= (int)sizeof name) return -1;
   int file = mkstemp(name); /* for this user only */
@@ -53,7 +53,7 @@ static int new_file(const char *folder) {
   return file;
 }
 
-static bool write_all(int file, const char *at, size_t n, size_t to) {
+bool attic_write(int file, const char *at, size_t n, size_t to) {
   while (n) {
     ssize_t done = pwrite(file, at, n, (off_t)to);
     if (done < 0 && errno == EINTR) continue;
@@ -65,7 +65,7 @@ static bool write_all(int file, const char *at, size_t n, size_t to) {
 
 /* What was written is still in memory, and macOS takes its time with a file that has no name: tens of
  * megabytes were there after five minutes. Only what is on the disk can be dropped. */
-static void flush(int file) {
+void attic_flush(int file) {
 #ifdef __APPLE__
   fsync(file);
 #endif
@@ -80,7 +80,7 @@ static int64_t write_own(int file, char *at, size_t size, bool all) {
     if (all) memset(is_own, true, sizeof is_own); else if (!look(at + from, n, page, is_own)) return -1;
     for (size_t i = 0, k; i < n; i = k + 1) {
       for (k = i; k < n && is_own[k]; k++);
-      if (k > i && !write_all(file, at + from + i * page, (k - i) * page, from + i * page)) return -1;
+      if (k > i && !attic_write(file, at + from + i * page, (k - i) * page, from + i * page)) return -1;
       written += (int64_t)((k - i) * page);
     }
   }
@@ -105,7 +105,7 @@ int64_t attic_store(Stored *s, char *at, size_t size, const char *folder) {
   bool has_grown = s->is_mapped && s->size != size;
   if (!s->is_mapped || has_grown) {
     attic_forget(s);
-    if ((s->file = new_file(folder)) < 0 || ftruncate(s->file, (off_t)size)) { attic_forget(s); return -1; }
+    if ((s->file = attic_file(folder)) < 0 || ftruncate(s->file, (off_t)size)) { attic_forget(s); return -1; }
     s->size = size;
   }
   int64_t written = write_own(s->file, at, size, has_grown);
@@ -114,16 +114,16 @@ int64_t attic_store(Stored *s, char *at, size_t size, const char *folder) {
   /* Nobody could go on if the old pages were gone and the new ones not there. */
   if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, s->file, 0) != at) abort();
   s->is_mapped = true;
-  flush(s->file);
+  attic_flush(s->file);
   return written;
 }
 void attic_forget(Stored *s) { if (s->file > 0) close(s->file); s->file = 0; s->size = 0; s->is_mapped = false; }
 
 char *attic_text(const char *text, size_t size, const char *folder) {
-  int file = new_file(folder);
+  int file = attic_file(folder);
   if (file < 0) return 0;
-  void *at = write_all(file, text, size, 0) ? mmap(0, size, PROT_READ, MAP_SHARED, file, 0) : MAP_FAILED;
-  if (at != MAP_FAILED) flush(file);
+  void *at = attic_write(file, text, size, 0) ? mmap(0, size, PROT_READ, MAP_SHARED, file, 0) : MAP_FAILED;
+  if (at != MAP_FAILED) attic_flush(file);
   close(file);
   return at == MAP_FAILED ? 0 : at;
 }

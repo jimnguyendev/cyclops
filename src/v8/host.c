@@ -25,17 +25,28 @@ static char *bytes_of(const X *o, size_t *len) {
 
 /* Scripts */
 
-static void source_of(Page *p, uint64_t *source, const X *text, const X *name, bool is_module) {
+static void source_of(uint64_t *source, const X *text, const X *name, bool is_module, X *code) {
   uint64_t origin[16];
   v8__ScriptOrigin__CONSTRUCT(origin, name, 0, 0, false, -1, 0, false, false, is_module, 0);
-  v8__ScriptCompiler__Source__CONSTRUCT(source, text_in_file(p, text), origin, 0);
+  v8__ScriptCompiler__Source__CONSTRUCT(source, text, origin, code);
+}
+/* A script, or a module. If V8 has seen it before, most of the work is done, see code.c. */
+static const X *compile(Page *p, const X *text, const X *name, bool is_module) {
+  uint64_t source[64]; Code code;
+  bool is_ours = v8__String__IsExternal(text); /* a part of the prelude */
+  text = text_in_file(p, text);
+  if (is_ours) code = (Code){0}; else code_find(p, &code, text, is_module);
+  source_of(source, text, name, is_module, code.cached);
+  int how = code.cached ? 1 : 0; /* to use the code or not */
+  const X *made = is_module ? v8__ScriptCompiler__CompileModule(p->isolate, source, how, 0) : v8__ScriptCompiler__Compile(p->context, source, how, 0);
+  code_used(p, &code, text, made);
+  v8__ScriptCompiler__Source__DESTRUCT(source);
+  free(code.at);
+  return made;
 }
 const X *load_script(Page *p, const X *text, const X *name) {
-  uint64_t source[64];
   if (!text) { fail_with(p->isolate, "The script is too long"); return 0; }
-  source_of(p, source, text, name, false);
-  const X *script = v8__ScriptCompiler__Compile(p->context, source, 0, 0);
-  v8__ScriptCompiler__Source__DESTRUCT(source);
+  const X *script = compile(p, text, name, false);
   return script ? v8__Script__Run(script, p->context) : 0;
 }
 /* A script that the page may run but not read. Even what is wrong with it would say something about
@@ -85,7 +96,7 @@ static void load(Page *p, const X *info) {
 static void parses(Page *p, const X *info) {
   uint64_t tried[16], source[64]; const X *text = v8__Value__ToString(v8__FunctionCallbackInfo__Get(info, 0), p->context), *script = 0;
   v8__TryCatch__CONSTRUCT(tried, p->isolate);
-  if (text) { source_of(p, source, text, text_of(p, "", 0), false); script = v8__ScriptCompiler__Compile(p->context, source, 0, 0); v8__ScriptCompiler__Source__DESTRUCT(source); }
+  if (text) { source_of(source, text_in_file(p, text), text_of(p, "", 0), false, 0); script = v8__ScriptCompiler__Compile(p->context, source, 0, 0); v8__ScriptCompiler__Source__DESTRUCT(source); }
   v8__TryCatch__DESTRUCT(tried);
   answer(info, v8__Boolean__New(p->isolate, script != 0));
 }
@@ -117,10 +128,7 @@ static const X *type_in(Page *p, const X *attributes, int step) {
 }
 /* readModule(text, address) answers its number, then for each request the name and the type. */
 static void read_module(Page *p, const X *info) {
-  uint64_t source[64];
-  source_of(p, source, v8__FunctionCallbackInfo__Get(info, 0), v8__FunctionCallbackInfo__Get(info, 1), true);
-  const X *m = v8__ScriptCompiler__CompileModule(p->isolate, source, 0, 0);
-  v8__ScriptCompiler__Source__DESTRUCT(source);
+  const X *m = compile(p, v8__FunctionCallbackInfo__Get(info, 0), v8__FunctionCallbackInfo__Get(info, 1), true);
   if (!m) return;
   const X *requests = v8__Module__GetModuleRequests(m);
   int n = v8__FixedArray__Length(requests);

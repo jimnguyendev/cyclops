@@ -23,4 +23,6 @@ With a proxy the wall still stands, since names are looked up here and the proxy
 
 A profile holds logins in plain form, readable by your user only.
 
+It also holds compiled code: what V8 made of large scripts, in `cache/*.code`. V8 believes what is in there, so who can write into the profile can run code in the browser the next time it starts, inside the sandbox. Pages have no way to do that: they choose neither the names nor the contents. Files that belong to somebody else or that others can write are ignored, and so are damaged ones and those of another version. But a page that has broken out of V8 can write into the profile, and could wait there for the next start. If you suspect that, throw the profile away, or at least its folder `cache`. Without a profile nothing of this outlives the browser.
+
 Large buffers of a page that sleeps, and bodies that a client may ask for, go into files without a name in the profile or in a folder of your own in `/tmp`. They are gone when the browser ends.

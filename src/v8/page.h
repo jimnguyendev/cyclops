@@ -31,6 +31,14 @@ typedef struct { const X *module, *value; uint32_t *needs; int count; } Module;
 typedef struct Memory { struct Memory *next; double id; char *at; bool is_there; Stored stored; } Memory;
 typedef struct Store Store;
 
+/* Of a file with code: what its head comes to, and the text. */
+typedef struct { uint64_t head, text; } Name;
+/* What is known about the code of a script, see code.c: a copy of it if there was one, for V8 to read. */
+typedef struct { uint8_t *at; size_t len; X *cached; Name name; bool is_module, is_wanted; } Code;
+/* A script whose code will be written down in a moment. */
+typedef struct { const X *script, *text; Name name; uint64_t since; bool is_module; } Waiting;
+#define OWNER 288
+
 typedef struct Page {
   X *isolate, *buffers;
   const X *context, *template, *envelope; /* what nodes are made of, and what is sealed, see value.c */
@@ -54,6 +62,9 @@ typedef struct Page {
   Store *store; Memory *memories;
   bool is_copy; X *model; /* see image.c */
   X *profiler; char *profile;
+  /* For whom code is kept, and where, see code.c. */
+  char owner[OWNER]; uint64_t context_number; bool is_named;
+  Waiting *waiting; uint32_t waiting_len;
 } Page;
 
 /* An id with this bit is of `globals`, and stays good until it is dropped. */
@@ -84,6 +95,12 @@ const X *seal(Page *p, const X *what, const X *note);
 bool is_sealed(const X *v);
 X *open_model(Page *p, uint64_t *params);
 const X *text_in_file(Page *p, const X *text);
+extern char files_folder[1024]; /* where all files go */
+void code_find(Page *p, Code *c, const X *text, bool is_module);
+void code_used(Page *p, Code *c, const X *text, const X *made);
+void code_write(Page *p, bool is_closing);
+uint64_t sum_of(const void *bytes, size_t len, uint64_t sum);
+uint64_t program_sum(void); /* of the image that this program brings along */
 const X *shared_text(Page *p, const char *text, size_t len);
 bool use_image(uint64_t *params);
 void read_image(Page *p);

@@ -395,6 +395,8 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     // XML is read as HTML at first. That stays if it turns out to be broken.
     let is_xml = mime == "application/xhtml+xml" && !tab.is_worker()
     tab.vm = machine(if is_xml { "<!DOCTYPE html>${source}" } else { source.clone() }, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
+    tab.url = arrival.url.clone()
+    if !tab.is_cache_off { tab.vm.keep_code("${tab.context} ${tab.site()}", tab.context, tab.context == 0 && shared.net.has_cache()) }
     if shared.ends != 0 { tab.vm.limit_time(std.num.min(cyclops.js.PATIENCE_MS, (shared.ends - std.num.min(shared.ends, std.sys.Clock.now())) / 1_000_000 + 40)) }
     if shared.is_live { tab.vm.set_clock(0.0) }
     // Nobody waits for a worker on a thread of its own, so it may take its time.
@@ -402,7 +404,6 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     if tab.is_profiled { tab.vm.start_profile() }
     tab.look_for_canvas(arrival.body)
     tab.started = std.sys.Clock.now()
-    tab.url = arrival.url.clone()
     tab.mime = mime.clone()
     tab.status = arrival.status
     tab.number = arrival.number
@@ -1062,6 +1063,7 @@ pub fn Tab.skip(mut tab: Tab, ms: f64) { tab.started -= std.num.min(tab.started,
 /// it did.
 pub fn Tab.rest(mut tab: Tab, dir: str, now: u64) -> bool needs { cyclops.js.Engine } {
     if tab.is_bare || !tab.vm.is_idle() { return false }
+    cyclops.js.Engine.write_code(tab.vm.page)
     if tab.runs_seen != tab.vm.runs() {
         tab.runs_seen = tab.vm.runs()
         tab.asleep_since = now
