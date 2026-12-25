@@ -115,6 +115,8 @@ pub struct Network {
     pub user_agent: str
     /// Where to keep answers, or "".
     pub cache: str
+    /// Where files without a name go, or "".
+    pub files: str
     priv conns: Vec<Conn>
     /// The socket of each connection. A free place is `Gone`, and the next connection takes it.
     priv wires: Vec<Wire>
@@ -129,9 +131,9 @@ pub struct Network {
 }
 
 pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<Commons>>) -> Network {
-    let cache = commons.with_mutex { mut c => c.profile.cache.clone() }
+    let (cache, files) = commons.with_mutex { mut c => (c.profile.cache.clone(), c.profile.files.clone()) }
     Network {
-        cache
+        cache, files
         poller: move poller, commons: move commons, user_agent: user_agent.clone()
         conns: [], wires: std.Vec.new_linear(), queue: [], events: [], allowed: Set.new(), next: FIRST_TOKEN, slept: 0, worked: 0
     }

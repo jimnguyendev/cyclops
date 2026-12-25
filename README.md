@@ -39,13 +39,14 @@ cyclops serve --port 9222                                 # DevTools protocol on
 cyclops serve --profile-dir ./me                          # keeps cookies and storage in ./me
 cyclops serve --block-private-networks                    # pages reach the open internet only
 cyclops serve --ca-file company.pem                       # also trusts the certificates in this file
+cyclops serve --files ./uploads                           # files for pages come only from ./uploads
 ```
 
 `fetch` waits until nothing is loading and the timers of the next second have run. The page's clock jumps from timer to timer, so a `setTimeout` of 900 ms costs no time. `--wait MS` changes that second, and `--timeout MS` limits the whole run (30 seconds by default). Dates are in the time zone of the system, or the one that `TZ` names.
 
 With `--profile-dir`, cookies that have a date, `localStorage`, IndexedDB and `caches` of the default context are there again the next time, even if the browser was killed. Cookies are written within a second, the rest at once. One browser at a time can use a profile. It holds logins in plain form, readable by your user only.
 
-Large buffers of a page that sleeps, and bodies that a client may ask for, go into files without a name in the profile or in `/tmp`. They are gone when the browser ends.
+Large buffers of a page that sleeps, and bodies that a client may ask for, go into files without a name in the profile or in a folder of your own in `/tmp`. They are gone when the browser ends.
 
 Use `--block-private-networks` when an agent opens addresses that others have written. Pages, redirects and WebSockets then cannot reach this machine, your local network or the metadata service of a cloud, whatever name they use for it.
 
@@ -125,7 +126,10 @@ The full list is in [docs/roadmap.md](docs/roadmap.md).
 
 - Nobody has audited Blood's TLS package, nor the small client for TLS 1.2 here (`src/net/tls12.blood`). Do not use Cyclops for accounts you care about.
 - The DevTools port has no password. It listens on 127.0.0.1 and refuses web pages that try to connect, but any program on the same machine can use it.
-- Pages do not run in a sandbox of the operating system. Blood checks every array access, which turns many memory bugs into a clean stop. That stop ends the whole browser, not only the tab. V8 and the C code around it (`src/v8`) are not checked in this way. A page can take 2 GB for its objects and 2 GB for its buffers.
+- `fetch` and `serve` run in a sandbox of the operating system: Seatbelt on macOS, Landlock and seccomp on Linux. A page that breaks out of V8 finds a process that can write only into the profile, or without one into a folder in `/tmp`. It cannot start programs, look into others, or talk to socket files such as Docker's.
+- What such a page can still do: use the network, and get at everything the browser itself holds, which is all tabs and the profile. With `serve` it can also read what your user can read, since a client may name any file for an upload. `--files DIR` ends that: then only DIR, the profile and files of the system can be read. `fetch` always runs that way, unless the page is a file itself.
+- On Linux the part about files needs kernel 5.13 or newer with Landlock. Cyclops says so when a part is missing, and goes on. `--no-sandbox` leaves all of it out.
+- All tabs share one process. Blood checks every array access, which turns many memory bugs into a clean stop, but that stop ends the whole browser and not only the tab. V8 and the C code around it (`src/v8`) are not checked in this way. A page can take 2 GB for its objects and 2 GB for its buffers.
 
 ## Reading the code
 
@@ -163,7 +167,8 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `pages.mjs` | Small pages with a known answer |
 | `compare_js.mjs`, `fuzz_js.mjs` | The same scripts, and random programs, in Cyclops and in Node |
 | `webcrypto.mjs` | Ciphers, signatures and keys, against those of Node |
-| `boxes.mjs`, `pictures.mjs` | Where everything is and what it looks like, against Chrome |
+| `boxes.mjs`, `hits.mjs`, `pictures.mjs` | Where everything is, what a click hits and what it looks like, against Chrome |
+| `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
 | `hostile.mjs` | Pages that try to crash the browser |
 | `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |
 | `houses.mjs` | Tabs on threads that must look like one browser |

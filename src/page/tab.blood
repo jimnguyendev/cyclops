@@ -951,14 +951,14 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
             for h in headers { if h.0 == "set-cookie" { return tab.show_cookies(shared) } }
         },
         .Data(bytes) => {
-            if tab.is_watched { shared.drawer.add(shared.net.cache, name, bytes) }
+            if tab.is_watched { shared.drawer.add(shared.net.files, name, bytes) }
             tab.tell(.Chunk { id: name, size: bytes.len() })
             tab.answer(key, "data", "", .Some(bytes))
         },
         .End { body: bytes, packed, place } => {
             if tab.is_watched {
                 tab.kinds.retain { k => k.0 != key }
-                if packed is .Some(p) { shared.drawer.end(shared.net.cache, name, p.how, p.bytes) } else { shared.drawer.end(shared.net.cache, name, "", bytes) }
+                if packed is .Some(p) { shared.drawer.end(shared.net.files, name, p.how, p.bytes) } else { shared.drawer.end(shared.net.files, name, "", bytes) }
                 tab.notices.push(.Done { id: name, size: bytes.len() })
             }
             if is_page {

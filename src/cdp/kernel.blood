@@ -55,7 +55,7 @@ pub linear struct Kernel {
 /// `bell` wakes the thread that sleeps on `poller`.
 pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move leases: std.sync.Sink<Lease>, move setup: cyclops.net.Setup) -> Kernel needs { std.sys.Fs, std.sys.Clock, cyclops.js.Engine } {
     let desk = Browser.new(0, move poller, cyclops.net.new_commons(setup))
-    cyclops.js.keep_texts_in(desk.shared.net.cache)
+    cyclops.js.keep_texts_in(desk.shared.net.files)
     Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, leashes: cyclops.js.new_leashes() }
 }
 

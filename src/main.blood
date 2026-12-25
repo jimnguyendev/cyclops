@@ -10,14 +10,17 @@ priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
                | --screenshot FILE [--full] | --pdf FILE] [--console]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
-              [--ca-file FILE]
+              [--ca-file FILE] [--no-sandbox]
     load a page, run its scripts, print it
-cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE] [URL]
+cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE]
+              [--files DIR] [--no-sandbox] [URL]
     open a Chrome DevTools Protocol port on 127.0.0.1 (default 9222, 0 picks a free one)
 
 --profile-dir keeps cookies, localStorage and IndexedDB in DIR for the next time.
 --block-private-networks lets pages reach the open internet only, not this machine or its neighbours.
 --ca-file also trusts the certificates in FILE (PEM), beside those that the system trusts.
+--files says that files for pages (uploads and file: addresses) come only from DIR.
+--no-sandbox leaves out the sandbox, for systems where it gets in the way.
 cyclops js [--records] [--console] FILE...
     run scripts, each in a page of its own (A.js+B.js share one)
 cyclops page --html=FILE STEPS
@@ -29,10 +32,12 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
         if command is "fetch" | "serve" { start_again() }
-        cyclops.js.start_engine()
+        // These two start the engine themselves, behind the fence.
+        if !(command is "fetch" | "serve" | "try") { cyclops.js.start_engine() }
         match command {
             "fetch" if args.len() > 1 => fetch(args),
             "serve" => serve(args),
+            "try" => try_steps(args),
             "js" => run_files(args),
             "write-image" => if cyclops.js.write_image() { 0 } else { 1 },
             "page" => run_steps(args),
@@ -45,9 +50,9 @@ pub fn main() -> u8 {
     } }
 }
 
-priv fn say(text: str) -> u8 needs { std.sys.Stdio } { if (try std.sys.Stdio.write_out(text)).is_err() { 1 } else { 0 } }
+fn say(text: str) -> u8 needs { std.sys.Stdio } { if (try std.sys.Stdio.write_out(text)).is_err() { 1 } else { 0 } }
 
-priv fn option(args: Vec<str>, name: str) -> Option<str> {
+fn option(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() {
         if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
     }
@@ -55,7 +60,7 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 /// What `fetch` and `serve` have in common, or none if the profile cannot be had.
-priv fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio } {
+fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio } {
     let is_walled = args.contains("--block-private-networks")
     let trusted: Vec<Vec<u8>> = []
     if option(args, "--ca-file") is .Some(path) {
@@ -73,9 +78,35 @@ priv fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs
     } }
 }
 
+priv fn place_for(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?) } catch { std.sys.IoError { .. } => .None }
+}
+
 priv fn fetch(args: Vec<str>) -> u8
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
-    let .Some(setup) = setup_of(args) else { return 1 }
+    let .Some(found) = setup_of(args) else { return 1 }
+    let setup = found
+    // Behind the fence nothing can be made here any more, so the file is opened now.
+    let wanted = option(args, "--screenshot")
+    if wanted.is_none() { wanted = option(args, "--pdf") }
+    let picture: Option<std.os.Fd> = if wanted is .Some(path) { place_for(path) } else { .None }
+    if wanted is .Some(path) && picture.is_none() {
+        std.sys.Stdio.eprintln("cyclops: cannot write ${path}")
+        if move picture is .Some(file) { std.sys.Fs.close_quiet(move file) }
+        return 1
+    }
+    let code: u8 = 1
+    if fence_in(args, mut setup) {
+        cyclops.js.start_engine()
+        code = show(args, move setup, picture)
+    }
+    if move picture is .Some(file) { std.sys.Fs.close_quiet(move file) }
+    code
+}
+
+/// Loads the page and prints what was asked for, or writes it into `picture`.
+priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.os.Fd>) -> u8
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone(setup)
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
@@ -93,10 +124,10 @@ priv fn fetch(args: Vec<str>) -> u8
     } else if option(args, "--screenshot") is .Some(path) {
         let is_jpeg = path.ends_with(".jpg") || path.ends_with(".jpeg")
         browser.targets[0].tab.want_picture("{\"format\":\"${if is_jpeg { "jpeg" } else { "png" }}\",\"captureBeyondViewport\":${args.contains("--full")}}")
-        code = write_picture(mut browser, path)
+        code = write_picture(mut browser, picture, path)
     } else if option(args, "--pdf") is .Some(path) {
         browser.targets[0].tab.want_pdf("{\"printBackground\":true}")
-        code = write_picture(mut browser, path)
+        code = write_picture(mut browser, picture, path)
     } else if option(args, "--eval") is .Some(script) {
         let result: Result<cyclops.js.Value, cyclops.js.Throw> = try browser.targets[0].tab.vm.run(script, "eval")
         match result {
@@ -120,10 +151,18 @@ priv fn fetch(args: Vec<str>) -> u8
     code
 }
 
+priv fn replace(file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.truncate(file, 0)?
+    std.sys.Fs.write_all(file, bytes[..])?
+}
+
 /// Writes the picture or the PDF that the page was asked for.
-priv fn write_picture(mut browser: cyclops.cdp.Browser, path: str) -> u8
+priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, path: str) -> u8
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
-    if picture_of(mut browser) is .Some(file) && (try std.sys.Fs.write(path, file)).is_ok() { return 0 }
+    if picture_of(mut browser) is .Some(picture) && to is .Some(file) {
+        let done: Result<(), std.sys.IoError> = try replace(file, picture)
+        if done.is_ok() { return 0 }
+    }
     std.sys.Stdio.eprintln("cyclops: cannot write ${path}")
     1
 }
@@ -136,8 +175,11 @@ priv fn serve(args: Vec<str>) -> u8
         return 2
     }
     let first = "about:blank"
-    for i in 1..args.len() { if !args[i].starts_with("--") && !(args[i - 1] is "--port" | "--profile-dir" | "--ca-file") { first = args[i].clone() } }
-    let .Some(setup) = setup_of(args) else { return 1 }
+    for i in 1..args.len() { if !args[i].starts_with("--") && !(args[i - 1] is "--port" | "--profile-dir" | "--ca-file" | "--files") { first = args[i].clone() } }
+    let .Some(found) = setup_of(args) else { return 1 }
+    let setup = found
+    if !fence_in(args, mut setup) { return 1 }
+    cyclops.js.start_engine()
     try {
         cyclops.cdp.serve(port.to_u16(), first, setup)?
         0

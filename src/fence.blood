@@ -1,0 +1,64 @@
+/// The fence around the browser, see `src/v8/fence.c` for what it is made of.
+///
+/// It goes up when everything that lies outside has been opened, and before the engine starts: from
+/// then on the process writes only into the profile, and starts no other program.
+namespace cyclops
+
+/// Both kinds of fence are up.
+priv const WHOLE: u32 = 3
+
+/// Whether the command line leaves it to pages and clients to name any file.
+priv fn may_read_all(args: Vec<str>) -> bool {
+    if args.contains("--files") { return false }
+    // Nobody can hand a file to a page of `fetch`, unless the page is a file itself.
+    args[0] != "fetch" || (args.len() > 1 && cyclops.cdp.address_of(args[1]).starts_with("file:"))
+}
+
+/// Reading whom to trust takes 0.2 s. A page from this machine hardly ever needs it, and if it does,
+/// what the system trusts can still be read later.
+priv fn will_ask_servers(args: Vec<str>) -> bool {
+    if args[0] != "fetch" { return true }
+    let url = cyclops.cdp.address_of(args[1])
+    for near in ["data:", "about:", "http://localhost", "http://127.", "http://[::1]"] { if url.starts_with(near) { return false } }
+    true
+}
+
+priv fn own_folder() -> str needs { cyclops.js.Engine } {
+    let name = std.Vec.filled(64, 0u8)
+    let size = cyclops.js.Engine.own_folder(mut name[..])
+    std.text.from_utf8_lossy(name.slice(0, size))
+}
+
+/// Answers false if a folder that was asked for is not there.
+fn fence_in(args: Vec<str>, mut setup: cyclops.net.Setup) -> bool needs { std.sys.Stdio, std.sys.TlsRoots, cyclops.js.Engine } {
+    if setup.profile.files.is_empty() { setup.profile.files = own_folder() }
+    if args.contains("--no-sandbox") { return true }
+    if option(args, "--profile-dir") is .Some(dir) { let _ = cyclops.js.Engine.gate(dir, true) }
+    if !setup.profile.files.is_empty() { let _ = cyclops.js.Engine.gate(setup.profile.files, true) }
+    if option(args, "--files") is .Some(dir) && !cyclops.js.Engine.gate(dir, false) {
+        std.sys.Stdio.eprintln("cyclops: there is no ${dir}")
+        return false
+    }
+    let may_read = may_read_all(args)
+    // On macOS it lies among the passwords whom the user trusts, so that is read before.
+    if !may_read && std.os.target_os() == 1 && will_ask_servers(args) { setup.roots = cyclops.net.read_trust(setup.trusted) }
+    let up = cyclops.js.Engine.fence(may_read)
+    if up != WHOLE {
+        let open = if up == 0 { "the sandbox" } else if up == 1 { "the part of the sandbox that is about programs" } else { "the part of the sandbox that is about files" }
+        std.sys.Stdio.eprintln("cyclops: this system does not let us have ${open}, going on without")
+    }
+    true
+}
+
+/// For the tests: each step is a letter and a path, see `cyv8_try`. Says which of them were possible.
+fn try_steps(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.TlsRoots, cyclops.js.Engine } {
+    let .Some(found) = setup_of(args) else { return 1 }
+    let setup = found
+    if !fence_in(args, mut setup) { return 1 }
+    for step in args {
+        if step.len() < 3 || step.byte(1) != 58 { continue }
+        let could = cyclops.js.Engine.try_it(step.byte(0), step[2..step.len()])
+        let _ = say("${step} ${if could { "yes" } else { "no" }}\n")
+    }
+    0
+}

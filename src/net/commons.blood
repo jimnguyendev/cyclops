@@ -20,6 +20,8 @@ pub struct Setup {
     pub is_walled: bool
     /// Certificates to trust beside those of the system.
     pub trusted: Vec<Vec<u8>> = []
+    /// Whom to believe, if that had to be read early.
+    pub roots: Option<tls.TrustStore> = .None
 }
 
 pub linear struct Commons {
@@ -42,22 +44,23 @@ pub linear struct Commons {
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
-    let Setup { profile, is_walled, trusted } = setup
+    let Setup { profile, is_walled, trusted, roots } = setup
     let jar = profile.jar(wall_ms())
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], profile, is_walled, parked: std.Vec.new_linear(), names: Map.new(), roots, trusted, old_servers: Set.new() })
 }
 
 /// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.
 fn Commons.trust(mut c: Commons) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
-    if c.roots.is_none() {
-        let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
-        if read is .Ok(store) {
-            let all = store
-            for der in c.trusted { let _ = try all.insert_der(der) }
-            c.roots = .Some(all)
-        }
-    }
+    if c.roots.is_none() { c.roots = read_trust(c.trusted) }
     c.roots.clone()
+}
+/// What the system trusts, and these certificates.
+pub fn read_trust(more: Vec<Vec<u8>>) -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
+    let read: Result<tls.TrustStore, tls.Error> = try tls.TrustStore.system()
+    let .Ok(store) = read else { return .None }
+    let all = store
+    for der in more { let _ = try all.insert_der(der) }
+    .Some(all)
 }
 
 /// The certificates in a PEM file: base64 between two lines that say so.

@@ -32,6 +32,20 @@ A page from the network must not be sent on to a `file:` address. Without that r
 
 With `--block-private-networks` a page cannot reach the machine or its neighbours either. The check looks at the address of the connection and not at the name in the URL: `localhost`, `2130706433`, `[::ffff:127.0.0.1]` and any name whose owner points it at 127.0.0.1 are the same place. Every connection starts in `Network.dial`, so one check there covers pages, redirects and WebSockets.
 
+### A fence around everything
+
+`src/fence.blood`, `src/v8/fence.c`
+
+All of this holds as long as the browser does what it was written to do. V8 turns scripts of strangers into machine code, and now and then somebody finds a hole in it. Then the page can do whatever the process may do. So the process gives up what it does not need, before it loads anything: writing outside its folders, starting programs, looking into other programs.
+
+On macOS that is a list of rules, handed to the system in one call. Linux takes two steps. Landlock is told which folders may be written and closes the rest. seccomp is a small program in the kernel that sees the number of every call and answers "not permitted" to those that a browser never makes. Neither can be undone, not even by us, and that shapes the code around it. The file for a screenshot is opened before the page is loaded, because afterwards nothing can be made there.
+
+Two ways out are easy to forget. A socket file like Docker's leads to a program that starts others for whoever asks. And a process can type into its own terminal, which runs what was typed when the browser ends. Both are closed.
+
+One surprise came from macOS. Which certificates a user trusts lies in the folder with the user's passwords. Opening that folder to a page is out of the question, so the list is read first, and then the fence goes up.
+
+Try: take `SYS_execve` out of the list in `fence.c`, or `(deny process-exec*)` on macOS, and run `node tools/sandbox.mjs`.
+
 ## 3. The tree
 
 `src/dom/dom.blood`
@@ -72,6 +86,8 @@ Two ideas make it fast enough:
 The widths of letters are tables taken from the usual fonts, so words are as wide as in Chrome even on a machine without fonts.
 
 Painting comes last, and only if somebody wants a picture. `scene.blood` walks the boxes in the order of Appendix E of CSS 2.1: backgrounds, then floats, then text, and everything with a `z-index` in its turn. `src/paint` knows nothing of pages. It turns every shape, a letter as well as a rounded corner, into lines, works out how much of each pixel they cover, and lays colour over the canvas by that much. `path.blood` is the place to begin.
+
+A click goes the same way backwards. `hits.blood` walks the page as painting does and takes what would be painted last at that point. It once had a way of its own that knew nothing of `overflow: hidden`. Then a list at the left of a page could not be clicked, because boxes that nobody saw hung over it from the right.
 
 Images are read by code of our own too, one file for each format. The three `webp` files show the two ways to make a picture small. `webp_lossless.blood` keeps every pixel: it guesses each from its neighbours and writes down how far off the guess was. `webp_lossy.blood` is one frame of a VP8 film: it guesses whole blocks, keeps the rough part of what is left, and smooths the seams. An image comes from strangers, so `tools/images.mjs`, and `tools/fonts.mjs` for fonts, damages the samples at random and sees whether the browser lives.
 

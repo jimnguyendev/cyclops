@@ -17,6 +17,11 @@ pub shareable extern service Engine {
     fn freeze(page: u64, notes: [u8]) = "cyv8_freeze"
     fn image_notes(page: u64, mut out: [u8]) -> u64 = "cyv8_image_notes"
     fn write_image(path: std.ffi.CStr) -> bool = "cyv8_write_image"
+    // Giving up what a page must not have, see `src/v8/fence.c`
+    fn gate(path: [u8], is_written: bool) -> bool = "cyv8_gate"
+    fn fence(may_read: bool) -> u32 = "cyv8_fence"
+    fn own_folder(mut out: [u8]) -> u64 = "cyv8_own_folder"
+    fn try_it(what: u8, path: [u8]) -> bool = "cyv8_try"
     fn is_time_for_image() -> bool = "cyv8_is_time_for_image"
     fn close(page: u64) = "cyv8_close"
     fn global(page: u64) -> u32 = "cyv8_global"
