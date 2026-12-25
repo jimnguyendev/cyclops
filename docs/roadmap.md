@@ -7,7 +7,7 @@ The browser is built like an operating system: first what isolates and schedules
 ## Next
 
 1. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
-2. **Less memory for pages with many pictures.** Large buffers of a page and its workers stay in memory while nothing runs. Up to 0.6.0 they went into a file.
+2. **Less memory for pages with many pictures.** Large buffers of a page and its workers stay in memory while nothing runs. The last builds with the old engine put them into a file.
 3. **Events of animations.** Pictures show where an animation ends. A page that waits for `animationend` or `transitionend` waits forever.
 4. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
 5. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.

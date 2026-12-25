@@ -54,7 +54,7 @@ So the outputs are not identical: moli has no text dump, and Chrome's command li
 
 Apple M1 Max, 10 cores, 32 GB, macOS 27.2.1 (arm64), Node 26.15.1.
 
-Cyclops with V8 15.8 (the version after 0.6.0), obscura 0.2.9, moli 1.1.35, Google Chrome 159.0.8154.113.
+Cyclops 0.7.0, obscura 0.2.9, moli 1.1.35, Google Chrome 159.0.8154.113.
 
 ## Results
 
@@ -134,7 +134,7 @@ The client-rendered app takes 135 ms, half the time of moli. The large page is a
 
 ## Before and after V8
 
-Version 0.6.0 had a JavaScript engine of its own. `tools/gauge.mjs` on the last build with it and on this one, median of 3:
+Version 0.6.0 had a JavaScript engine of its own. `tools/gauge.mjs` on the last build with it, a little newer than 0.6.0, and on 0.7.0, median of 3:
 
 | | own engine | V8 |
 |---|---:|---:|
