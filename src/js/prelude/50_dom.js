@@ -444,7 +444,7 @@ class Element extends Node {
   get assignedSlot() { return null; }
   // Sizes come from the rough layout in `55_layout.js`.
   getBoundingClientRect() { return host.rectOf(this); } getClientRects() { const r = host.rectOf(this); return r.width || r.height ? [r] : []; } checkVisibility() { return host.isVisible(this); }
-  get clientWidth() { return host.rectOf(this).width; } get clientHeight() { return host.rectOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.rectOf(this).width; } get scrollHeight() { return host.rectOf(this).height; }
+  get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
   get scrollTop() { return SCROLL.get(this)?.[1] ?? 0; } set scrollTop(v) { host.scrollElement(this, undefined, +v || 0); } get scrollLeft() { return SCROLL.get(this)?.[0] ?? 0; } set scrollLeft(v) { host.scrollElement(this, +v || 0, undefined); }
   scroll(...a) { this.scrollTo(...a); } scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollElement(this, x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); } scrollBy(x, y) { if (isObject(x)) { y = x.top ?? 0; x = x.left ?? 0; } this.scrollTo(this.scrollLeft + x, this.scrollTop + y); }
   scrollIntoView() { host.scrollTo(this); } scrollIntoViewIfNeeded() { host.scrollTo(this); }

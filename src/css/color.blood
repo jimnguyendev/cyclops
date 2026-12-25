@@ -78,21 +78,21 @@ pub fn color(text: str) -> Option<Color> {
     let c = match name {
         "rgb" | "rgba" => Color { r: amount(parts[0], 255.0)? / 255.0, g: amount(parts[1], 255.0)? / 255.0, b: amount(parts[2], 255.0)? / 255.0, a },
         "color" => Color { r: amount(parts[0], 1.0)?, g: amount(parts[1], 1.0)?, b: amount(parts[2], 1.0)?, a },
-        "hsl" | "hsla" => from_hsl(angle(parts[0])?, amount(parts[1], 100.0)? / 100.0, amount(parts[2], 100.0)? / 100.0, a),
+        "hsl" | "hsla" => from_hsl(hue(parts[0])?, amount(parts[1], 100.0)? / 100.0, amount(parts[2], 100.0)? / 100.0, a),
         "hwb" => {
-            let pure = from_hsl(angle(parts[0])?, 1.0, 0.5, a)
+            let pure = from_hsl(hue(parts[0])?, 1.0, 0.5, a)
             let (w, k) = (amount(parts[1], 100.0)? / 100.0, amount(parts[2], 100.0)? / 100.0)
             let rest = std.f64.max(0.0, 1.0 - w - k)
             Color { r: pure.r * rest + w, g: pure.g * rest + w, b: pure.b * rest + w, a }
         },
         "oklab" => from_oklab(amount(parts[0], 1.0)?, amount(parts[1], 0.4)?, amount(parts[2], 0.4)?, a),
         "oklch" => {
-            let (chroma, h) = (amount(parts[1], 0.4)?, angle(parts[2])? * std.f64.PI / 180.0)
+            let (chroma, h) = (amount(parts[1], 0.4)?, hue(parts[2])? * std.f64.PI / 180.0)
             from_oklab(amount(parts[0], 1.0)?, chroma * std.f64.cos(h), chroma * std.f64.sin(h), a)
         },
         "lab" => from_lab(amount(parts[0], 100.0)?, amount(parts[1], 125.0)?, amount(parts[2], 125.0)?, a),
         _ => {
-            let (chroma, h) = (amount(parts[1], 150.0)?, angle(parts[2])? * std.f64.PI / 180.0)
+            let (chroma, h) = (amount(parts[1], 150.0)?, hue(parts[2])? * std.f64.PI / 180.0)
             from_lab(amount(parts[0], 100.0)?, chroma * std.f64.cos(h), chroma * std.f64.sin(h), a)
         },
     }
@@ -122,8 +122,18 @@ fn amount(text: str, whole: f64) -> Option<f64> {
     .Some(if is_part { n * whole / 100.0 } else { n })
 }
 
+/// In degrees. A whole turn stays one: in a gradient that is the other end.
 pub fn angle(text: str) -> Option<f64> {
-    let n = if text.ends_with("deg") { amount(text[0..text.len() - 3].clone(), 360.0)? } else if text.ends_with("turn") { amount(text[0..text.len() - 4].clone(), 1.0)? * 360.0 } else { amount(text, 360.0)? }
+    if text.ends_with("deg") { return amount(text[0..text.len() - 3].clone(), 360.0) }
+    if text.ends_with("turn") { return .Some(amount(text[0..text.len() - 4].clone(), 1.0)? * 360.0) }
+    if text.ends_with("grad") { return .Some(amount(text[0..text.len() - 4].clone(), 1.0)? * 0.9) }
+    if text.ends_with("rad") { return .Some(amount(text[0..text.len() - 3].clone(), 1.0)? * 57.29577951308232) }
+    amount(text, 360.0)
+}
+
+/// For colours all turns are the same.
+fn hue(text: str) -> Option<f64> {
+    let n = angle(text)?
     .Some(n - std.f64.floor(n / 360.0) * 360.0)
 }
 

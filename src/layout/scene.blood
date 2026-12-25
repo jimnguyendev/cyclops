@@ -175,6 +175,9 @@ fn Layout.collect(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut out: 
     }
 }
 
+/// Lowest first. What has the same depth stays in the order of the page.
+fn sort_parts(mut parts: Vec<(f64, u64, bool)>) { parts.sort_by(|a, b| if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal }) }
+
 /// Paints an element with all that belongs to it, from the lowest to the highest.
 fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) {
     if s.deep > 60 { return }
@@ -200,7 +203,7 @@ fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             s.canvas.clip(given(l.placed[node].rect), SHARP, s.m)
             s.canvas.open_layer(1.0)
         }
-        parts.sort_by(|a, b| if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal })
+        sort_parts(mut parts)
         l.paint_box(doc, mut s, node)
         for part in parts { if part.0 < 0.0 { l.paint_part(doc, mut s, node, part.1, part.2) } }
         l.paint_content(doc, mut s, node)
@@ -222,8 +225,8 @@ fn Layout.paint_whole(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     s.deep -= 1
 }
 
-/// Paints something out of the flow of `root`, within the boxes that cut it off.
-fn Layout.paint_part(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, root: u64, node: u64, is_whole: bool) {
+/// The boxes from `root` down to `node` that cut it off, the outermost first.
+fn Layout.cuts_between(mut l: Layout, doc: cyclops.dom.Document, root: u64, node: u64) -> Vec<u64> {
     let cuts: Vec<u64> = []
     let position = l.look(doc, node).position
     let is_out = position == V_ABSOLUTE
@@ -237,6 +240,12 @@ fn Layout.paint_part(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, roo
         at = doc.above(at)
     }
     cuts.reverse()
+    cuts
+}
+
+/// Paints something out of the flow of `root`, within the boxes that cut it off.
+fn Layout.paint_part(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, root: u64, node: u64, is_whole: bool) {
+    let cuts = l.cuts_between(doc, root, node)
     for cut in cuts { l.cut(doc, mut s, cut) }
     let ends = std.mem.replace(mut s.ends, UNKNOWN)
     if is_whole { l.paint_whole(doc, mut s, node) } else {

@@ -1,0 +1,100 @@
+/// What lies under a point, and where things are once they have been moved by `transform`.
+///
+/// The way through the page is that of `scene.blood`, which paints it: what is painted last is hit
+/// first, and what is cut off cannot be hit.
+namespace cyclops.layout
+
+/// The elements at a point of the page, the topmost first.
+pub fn Layout.hit(mut l: Layout, doc: cyclops.dom.Document, x: f64, y: f64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if doc.first_by_tag("html") is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs { l.hit_whole(doc, root, (x, y), mut found, 0) }
+    found.reverse()
+    // `::before` counts as its element, which may be here too.
+    let out: Vec<u64> = []
+    for node in found { if !out.contains(node) { out.push(node) } }
+    out
+}
+
+/// An element with all that belongs to it, like `paint_whole`. `found` has the lowest first.
+fn Layout.hit_whole(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
+    if depth > DEEPEST { return }
+    let point = at
+    if l.look(doc, node).is_moved && l.placed[node].run == l.runs {
+        // Without a way back it is as thin as a line, and nobody can hit that.
+        let .Some(back) = l.transform_of(doc, node).inverse() else { return }
+        point = back.at(at.0, at.1)
+    }
+    let parts: Vec<(f64, u64, bool)> = []
+    l.collect(doc, node, mut parts, 0)
+    sort_parts(mut parts)
+    l.hit_box(doc, node, point, mut found)
+    for part in parts { if part.0 < 0.0 { l.hit_part(doc, node, part.1, part.2, point, mut found, depth) } }
+    l.hit_content(doc, node, point, mut found, depth)
+    for part in parts { if part.0 >= 0.0 { l.hit_part(doc, node, part.1, part.2, point, mut found, depth) } }
+}
+
+fn Layout.hit_part(mut l: Layout, doc: cyclops.dom.Document, root: u64, node: u64, is_whole: bool, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
+    for cut in l.cuts_between(doc, root, node) { if !l.is_within(doc, cut, at) { return } }
+    if is_whole { return l.hit_whole(doc, node, at, mut found, depth + 1) }
+    l.hit_box(doc, node, at, mut found)
+    l.hit_content(doc, node, at, mut found, depth)
+}
+
+/// Everything in a box that has no depth of its own.
+fn Layout.hit_content(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
+    if depth > DEEPEST || (l.cuts(doc, node) && !l.is_within(doc, node, at)) { return }
+    for child in doc.shown(node) {
+        if !doc.is_element(child) || child >= l.placed.len() || l.look(doc, child).outer == Outer.None || l.depth_of(doc, child).is_some() { continue }
+        l.hit_box(doc, child, at, mut found)
+        l.hit_content(doc, child, at, mut found, depth + 1)
+    }
+}
+
+fn Layout.hit_box(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>) {
+    let .Some((r, _)) = l.box_of(node) else { return }
+    if at.0 < r.x || at.0 >= r.x + r.width || at.1 < r.y || at.1 >= r.y + r.height { return }
+    if l.styles.specified(doc, node, P_VISIBILITY) != V_VISIBLE || l.styles.specified(doc, node, P_POINTER_EVENTS) == V_NONE { return }
+    found.push(if doc.is_ghost(node) { doc.above(node) } else { node })
+}
+
+/// Whether a point is where the content of a box that cuts can be seen: inside its border.
+fn Layout.is_within(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64)) -> bool {
+    let r = l.placed[node].rect
+    let b = l.look(doc, node).border
+    at.0 >= r.x + b.left && at.0 < r.x + r.width - b.right && at.1 >= r.y + b.top && at.1 < r.y + r.height - b.bottom
+}
+
+// Moved things
+
+/// How an element is moved by its own transform and those around it. `None` if it stays.
+priv fn Layout.way_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<cyclops.paint.Matrix> {
+    let way: Option<cyclops.paint.Matrix> = .None
+    let at = if doc.is_element(node) { node } else { doc.above(node) }
+    while at != NIL {
+        if at < l.placed.len() && l.placed[at].run == l.runs && l.look(doc, at).is_moved { way = .Some(l.transform_of(doc, at).after(way ?? cyclops.paint.STILL)) }
+        at = doc.above(at)
+    }
+    way
+}
+
+/// Where a part of `node` is seen: the smallest upright box around it.
+pub fn Layout.seen(mut l: Layout, doc: cyclops.dom.Document, node: u64, r: Rect) -> Rect {
+    let .Some(way) = l.way_of(doc, node) else { return r }
+    let corners = [way.at(r.x, r.y), way.at(r.x + r.width, r.y), way.at(r.x, r.y + r.height), way.at(r.x + r.width, r.y + r.height)]
+    let (left, top) = corners[0]
+    let (right, low) = corners[0]
+    for (x, y) in corners {
+        left = std.f64.min(left, x)
+        right = std.f64.max(right, x)
+        top = std.f64.min(top, y)
+        low = std.f64.max(low, y)
+    }
+    Rect { x: left, y: top, width: right - left, height: low - top }
+}
+
+/// The other way round: which point of `node`, as if nothing had been moved, is seen at `at`.
+pub fn Layout.unmoved(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64)) -> (f64, f64) {
+    let .Some(way) = l.way_of(doc, node) else { return at }
+    let .Some(back) = way.inverse() else { return at }
+    back.at(at.0, at.1)
+}

@@ -149,6 +149,12 @@ fn read_ratio(text: str) -> f64 {
     if width > 0.0 && height > 0.0 { width / height } else { UNKNOWN }
 }
 
+fn Styles.is_item(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
+    let at = doc.above(node)
+    while at != NIL && s.words.text(s.specified(doc, at, P_DISPLAY)) == "contents" { at = doc.above(at) }
+    at != NIL && s.words.text(s.specified(doc, at, P_DISPLAY)) is "flex" | "inline-flex" | "grid" | "inline-grid"
+}
+
 fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look {
     let size = s.font_size(doc, node)
     let type = s.type_of(doc, node, size)
@@ -178,6 +184,8 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         lines = std.num.parse_u64(s.words.text(given)) ?? 0
     }
     if is_folded(doc, node) { outer = .None }
+    // An item of a flex or grid box is a block, even a `span`.
+    if outer == Outer.Inline && natural.is_none() && space == cyclops.dom.Space.Html && s.is_item(doc, node) { outer = .Block }
     let position = s.specified(doc, node, P_POSITION)
     let sides = Sides {
         top: s.side(doc, node, P_BORDER_TOP_STYLE, P_BORDER_TOP_WIDTH, size)

@@ -5,12 +5,12 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
-        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
+        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent)
         ("isInherited", .Inherits), ("initialOf", .Initial)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor)
@@ -192,6 +192,16 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             let out: Vec<Value> = []
             for s in vm.layout.spots_of(node) { for n in [s.x, s.y, s.width, s.height, s.at.to_f64(), s.len.to_f64()] { out.push(.Number(n)) } }
             vm.array(out)
+        },
+        // node, x, y, width, height: where that part of it is seen
+        .SeenAt => {
+            let r = cyclops.layout.Rect { x: vm.to_number(b)?, y: vm.to_number(c)?, width: vm.to_number(d)?, height: vm.to_number(vm.arg(args, 4))? }
+            let seen = vm.layout.seen(vm.document, node, r)
+            vm.array([.Number(seen.x), .Number(seen.y), .Number(seen.width), .Number(seen.height)])
+        },
+        .UnmovedAt => {
+            let at = vm.layout.unmoved(vm.document, node, (vm.to_number(b)?, vm.to_number(c)?))
+            vm.array([.Number(at.0), .Number(at.1)])
         },
         .ContentOf => {
             let size = vm.layout.content_size(vm.document, node)

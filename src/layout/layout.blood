@@ -440,6 +440,14 @@ fn Layout.move_by(mut l: Layout, doc: cyclops.dom.Document, node: u64, dx: f64, 
     for child in doc.shown(node) { l.move_by(doc, child, dx, dy, depth + 1) }
 }
 
+/// Lays out a box whose place is not known yet. So its lines say nothing about where those around it are.
+fn Layout.aside(mut l: Layout, doc: cyclops.dom.Document, e: u64, y: f64, f: Flow) -> Size {
+    let first = l.first
+    let size = l.block(doc, e, 0.0, y, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
+    l.first = first
+    size
+}
+
 /// Lays out an element that hangs on `holder`. Without an offset it stays at x, y.
 fn Layout.absolute(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, holder: u64) {
     let look = l.look(doc, e)
@@ -635,7 +643,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
         }
         if its.float == V_LEFT || its.float == V_RIGHT {
             let is_left = its.float == V_LEFT
-            let r = l.block(doc, c, 0.0, f.top, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
+            let r = l.aside(doc, c, f.top, f)
             let top = std.f64.max(f.top, l.past(its.clear, f.top))
             // No float stands higher than one before it.
             for other in l.floats { top = std.f64.max(top, other.rect.y) }
@@ -700,7 +708,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
             }
             f.spans.push((c, start.0, start.1, its.size))
         } else if its.outer != Outer.Block || (has_size && its.display != V_BLOCK) {
-            let r = l.block(doc, c, 0.0, 0.0, f.room, f.holder, true, (UNKNOWN, UNKNOWN))
+            let r = l.aside(doc, c, 0.0, f)
             if f.has_line && f.used + r.width > f.room - f.right + 0.5 && f.used > f.left && !f.never_wraps { l.close(doc, mut f) }
             l.stand(doc, c, its, look, r, mut f)
         } else {
@@ -1000,42 +1008,6 @@ pub fn Layout.box_of(l: Layout, node: u64) -> Option<(Rect, f64)> {
 }
 
 pub fn Layout.spots_of(l: Layout, node: u64) -> Vec<Spot> { if node < l.texts.len() && l.texts[node].0 == l.runs { [s for s in l.spots[l.texts[node].1] if s.len > 0] } else { [] } }
-
-/// The elements at a point of the page, the topmost first.
-pub fn Layout.hit(mut l: Layout, doc: cyclops.dom.Document, x: f64, y: f64) -> Vec<u64> {
-    let found: Vec<(f64, u64)> = []
-    l.hit_in(doc, cyclops.dom.ROOT, x, y, 0.0, mut found, 0)
-    let sorted: Vec<(f64, u64)> = []
-    for entry in found {
-        let at = sorted.len()
-        while at > 0 && sorted[at - 1].0 < entry.0 { at -= 1 }
-        // Later ones lie on top of earlier ones of the same level.
-        while at > 0 && sorted[at - 1].0 == entry.0 { at -= 1 }
-        try { sorted.insert(at, entry)? } catch { std.NotFound { .. } => {} }
-    }
-    // `::before` counts as its element, which may be here too.
-    let out: Vec<u64> = []
-    for entry in sorted { if !out.contains(entry.1) { out.push(entry.1) } }
-    out
-}
-
-fn Layout.hit_in(mut l: Layout, doc: cyclops.dom.Document, node: u64, x: f64, y: f64, level: f64, mut found: Vec<(f64, u64)>, depth: u64) {
-    if depth > DEEPEST { return }
-    for child in doc.shown(node) {
-        if !doc.is_element(child) { continue }
-        let look = l.look(doc, child)
-        if look.outer == Outer.None { continue }
-        let own = level
-        if look.position != V_STATIC {
-            let z = l.styles.specified(doc, child, P_Z_INDEX)
-            own = std.f64.max(own, std.f64.max(l.styles.number(z), 0.5))
-        }
-        if l.box_of(child) is .Some((r, _)) && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
-            if l.styles.specified(doc, child, P_VISIBILITY) == V_VISIBLE && l.styles.specified(doc, child, P_POINTER_EVENTS) != V_NONE { found.push((own, if doc.is_ghost(child) { node } else { child })) }
-        }
-        l.hit_in(doc, child, x, y, own, mut found, depth + 1)
-    }
-}
 
 /// How wide or high an element is without its padding and border.
 pub fn Layout.content_size(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> (f64, f64) {

@@ -14,6 +14,8 @@ const pages = {
   // On paper of 4 by 4 inches without margins, 384 pixels high: a line that would be cut goes to the next sheet.
   // Boxes that may not be cut and lie over each other like tiles on a roof.
   "/roof": `<body style="margin:0">${Array.from({ length: 40 }, (_, i) => `<div style="position:absolute;top:${i * 40}px;height:300px;break-inside:avoid">tile ${i}</div>`).join("")}`,
+  "/text": `<body style="margin:0;font:16px/20px Arial"><ul style="margin:100px 0 0;padding-left:40px"><li><p style="margin:0">words <code style="display:inline-block">code</code></ul>
+    <div style="position:absolute;top:200px;display:inline-flex;width:100px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a>More words than there is room for</a></span></div>`,
   "/paper": `<title>Đơn 😀</title><style>body { margin: 0; font: 20px/50px Arial } div { height: 50px } p { margin: 0 } @media print { .no { display: none } } .new { break-before: page } .keep { page-break-inside: avoid; height: 300px; background: #f00; color: #fff } .exact { print-color-adjust: exact; background: #0f0 }</style><p class=no>only on screen</p>${Array.from({ length: 10 }, (_, i) => `<div>line ${i}</div>`).join("")}<p class=new>Tiếng Việt 😀 <a href="https://example.com/a?b=(1)">away</a></p><p class=exact>&nbsp;</p><div class=keep>kept</div>`,
 };
 const server = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end((pages[q.url] ?? "").replaceAll("PORT", server.address().port)); }).listen(0);
@@ -33,6 +35,11 @@ const one = await p.send("Page.captureScreenshot", { format: "png" });
 check("frames of another origin", await colours(p, one.data, places), want);
 const two = await p.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 420, height: 420, scale: 2 } });
 check("twice as large", await colours(p, two.data, places.map(([x, y]) => [x * 2, y * 2])), want);
+const words = await c.page(`${at}/text`); await until(() => words.run("document.readyState === 'complete'"), "the page"); const seen = (await words.send("Page.captureScreenshot", { format: "png" })).data;
+/** Whether there is anything in a part of the picture. */
+const isEmpty = async (x, y, width, height) => (await colours(words, seen, Array.from({ length: width * height }, (_, i) => [x + i % width, y + Math.floor(i / width)]))).every((c) => c === "ffffff");
+check("the dot of a list stands at its first line", [await isEmpty(0, 0, 100, 95), await isEmpty(20, 100, 15, 20)], [true, false]);
+check("a span in a flex box is cut off", [await isEmpty(102, 195, 200, 30), await isEmpty(0, 200, 100, 20)], [true, false]);
 await p.run("document.querySelectorAll('iframe')[1].remove(); 1");
 const three = await p.send("Page.captureScreenshot", { format: "png" });
 check("after a frame is taken out", await colours(p, three.data, [[250, 20], [30, 20]]), ["ffffff", "00ff00"]);
