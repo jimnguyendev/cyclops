@@ -27,9 +27,11 @@ const b = await start(), c = await connect(b.url), megabytes = () => +execSync(`
 let bad = 0;
 for (const [name, script] of Object.entries(scripts)) {
   const p = await c.page("data:text/html,x"), rounds = async (n) => { while (n--) await p.run(`${script}; 1`); return megabytes(); };
-  const before = await rounds(80), after = await rounds(240), ok = after - before < 80;
+  // The system may keep what it was given back for a while. That ends somewhere, and a leak does not.
+  const sizes = [await rounds(80), await rounds(240)]; while (sizes.length < 5 && sizes.at(-1) - sizes.at(-2) >= 80) sizes.push(await rounds(240));
+  const ok = sizes.at(-1) - sizes.at(-2) < 80;
   if (!ok) bad++;
-  console.log(`${ok ? "ok  " : "BAD "} ${name}: ${before.toFixed(0)} MB, and ${after.toFixed(0)} MB after three times as much`);
+  console.log(`${ok ? "ok  " : "BAD "} ${name}: ${sizes.map((n) => n.toFixed(0)).join(", ")} MB, each after three times as much as the first`);
   await c.send("Target.closeTarget", { targetId: p.targetId });
 }
 // A page that threw away much and now does nothing gives it back to the system.
