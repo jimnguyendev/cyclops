@@ -41,6 +41,9 @@ pub struct Tls12 {
     pub out: std.bytes.Bytes
     /// The server has said that nothing more comes.
     pub is_over: bool
+    /// What is spoken inside, out of what was offered (ALPN). Empty if the server did not say.
+    pub protocol: str
+    priv offers: Vec<str>
     priv name: tls.ServerName
     priv roots: tls.TrustStore
     priv now: std.time.Timestamp
@@ -70,13 +73,13 @@ pub struct Tls12 {
 }
 
 /// Begins with the greeting. `random` is 80 bytes that nobody can guess.
-pub fn Tls12.new(name: tls.ServerName, roots: tls.TrustStore, random: [u8], now: std.time.Timestamp) -> Tls12 {
+pub fn Tls12.new(name: tls.ServerName, roots: tls.TrustStore, random: [u8], now: std.time.Timestamp, offers: Vec<str>) -> Tls12 {
     let secret: [u8; 48] = [0; 48]
     for i in 0..48u64 { secret[i] = random[32 + i] }
     // Below the order of every curve, so that it is good for each.
     secret[0] = secret[0] & 127
     let t = Tls12 {
-        out: std.bytes.Bytes.new(), is_over: false, name: name.clone(), roots: roots.clone(), now, await: .Hello, client: random[0..32].to_vec(), server: [], secret, suite: 0, is_extended: false
+        out: std.bytes.Bytes.new(), is_over: false, protocol: "", offers: offers.clone(), name: name.clone(), roots: roots.clone(), now, await: .Hello, client: random[0..32].to_vec(), server: [], secret, suite: 0, is_extended: false
         said: [], records: [], messages: [], leaf: [], key: .None, group: 0, point: [], wants_certificate: false, is_dead: false, master: [], reader: .None, next_reader: .None, writer: .None
     }
     let hello = t.hello()
@@ -136,7 +139,7 @@ priv fn Tls12.hello(t: Tls12) -> Vec<u8> {
     for s in SIGNATURES { add(mut schemes, s.to_u64(), 2) }
     extend(mut more, 13, schemes)
     let protocol: Vec<u8> = []
-    add_list(mut protocol, std.bytes.of_str("http/1.1"), 1)
+    for offer in t.offers { add_list(mut protocol, std.bytes.of_str(offer), 1) }
     let protocols: Vec<u8> = []
     add_list(mut protocols, protocol, 2)
     extend(mut more, 16, protocols)
@@ -322,7 +325,13 @@ priv fn Tls12.hear_hello(mut t: Tls12, mut r: Reader) fails { Refused } {
             match kind {
                 23 => t.is_extended = true,
                 0xff01 => if body != [0u8] { fail Refused { why: BROKEN } },
-                0 | 11 | 16 => {},
+                16 => {
+                    let list = Reader { bytes: body, at: 0 }
+                    let one = Reader { bytes: list.list(2)?, at: 0 }
+                    t.protocol = latin1(one.list(1)?)
+                    if !one.is_done() || !list.is_done() || !t.offers.contains(t.protocol) { fail Refused { why: BROKEN } }
+                },
+                0 | 11 => {},
                 // Nobody asked for anything else.
                 _ => fail Refused { why: BROKEN },
             }

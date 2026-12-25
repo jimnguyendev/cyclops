@@ -1,0 +1,216 @@
+namespace cyclops.net
+
+/// A frame as a server would write it.
+fn h2_frame(kind: u8, flags: u8, id: u64, body: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_h2(mut out, kind, flags, id, unhex(body).view_of())
+    out.into_vec()
+}
+
+/// A connection whose server has said hello.
+fn greeted() -> Http2 {
+    let h = Http2 {}
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let _ = try h.take(h2_frame(4, 0, 0, ""), mut at, mut out)
+    h
+}
+
+/// Asks for something. Answers the number of the request.
+fn request_on(mut h: Http2, place: u64, size: u64) -> u64 {
+    let out = std.bytes.Bytes.new()
+    h.open(place, [(":method", "GET")], std.Vec.filled(size, 7u8), mut out)
+}
+
+/// The news of these frames, one word each, and why the connection ends if it does.
+fn told(mut h: Http2, bytes: Vec<u8>) -> str {
+    let words: Vec<str> = []
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let got: Result<Option<News>, Broken> = try h.take(bytes, mut at, mut out)
+        match move got {
+            .Ok(.None) => break,
+            .Err(e) => {
+                words.push("broken ${e.code}")
+                break
+            },
+            .Ok(.Some(news)) => words.push(match move news {
+                .Head { place, status, headers, is_over } => "head ${place} ${status} ${headers.len()} ${is_over}",
+                .Data { place, bytes: body, is_over } => "data ${place} ${body.len()} ${is_over}",
+                .Reset { place, code } => "reset ${place} ${code}",
+                .Leaving { places, code } => "leaving ${places.len()} ${code}",
+            }),
+        }
+    }
+    std.text.join(words, ", ")
+}
+
+test "the first bytes of a connection" {
+    let out = std.bytes.Bytes.new()
+    http2_greeting(mut out)
+    let bytes = out.into_vec()
+    assert bytes.slice(0, 24) == std.bytes.of_str(GREETING)
+    assert bytes.slice(24, bytes.len()) == unhex("000012 04 00 00000000 0002 00000000 0004 00400000 0006 00040000 000004 08 00 00000000 00ff0001")
+}
+
+test "a request and its answer, cut anywhere" {
+    let answer = h2_frame(1, 4, 1, "88 5c 01 35")
+    answer.push_bytes(h2_frame(0, 1, 1, "68 65 6c 6c 6f"))
+    for cut in 0..answer.len() {
+        let h = greeted()
+        assert request_on(mut h, 9, 0) == 1
+        let out = std.bytes.Bytes.new()
+        let rest = answer.slice(0, cut)
+        let words: Vec<str> = []
+        for more in [answer.slice(cut, answer.len()), []] {
+            let at: u64 = 0
+            while h.take(rest, mut at, mut out)? is .Some(news) { words.push(match move news { .Head { headers, .. } => headers[0].1.clone(), .Data { bytes, .. } => latin1(bytes), _ => "?" }) }
+            rest = rest.slice(at, rest.len())
+            rest.push_bytes(more)
+        }
+        assert words == ["5", "hello"]
+        h.drop_lane(1, mut out)
+        assert out.is_empty()
+        assert h.may_rest()
+    }
+}
+
+test "headers go out without what is about the connection" {
+    let url = cyclops.url.parse("https://a.example/x?y")?
+    let got = request_headers("GET", url, [("Host", "evil"), ("Connection", "keep-alive"), ("X-Own", "Yes"), ("TE", "gzip"), ("te", "trailers"), ("Cookie", "a=1; b=2")])
+    assert got == [(":method", "GET"), (":scheme", "https"), (":authority", "a.example"), (":path", "/x?y"), ("x-own", "Yes"), ("te", "trailers"), ("cookie", "a=1"), ("cookie", "b=2")]
+}
+
+test "a long header goes in several frames" {
+    let h = greeted()
+    let out = std.bytes.Bytes.new()
+    let long = ""
+    for _ in 0..30_000 { long.push("{") }
+    let _ = h.open(0, [("x", long)], [], mut out)
+    let bytes = out.into_vec()
+    assert bytes.slice(0, 9) == unhex("004000 01 01 00000001")
+    let size = number_at(bytes, 9 + 16_384, 3)
+    assert bytes.slice(9 + 16_384 + 3, 9 + 16_384 + 9) == unhex("09 04 00000001")
+    assert bytes.len() == 18 + 16_384 + size
+}
+
+test "bodies take turns and keep to their windows" {
+    let h = greeted()
+    let _ = request_on(mut h, 10, 20_000)
+    let _ = request_on(mut h, 11, 70_000)
+    let out = std.bytes.Bytes.new()
+    let moved = h.pump(mut out)
+    assert moved.len() == 2
+    // All together no more than the first window, and the headers of the frames.
+    assert out.len() == 65_535 + 9 * 5
+    assert h.pump(mut out).is_empty()
+    // More for one is not more for all.
+    assert told(mut h, h2_frame(8, 0, 3, "00010000")) == ""
+    out.clear()
+    assert h.pump(mut out).is_empty()
+    assert told(mut h, h2_frame(8, 0, 0, "00010000")) == ""
+    assert h.pump(mut out) == [11u64]
+    assert out.len() == 20_000 + 70_000 - 65_535 + 9 * 2
+}
+
+test "a smaller window can leave less than nothing" {
+    let h = greeted()
+    let _ = request_on(mut h, 0, 100_000)
+    let out = std.bytes.Bytes.new()
+    let _ = h.pump(mut out)
+    assert told(mut h, h2_frame(8, 0, 0, "7fff0000")) == ""
+    assert told(mut h, h2_frame(4, 0, 0, "0004 00000010")) == ""
+    assert h.lanes[0].room == 16 - 65_535
+    out.clear()
+    assert h.pump(mut out).is_empty()
+    assert told(mut h, h2_frame(8, 0, 1, "00010000")) == ""
+    let _ = h.pump(mut out)
+    assert out.len() == 9 + 17
+    // Everything has room for so much, but not a request that has some already.
+    assert told(mut h, h2_frame(4, 0, 0, "0004 7fffffff")) == ""
+    let _ = request_on(mut h, 1, 5)
+    assert told(mut h, h2_frame(8, 0, 3, "00000001")) == "reset 1 3"
+}
+
+test "what comes late for a request that was given up" {
+    let h = greeted()
+    let out = std.bytes.Bytes.new()
+    let _ = request_on(mut h, 0, 0)
+    assert told(mut h, h2_frame(1, 4, 1, "88")) == "head 0 200 0 false"
+    h.drop_lane(1, mut out)
+    assert out.into_vec() == unhex("000004 03 00 00000001 00000008")
+    // Its headers still count for those that follow, and its body may be as long as we have allowed.
+    assert told(mut h, h2_frame(1, 4, 1, "40 01 61 01 62")) == ""
+    let _ = request_on(mut h, 1, 0)
+    assert told(mut h, h2_frame(1, 5, 3, "88 be")) == "head 1 200 1 true"
+    let block = std.bytes.Bytes.new()
+    put_h2(mut block, 0, 0, 1, std.Vec.filled(16_384, 1u8))
+    let one = block.into_vec()
+    for _ in 0..256 { assert told(mut h, one) == "" }
+    assert told(mut h, one) == "broken 5"
+}
+
+test "a server that leaves" {
+    let h = greeted()
+    for i in 0..4u64 { let _ = request_on(mut h, i, 0) }
+    assert told(mut h, h2_frame(7, 0, 0, "00000003 00000000")) == "leaving 2 0"
+    assert !h.has_room()
+    assert h.places() == [0u64, 1]
+    assert told(mut h, h2_frame(1, 5, 3, "88")) == "head 1 200 0 true"
+    assert !h.may_rest()
+}
+
+test "the server says how many" {
+    let h = greeted()
+    assert told(mut h, h2_frame(4, 0, 0, "0003 00000001")) == ""
+    assert h.has_room()
+    let _ = request_on(mut h, 0, 0)
+    assert !h.has_room()
+    assert told(mut h, h2_frame(4, 0, 0, "0003 ffffffff")) == ""
+    for i in 0..255u64 { let _ = request_on(mut h, i, 0) }
+    assert !h.has_room()
+}
+
+test "frames in a row that bring nothing" {
+    let h = greeted()
+    let _ = request_on(mut h, 0, 0)
+    let pings: Vec<u8> = []
+    for _ in 0..999 { pings.push_bytes(h2_frame(6, 0, 0, "0000000000000000")) }
+    assert told(mut h, pings) == ""
+    h.forgive()
+    assert told(mut h, pings) == ""
+    assert told(mut h, h2_frame(1, 4, 1, "88")) == "head 0 200 0 false"
+    assert told(mut h, pings) == ""
+    pings.push_bytes(pings.clone())
+    assert told(mut h, pings) == "broken 11"
+}
+
+test "headers that say what they must not" {
+    assert plain_headers([(":status", "200"), ("a", " b "), ("connection", "close"), ("set-cookie", "x=1"), ("set-cookie", "y=2")]) == Option.Some((200u64, [("a", "b"), ("set-cookie", "x=1"), ("set-cookie", "y=2")]))
+    for bad in [(":status", "20"), (":status", "2000"), (":status", "+20"), (":path", "/"), ("A", "b"), ("", "b"), ("a b", "c"), ("a", "b\r\nc: d"), ("a", "b\0")] { assert plain_headers([bad.clone()]) == .None }
+    assert plain_headers([("a", "b"), (":status", "200")]) == .None
+}
+
+test "bytes that nobody has thought of" {
+    // Nothing here may panic, whatever comes out.
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        let h = greeted()
+        for i in 0..3u64 { let _ = request_on(mut h, i, 10) }
+        let bytes: Vec<u8> = []
+        for _ in 0..6 {
+            let body: Vec<u8> = []
+            seed = (seed * 48_271) % 2_147_483_647
+            for _ in 0..seed % 24 {
+                seed = (seed * 48_271) % 2_147_483_647
+                body.push(((seed >> 7) & 255).to_u8())
+            }
+            seed = (seed * 48_271) % 2_147_483_647
+            let block = std.bytes.Bytes.new()
+            put_h2(mut block, ((seed >> 4) % 11).to_u8(), ((seed >> 9) % 64).to_u8(), (seed >> 16) % 8, body)
+            bytes.push_bytes(block.view_of())
+        }
+        let _ = told(mut h, bytes)
+    }
+}

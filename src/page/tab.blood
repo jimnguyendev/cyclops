@@ -172,7 +172,7 @@ pub enum Notice {
     Reply { ticket: u64, text: str }
     Binding { name: str, payload: str }
     Sent { id: str, number: u64, url: str, method: str, headers: Vec<(str, str)>, body: Vec<u8>, kind: str, before: Option<Before> }
-    Got { id: str, number: u64, url: str, status: u64, reason: str, headers: Vec<(str, str)>, kind: str, is_kept: bool }
+    Got { id: str, number: u64, url: str, status: u64, reason: str, headers: Vec<(str, str)>, kind: str, is_kept: bool, protocol: str }
     Chunk { id: str, size: u64 }
     Done { id: str, size: u64 }
     Failed { id: str, why: str, kind: str, is_canceled: bool }
@@ -220,7 +220,7 @@ pub enum Notice {
 }
 
 /// The answer that led to another address.
-pub struct Before { pub status: u64, pub reason: str, pub headers: Vec<(str, str)>, pub url: str }
+pub struct Before { pub status: u64, pub reason: str, pub headers: Vec<(str, str)>, pub url: str, pub protocol: str }
 
 priv const QUIET_MS: f64 = 500.0
 
@@ -920,7 +920,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
             return true
         }
     }
-    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false, is_kept: false, is_opaque: held.request.is_opaque } })
+    tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .Head { status, reason: reason.clone(), headers: lower, url, is_redirected: false, is_kept: false, is_opaque: held.request.is_opaque, protocol: "http/1.1" } })
     tab.take(mut shared, cyclops.net.Event { owner: tab.id, id: held.request.id, kind: .End { body: move body, packed: .None, place: "" } })
     true
 }
@@ -962,7 +962,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
     let name = tab.name_of(key)
     let kind = tab.kind_of(key)
     match move event.kind {
-        .Redirected { status, reason, headers, url, to, method } => {
+        .Redirected { status, reason, headers, url, to, method, protocol } => {
             if is_page && tab.arrival is .Some(_) {
                 let a = tab.arrival.take()
                 if move a is .Some(x) {
@@ -970,10 +970,10 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
                     tab.arrival = .Some(move x)
                 }
             }
-            tab.tell(.Sent { id: name, number: key / KEYS, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url }) })
+            tab.tell(.Sent { id: name, number: key / KEYS, url: to.to_text(), method, headers: [], body: [], kind: kind.clone(), before: .Some(Before { status, reason, headers, url, protocol }) })
         },
-        .Head { status, reason, headers, url, is_redirected, is_kept, is_opaque } => {
-            tab.tell(.Got { id: name, number: key / KEYS, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept })
+        .Head { status, reason, headers, url, is_redirected, is_kept, is_opaque, protocol } => {
+            tab.tell(.Got { id: name, number: key / KEYS, url: url.clone(), status, reason: reason.clone(), headers: headers.clone(), kind: kind.clone(), is_kept, protocol })
             if is_page {
                 let a = tab.arrival.take()
                 if move a is .Some(x) {

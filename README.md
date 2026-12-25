@@ -152,7 +152,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 
 ## What does not work
 
-- HTTP/2 and HTTP/3, and servers that only know ciphers from before AES-GCM.
+- HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
 - In screenshots, AVIF images and filters. In a PDF, headers, footers and `@page` rules.

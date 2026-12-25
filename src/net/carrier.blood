@@ -1,0 +1,206 @@
+/// HTTP/2 in the network: one connection that carries the requests of many.
+///
+/// Such a connection has the phase `Carry` and no request of its own. Each request that goes over it
+/// has a `Conn` as well, with `Stream` for a wire, so that everything about answers is the same for
+/// both versions: redirects, cookies, permissions, what is kept. Only what comes and goes on the wire
+/// is different, and that is in `http2.blood`.
+namespace cyclops.net
+
+/// So often a request that a server has not looked at goes out again.
+priv const MOST_TRIES: u64 = 3
+
+/// The connection to an origin that takes more requests, also if there is no room right now.
+fn Network.carrier_to(n: Network, origin: str, way: Way) -> Option<u64> {
+    for i in 0..n.conns.len() { if n.conns[i].phase == Phase.Carry && n.conns[i].origin == origin && n.conns[i].way.key == way.key && !n.conns[i].http2.is_over() { return .Some(i) } }
+    .None
+}
+
+/// The connection that carries this request.
+fn Network.carrier_of(n: Network, i: u64) -> Option<u64> {
+    for k in 0..n.conns.len() { if n.conns[k].phase == Phase.Carry && n.conns[k].token == n.conns[i].carrier { return .Some(k) } }
+    .None
+}
+
+/// Whether somebody is already on the way to an origin, so that it is better to wait. Only for those
+/// that were known to speak HTTP/2 a moment ago.
+fn Network.is_expected(n: Network, origin: str, way: Way) -> bool {
+    let is_new = n.commons.with_mutex { mut c => c.new_servers.contains(origin) }
+    if !is_new { return false }
+    for i in 0..n.conns.len() { if n.conns[i].origin == origin && n.conns[i].way.key == way.key && n.is_dialing(i) { return true } }
+    false
+}
+
+/// Whether a request still waits for its connection, so that it can take another one.
+priv fn Network.is_dialing(n: Network, i: u64) -> bool {
+    let is_early = match n.wires[i] { .Connecting(_) | .Shaking(_) | .Asking { .. } => true, .Older { fd: _, talk } => !talk.is_open(), _ => false }
+    is_early && if n.conns[i].request is .Some(r) { !r.is_socket } else { false }
+}
+
+/// What the server is offered. A WebSocket needs a connection of its own, and so HTTP/1.1.
+fn Network.offers(n: Network, i: u64) -> Vec<str> {
+    let is_socket = if n.conns[i].request is .Some(r) { r.is_socket } else { false }
+    let is_plain = n.commons.with_mutex { mut c => c.plain_servers.contains(n.conns[i].origin) }
+    if is_socket || is_plain { ["http/1.1"] } else { ["h2", "http/1.1"] }
+}
+
+/// The greetings are over, and the server has chosen a protocol.
+fn Network.settle(mut n: Network, i: u64, protocol: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let origin = n.conns[i].origin.clone()
+    if protocol != "h2" {
+        // If it was offered, this server does not speak it any more.
+        if n.offers(i).len() > 1 { n.commons.with_mutex { mut c => { let _ = c.new_servers.remove(origin) } } }
+        return
+    }
+    n.commons.with_mutex { mut c => c.new_servers.insert(origin.clone()) }
+    let way = n.conns[i].way.clone()
+    let waiting: Vec<(Request, u64)> = []
+    if n.conns[i].request.take() is .Some(r) { waiting.push((move r, n.conns[i].hops)) }
+    let k = i
+    if n.carrier_to(origin, way) is .Some(faster) {
+        n.hang_up(i)
+        k = faster
+    } else {
+        n.conns[i].phase = .Carry
+        n.conns[i].deadline = 0
+        // It was written for HTTP/1.1, and nothing of it has gone out.
+        n.conns[i].out.clear()
+        n.conns[i].sent = 0
+        http2_greeting(mut n.conns[i].out)
+    }
+    // Nobody knew, so others may have set out as well. One connection is enough.
+    for m in 0..n.conns.len() {
+        if m == k || n.conns[m].origin != origin || n.conns[m].way.key != way.key || !n.is_dialing(m) { continue }
+        if n.conns[m].request.take() is .Some(r) { waiting.push((move r, n.conns[m].hops)) }
+        n.hang_up(m)
+    }
+    for (r, hops) in move waiting { if n.conns[k].http2.has_room() { n.ride(k, move r, hops) } else { n.queue.push((move r, hops)) } }
+    if k != i { n.step(k) }
+}
+
+/// Puts a request on a connection that carries many.
+fn Network.ride(mut n: Network, k: u64, move r: Request, hops: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let i = n.free_place()
+    n.conns[i] = Conn { token: n.next, carrier: n.conns[k].token, hops }
+    n.next += 1
+    n.set_wire(i, .Stream)
+    n.conns[k].deadline = 0
+    n.begin(i, move r)
+}
+
+/// Writes a request to the connection that carries it.
+fn Network.board(mut n: Network, i: u64, headers: Vec<(str, str)>, body: Vec<u8>) {
+    let k = n.carrier_of(i) ?? return
+    n.conns[i].stream = n.conns[k].http2.open(i, headers, body, mut n.conns[k].out)
+    n.conns[i].began = n.conns[k].heard
+}
+
+/// A request is over, or nobody wants it any more.
+fn Network.leave(mut n: Network, i: u64) needs { std.sys.Poll } {
+    let k = n.carrier_of(i) ?? return
+    n.conns[k].http2.drop_lane(n.conns[i].stream, mut n.conns[k].out)
+    n.watch(k)
+}
+
+/// Fills the wire again with what the requests have to send. Answers whether there was something.
+fn Network.pump(mut n: Network, k: u64) -> bool needs { std.sys.Clock } {
+    if !n.conns[k].out.is_empty() { return false }
+    let moved = n.conns[k].http2.pump(mut n.conns[k].out)
+    for i in moved { n.conns[i].deadline = std.sys.Clock.now() + TIMEOUT_NS }
+    !moved.is_empty()
+}
+
+/// Reads what came over a connection that carries many.
+fn Network.read_carried(mut n: Network, k: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let token = n.conns[k].token
+    let now = std.sys.Clock.now()
+    // So many frames for nothing are a flood within seconds, and a sign of life within hours.
+    if now > n.conns[k].forgiven + 10_000_000_000 {
+        n.conns[k].http2.forgive()
+        n.conns[k].forgiven = now
+    }
+    let input = std.mem.take(mut n.conns[k].input)
+    let at: u64 = 0
+    loop {
+        let got: Result<Option<News>, Broken> = try n.conns[k].http2.take(input, mut at, mut n.conns[k].out)
+        match move got {
+            .Ok(.None) => break,
+            .Ok(.Some(news)) => n.hear(k, move news),
+            .Err(e) => {
+                http2_farewell(e.code, mut n.conns[k].out)
+                let _ = n.move_bytes(k)
+                return n.sink(k, e.why)
+            },
+        }
+        if n.conns[k].token != token { return }
+    }
+    input.consume(at)
+    n.conns[k].input = input
+}
+
+/// Does what the news say to the request that they are about.
+priv fn Network.hear(mut n: Network, k: u64, move news: News)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    match move news {
+        .Head { place, status, headers, is_over } => {
+            n.conns[k].is_used = true
+            if n.heard_head(place, status, "", headers, false) { n.read_body(place, is_over) }
+        },
+        .Data { place, bytes, is_over } => {
+            n.conns[place].input = bytes
+            n.read_body(place, is_over)
+        },
+        .Reset { place, code } => {
+            if code == WANTS_OLDER { n.go_back(k) }
+            if code == REFUSED || code == WANTS_OLDER { n.try_again(place) } else { n.lose(place, "net::ERR_HTTP2_PROTOCOL_ERROR") }
+        },
+        .Leaving { places, code } => {
+            if code == WANTS_OLDER { n.go_back(k) }
+            for place in places { n.try_again(place) }
+        },
+    }
+}
+
+/// The server wants what it sends back in HTTP/1.1, and so all that follows.
+priv fn Network.go_back(mut n: Network, k: u64) {
+    n.conns[k].http2.leave_soon()
+    let _ = n.commons.with_mutex { mut c => c.plain_servers.insert(n.conns[k].origin.clone()) }
+}
+
+/// Sends a request again that the server has certainly not looked at.
+priv fn Network.try_again(mut n: Network, i: u64)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let hops = n.conns[i].hops
+    let request = n.conns[i].request.take()
+    n.hang_up(i)
+    let .Some(r) = move request else { return }
+    r.tries += 1
+    if r.tries > MOST_TRIES { return n.tell(r, .Fail("net::ERR_HTTP2_SERVER_REFUSED_STREAM")) }
+    n.start_hop(move r, hops)
+}
+
+/// The connection is gone, and everything that it carried is lost.
+fn Network.sink(mut n: Network, k: u64, why: str)
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let token = n.conns[k].token
+    let places = n.conns[k].http2.places()
+    // As with HTTP/1.1: if a kept connection says nothing at all, it was too old.
+    for i in places { n.conns[i].is_used = n.conns[k].is_used && n.conns[i].began == n.conns[k].heard }
+    n.hang_up(k)
+    for i in places { if n.conns[i].carrier == token { n.lose(i, why) } }
+}
+
+/// Looks after connections that carry nothing at the moment.
+fn Network.tidy(mut n: Network) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for k in 0..n.conns.len() {
+        if n.conns[k].phase != Phase.Carry || !n.conns[k].http2.is_empty() { continue }
+        if n.conns[k].http2.is_over() && n.conns[k].out.is_empty() { n.hang_up(k) } else if n.conns[k].deadline == 0 { n.conns[k].deadline = std.sys.Clock.now() + IDLE_NS }
+    }
+}
+
+/// A request has waited in vain. If nothing at all came in that time, nobody should follow it.
+fn Network.suspect(mut n: Network, i: u64, now: u64) {
+    let k = n.carrier_of(i) ?? return
+    if n.conns[k].heard_at + TIMEOUT_NS <= now { n.conns[k].http2.leave_soon() }
+}

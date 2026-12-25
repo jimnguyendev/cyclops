@@ -91,7 +91,7 @@ fn Network.answer_from_cache(mut n: Network, mut r: Request, hops: u64) -> bool 
         return false
     }
     let plain = unpack(kept.body.bytes, kept.body.how) ?? return false
-    n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true, is_opaque: r.is_opaque })
+    n.tell(r, .Head { status: 200, reason: "OK", headers: kept.headers.clone(), url: r.url.to_text(), is_redirected: hops > 0, is_kept: true, is_opaque: r.is_opaque, protocol: "http/1.1" })
     n.tell(r, .End { body: plain, packed: if kept.body.how.is_empty() { .None } else { .Some(kept.body) }, place: path.clone() })
     true
 }

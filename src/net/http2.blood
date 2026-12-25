@@ -1,0 +1,462 @@
+/// HTTP/2 (RFC 9113): many requests at once over one connection.
+///
+/// Everything goes in frames of at most 16 KB. Each has the number of a request in front, so that the
+/// pieces of many answers can lie between each other. This file reads and writes the frames of one
+/// connection and touches no socket: `take` gets what came and answers what it means, and what is to
+/// be sent goes into `out`. `carrier.blood` joins it to the requests of the network.
+///
+/// The server may be hostile. So all that it can make us remember has a limit, and so has the number
+/// of frames that bring nothing (`quiet`), for which a server pays far less than we do.
+namespace cyclops.net
+
+/// One request and its answer.
+priv struct Lane {
+    id: u64
+    /// Where the network keeps the request.
+    place: u64
+    /// How much of the body may go before the server says more. Below 0 if it has changed its mind.
+    room: i64
+    /// How much of the answer may come.
+    credit: u64 = LANE_WINDOW
+    body: Vec<u8>
+    sent: u64 = 0
+    is_sent: bool
+    has_head: bool = false
+    /// The server has said all.
+    is_answered: bool = false
+}
+
+/// What a frame means for the requests. After `Reset`, and for those in `Leaving`, nothing more comes.
+pub enum News {
+    Head { place: u64, status: u64, headers: Vec<(str, str)>, is_over: bool }
+    Data { place: u64, bytes: Vec<u8>, is_over: bool }
+    Reset { place: u64, code: u64 }
+    /// The server takes no more requests, and has not looked at these.
+    Leaving { places: Vec<u64>, code: u64 }
+}
+
+pub struct Http2 {
+    priv lanes: Vec<Lane> = []
+    priv reader: Lines = Lines {}
+    priv writer: Lines = Lines {}
+    /// The number of the next request. Ours are odd.
+    priv next: u64 = 1
+    /// What the server allows: requests at once, how much of a body, and of all of them together.
+    priv most: u64 = 100
+    priv first_room: i64 = FIRST_WINDOW
+    priv room: i64 = FIRST_WINDOW
+    /// How much may come on all lanes together.
+    priv credit: u64 = WHOLE_WINDOW
+    /// What may still come for requests that were given up, because the server did not know yet.
+    priv late: u64 = 0
+    /// Headers that go on in the next frame: for whom, whether they are all, and in how many pieces.
+    priv block: Vec<u8> = []
+    priv block_of: u64 = 0
+    priv is_last_block: bool = false
+    priv pieces: u64 = 0
+    priv is_greeted: bool = false
+    priv is_leaving: bool = false
+    /// Whose turn it is to send.
+    priv turn: u64 = 0
+    /// Frames that brought nothing since the last one that did.
+    priv quiet: u64 = 0
+}
+
+pub const GREETING: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+/// The largest frame that nobody has to agree to.
+priv const MOST_FRAME: u64 = 16_384
+/// What the other side may send before it hears from us, unless something else was said.
+priv const FIRST_WINDOW: i64 = 65_535
+priv const LARGEST_WINDOW: i64 = 2_147_483_647
+/// What we say. Everything is taken in at once, so this decides only how fast a long way can be: 4 MB
+/// for each round trip and answer.
+priv const LANE_WINDOW: u64 = 4_194_304
+priv const WHOLE_WINDOW: u64 = 16_777_216
+/// Requests at once, however many the server would take.
+priv const MOST_LANES: u64 = 256
+/// Pieces of one header block. The smallest servers fill theirs.
+priv const MOST_PIECES: u64 = 128
+/// Frames in a row that bring nothing.
+priv const MOST_QUIET: u64 = 1000
+/// Bytes that wait to be sent. A server that asks and does not listen gets no answers any more.
+priv const MOST_WAITING: u64 = 4_194_304
+/// As much of the bodies is put in frames at once.
+priv const PORTION: u64 = 262_144
+
+/// Reasons to end a request, or all of them (RFC 9113, section 7).
+pub const REFUSED: u64 = 7
+pub const WANTS_OLDER: u64 = 13
+priv const CANCEL: u64 = 8
+
+priv fn wrong() -> Broken { Broken { code: 1, why: "net::ERR_HTTP2_PROTOCOL_ERROR" } }
+priv fn wrong_size() -> Broken { Broken { code: 6, why: "net::ERR_HTTP2_FRAME_SIZE_ERROR" } }
+priv fn wrong_flow() -> Broken { Broken { code: 3, why: "net::ERR_HTTP2_FLOW_CONTROL_ERROR" } }
+priv fn too_much() -> Broken { Broken { code: 11, why: "net::ERR_HTTP2_PROTOCOL_ERROR" } }
+
+/// The first thing that is said on a new connection.
+pub fn http2_greeting(mut out: std.bytes.Bytes) {
+    out.push_str(GREETING)
+    let wishes = std.bytes.Bytes.new()
+    // Nothing that nobody asked for (2), and the limits for one answer (4) and its headers (6).
+    for (key, value) in [(2u16, 0u64), (4, LANE_WINDOW), (6, MOST_HEADERS)] {
+        wishes.push_u16_be(key)
+        wishes.push_u32_be(value.to_u32())
+    }
+    put_h2(mut out, 4, 0, 0, wishes.view_of())
+    put_word(mut out, 8, 0, WHOLE_WINDOW - FIRST_WINDOW.to_u64())
+}
+
+priv fn put_h2(mut out: std.bytes.Bytes, kind: u8, flags: u8, id: u64, body: [u8]) {
+    out.push_u24_be(body.len.to_u32())
+    out.push_byte(kind)
+    out.push_byte(flags)
+    out.push_u32_be(id.to_u32())
+    out.push_bytes(body)
+}
+/// The frames that hold one number: `RST_STREAM` is 3, `WINDOW_UPDATE` is 8.
+priv fn put_word(mut out: std.bytes.Bytes, kind: u8, id: u64, n: u64) {
+    out.push_u24_be(4)
+    out.push_byte(kind)
+    out.push_byte(0)
+    out.push_u32_be(id.to_u32())
+    out.push_u32_be(n.to_u32())
+}
+
+/// Says why this is the end.
+pub fn http2_farewell(code: u64, mut out: std.bytes.Bytes) {
+    let body = std.bytes.Bytes.new()
+    // The server has started nothing that we would have handled.
+    body.push_u32_be(0)
+    body.push_u32_be(code.to_u32())
+    put_h2(mut out, 7, 0, 0, body.view_of())
+}
+
+// Requests
+
+pub fn Http2.is_empty(h: Http2) -> bool { h.lanes.is_empty() }
+pub fn Http2.places(h: Http2) -> Vec<u64> { [l.place for l in h.lanes] }
+/// Whether the server takes no more requests here.
+pub fn Http2.is_over(h: Http2) -> bool { h.is_leaving }
+pub fn Http2.leave_soon(mut h: Http2) { h.is_leaving = true }
+/// Whether it takes none at all for now, not even one.
+pub fn Http2.is_shut(h: Http2) -> bool { h.most == 0 }
+pub fn Http2.has_room(h: Http2) -> bool { !h.is_leaving && h.lanes.len() < std.num.min(h.most, MOST_LANES) }
+/// Whether nothing is under way, so that somebody else can go on from here.
+pub fn Http2.may_rest(h: Http2) -> bool { h.lanes.is_empty() && h.block_of == 0 && !h.is_leaving && h.most > 0 }
+/// Time has passed, and what came before does not count any more.
+pub fn Http2.forgive(mut h: Http2) { h.quiet = 0 }
+
+/// Sends a request, except for its body. `headers` begins with the four about the address. Answers its number.
+pub fn Http2.open(mut h: Http2, place: u64, headers: Vec<(str, str)>, body: Vec<u8>, mut out: std.bytes.Bytes) -> u64 {
+    let id = h.next
+    h.next += 2
+    if h.next > 0x7fff_fff0 { h.is_leaving = true }
+    let block = h.writer.write(headers)
+    let at: u64 = 0
+    loop {
+        let end = std.num.min(at + MOST_FRAME, block.len())
+        let flags: u8 = (if at == 0 && body.is_empty() { 1 } else { 0 }) | (if end == block.len() { 4 } else { 0 })
+        put_h2(mut out, if at == 0 { 1 } else { 9 }, flags, id, block.view_of()[at..end])
+        at = end
+        if at >= block.len() { break }
+    }
+    h.lanes.push(Lane { id, place, room: h.first_room, is_sent: body.is_empty(), body: body.clone() })
+    id
+}
+
+/// Puts as much of the bodies in frames as may go, a frame of each in turn. Answers whose.
+pub fn Http2.pump(mut h: Http2, mut out: std.bytes.Bytes) -> Vec<u64> {
+    let moved: Vec<u64> = []
+    let idle: u64 = 0
+    while idle < h.lanes.len() && out.len() < PORTION && h.room > 0 {
+        h.turn = (h.turn + 1) % h.lanes.len()
+        let k = h.turn
+        if h.lanes[k].is_sent || h.lanes[k].room <= 0 {
+            idle += 1
+            continue
+        }
+        idle = 0
+        let from = h.lanes[k].sent
+        let most = std.num.min(std.num.min(h.room, h.lanes[k].room).to_u64(), MOST_FRAME)
+        let end = std.num.min(from + most, h.lanes[k].body.len())
+        h.lanes[k].is_sent = end == h.lanes[k].body.len()
+        put_h2(mut out, 0, if h.lanes[k].is_sent { 1 } else { 0 }, h.lanes[k].id, h.lanes[k].body.view_of()[from..end])
+        h.lanes[k].sent = end
+        h.lanes[k].room -= (end - from).to_i64()
+        h.room -= (end - from).to_i64()
+        if h.lanes[k].is_sent { h.lanes[k].body = [] }
+        if !moved.contains(h.lanes[k].place) { moved.push(h.lanes[k].place) }
+        // A server that lets us go on may say so as often as it likes.
+        h.quiet = 0
+    }
+    moved
+}
+
+/// Nobody waits for this answer any more. If it is not done, the server is told.
+pub fn Http2.drop_lane(mut h: Http2, id: u64, mut out: std.bytes.Bytes) {
+    let k = h.lane(id) ?? return
+    if h.lanes[k].is_answered && h.lanes[k].is_sent { let _ = h.lanes.try_remove(k) } else { h.give_up(k, CANCEL, mut out) }
+}
+
+priv fn Http2.lane(h: Http2, id: u64) -> Option<u64> {
+    for i in 0..h.lanes.len() { if h.lanes[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Http2.give_up(mut h: Http2, k: u64, code: u64, mut out: std.bytes.Bytes) {
+    put_word(mut out, 3, h.lanes[k].id, code)
+    if !h.lanes[k].is_answered { h.late += h.lanes[k].credit }
+    let _ = h.lanes.try_remove(k)
+}
+
+/// Ends one request because of what the server said about it. The others go on.
+priv fn Http2.fail_lane(mut h: Http2, k: u64, code: u64, mut out: std.bytes.Bytes) -> News {
+    let place = h.lanes[k].place
+    h.give_up(k, code, mut out)
+    .Reset { place, code }
+}
+
+// What comes
+
+/// Reads frames from `at` on until one of them means something, or until there is no whole one left.
+pub fn Http2.take(mut h: Http2, input: [u8], mut at: u64, mut out: std.bytes.Bytes) -> Option<News> fails { Broken } {
+    while input.len - at >= 9 {
+        let size = number_at(input, at, 3)
+        // Whoever speaks another protocol is found out here.
+        if !h.is_greeted && (input[at + 3] != 4 || input[at + 4] & 1 != 0) { fail wrong() }
+        if size > MOST_FRAME { fail wrong_size() }
+        if input.len - at < 9 + size { break }
+        let kind = input[at + 3]
+        let flags = input[at + 4]
+        let id = number_at(input, at + 5, 4) & 0x7fff_ffff
+        let body = input[at + 9..at + 9 + size]
+        at += 9 + size
+        if h.block_of != 0 && (kind != 9 || id != h.block_of) { fail wrong() }
+        h.quiet += 1
+        if h.quiet > MOST_QUIET { fail too_much() }
+        let news = h.frame(kind, flags, id, body, mut out)?
+        if news is .Some(_) { return news }
+    }
+    .None
+}
+
+priv fn number_at(bytes: [u8], at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..at + size { n = n * 256 + bytes[i].to_u64() }
+    n
+}
+
+priv fn Http2.frame(mut h: Http2, kind: u8, flags: u8, id: u64, body: [u8], mut out: std.bytes.Bytes) -> Option<News> fails { Broken } {
+    let is_about_all = kind is 4 | 6 | 7
+    if is_about_all && id != 0 { fail wrong() }
+    // Every other number is one that we have given out. The even ones would be the server's.
+    if !is_about_all && kind < 10 && !(kind == 8 && id == 0) && kind != 2 && (id % 2 == 0 || id >= h.next) { fail wrong() }
+    match kind {
+        0 => return h.hear_data(flags, id, body, mut out)?,
+        1 => {
+            let (from, to) = inside(flags, body, flags & 32 != 0)?
+            h.block = body[from..to].to_vec()
+            h.block_of = id
+            h.is_last_block = flags & 1 != 0
+            h.pieces = 0
+            if flags & 4 != 0 { return h.hear_headers(mut out)? }
+        },
+        9 => {
+            if h.block_of == 0 { fail wrong() }
+            h.pieces += 1
+            if h.pieces > MOST_PIECES || h.block.len() + body.len > MOST_HEADERS { fail Broken { code: 11, why: "net::ERR_RESPONSE_HEADERS_TOO_BIG" } }
+            h.block.push_bytes(body)
+            if flags & 4 != 0 { return h.hear_headers(mut out)? }
+        },
+        // Who should come first. That is for us to say.
+        2 => if body.len != 5 { fail wrong_size() },
+        3 => {
+            if body.len != 4 { fail wrong_size() }
+            let k = h.lane(id) ?? return .None
+            let place = h.lanes[k].place
+            let _ = h.lanes.try_remove(k)
+            return .Some(.Reset { place, code: number_at(body, 0, 4) })
+        },
+        4 => h.hear_wishes(flags, body, mut out)?,
+        // Nobody asked for a push, and we have said that we want none.
+        5 => fail wrong(),
+        6 => {
+            if body.len != 8 { fail wrong_size() }
+            if flags & 1 == 0 {
+                if out.len() > MOST_WAITING { fail too_much() }
+                put_h2(mut out, 6, 1, 0, body)
+            }
+        },
+        7 => {
+            if body.len < 8 { fail wrong_size() }
+            h.is_leaving = true
+            let last = number_at(body, 0, 4) & 0x7fff_ffff
+            let places = [l.place for l in h.lanes if l.id > last]
+            h.lanes.retain { l => l.id <= last }
+            return .Some(.Leaving { places, code: number_at(body, 4, 4) })
+        },
+        8 => {
+            if body.len != 4 { fail wrong_size() }
+            let more = (number_at(body, 0, 4) & 0x7fff_ffff).to_i64()
+            if id == 0 {
+                if more == 0 { fail wrong() }
+                if h.room + more > LARGEST_WINDOW { fail wrong_flow() }
+                h.room += more
+                return .None
+            }
+            let k = h.lane(id) ?? return .None
+            if more == 0 { return .Some(h.fail_lane(k, 1, mut out)) }
+            if h.lanes[k].room + more > LARGEST_WINDOW { return .Some(h.fail_lane(k, 3, mut out)) }
+            h.lanes[k].room += more
+        },
+        // Something newer than this file.
+        _ => {},
+    }
+    .None
+}
+
+/// Where the contents lie in a frame that may be longer than it has to be. `has_order` is for five
+/// bytes about who should come first.
+priv fn inside(flags: u8, body: [u8], has_order: bool) -> (u64, u64) fails { Broken } {
+    let from: u64 = if has_order { 5 } else { 0 }
+    let to = body.len
+    if flags & 8 != 0 {
+        if body.len == 0 { fail wrong_size() }
+        from += 1
+        if from + body[0].to_u64() > to { fail wrong() }
+        to -= body[0].to_u64()
+    }
+    if from > to { fail wrong_size() }
+    (from, to)
+}
+
+priv fn Http2.hear_data(mut h: Http2, flags: u8, id: u64, body: [u8], mut out: std.bytes.Bytes) -> Option<News> fails { Broken } {
+    let (from, to) = inside(flags, body, false)?
+    // What only fills a frame counts as well. There is always half a window left, which is more than any
+    // frame, so nobody can take more than was given.
+    h.credit -= body.len
+    if h.credit < WHOLE_WINDOW / 2 {
+        put_word(mut out, 8, 0, WHOLE_WINDOW - h.credit)
+        h.credit = WHOLE_WINDOW
+    }
+    let is_over = flags & 1 != 0
+    let k = h.lane(id) ?? {
+        // It was on its way when we gave up. More than that is no accident.
+        if body.len > h.late { fail Broken { code: 5, why: "net::ERR_HTTP2_PROTOCOL_ERROR" } }
+        h.late -= body.len
+        if to > from { h.quiet = 0 }
+        return .None
+    }
+    if h.lanes[k].is_answered || !h.lanes[k].has_head { return .Some(h.fail_lane(k, 1, mut out)) }
+    h.lanes[k].credit -= body.len
+    h.lanes[k].is_answered = is_over
+    if !is_over && h.lanes[k].credit < LANE_WINDOW / 2 {
+        put_word(mut out, 8, id, LANE_WINDOW - h.lanes[k].credit)
+        h.lanes[k].credit = LANE_WINDOW
+    }
+    if from == to && !is_over { return .None }
+    h.quiet = 0
+    .Some(.Data { place: h.lanes[k].place, bytes: body[from..to].to_vec(), is_over })
+}
+
+/// The headers of an answer are all there, or those that may come after its body.
+priv fn Http2.hear_headers(mut h: Http2, mut out: std.bytes.Bytes) -> Option<News> fails { Broken } {
+    let id = h.block_of
+    let is_over = h.is_last_block
+    h.block_of = 0
+    // Also for nobody: the next block may count on it.
+    let block = std.mem.take(mut h.block)
+    let all = h.reader.read(block)?
+    let k = h.lane(id) ?? return .None
+    if h.lanes[k].is_answered { return .Some(h.fail_lane(k, 5, mut out)) }
+    let is_first = !h.lanes[k].has_head
+    let (status, headers) = plain_headers(all) ?? return .Some(h.fail_lane(k, 1, mut out))
+    if !is_first {
+        // Who sends headers after the body has nothing more to say, and nobody here reads them.
+        if !is_over || status != 0 { return .Some(h.fail_lane(k, 1, mut out)) }
+        h.lanes[k].is_answered = true
+        h.quiet = 0
+        return .Some(.Data { place: h.lanes[k].place, bytes: [], is_over })
+    }
+    // Hints before the real answer. HTTP/2 has no use for 101.
+    if status >= 100 && status < 200 && status != 101 && !is_over { return .None }
+    if status < 200 || status > 999 { return .Some(h.fail_lane(k, 1, mut out)) }
+    h.lanes[k].has_head = true
+    h.lanes[k].is_answered = is_over
+    h.quiet = 0
+    .Some(.Head { place: h.lanes[k].place, status, headers, is_over })
+}
+
+/// The status, or 0 if there is none, and the headers as HTTP/1.1 would have brought them. `None` if
+/// there is something that could mean more to somebody else than to us.
+fn plain_headers(all: Vec<(str, str)>) -> Option<(u64, Vec<(str, str)>)> {
+    let status: u64 = 0
+    let out: Vec<(str, str)> = []
+    for l in all {
+        if l.0 == ":status" {
+            if status != 0 || !out.is_empty() || l.1.len() != 3 { return .None }
+            for i in 0..3u64 { if l.1.byte(i) < '0' || l.1.byte(i) > '9' { return .None } }
+            status = std.num.parse_u64(l.1) ?? 0
+            continue
+        }
+        if !is_clean(l) { return .None }
+        for i in 0..l.0.len() { if l.0.byte(i) >= 'A' && l.0.byte(i) <= 'Z' { return .None } }
+        // These are about the connection. They do not belong here, but some servers send them anyway.
+        if is_about_wire(l.0) { continue }
+        out.push((l.0.clone(), l.1.trim().clone()))
+    }
+    .Some((status, out))
+}
+
+/// Headers that HTTP/2 has no use for, because its frames say the same.
+fn is_about_wire(name: str) -> bool { name is "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" }
+
+/// What the server allows, and how it wants things.
+priv fn Http2.hear_wishes(mut h: Http2, flags: u8, body: [u8], mut out: std.bytes.Bytes) fails { Broken } {
+    if flags & 1 != 0 {
+        if body.len != 0 { fail wrong_size() }
+        return
+    }
+    if body.len % 6 != 0 { fail wrong_size() }
+    if out.len() > MOST_WAITING { fail too_much() }
+    h.is_greeted = true
+    let first = h.first_room
+    let at: u64 = 0
+    while at < body.len {
+        let value = number_at(body, at + 2, 4)
+        match number_at(body, at, 2) {
+            1 => h.writer.limit(value),
+            2 => if value != 0 { fail wrong() },
+            3 => h.most = value,
+            4 => {
+                if value.to_i64() > LARGEST_WINDOW { fail wrong_flow() }
+                first = value.to_i64()
+            },
+            // We never send more than the least.
+            5 => if value < MOST_FRAME || value > 16_777_215 { fail wrong() },
+            _ => {},
+        }
+        at += 6
+    }
+    // It counts for the requests that are under way as well, which can leave them with less than nothing.
+    if first != h.first_room {
+        for i in 0..h.lanes.len() {
+            h.lanes[i].room += first - h.first_room
+            if h.lanes[i].room > LARGEST_WINDOW { fail wrong_flow() }
+        }
+        h.first_room = first
+    }
+    put_h2(mut out, 4, 1, 0, [])
+}
+
+/// The headers of a request as HTTP/2 wants them: names in lower case, nothing about the connection.
+fn request_headers(method: str, url: cyclops.url.Url, headers: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(":method", method.clone()), (":scheme", "https"), (":authority", url.authority()), (":path", url.path.clone())]
+    for h in headers {
+        let name = cyclops.html.lower(h.0)
+        if name == "host" || is_about_wire(name) || (name == "te" && cyclops.html.lower(h.1) != "trailers") { continue }
+        // One by one, so that a cookie that changes does not make the others new.
+        if name == "cookie" { for one in h.1.split("; ") { out.push((name.clone(), one.clone())) } } else { out.push((name, h.1.clone())) }
+    }
+    out
+}

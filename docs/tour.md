@@ -16,7 +16,7 @@ Try: write a test for `resolve("//cdn.example/x", ...)` before reading how it is
 
 ## 2. The network
 
-`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`, `tls12.blood`, `proxy.blood`
+`src/net/network.blood`, `http.blood`, `cookies.blood`, `websocket.blood`, `addresses.blood`, `tls12.blood`, `proxy.blood`, `http2.blood`, `hpack.blood`, `carrier.blood`
 
 HTTP/1.1 is text: a few header lines out, header lines and a body back. A body ends in one of three ways: after `Content-Length` bytes, after the last chunk, or when the server hangs up. `http.blood` decides which.
 
@@ -29,6 +29,22 @@ Blood's package speaks TLS 1.3. Some servers know nothing newer than 1.2, and `t
 Some machines reach the web only through a proxy. A plain address goes to it as a request that names the whole address. For `https` it is asked to join two wires, and after its `200` the greeting of TLS goes through as if nobody stood in between. `proxy.blood` has both that and SOCKS5, which says the same in fewer bytes. Which proxy it is belongs to the name of a connection, so that a context never gets a wire that another one has opened elsewhere.
 
 Try: take the check for `DOWNGRD` out and run `node tools/tls.mjs`.
+
+### Many answers on one wire
+
+`src/net/http2.blood`, `hpack.blood`, `carrier.blood`
+
+With HTTP/1.1 a wire carries one answer at a time. A page with a hundred small files opens six and waits on each of them. HTTP/2 cuts everything into frames with a number on them, so that a hundred answers can come mixed on one wire. Which of the two is spoken gets settled in the greeting of TLS: we offer both, the server picks.
+
+`http2.blood` never touches a socket. Bytes go in, and out come news: a head for request 5, a piece of a body for request 9. That makes it easy to test with random frames. `hpack.blood` packs the headers. Both sides keep a list of those that were sent before, and a header that comes again is a number.
+
+The rest of the browser hardly knows. Such a wire is a connection without a request (`carrier.blood`), and every request on it is a connection without a socket. Redirects, cookies, the cache and streams run through the same code as before.
+
+Most of the lines are there for servers that mean harm. A few bytes of packed headers can unfold into megabytes. A head can go on in one more frame, for ever. A server can ask for an answer to each of a million pings and never read one. So everything that a server can make grow has a limit, and they stand together at the top of `http2.blood`.
+
+What was asked and not answered when a wire ends is a question of its own. Nobody knows whether the server has already acted on it. Only when the server says that it has not, with the last number it looked at or with `REFUSED_STREAM`, is the request sent again. One case is older than HTTP/2: a kept wire that says nothing at all has been closed in the meantime, and there we try once more, as before.
+
+Try: `node tools/http2.mjs --measure`. Then set `MOST_QUIET` to a billion and run it without `--measure`.
 
 ### Who may see the answer
 

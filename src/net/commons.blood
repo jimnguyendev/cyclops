@@ -8,7 +8,8 @@ pub struct Store { pub context: u64, pub origin: str, pub pairs: Vec<(str, str)>
 
 /// A connection between two requests. It belongs to nobody, so the next page that wants the same
 /// server gets it, in whichever house.
-linear struct Parked { origin: str, way: str, wire: Wire, fd: i32, until: u64 }
+/// With HTTP/2 both sides remember what was said, so that goes along.
+linear struct Parked { origin: str, way: str, wire: Wire, fd: i32, until: u64, http2: Option<Http2> }
 
 /// How long to believe what a name server has said.
 priv const NAME_NS: u64 = 60_000_000_000
@@ -49,12 +50,15 @@ pub linear struct Commons {
     priv trusted: Vec<Vec<u8>>
     /// Origins that know nothing newer than TLS 1.2.
     priv old_servers: Set<str>
+    /// Origins that have chosen HTTP/2 the last time, and those that have asked for HTTP/1.1 since.
+    priv new_servers: Set<str>
+    priv plain_servers: Set<str>
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
     let Setup { profile, is_walled, trusted, route } = setup
     let jar = profile.jar(wall_ms())
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], route, routes: Map.new(), logins: Map.new(), profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new() })
+    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], route, routes: Map.new(), logins: Map.new(), profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new(), new_servers: Set.new(), plain_servers: Set.new() })
 }
 
 /// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.

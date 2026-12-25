@@ -127,12 +127,12 @@ pub fn request_json(url: str, method: str, headers: Vec<(str, str)>, body: Vec<u
     "{\"url\":${q(url[0..hash].clone())},\"method\":${q(method)},\"headers\":${headers_json(headers)}${post},\"mixedContentType\":\"none\",\"initialPriority\":\"High\",\"referrerPolicy\":\"strict-origin-when-cross-origin\"}"
 }
 
-priv fn response_json(url: str, status: u64, reason: str, headers: Vec<(str, str)>, is_kept: bool) -> str {
+priv fn response_json(url: str, status: u64, reason: str, headers: Vec<(str, str)>, is_kept: bool, protocol: str) -> str {
     let kind = cyclops.net.header(headers, "content-type") ?? ""
     let mime = cyclops.html.lower(kind[0..kind.find(";") ?? kind.len()].trim())
     let at = kind.find("charset=") ?? kind.len()
     let charset = if at < kind.len() { kind[at + 8..kind.len()].clone() } else { "" }
-    "{\"url\":${q(url)},\"status\":${status},\"statusText\":${q(reason)},\"headers\":${headers_json(headers)},\"mimeType\":${q(mime)},\"charset\":${q(charset)},\"connectionReused\":false,\"connectionId\":0,\"remoteIPAddress\":\"\",\"remotePort\":0,\"fromDiskCache\":${is_kept},\"fromServiceWorker\":false,\"fromPrefetchCache\":false,\"encodedDataLength\":0,\"responseTime\":0,\"protocol\":\"http/1.1\",\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\"${if url.starts_with("https") { "secure" } else { "insecure" }}\"}"
+    "{\"url\":${q(url)},\"status\":${status},\"statusText\":${q(reason)},\"headers\":${headers_json(headers)},\"mimeType\":${q(mime)},\"charset\":${q(charset)},\"connectionReused\":false,\"connectionId\":0,\"remoteIPAddress\":\"\",\"remotePort\":0,\"fromDiskCache\":${is_kept},\"fromServiceWorker\":false,\"fromPrefetchCache\":false,\"encodedDataLength\":0,\"responseTime\":0,\"protocol\":${q(protocol)},\"alternateProtocolUsage\":\"unspecifiedReason\",\"securityState\":\"${if url.starts_with("https") { "secure" } else { "insecure" }}\"}"
 }
 
 priv fn frame_data(is_text: bool, data: Vec<u8>, is_masked: bool) -> str {
@@ -199,13 +199,13 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             b.emit(tab, .Page, "Page.javascriptDialogClosed", "{\"frameId\":${frame},\"result\":${cyclops.page.flag(c, "handled")},\"userInput\":\"\"}")
         },
         .Sent { id, number, url, method, headers, body, kind, before } => {
-            let redirect = match before { .Some(r) => ",\"redirectHasExtraInfo\":false,\"redirectResponse\":${response_json(r.url, r.status, r.reason, r.headers, false)}", .None => ",\"redirectHasExtraInfo\":false" }
+            let redirect = match before { .Some(r) => ",\"redirectHasExtraInfo\":false,\"redirectResponse\":${response_json(r.url, r.status, r.reason, r.headers, false, r.protocol)}", .None => ",\"redirectHasExtraInfo\":false" }
             let initiator = if kind == "Document" { "other" } else { "script" }
             b.emit(tab, .Network, "Network.requestWillBeSent", "{\"requestId\":${q(id)},\"loaderId\":\"LOADER${tab}.${number}\",\"documentURL\":${q(if kind == "Document" { url.clone() } else { b.targets[i].tab.url.clone() })},\"request\":${request_json(url, method, headers, body)},\"timestamp\":${now},\"wallTime\":${cyclops.net.wall_ms() / 1000.0},\"initiator\":{\"type\":\"${initiator}\"}${redirect},\"type\":${q(kind)},\"frameId\":${frame},\"hasUserGesture\":false}")
         },
-        .Got { id, number, url, status, reason, headers, kind, is_kept } => {
+        .Got { id, number, url, status, reason, headers, kind, is_kept, protocol } => {
             if is_kept { b.emit(tab, .Network, "Network.requestServedFromCache", "{\"requestId\":${q(id)}}") }
-            b.emit(tab, .Network, "Network.responseReceived", "{\"requestId\":${q(id)},\"loaderId\":\"LOADER${tab}.${number}\",\"timestamp\":${now},\"type\":${q(kind)},\"response\":${response_json(url, status, reason, headers, is_kept)},\"hasExtraInfo\":false,\"frameId\":${frame}}")
+            b.emit(tab, .Network, "Network.responseReceived", "{\"requestId\":${q(id)},\"loaderId\":\"LOADER${tab}.${number}\",\"timestamp\":${now},\"type\":${q(kind)},\"response\":${response_json(url, status, reason, headers, is_kept, protocol)},\"hasExtraInfo\":false,\"frameId\":${frame}}")
         },
         .Chunk { id, size } => b.emit(tab, .Network, "Network.dataReceived", "{\"requestId\":${q(id)},\"timestamp\":${now},\"dataLength\":${size},\"encodedDataLength\":${size}}"),
         .Done { id, size } => {

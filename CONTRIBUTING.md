@@ -20,7 +20,7 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 | Module | What it does | Lines |
 | --- | --- | ---: |
 | `src/url` | Addresses | 145 |
-| `src/net` | HTTP/1.1, cookies, CORS, WebSocket, in one event loop per thread | 3,615 |
+| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 4,799 |
 | `src/packing` | Brotli, and the codes it shares with WebP | 589 |
 | `src/html` | Bytes to a tree | 2,098 |
 | `src/dom` | The tree | 655 |
@@ -59,6 +59,7 @@ Each group is a program of its own, for example `node tools/pages.mjs`. They tes
 | `sandbox.mjs` | What a page must not get at even if it breaks out of V8 |
 | `origins.mjs` | What a page must not see of another site |
 | `tls.mjs` | Servers that speak TLS in all kinds of ways, and somebody in between |
+| `http2.mjs` | HTTP/2 against a real server, and against one that breaks its rules. `--measure` compares it with HTTP/1.1 |
 | `proxies.mjs` | The web through proxies, with and without a password |
 | `hostile.mjs` | Pages that try to crash the browser |
 | `images.mjs`, `fonts.mjs` | Every format of images and fonts, whole and damaged |

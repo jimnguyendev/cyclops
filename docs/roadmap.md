@@ -18,12 +18,11 @@ In this order, what comes first counts most:
 1. **Easy to try.** One line installs it now. `cyclops mcp` lets an agent open, read, click and look at a page without a library in between, and a [skill](../skills/cyclops/SKILL.md) says when to use what. A [Dockerfile](../packaging/Dockerfile) and a script that makes the packages for Homebrew and npm are here, and nothing is published there yet. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
 2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `html/semantics` and `dom/events` 70% pass. Next are the conditions of `@supports`, and values as `getComputedStyle` gives them.
 3. **Scripts in frames of the same origin.** Once a page reaches into such a frame, the scripts in it stop. It needs a second context in the same V8, and some 4,000 of the shared tests fail for this alone.
-4. **HTTP/2.** Pages with a hundred small files load faster, and a few servers want nothing else. Blood's `pkg/http` has the frames and the compression of headers.
-5. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
-6. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
-7. **Layout of what changed.** Every change lays the whole page out again. The app of the [benchmarks](benchmarks.md) takes nearly twice as long as in Lightpanda, and this is the first suspect.
-8. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
-9. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
+4. **Scripts that were compiled before.** V8 can keep what it made of a script, and a profile has a place for it. A large application would open faster the second time.
+5. **The rest of painting.** Screenshots and canvases work. Missing are filters (`filter` in style sheets and of a canvas), AVIF images, and in a PDF the letters as shapes, headers and footers.
+6. **Layout of what changed.** Every change lays the whole page out again. The app of the [benchmarks](benchmarks.md) takes nearly twice as long as in Lightpanda, and this is the first suspect.
+7. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
+8. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
 
 ## Later
 
