@@ -1,0 +1,70 @@
+/// Functions of the prelude that a page runs all the time.
+///
+/// The code of the prelude is the same for all pages, so it lies in the program itself and nobody can
+/// change it (`image.blood`). But an entrance to machine code is a change: it takes the place of an
+/// instruction. For a long time this meant that `sort`, `map` and `forEach` stayed in the interpreter
+/// however large the array was.
+///
+/// So a page that keeps coming back to such a function adopts it: it gets a copy among the page's own
+/// instructions. The old ones stay good as well. Whatever is on its way through them, a generator or
+/// a call further out, can end there.
+namespace cyclops.js
+
+/// How often a function of the prelude must be seen.
+priv const LIKED: u32 = 3
+
+/// Notes that a function of the prelude was seen again.
+fn Vm.like(mut vm: Vm, code: u32) {
+    let c = code.to_u64()
+    let old = vm.program.codes[c].start
+    let count = (vm.hot.heat.lookup(old) ?? 0) + 1
+    vm.hot.heat.insert(old, count)
+    if count < LIKED && !vm.hot.is_eager { return }
+    let new = vm.program.first + vm.program.ops.len().to_u32()
+    let has_way_back = false
+    for i in 0..vm.program.codes[c].size {
+        let op = fixed_op((old + i).to_u64())
+        if op is .Gosub(_) { has_way_back = true }
+        vm.program.ops.push(op.moved_by(new - old))
+    }
+    vm.program.codes[c].start = new
+    vm.program.adopted.insert(code, old)
+    if vm.made is .Some(_) { vm.made_anew(code) }
+    // `Gosub` has put a place into a variable. That one would lead back to the old code.
+    if !has_way_back { vm.move_calls(code, old, new) }
+}
+
+priv fn Vm.made_anew(mut vm: Vm, code: u32) {
+    let m = std.mem.take(mut vm.made) ?? return
+    let _ = m.known.remove(code)
+    vm.made = .Some(move m)
+}
+
+/// The calls of the function that are not over go on in the copy.
+priv fn Vm.move_calls(mut vm: Vm, code: u32, old: u32, new: u32) {
+    let end = old + vm.program.codes[code.to_u64()].size
+    for i in 0..vm.frames.len() {
+        if vm.frames[i].code != code { continue }
+        if i + 1 == vm.frames.len() {
+            if vm.pc >= old.to_u64() && vm.pc <= end.to_u64() { vm.pc += (new - old).to_u64() }
+        } else if vm.frames[i].pc >= old && vm.frames[i].pc <= end { vm.frames[i].pc += new - old }
+        for k in 0..vm.handlers.len() {
+            if vm.handlers[k].frame.to_u64() == i && vm.handlers[k].pc >= old && vm.handlers[k].pc < end { vm.handlers[k].pc += new - old }
+        }
+    }
+}
+
+/// How far into the function an instruction is, in the code it has now or in the old one.
+fn Program.offset_of(p: Program, code: u32, pc: u32) -> u32 {
+    let start = p.codes[code.to_u64()].start
+    if pc >= start && start != LATER { return pc - start }
+    pc - (p.adopted.lookup(code) ?? start)
+}
+
+/// All targets in a function that is done, also those of instructions that were joined.
+priv fn Op.moved_by(op: Op, by: u32) -> Op {
+    match op {
+        .StepJump(slot, step, to) => .StepJump(slot, step, to + by),
+        _ => op.moved(by),
+    }
+}

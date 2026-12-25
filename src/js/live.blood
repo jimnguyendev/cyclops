@@ -12,7 +12,7 @@
 namespace cyclops.js
 
 /// For each instruction of a function one bit for each variable, in words of 64.
-struct Alive { start: u32, slots: u32, words: Vec<u64> }
+struct Alive { slots: u32, words: Vec<u64> }
 
 /// More than that is not worth the time and the memory.
 priv const MOST_WORDS: u64 = 1 << 15
@@ -106,7 +106,7 @@ priv fn Vm.find_alive(vm: Vm, code: u32) -> Option<Alive> {
             }
         }
     }
-    .Some(Alive { start: start.to_u32(), slots: slots.to_u32(), words: move words })
+    .Some(Alive { slots: slots.to_u32(), words: move words })
 }
 
 priv fn add_row(mut row: Vec<u64>, words: Vec<u64>, at: u64) { for w in 0..row.len() { row[w] |= words[at + w] } }
@@ -114,10 +114,10 @@ priv fn add_row(mut row: Vec<u64>, words: Vec<u64>, at: u64) { for w in 0..row.l
 /// Forgets the variables of the function at `level` that nobody reads from `pc` on.
 fn Vm.forget_unused(vm: Vm, mut m: Made, mut x: Context, level: u64, pc: u32) {
     let running = x.levels[level]
-    if !m.alive.contains(running.code) { m.alive.insert(running.code, vm.find_alive(running.code) ?? Alive { start: 0, slots: 0, words: [] }) }
+    if !m.alive.contains(running.code) { m.alive.insert(running.code, vm.find_alive(running.code) ?? Alive { slots: 0, words: [] }) }
     let .Some(alive) = m.alive.get_view(running.code) else { return }
     let wide = (alive.slots.to_u64() + 63) / 64
-    let row = if wide == 0 { 0 } else { (pc - alive.start).to_u64() * wide }
+    let row = if wide == 0 { 0 } else { vm.program.offset_of(running.code, pc).to_u64() * wide }
     for s in 0..alive.slots.to_u64() {
         let i = running.base.to_u64() + s
         if i < x.items.len() && alive.words[row + s / 64] >> (s % 64) & 1 == 0 { x.items[i] = missing_item() }

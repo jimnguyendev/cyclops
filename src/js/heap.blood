@@ -546,9 +546,16 @@ pub fn Vm.trace(mut vm: Vm) -> str {
 
 /// The offset in the source of the last call of this function at or before `pc`, or where it begins.
 pub fn Vm.source_offset(mut vm: Vm, pc: u32, code: u64) -> u32 {
-    if pc < vm.program.first { vm.program.fill_marks() }
-    let mark = if pc < vm.program.first { last_mark(vm.program.fixed_marks, pc) } else { last_mark(vm.program.marks, pc) }
-    if mark.pc < vm.program.codes[code].start { vm.program.codes[code].from } else { mark.at }
+    let start = vm.program.codes[code].start
+    let at = pc
+    // The places of a function that the page has adopted are those of the original.
+    if vm.program.adopted.lookup(code.to_u32()) is .Some(old) {
+        if pc >= start { at = pc - start + old }
+        start = old
+    }
+    if at < vm.program.first { vm.program.fill_marks() }
+    let mark = if at < vm.program.first { last_mark(vm.program.fixed_marks, at) } else { last_mark(vm.program.marks, at) }
+    if mark.pc < start { vm.program.codes[code].from } else { mark.at }
 }
 
 /// The last one before `pc`.

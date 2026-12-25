@@ -49,7 +49,7 @@ priv const LOOK_EVERY: u64 = 2000
 priv const HOT: u32 = 3
 priv const CLOSED: u32 = 1_000_000
 /// A function without a loop is worth it from this many instructions on.
-priv const LONG: u32 = 80
+priv const LONG: u32 = 8
 /// After that many runs with fewer instructions each an entrance is closed: going there and back
 /// costs as much as the interpreter takes for so many.
 priv const TRIAL: u64 = 100
@@ -83,13 +83,16 @@ fn Vm.feel(mut vm: Vm) {
 /// The beginning of the innermost loop around `pc`, or of the function if it is a long one.
 priv fn Vm.place_of(mut vm: Vm, code: u32, pc: u32) -> Option<u32> {
     let start = vm.program.codes[code.to_u64()].start
-    // The code of the prelude is the same for all pages.
-    if start == LATER || start < vm.program.first { return .None }
+    if start == LATER { return .None }
+    if start < vm.program.first {
+        vm.like(code)
+        return .None
+    }
     if !vm.hot.loops.contains(code) { vm.find_loops(code) }
     let loops = vm.hot.loops.lookup(code) ?? return .None
     let best: Option<u32> = .None
     for turn in loops { if turn.0 <= pc && pc <= turn.1 && turn.0 >= (best ?? 0) { best = .Some(turn.0) } }
-    if best is .None && (vm.program.codes[code.to_u64()].size >= LONG || vm.hot.is_eager) { .Some(start) } else { best }
+    if best is .None && pc >= start && (vm.program.codes[code.to_u64()].size >= LONG || vm.hot.is_eager) { .Some(start) } else { best }
 }
 
 /// Notes where the loops of a function begin and end.

@@ -470,6 +470,13 @@ fn Vm.tick(mut vm: Vm) needs { Cpu } fails { Throw } {
     if vm.memory > vm.gc_at { vm.maybe_collect()? }
 }
 
+/// The code can move meanwhile, see `adopt.blood`.
+fn Vm.jump_back(mut vm: Vm, to: u32) needs { Cpu } fails { Throw } {
+    let by = vm.pc - to.to_u64()
+    vm.tick()?
+    vm.pc -= by
+}
+
 fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
     while true {
         let op = vm.run_simple(floor)
@@ -918,8 +925,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             },
 
             .Jump(to) => {
-                if to.to_u64() < vm.pc { vm.tick()? }
-                vm.pc = to.to_u64()
+                if to.to_u64() < vm.pc { vm.jump_back(to)? } else { vm.pc = to.to_u64() }
             },
             .JumpIfFalse(to) => {
                 let value = vm.pop()
@@ -928,8 +934,7 @@ fn Vm.execute(mut vm: Vm, floor: u64) -> Value needs { Cpu } fails { Throw } {
             .JumpIfTrue(to) => {
                 let value = vm.pop()
                 if vm.truthy(value) {
-                    if to.to_u64() < vm.pc { vm.tick()? }
-                    vm.pc = to.to_u64()
+                    if to.to_u64() < vm.pc { vm.jump_back(to)? } else { vm.pc = to.to_u64() }
                 }
             },
             .JumpIfFalseKeep(to) => if vm.truthy(vm.stack.at[vm.stack.len() - 1]) { let _ = vm.pop() } else { vm.pc = to.to_u64() },
