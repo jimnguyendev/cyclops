@@ -625,11 +625,13 @@ pub fn Tab.hear(mut tab: Tab, from: str, json: str, move body: Vec<u8>) needs { 
 }
 
 /// A canvas writes at once and cannot wait until a font was read. So the plain ones are read when
-/// a script comes that mentions canvases, and others that it names.
+/// a script comes that mentions canvases, and others that it names. So are the first emoji in it.
 pub fn Tab.look_for_canvas(mut tab: Tab, text: Vec<u8>) needs { std.sys.Fs } {
     if tab.vm.draws || !mentions(text, "getContext") { return }
     tab.vm.draws = true
     for face in [0u64, 2] { tab.vm.fonts.load(face) }
+    tab.vm.fonts.ask_emoji(cyclops.paint.emoji_in(text)[..], 40.0)
+    tab.vm.fonts.load_emoji()
     if mentions(text, "monospace") || mentions(text, "Courier") { for face in [8u64, 10] { tab.vm.fonts.load(face) } }
     if mentions(text, "Times") || mentions(text, "Georgia") || mentions(text, " serif") { for face in [4u64, 6, 16] { tab.vm.fonts.load(face) } }
 }

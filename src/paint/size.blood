@@ -10,9 +10,40 @@ pub fn size_in(d: Vec<u8>) -> Option<(f64, f64)> {
     if n > 10 && d[0] == 'G' && d[1] == 'I' { return sized(small(d, 6, 2), small(d, 8, 2)) }
     if n > 30 && says(d, 0, "RIFF") && says(d, 8, "WEBP") { return size_of_webp(d) }
     if n > 2 && d[0] == 0xff && d[1] == 0xd8 { return size_of_jpeg(d) }
-    let head = std.text.from_utf8_lossy(d[0..std.num.min(n, 600u64)].to_vec())
-    if !cyclops.html.lower(head).contains("<svg") { return .None }
-    .Some((length_in(head, "width=\"") ?? 300.0, length_in(head, "height=\"") ?? 150.0))
+    if n > 26 && d[0] == 'B' && d[1] == 'M' { return sized(small(d, 18, 4), if d[25] > 127 { 0x100000000 - small(d, 22, 4) } else { small(d, 22, 4) }) }
+    if n > 22 && big(d, 0, 4) == 256 { return sized(if d[6] == 0 { 256 } else { d[6].to_u64() }, if d[7] == 0 { 256 } else { d[7].to_u64() }) }
+    if n > 16 && says(d, 4, "ftyp") && (says(d, 8, "avif") || says(d, 8, "avis") || says(d, 8, "mif1")) { return size_of_avif(d) }
+    size_of_svg(std.text.from_utf8_lossy(d[0..std.num.min(n, 4000u64)].to_vec()))
+}
+
+/// The largest of the sizes that the parts of it have.
+priv fn size_of_avif(d: Vec<u8>) -> Option<(f64, f64)> {
+    let (width, height): (u64, u64) = (0, 0)
+    for i in 4..std.num.min(d.len(), 4000u64) {
+        if d[i] != 'i' || i + 16 > d.len() || !says(d, i, "ispe") { continue }
+        let (w, h) = (big(d, i + 8, 4), big(d, i + 12, 4))
+        if w * h > width * height {
+            width = w
+            height = h
+        }
+    }
+    if width == 0 { .None } else { sized(width, height) }
+}
+
+/// What the first tag says. Without a width or a height, the shape of the `viewBox` decides.
+priv fn size_of_svg(head: str) -> Option<(f64, f64)> {
+    let from = cyclops.html.lower(head).find("<svg") ?? return .None
+    let rest = head[from..head.len()].clone()
+    let tag = rest[0..rest.find(">") ?? rest.len()].clone()
+    let (width, height) = (length_in(tag, "width"), length_in(tag, "height"))
+    let shape: Option<f64> = .None
+    if attribute(tag, "viewBox") is .Some(box) {
+        let n: Vec<f64> = [std.num.parse_f64(p.clone()) ?? 0.0 for p in box.replace(",", " ").split(" ") if !p.is_empty()]
+        if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 { shape = .Some(n[2] / n[3]) }
+    }
+    if width is .Some(w) { return .Some((w, height ?? (if shape is .Some(k) { w / k } else { 150.0 }))) }
+    if height is .Some(h) { return .Some((if shape is .Some(k) { h * k } else { 300.0 }, h)) }
+    .Some(if shape is .Some(k) { if k > 2.0 { (300.0, 300.0 / k) } else { (150.0 * k, 150.0) } } else { (300.0, 150.0) })
 }
 
 priv fn sized(width: u64, height: u64) -> Option<(f64, f64)> { .Some((width.to_f64(), height.to_f64())) }
@@ -58,11 +89,26 @@ priv fn size_of_jpeg(d: Vec<u8>) -> Option<(f64, f64)> {
     .None
 }
 
-priv fn length_in(head: str, name: str) -> Option<f64> {
-    let at = (head.find(name) ?? return .None) + name.len()
-    let end = at
-    while end < head.len() && (head.byte(end) == '.' || (head.byte(end) >= '0' && head.byte(end) <= '9')) { end += 1 }
-    let length = std.num.parse_f64(head[at..end].clone()) ?? return .None
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let at: u64 = 0
+    loop {
+        let i = at + (tag[at..tag.len()].find(name) ?? break)
+        at = i + name.len()
+        if at + 1 >= tag.len() { break }
+        if i == 0 || !(tag.byte(i - 1) is ' ' | '\n' | '\t' | '\r') || tag.byte(at) != '=' { continue }
+        let mark = tag.byte(at + 1)
+        if !(mark is '"' | '\'') { continue }
+        let rest = tag[at + 2..tag.len()]
+        return .Some(rest[0..rest.find(if mark == '"' { "\"" } else { "'" }) ?? rest.len()].clone())
+    }
+    .None
+}
+
+/// A length in pixels. Shares of something, like `100%`, are none.
+priv fn length_in(tag: str, name: str) -> Option<f64> {
+    let text = attribute(tag, name) ?? return .None
+    let number = if text.ends_with("px") { text[0..text.len() - 2].clone() } else { text }
+    let length = std.num.parse_f64(number) ?? return .None
     if length > 0.0 { .Some(length) } else { .None }
 }
 
@@ -78,5 +124,7 @@ test "the size in the first bytes" {
     let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc0, 0, 17, 8, 0, 5, 1, 0, 3, 0, 0]
     assert size_in(jpeg) == .Some((256.0, 5.0))
     assert size_in(bytes_of("<svg width=\"12.5\" viewBox=\"\">")) == .Some((12.5, 150.0))
+    assert size_in(bytes_of("<svg viewBox='0 0 24 24'><path stroke-width=\"2\"/>")) == .Some((150.0, 150.0))
+    assert size_in(bytes_of("<svg stroke-width=\"2\" height=\"10px\" viewBox=\"0,0,40,20\">")) == .Some((20.0, 10.0))
     assert size_in(bytes_of("<html>")).is_none() && size_in([]).is_none()
 }

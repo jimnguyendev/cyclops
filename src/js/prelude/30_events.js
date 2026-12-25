@@ -126,7 +126,11 @@ carrier("CommandEvent", Event, { command: "", source: null });
 
 const LISTENERS = host.weakKey();
 const listenersOf = (target) => { let list = host.weakGet(target, LISTENERS); if (list === undefined) host.weakSet(target, LISTENERS, list = []); return list; };
+/** Whether somebody listens to that right at `target`. */
+host.hears = (target, type) => host.weakGet(target, LISTENERS)?.some((l) => l.type === type) ?? false;
 const MOTIONS = /^(transition|animation)(run|start|end|cancel|iteration)$/;
+/** Some things are only done once somebody wants to know of them. */
+const heard = (target, type) => { if (MOTIONS.test(type)) host.onMotionHeard?.(); else if (type === "load" || type === "error") host.hearImage?.(target); };
 const captureOf = (o) => typeof o === "boolean" ? o : !!o?.capture;
 /** Those that would hold up scrolling cannot, on the page as a whole, unless they say so. */
 const isPassive = (target, type) => /^(touchstart|touchmove|wheel|mousewheel)$/.test(type) && (target === window || target === window.document || target === window.document.documentElement || target === window.document.body);
@@ -140,7 +144,7 @@ class EventTarget {
     if (signal?.aborted) return;
     for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
     const entry = { type, listener, capture, once: !!options?.once, passive: options?.passive === undefined ? isPassive(target, type) : !!options.passive, removed: false };
-    list.push(entry); if (MOTIONS.test(type)) host.onMotionHeard?.();
+    list.push(entry); heard(target, type);
     if (signal) signal.addEventListener("abort", () => drop(target, entry), { once: true });
   }
   removeEventListener(type, listener, options = undefined) {
@@ -222,7 +226,7 @@ host.handlers = (proto, names) => {
         if (known) { known.listener = f; return; }
         const entry = { type, listener: f, capture: false, once: false, passive: false, removed: false, isHandler: true };
         all[type] = entry;
-        listenersOf(target).push(entry); if (MOTIONS.test(type)) host.onMotionHeard?.();
+        listenersOf(target).push(entry); heard(target, type);
       },
       enumerable: true, configurable: true,
     });

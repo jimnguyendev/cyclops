@@ -81,9 +81,7 @@ pub fn Fonts.is_empty(f: Fonts) -> bool { f.faces.len() == 0 }
 
 /// Where the letters of a line stand: a face, the shape there and how wide it is.
 fn Fonts.placed(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, f64)> {
-    let has_pictures = false
-    for c in line.letters { if hints_at_emoji(c) { has_pictures = true } }
-    if !has_pictures { return f.placed_plain(mut own, line) }
+    if !has_emoji_letters(line.letters) { return f.placed_plain(mut own, line) }
     f.ask_emoji(line.letters[..], line.size)
     let out: Vec<(u64, u64, f64)> = []
     let (from, i): (u64, u64) = (0, 0)
@@ -101,6 +99,11 @@ fn Fonts.placed(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, 
         i += std.num.max(n, 1)
     }
     out
+}
+
+fn has_emoji_letters(letters: Vec<u32>) -> bool {
+    for c in letters { if hints_at_emoji(c) { return true } }
+    false
 }
 
 fn Fonts.placed_plain(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, u64, f64)> {
@@ -147,6 +150,22 @@ pub fn Fonts.trace(mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) -> P
         x += advance * line.size + spread
     }
     p
+}
+
+/// The emoji of such a line: which, and where it begins.
+pub fn Fonts.emoji_of(mut f: Fonts, mut own: PageFonts, line: Line) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    if !has_emoji_letters(line.letters) { return out }
+    let found = f.placed(mut own, line)
+    let natural: f64 = 0.0
+    for one in found { natural += one.2 * line.size }
+    let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
+    let x = line.x
+    for (face, glyph, advance) in found {
+        if face == EMOJI { out.push((glyph, x)) }
+        x += advance * line.size + spread
+    }
+    out
 }
 
 /// From where to where each part of a path is between two heights.

@@ -155,6 +155,7 @@ A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/brow
 - HTTP/3, and servers that only know ciphers from before AES-GCM.
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
+- A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
 - In screenshots, AVIF images and the text in SVG files. In a PDF, headers, footers and `@page` rules.
 - `Temporal`, and WebAssembly that waits for a promise (JSPI).
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.

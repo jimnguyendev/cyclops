@@ -14,6 +14,7 @@
  * With a profile the file has a name there, and is written the first time. Without one, and in the other
  * browser contexts, it has none, and only what is seen twice is kept: most pages are opened once. */
 #include "page.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -155,9 +156,27 @@ static const char *open_text(Page *p, const X *text, bool is_module, Head *h, Vi
   memcpy(h->owner, p->owner, sizeof h->owner);
   return view->at;
 }
+/* No other build can use what this one has written, and each writes a hundred megabytes for a large app.
+ * So what others have left in the folder of a profile goes, before the first script is looked for. */
+static void sweep(void) {
+  DIR *folder = opendir(files_folder);
+  if (!folder) return;
+  for (struct dirent *one; (one = readdir(folder));) {
+    char path[1400]; Head h = {0}; const char *end = strstr(one->d_name, ".code");
+    if (!end || (size_t)snprintf(path, sizeof path, "%s/%s", files_folder, one->d_name) >= sizeof path) continue;
+    int file = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (file < 0) continue;
+    bool is_ours = read_all(file, &h, sizeof h, 0) && h.mark == MARK && h.program == program_sum() && h.version == v8__ScriptCompiler__CachedDataVersionTag();
+    close(file);
+    if (!is_ours && !end[5]) unlink(path); /* one with more after its name is being written */
+  }
+  closedir(folder);
+}
 void code_find(Page *p, Code *c, const X *text, bool is_module) {
   *c = (Code){ .is_module = is_module };
   if (!p->owner[0] || p->model || v8__String__Length(text) < LONG) return;
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  if (p->is_named) pthread_once(&once, sweep);
   Head h; View view; int file = -1;
   const char *at = open_text(p, text, is_module, &h, &view);
   c->name = (Name){ sum_of(&h, sizeof h, 0), sum_of(at, h.text, 0) };

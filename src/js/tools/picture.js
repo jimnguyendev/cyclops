@@ -39,7 +39,7 @@ const gather = (area, scale, patience, then) => {
   const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, done: true, width, height }); host.setImage(e, width, height); } } };
+  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
   const timer = host.setTimer(finish, patience, false);
   // The page in a frame paints itself, a little faster than this one waits.
   for (const [e, number] of frames) {

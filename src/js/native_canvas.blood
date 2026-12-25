@@ -105,7 +105,8 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             let n = vm.floats(c)
             let face = vm.type_of_font(d)?.1
             let m = vm.matrix(e)
-            let path = vm.fonts.trace(mut vm.layout.styles.fonts, line_of(text, face, n), m)
+            let line = line_of(text, face, n)
+            let path = vm.fonts.trace(mut vm.layout.styles.fonts, line, m)
             let pencil = vm.arg(args, 7)
             if !(pencil is .Undefined) {
                 let back = m.inverse() ?? return .Undefined
@@ -115,6 +116,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
             let (look, is_smooth) = vm.look(g)?
             let .Some(ink) = vm.ink(s, vm.arg(args, 6), m, is_smooth)? else { return .Undefined }
             vm.surfaces[s].draw(path, ink, false, look)
+            if pencil is .Undefined { for (key, x) in vm.fonts.emoji_of(mut vm.layout.styles.fonts, line) { vm.surfaces[s].stick(vm.fonts, key, x, line.y, line.size, look.alpha, m) } }
             .Undefined
         },
         // surface, the other one, its natural size and where from and where to, matrix, look

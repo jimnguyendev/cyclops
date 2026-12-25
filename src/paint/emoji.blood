@@ -121,6 +121,45 @@ fn Fonts.picture_of(f: Fonts, key: u64, size: f64) -> Option<u64> {
     best
 }
 
+/// The first emoji that a script mentions, as they are or as `\u{1f600}` or `\ud83d\ude00`.
+pub fn emoji_in(text: Vec<u8>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (i, high): (u64, u32) = (0, 0)
+    while i + 4 < text.len() && out.len() < 40 {
+        let (c, size): (u32, u64) = (0, 1)
+        let b = text[i]
+        if b >= 240 {
+            c = (b & 7).to_u32() << 18 | (text[i + 1] & 63).to_u32() << 12 | (text[i + 2] & 63).to_u32() << 6 | (text[i + 3] & 63).to_u32()
+            size = 4
+        } else if b >= 224 {
+            c = (b & 15).to_u32() << 12 | (text[i + 1] & 63).to_u32() << 6 | (text[i + 2] & 63).to_u32()
+            size = 3
+        } else if b == '\\' && text[i + 1] == 'u' {
+            let is_open = text[i + 2] == '{'
+            size = if is_open { 3 } else { 2 }
+            let from = size
+            while i + size < text.len() && size < from + (if is_open { 6 } else { 4 }) && hex_value(text[i + size]) is .Some(v) {
+                c = c << 4 | v
+                size += 1
+            }
+            if is_open { size += 1 }
+        }
+        i += size
+        if c >= 0xd800 && c < 0xdc00 {
+            high = c
+            continue
+        }
+        if c >= 0xdc00 && c < 0xe000 { c = if high > 0 { 0x10000 + (high - 0xd800 << 10) + (c - 0xdc00) } else { 0 } }
+        high = 0
+        if hints_at_emoji(c) || c is 0x200d | 0xfe0f { out.push(c) } else if out.len() > 0 && out[out.len() - 1] != 32 { out.push(32) }
+    }
+    out
+}
+
+priv fn hex_value(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) } else if b >= 'a' && b <= 'f' { .Some((b - 'a').to_u32() + 10) } else if b >= 'A' && b <= 'F' { .Some((b - 'A').to_u32() + 10) } else { .None }
+}
+
 /// Reads the pictures that were asked for.
 pub fn Fonts.load_emoji(mut f: Fonts) needs { std.sys.Fs } {
     if f.missing.is_empty() { return }
@@ -313,7 +352,7 @@ fn placed_png(d: Vec<u8>, places: u64, pictures: u64, glyph: u64) -> Option<Vec<
 }
 
 /// Paints an emoji whose letters begin at `x` on the line `y`.
-fn Canvas.stick(mut c: Canvas, f: Fonts, key: u64, x: f64, y: f64, size: f64, strength: f64, m: Matrix) {
+pub fn Canvas.stick(mut c: Canvas, f: Fonts, key: u64, x: f64, y: f64, size: f64, strength: f64, m: Matrix) {
     let i = f.picture_of(key, size * m.size()) ?? (f.picture_of(key, 0.0) ?? return)
     let found = f.emoji.get_view(key) ?? return
     let (wide, below) = emoji_size(size)
@@ -336,6 +375,11 @@ fn Canvas.stick(mut c: Canvas, f: Fonts, key: u64, x: f64, y: f64, size: f64, st
 fn first_emoji(text: str) -> u64 {
     let letters: Vec<u32> = [c for c: u32 in text.chars()]
     emoji_at(letters[..], 0)
+}
+
+test "emoji in a script" {
+    let text = "draw('\u{1f600}'); a = '\\ud83d\\ude00b\\u{1F44d}'      "
+    assert emoji_in([b for b in std.bytes.of_str(text)]) == [0x1f600, 32, 0x1f600, 32, 0x1f44d, 32]
 }
 
 test "what one emoji is made of" {
