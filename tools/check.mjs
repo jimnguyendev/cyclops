@@ -1,11 +1,13 @@
 // Runs the test groups against one binary, several at a time, and says in one line each how they went.
 //
-//   node tools/check.mjs [quick | full | NAME...] [--bin FILE] [--jobs N] [--old]
+//   node tools/check.mjs [changed | quick | full | NAME...] [--bin FILE] [--jobs N] [--old]
 //
+// `changed` is for while you work: the groups that have to do with the files which differ from the last
+// commit, and nothing that takes long. It is no reason to leave out `quick` and `full` before a push.
 // `quick` is what every change has to pass and takes about a minute. `full` adds the large public
 // test suites, which are looked for in $CYCLOPS_DEV/ref (see docs/tour.md). A suite that Cyclops
 // does not pass completely has a mark here: falling below it is a failure, rising above it says so.
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir, loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,6 +25,19 @@ const FULL = [
   ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
 ];
 
+/** What to run after a change, by where the change was. */
+const NEAR = {
+  "src/url": ["pages", "origins"], "src/net/tls": ["tls"], "src/net": ["origins", "profiles"], "src/packing": ["images", "fonts", "pages"], "src/html": ["html spec", "pages"], "src/dom": ["pages", "origins"], "src/css": ["pages", "boxes", "origins"],
+  "src/layout": ["boxes", "hits", "shots", "pages"], "src/paint": ["pictures", "images", "fonts", "shots"], "src/js": ["pages", "origins", "like node", "webcrypto", "shots"], "src/v8": ["pages", "origins", "sandbox", "like node", "profiles"],
+  "src/page": ["pages", "origins", "profiles", "shots"], "src/cdp": ["houses", "origins", "shots"], "src/main.blood": ["pages", "sandbox", "shots"], "src/load.blood": ["pages", "shots"], "src/fence.blood": ["sandbox"],
+};
+const near = () => {
+  const git = (...a) => execFileSync("git", a, { cwd: join(tools, ".."), encoding: "utf8" }).split("\n").filter(Boolean);
+  let files = [...git("diff", "--name-only", "HEAD"), ...git("ls-files", "--others", "--exclude-standard")].filter((f) => /^(src|tools)\//.test(f)); if (files.length === 0) files = git("diff", "--name-only", "HEAD~1");
+  const names = new Set(files.flatMap((f) => Object.entries(NEAR).find(([where]) => f.startsWith(where))?.[1] ?? (f.startsWith("src/") ? ["pages"] : []))); for (const [name, [tool]] of [...QUICK, ...FULL]) if (files.includes(`tools/${tool}`)) names.add(name);
+  return [...QUICK, ...FULL].filter(([name]) => names.has(name));
+};
+
 const args = process.argv.slice(2), option = (name, otherwise) => { const i = args.indexOf(name); return i < 0 ? otherwise : args.splice(i, 2)[1]; };
 const bin = resolve(option("--bin", process.env.CYCLOPS ?? join(DEV, "rel/cyclops"))), jobs = Number(option("--jobs", 3));
 if (!existsSync(bin)) { console.error(`there is no ${bin}: build it with WORK=${DEV}/rel tools/dev.sh build`); process.exit(2); }
@@ -30,7 +45,8 @@ if (!existsSync(bin)) { console.error(`there is no ${bin}: build it with WORK=${
 const source = join(tools, "../src"), newest = Math.max(...readdirSync(source, { recursive: true }).map((f) => statSync(join(source, f)).mtimeMs));
 if (args.includes("--old")) args.splice(args.indexOf("--old"), 1);
 else if (statSync(bin).mtimeMs < newest) { console.error(`${bin} is older than the source: build it first, or say --old`); process.exit(2); }
-const all = [...QUICK, ...FULL], wanted = args.length === 0 || args[0] === "quick" ? QUICK : args[0] === "full" ? all : all.filter(([name]) => args.some((a) => name.includes(a)));
+const all = [...QUICK, ...FULL], wanted = args.length === 0 || args[0] === "quick" ? QUICK : args[0] === "full" ? all : args[0] === "changed" ? near() : all.filter(([name]) => args.some((a) => name.includes(a)));
+if (args[0] === "changed" && wanted.length === 0) { console.log("nothing has changed that a test looks at"); process.exit(0); }
 if (wanted.length === 0) { console.error(`no such group; there are: ${all.map(([name]) => name).join(", ")}`); process.exit(2); }
 
 // A copy, so that a build in the meantime does not change what is tested.
