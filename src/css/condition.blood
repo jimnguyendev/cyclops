@@ -1,0 +1,95 @@
+/// The conditions of `@supports`, `@media` and `@container`: `(a) and (b)`, `not selector(p > a)`.
+///
+/// Only how they are put together is read here. What a piece in brackets means, only who asks
+/// knows, so the answer is the pieces and the words between them, each word after its operands:
+/// `(a) and not (b)` comes as `(a`, `(b`, `!`, `&`. A piece is what stands before its bracket, `(`
+/// and what is inside: `selector(p > a`.
+namespace cyclops.css
+
+/// Deeper brackets than this are not looked into.
+const DEEPEST: u64 = 32
+
+/// Nothing if `text` is no condition.
+pub fn condition(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    if joined(text, mut at, mut out, 0) && at == text.len() { out } else { [] }
+}
+
+/// `not a`, or one or more pieces joined by `and`, or by `or`.
+fn joined(text: str, mut at: u64, mut out: Vec<str>, depth: u64) -> bool {
+    at = skip_spaces(text, at)
+    if word(text, mut at, "not") {
+        if !piece_in(text, mut at, mut out, depth) { return false }
+        out.push("!")
+        at = skip_spaces(text, at)
+        return true
+    }
+    if !piece_in(text, mut at, mut out, depth) { return false }
+    let joint = ""
+    while true {
+        at = skip_spaces(text, at)
+        // The two are not mixed without brackets.
+        let found = if joint != "|" && word(text, mut at, "and") { "&" } else if joint != "&" && word(text, mut at, "or") { "|" } else { break }
+        joint = found.clone()
+        if !piece_in(text, mut at, mut out, depth) { return false }
+        out.push(joint.clone())
+    }
+    true
+}
+
+/// A word with a space behind it: `and(` would be the name of a function.
+fn word(text: str, mut at: u64, name: str) -> bool {
+    let src: [u8] = text
+    let end = at + name.len()
+    if end >= src.len || !(src[end] is ' ' | '\t' | '\n' | '\r' | '\x0c') { return false }
+    for i in 0..name.len() { if (src[at + i] | 32) != name.byte(i) { return false } }
+    at = skip_spaces(text, end)
+    true
+}
+
+/// `(...)` or `name(...)`. A condition in brackets is read on; anything else stays in one piece.
+fn piece_in(text: str, mut at: u64, mut out: Vec<str>, depth: u64) -> bool {
+    let src: [u8] = text
+    let from = at
+    let open = from
+    while open < src.len && is_ident(src[open]) { open += 1 }
+    if open >= src.len || src[open] != '(' { return false }
+    let end = closing(text, open) ?? return false
+    let inner = text[open + 1..end - 1].trim().clone()
+    at = end
+    if open == from && depth < DEEPEST {
+        let nested: Vec<str> = []
+        let i: u64 = 0
+        if joined(inner, mut i, mut nested, depth + 1) && i == inner.len() {
+            for part in nested { out.push(part.clone()) }
+            return true
+        }
+    }
+    out.push("${cyclops.html.lower(text[from..open].clone())}(${inner}")
+    true
+}
+
+fn written_out(text: str) -> str { std.text.join(condition(text), " ; ") }
+
+test "conditions are cut into pieces and words" {
+    assert written_out("(display: grid)") == "(display: grid"
+    assert written_out(" not (a:b) ") == "(a:b ; !"
+    assert written_out("(a) and (b) AND (c)") == "(a ; (b ; & ; (c ; &"
+    assert written_out("(a)or (b)") == "(a ; (b ; |"
+    assert written_out("((a) or (b)) and (not (c))") == "(a ; (b ; | ; (c ; ! ; &"
+    assert written_out("Selector(p > a:not(.x)) and (color: rgb(0, 0, 0))") == "selector(p > a:not(.x) ; (color: rgb(0, 0, 0) ; &"
+    assert written_out("(min-width: 1px) and (400px <= width)") == "(min-width: 1px ; (400px <= width ; &"
+    assert written_out("((a) and (b) or (c))") == "((a) and (b) or (c)"
+    assert written_out("(content: \")\")") == "(content: \")\""
+    // Without the space it is the name of a function.
+    assert written_out("not(a)") == "not(a"
+}
+
+test "what is no condition gives nothing" {
+    for text in ["", "a: b", "(a) and (b) or (c)", "(a) and", "(a) (b)", "(a) and(b)", "(a", "not", "(a))"] {
+        assert condition(text).is_empty()
+    }
+    let deep = "${"(".repeat(5000)}a${")".repeat(5000)}"
+    assert condition(deep).len() == 1
+}

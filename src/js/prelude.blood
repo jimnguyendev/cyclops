@@ -2265,10 +2265,12 @@ const KNOWN = new Set([...NAMES, ...PREFIXED]);
 const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
 /** Shorthands that set one value for each side, and the names of those. */
 const BOXES = { margin: SIDES.map((s) => "margin-" + s), padding: SIDES.map((s) => "padding-" + s), inset: SIDES, "border-width": SIDES.map((s) => `border-${s}-width`), "border-style": SIDES.map((s) => `border-${s}-style`), "border-color": SIDES.map((s) => `border-${s}-color`), "border-radius": CORNERS.map((c) => `border-${c}-radius`) };
-const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"] };
-const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height" };
+const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"], "inset-block": ["top", "bottom"], "inset-inline": ["left", "right"] };
+const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height", "inset-block-start": "top", "inset-block-end": "bottom", "inset-inline-start": "left", "inset-inline-end": "right" };
 for (const n of NAMES) if (/^(animation|transition)(-|$)/.test(n)) ALIASES["-webkit-" + n] = n;
-const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|var|env|fit-content|minmax)\(/i;
+const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax)\(/i;
+/** A value that is one piece of arithmetic, and what it may be worked out for: properties that are a plain number, an angle or a time. */
+const WORKED = /^(round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, MATH = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, NUMBERS = { "z-index": "", order: "", opacity: "", "flex-grow": "", "flex-shrink": "", "font-weight": "", scale: "", rotate: "deg", "transition-delay": "s", "transition-duration": "s", "animation-delay": "s", "animation-duration": "s" };
 /** Splits at spaces (or commas), but not inside brackets or quotes. */
 const split = (text, by = " ") => host.splitCss(text, by);
 
@@ -2282,7 +2284,7 @@ const colorOf = (text) => {
   if (t === "transparent") return "rgba(0, 0, 0, 0)";
   if (hex) { const h = hex.length < 6 ? [...hex].map((c) => c + c).join("") : hex, n = (i) => parseInt(h.slice(i, i + 2), 16); return show(n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1); }
   const m = /^(rgb|hsl)a?\(([^()]*)\)$/.exec(t);
-  if (m === null) return /^(hwb|lab|lch|oklab|oklch|color|color-mix)\(.*\)$/.test(t) || /^(canvas|canvastext|linktext|buttonface|buttontext|field|fieldtext|graytext|highlight|highlighttext|activetext)$/.test(t) ? t : null;
+  if (m === null || /^\s*from\b/.test(m[2])) return /^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(.*\)$/.test(t) && host.colorParts(t, "black") !== null || /^(canvas|canvastext|linktext|buttonface|buttontext|field|fieldtext|graytext|highlight|highlighttext|activetext)$/.test(t) ? t : null;
   const p = m[2].split(/[\s,/]+/).filter(Boolean); if (p.length < 3 || p.length > 4) return null;
   const a = p[3] === undefined ? 1 : p[3].endsWith("%") ? parseFloat(p[3]) / 100 : +p[3];
   if (m[1] === "rgb") { const v = p.slice(0, 3).map((x) => Math.min(255, Math.max(0, Math.round(x.endsWith("%") ? parseFloat(x) * 2.55 : +x)))); return v.some(Number.isNaN) || Number.isNaN(a) ? null : show(...v, a); }
@@ -2290,6 +2292,13 @@ const colorOf = (text) => {
   return Number.isNaN(h + s + l) ? null : show(f(0), f(8), f(4), a);
 };
 host.colorOf = colorOf;
+/** A colour as `getComputedStyle` gives it: `rgb(...)` for the old ways of writing one, else the space it was made in. `current`: what `currentcolor` is. */
+const computedColor = (text, current) => {
+  const found = host.colorParts(text.toLowerCase(), current); if (found === null) return null;
+  const [head, ...values] = found, a = values[3], show = (n) => Number.isNaN(n) ? "none" : Number.isFinite(n) ? String(+n.toFixed(6)) : `calc(${n < 0 ? "-" : ""}infinity)`;
+  if (head === "") { const [r, g, b] = values.map((n) => Math.min(255, Math.max(0, Math.round(n * 255 + 1e-7)))); return a >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+Math.max(a, 0).toFixed(3)})`; }
+  return `${head}${head.startsWith("color(") ? " " : ""}${values.slice(0, 3).map(show).join(" ")}${a >= 1 ? "" : ` / ${show(a)}`})`;
+};
 
 // Declarations: `color: red; margin: 0 auto !important`
 
@@ -2300,6 +2309,8 @@ const LENGTHS = new Set(["width", "height", "min-width", "min-height", "max-widt
 const accept = (name, value) => {
   if (WIDE.test(value)) return value.toLowerCase();
   if (/\bvar\(/i.test(value)) return value;
+  // Arithmetic that comes to nothing, as `round()` does, is no value.
+  if (WORKED.test(value) && lengthOf(value, 100, 16) === null) return null;
   if (name === "color" || name.endsWith("-color") || name === "fill" || name === "stroke") { if (/^(currentcolor|auto|none|url\(.*\))$/i.test(value)) return value.toLowerCase(); const c = colorOf(value); return c === null ? null : COLORS[value.toLowerCase()] !== undefined || value.toLowerCase() === "transparent" ? value.toLowerCase() : c; }
   if (name === "display") return DISPLAYS.test(value) ? value.toLowerCase() : null;
   if (name === "opacity") return /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?%?$/i.test(value) ? (value.endsWith("%") ? value : String(+value)) : FUNCTION.test(value) ? value : null;
@@ -2414,7 +2425,7 @@ const writeBlock = (map) => {
     if (short !== undefined);
     else
     if (name.startsWith("border-") && read(map, "border") !== "" && !name.endsWith("radius")) { short = "border"; for (const s of SIDES) for (const k of ["width", "style", "color"]) done.add(`border-${s}-${k}`); }
-    else for (const [s, names] of [...Object.entries(BOXES), ...Object.entries(PAIRS)]) if (names.includes(name) && names.every((n) => map.has(n) && map.get(n).important === important) && !/^(margin|padding)-(inline|block)$/.test(s)) { short = s; for (const n of names) done.add(n); break; }
+    else for (const [s, names] of [...Object.entries(BOXES), ...Object.entries(PAIRS)]) if (names.includes(name) && names.every((n) => map.has(n) && map.get(n).important === important) && !/^(margin|padding|inset)-(inline|block)$/.test(s)) { short = s; for (const n of names) done.add(n); break; }
     if (short === undefined && name.startsWith("background-") && map.has("background-rest") !== undefined && map.has("background-color") && map.has("background-image")) { short = "background"; for (const n of ["color", "image", "rest"]) done.add("background-" + n); }
     if (short === undefined && name.startsWith("flex-") && read(map, "flex") !== "" && name !== "flex-direction" && name !== "flex-wrap") { short = "flex"; for (const n of ["grow", "shrink", "basis"]) done.add("flex-" + n); }
     for (const s of ["transition", "animation"]) if (short === undefined && name.startsWith(s + "-") && read(map, s) !== "" && LONG[s].every((n) => map.get(n)?.important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
@@ -2446,6 +2457,7 @@ const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUppe
 const accessor = (key, name) => { const p = { get() { return get(this, name); }, set(v) { set(this, name, v === null || v === undefined ? "" : String(v).trim(), false); } }; host.pair(CSSStyleDeclaration.prototype, key, p.get, p.set); };
 for (const n of [...NAMES, ...PREFIXED]) { accessor(n, n); const c = camel(n); if (c !== n) accessor(c, n); if (n.startsWith("-webkit-")) accessor("W" + c.slice(1), n); }
 accessor("cssFloat", "float");
+for (const n of Object.keys(ALIASES)) if (n.startsWith("inset-")) { accessor(n, n); accessor(camel(n), n); }
 for (let i = 0; i < 40; i++) defineProperty(CSSStyleDeclaration.prototype, i, { get() { return this.item(i) || undefined; }, configurable: true });
 defineProperty(CSSStyleDeclaration.prototype, Symbol.iterator, { value: function* () { for (let i = 0; i < this.length; i++) yield this.item(i); }, writable: true, configurable: true });
 platform(CSSStyleDeclaration);
@@ -2458,7 +2470,7 @@ host.styleOf = (e) => INLINE.get(e) ?? INLINE.set(e, declaration({ read: () => i
 // Style sheets
 
 let sheetChanges = 0;
-const AT_RULES = { media: () => CSSMediaRule, supports: () => CSSSupportsRule, layer: () => CSSLayerBlockRule, container: () => CSSContainerRule, keyframes: () => CSSKeyframesRule, "font-face": () => CSSFontFaceRule };
+const AT_RULES = { media: () => CSSMediaRule, supports: () => CSSSupportsRule, layer: () => CSSLayerBlockRule, container: () => CSSContainerRule, keyframes: () => CSSKeyframesRule, "font-face": () => CSSFontFaceRule, property: () => CSSPropertyRule };
 const readRules = (text, sheet, parent = null) => {
   const out = [], all = host.cssRules(text);
   for (let i = 0; i < all.length; i += 3) {
@@ -2490,6 +2502,16 @@ class CSSKeyframeRule extends CSSRule { get type() { return 8; } get keyText() {
 class CSSKeyframesRule extends CSSRule { get type() { return 7; } get name() { return RULE.get(this).condition; } get cssRules() { return ruleList(framesOf(this)); } appendRule(t) { framesOf(this).push(...readRules(t, null, this).map((r) => makeRule(CSSKeyframeRule, RULE.get(r)))); } get cssText() { return `@keyframes ${this.name} { \n${framesOf(this).map((r) => "  " + r.cssText).join("\n")}\n}`; } } platform(CSSKeyframesRule);
 const framesOf = (r) => { const a = RULE.get(r); return a.frames ??= readRules(a.body, a.sheet, r).map((x) => makeRule(CSSKeyframeRule, RULE.get(x))); };
 class CSSFontFaceRule extends CSSRule { get type() { return 5; } get style() { return styled(this); } get cssText() { return `@font-face { ${writeBlock(mapOf(this))} }`; } } platform(CSSFontFaceRule);
+class CSSPropertyRule extends CSSRule {
+  get name() { return RULE.get(this).condition; }
+  get syntax() { return unquoted(mapOfProperty(this).syntax ?? ""); }
+  get inherits() { return mapOfProperty(this).inherits === "true"; }
+  get initialValue() { return mapOfProperty(this)["initial-value"] ?? null; }
+  get cssText() { return `@property ${this.name} { ${RULE.get(this).body.trim()} }`; }
+} platform(CSSPropertyRule);
+const unquoted = (t) => t.replace(/^(["'])(.*)\1$/, "$2");
+/** What stands in a `@property` rule. These are not properties of elements, so `readBlock` would drop them. */
+const mapOfProperty = (r) => { const a = RULE.get(r); if (a.words === undefined) { a.words = {}; for (const d of split(a.body.replace(/\/\*[\s\S]*?\*\//g, ""), ";")) { const colon = d.indexOf(":"); if (colon > 0) a.words[d.slice(0, colon).trim().toLowerCase()] = d.slice(colon + 1).trim(); } } return a.words; };
 for (const [C, word] of [[CSSMediaRule, "media"], [CSSSupportsRule, "supports"], [CSSContainerRule, "container"], [CSSLayerBlockRule, "layer"]]) defineProperty(C.prototype, "word", { value: word });
 class CSSRuleList { constructor() { throw new TypeError("Illegal constructor"); } get length() { return host.sizeOfList(this); } item(i) { return this[i] ?? null; } } platform(CSSRuleList);
 defineProperty(CSSRuleList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
@@ -2538,11 +2560,35 @@ const feature = (t) => {
     case "orientation": return v === (view.width >= view.height ? "landscape" : "portrait"); case "prefers-color-scheme": return v === (view.dark ? "dark" : "light"); case "prefers-reduced-motion": return v === (view.reduced ? "reduce" : "no-preference"); case "hover": case "any-hover": return v === (view.touch ? "none" : "hover"); case "pointer": case "any-pointer": return v === (view.touch ? "coarse" : "fine");
     case "display-mode": return v === "browser"; case "prefers-contrast": case "prefers-reduced-transparency": case "prefers-reduced-data": return v === "no-preference"; case "forced-colors": case "inverted-colors": return v === "none"; case "scripting": return v === "enabled";
     case "min-resolution": case "-webkit-min-device-pixel-ratio": return view.scale >= parseFloat(v) / (v.endsWith("dpi") ? 96 : 1); case "max-resolution": case "-webkit-max-device-pixel-ratio": return view.scale <= parseFloat(v) / (v.endsWith("dpi") ? 96 : 1); case "min-aspect-ratio": case "max-aspect-ratio": { const [a, b = 1] = v.split("/").map(Number), r = view.width / view.height; return n[1] === "i" ? r >= a / b : r <= a / b; }
-    default: return false;
+    default: return null;
   }
 };
-const mediaMatches = host.mediaMatches = (query) => { query = query.trim().toLowerCase(); if (query === "") return true; return split(query, ",").some((q) => { let not = false; const m = /^(not|only)\s+(?!\()/.exec(q); if (m !== null) { not = m[1] === "not"; q = q.slice(m[0].length); } const ok = condition(q); return ok !== not; }); };
-const condition = (q) => { const p = split(q); let ok; for (let i = 0, op = "and", neg = false; i < p.length; i++) { const w = p[i]; if (w === "and" || w === "or") { op = w; continue; } if (w === "not") { neg = true; continue; } let v = w === "all" ? true : w === "screen" ? !view.print : w === "print" ? view.print : w[0] === "(" ? (/^\((\s*\(|\s*not\b)/.test(w) ? condition(w.slice(1, -1)) : feature(w.slice(1, -1).trim())) : false; if (neg) { v = !v; neg = false; } ok = ok === undefined ? v : op === "or" ? ok || v : ok && v; } return ok ?? true; };
+/** Conditions cut into their pieces and words, see `src/css/condition.blood`. The same ones are asked again and again. */
+const CUT = new Map();
+/** Whether a condition holds, with `of` to say it about one piece. `null`: nobody knows, or it is no condition. */
+const holds = (text, of) => {
+  let code = CUT.get(text); if (code === undefined) { if (CUT.size > 4096) CUT.clear(); CUT.set(text, code = host.conditionCss(text)); }
+  const found = [];
+  for (const c of code) {
+    if (c === "!") { const v = found.pop(); found.push(v === null ? null : !v); }
+    else if (c === "&" || c === "|") { const b = found.pop(), a = found.pop(), wins = c === "|"; found.push(a === wins || b === wins ? wins : a === null || b === null ? null : !wins); }
+    else { const i = c.indexOf("("); found.push(of(c.slice(0, i), c.slice(i + 1))); }
+  }
+  return found[0] ?? null;
+};
+const inMedia = (name, inner) => name === "" ? feature(inner) : null;
+/** Of a container, what is asked about its style or how it is scrolled never holds here. */
+const inContainer = (name, inner) => name === "" ? feature(inner) : name === "style" || name === "scroll-state" ? false : null;
+const mediaMatches = host.mediaMatches = (query) => {
+  query = query.trim().toLowerCase(); if (query === "") return true;
+  return split(query, ",").some((q) => {
+    const m = /^(?:(not|only)\s+)?(?!(?:not|and|or|only)\b)([a-z][\w-]*)(?:\s+and\b(?!\()([^]*))?$/.exec(q = q.trim());
+    if (m === null) return holds(q, inMedia) === true;
+    let ok = m[2] === "all" || (m[2] === "screen" ? !view.print : m[2] === "print" && view.print);
+    if (m[3] !== undefined) { const rest = holds(m[3].trim(), inMedia); if (rest === null) return false; ok &&= rest; }
+    return ok !== (m[1] === "not");
+  });
+};
 class MediaQueryList extends window.EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get media() { return QUERY.get(this).text; } get matches() { return mediaMatches(QUERY.get(this).text); } addListener(f) { this.addEventListener("change", f); } removeListener(f) { this.removeEventListener("change", f); } }
 const QUERY = field(), queries = []; host.handlers(MediaQueryList.prototype, ["onchange"]); platform(MediaQueryList);
 class MediaQueryListEvent extends window.Event { #i; constructor(t, i = {}) { super(t, i); this.#i = i; } get media() { return this.#i.media ?? ""; } get matches() { return !!this.#i.matches; } } platform(MediaQueryListEvent);
@@ -2550,7 +2596,41 @@ host.def(window, { matchMedia(q) { const l = host.create(MediaQueryList.prototyp
 /** Another window size or colour scheme, as set over CDP. */
 host.setView = (change) => { const { width, height } = view; Object.assign(view, change); sheetChanges++; for (const l of queries) { const q = QUERY.get(l), now = mediaMatches(q.text); if (now !== q.was) { q.was = now; host.dispatch(l, host.trust(new MediaQueryListEvent("change", { media: q.text, matches: now }))); } } if (view.width !== width || view.height !== height) host.fire(window, "resize", {}); for (const e of host.byTag(document, "img")) if (host.hasAttr(e, "srcset") || host.isHtml(host.parent(e), "picture")) host.changeImage(e, false); };
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
-const supports = (name, value) => { if (value === undefined) { const t = String(name).trim(); if (/^selector\(/.test(t)) { try { host.matches(document.documentElement, t.slice(9, -1)); return true; } catch { return false; } } const m = /^\(*\s*([\w-]+)\s*:\s*([^()]*(?:\([^)]*\))?[^()]*)\)*$/.exec(t); return m === null ? !/^not/.test(t) : supports(m[1], m[2]); } return put(new Map(), String(name), String(value), false); };
+/** Read and kept, but nothing is done with them, or Chrome does not have them: a page that asks is better told no. */
+const UNDONE = new Set("filter backdrop-filter mix-blend-mode background-blend-mode border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-filter -webkit-backdrop-filter -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
+const UNITS = /^(px|em|ex|ch|rem|vh|dvh|svh|lvh|vw|dvw|svw|lvw|vmin|vmax|pt|pc|in|cm|mm|q|fr|%|deg|rad|grad|turn|s|ms|x|dppx|dpi)?$/i;
+const CALLS = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax|repeat|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|url|(repeating-)?(linear|radial|conic)-gradient|image-set|translate([xyz]|3d)?|scale([xyz]|3d)?|rotate([xyz]|3d)?|skew[xy]?|matrix(3d)?|perspective|cubic-bezier|steps|linear|attr|counters?|circle|ellipse|inset|polygon|path)$/i;
+/** Whether `property: value` is understood here. */
+const declares = (name, value) => {
+  if (name.startsWith("--")) return true;
+  value = value.trim().replace(/\s*!\s*important$/i, "");
+  if (UNDONE.has(name.toLowerCase()) || value === "") return false;
+  if (!put(new Map(), name, value, false)) return false;
+  if (WIDE.test(value) || /\bvar\(/i.test(value)) return true;
+  const bare = value.replace(/"[^"]*"|'[^']*'|url\([^)]*\)|#[0-9a-f]+/gi, " ");
+  for (const [, call] of bare.matchAll(/([a-z-][\w-]*)\(/gi)) if (!CALLS.test(call)) return false;
+  for (const [, unit] of bare.matchAll(/(?<![\w.-])[+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?([a-z%]*)/gi)) if (!UNITS.test(unit)) return false;
+  name = name.toLowerCase(); name = ALIASES[name] ?? name;
+  if (name === "display") return !/^(-ms-|ruby|run-in|math)/i.test(value);
+  if (/^grid/.test(name)) return !/\b(subgrid|masonry)\b/i.test(value);
+  if (/^((min|max)-)?(width|height)$|^flex-basis$/.test(name)) return !/^[a-z-]+$/i.test(value) || /^(auto|none|min-content|max-content|fit-content|content)$/i.test(value);
+  return true;
+};
+const isSelector = (text) => { if (split(text, ",").length !== 1) return false; try { host.matches(document.documentElement ?? document.createElement("i"), text); return true; } catch { return false; } };
+const inSupports = (name, inner) => {
+  if (name === "") { const colon = inner.indexOf(":"); return colon > 0 && declares(inner.slice(0, colon).trim(), inner.slice(colon + 1)); }
+  if (name === "selector") return isSelector(inner);
+  if (name === "at-rule") return /^@(media|supports|container|layer|keyframes|font-face|property|import)$/i.test(inner);
+  if (name === "font-format") return /^(woff2?|truetype|opentype|collection)$/i.test(inner);
+  if (name === "font-tech") return /^(features-opentype|variations)$/i.test(inner);
+  return false;
+};
+/** `CSS.supports` and `@supports`. The first also takes a declaration without its brackets. */
+const supports = (name, value) => {
+  if (value !== undefined) return declares(String(name), String(value));
+  const text = String(name).trim();
+  return holds(text, inSupports) ?? holds(`(${text})`, inSupports) ?? false;
+};
 expose({ CSS: Object.assign(host.create({ [Symbol.toStringTag]: "CSS" }), { supports, escape: host.escapeCss, registerProperty() {}, px: (v) => ({ value: v, unit: "px", toString: () => v + "px" }) }) });
 
 // Which rules apply to an element
@@ -2582,12 +2662,19 @@ const ruleIndex = (root) => {
     }
     else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
+    else if (r instanceof CSSPropertyRule) registered(r);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
     else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
-    else if (r instanceof CSSSupportsRule) { if (supports(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
-    else if (r instanceof CSSContainerRule) { if (condition(RULE.get(r).condition.toLowerCase().replace(/^(?!not\b)[\w-]+\s*(?=\()/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"))) walk(inside(r, outer), layer, outer); }
+    else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer); }
+    else if (r instanceof CSSContainerRule) { if (holds(RULE.get(r).condition.toLowerCase().replace(/^(?!(not|style|scroll-state)\b)[\w-]+\s*(?=\(|not\b)/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"), inContainer)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer); }
   } };
+  // The initial value of a registered property is a rule below all others: on every element, or on the root if it is inherited.
+  const registered = (r) => {
+    const a = RULE.get(r), value = r.initialValue; if (!a.condition.startsWith("--") || value === null) return;
+    const made = a.made ??= makeRule(CSSStyleRule, { selector: r.inherits ? ":root" : "*", body: `${a.condition}: ${value}`, sheet: a.sheet, parent: null }), m = RULE.get(made);
+    m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
+  };
   for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
   for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media)) walk(sheetRules(s)); }
   if (root === document) host.setFontRules?.(faces);
@@ -2610,6 +2697,33 @@ const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return ask(host
 /** A length in pixels: `calc()`, percentages of `whole`, `em` of `size`. `null` for words like `auto`. */
 const lengthOf = host.lengthOf = (text, whole, size) => host.lengthIn(text, whole, size);
 const custom = specified;
+const OPPOSITE = { top: "bottom", bottom: "top", left: "right", right: "left" };
+/** The box that percentages and insets of a positioned element are about. Without scrolling taken into account. */
+const around = (e, position) => {
+  let p = host.parentElement(e);
+  if (position === "absolute") while (p !== null && specified(p, "position") === "static" && specified(p, "transform") === "none") p = host.parentElement(p);
+  else if (position === "fixed") while (p !== null && specified(p, "transform") === "none") p = host.parentElement(p);
+  else if (position === "sticky") while (p !== null && specified(p, "overflow-y") === "visible") p = host.parentElement(p);
+  else while (p !== null && /^(inline|contents)$/.test(specified(p, "display"))) p = host.parentElement(p);
+  const b = p === null ? undefined : host.boxAt(p); if (b === undefined) return { x: 0, y: 0, width: view.width, height: view.height };
+  // Out of the flow, the padding counts as room.
+  const size = fontSize(p), edge = (name) => lengthOf(computedValue(p, name, ""), b[2], size) ?? 0, of = (side) => edge(`border-${side}-width`) + (position === "absolute" || position === "fixed" ? 0 : edge("padding-" + side));
+  return { x: b[0] + of("left"), y: b[1] + of("top"), width: b[2] - of("left") - of("right"), height: b[3] - of("top") - of("bottom") };
+};
+/** `top` and its like of a positioned element come out in pixels: what was written, or where the box has ended up. */
+const inset = (e, side, v, position) => {
+  const size = fontSize(e), show = (n) => +n.toFixed(4) + "px", across = side === "left" || side === "right";
+  if (v !== "auto" && !v.includes("%")) { const n = lengthOf(v, null, size); if (n !== null) return show(n); }
+  if (v === "auto" && position === "sticky" || !host.hasBox(e)) return v;
+  if (position === "relative" && v === "auto") {
+    const other = specified(e, OPPOSITE[side]); if (other === "auto") return "0px";
+    const n = lengthOf(other, other.includes("%") ? around(e, position)[across ? "width" : "height"] : null, size); return n === null ? v : show(0 - n);
+  }
+  const cb = around(e, position);
+  if (v !== "auto") { const n = lengthOf(v, across ? cb.width : cb.height, size); return n === null ? v : show(n); }
+  const b = host.boxAt(e), margin = lengthOf(computedValue(e, "margin-" + side, ""), cb.width, size) ?? 0;
+  return show((side === "left" ? b[0] - cb.x : side === "top" ? b[1] - cb.y : side === "right" ? cb.x + cb.width - b[0] - b[2] : cb.y + cb.height - b[1] - b[3]) - margin);
+};
 const computedValue = (e, name, pseudo) => {
   if (!host.isConnected(e)) return "";
   if (name.startsWith("--")) return custom(e, name);
@@ -2621,14 +2735,22 @@ const computedValue = (e, name, pseudo) => {
   if (name === "display") { const v = specified(e, name), p = host.parentElement(e); if (p !== null && /^(inline|inline-block)$/.test(v) && /flex|grid/.test(specified(p, "display"))) return "block"; return p !== null && v !== "none" && /^(absolute|fixed)$/.test(specified(e, "position")) && /^inline/.test(v) ? v === "inline-flex" ? "flex" : "block" : p === null && v === "inline" ? "block" : v; }
   if (name === "width" || name === "height") { const v = specified(e, name); if (!host.hasBox(e) || specified(e, "display") === "inline") return v === "auto" || v.endsWith("%") ? v : show(lengthOf(v, null, size()) ?? 0); return show(host.contentSize(e)[name]); }
   let v = specified(e, name);
-  if (name === "color" || name.endsWith("-color") || name === "fill" || name === "stroke") return v === "currentcolor" || v === "" ? computedValue(e, "color", "") : colorOf(v) ?? v;
+  if (OPPOSITE[name] !== undefined) { const position = specified(e, "position").replace("-webkit-", ""); if (position !== "static") return inset(e, name, v, position); }
+  if (NUMBERS[name] !== undefined && MATH.test(v)) { let n = lengthOf(v, null, size()); if (n !== null) { if (name === "z-index" || name === "order") n = Math.round(n); else if (name === "rotate") n = n * 180 / Math.PI; return +n.toFixed(5) + NUMBERS[name]; } }
+  if (name === "color" || name.endsWith("-color") || name === "fill" || name === "stroke") {
+    if (v === "currentcolor" || v === "") return computedValue(e, "color", "");
+    // Plain ones are done here; what is mixed, moved between spaces or worked out, on the other side.
+    if (!v.includes("(") || /^(rgb|hsl)a?\((?!from\b)[^()]*\)$/i.test(v)) return colorOf(v) ?? v;
+    const parent = name === "color" ? host.parentElement(e) : e, current = !/currentcolor/i.test(v) ? "black" : parent === null ? "black" : computedValue(parent, "color", "");
+    return computedColor(v, current) ?? colorOf(v) ?? v;
+  }
   if (/^border-\w+-width$/.test(name) && /^(none|hidden)$/.test(specified(e, name.replace("width", "style")))) return "0px";
   if (name === "line-height") { if (/^[\d.]+$/.test(v)) return show(v * size()); const n = lengthOf(v, size(), size()); return n === null ? v : show(n); }
   if (name === "font-weight") return { bold: "700", normal: "400", bolder: "700", lighter: "100" }[v] ?? v;
   if (/^(transition|animation)-(duration|delay)$/.test(name)) return split(v, ",").map((x) => { x = x.trim(); return IS_TIME.test(x) ? +(parseFloat(x) * (x.endsWith("ms") ? 0.001 : 1)).toPrecision(6) + "s" : x; }).join(", ");
   if (name === "transition" || name === "animation") return timesText(name, LONG[name].map((n) => computedValue(e, n, ""))) ?? "";
   if (name === "opacity" && v.endsWith("%")) return String(parseFloat(v) / 100);
-  if (name === "border-width" || /^(margin|padding|top|right|bottom|left|border|letter|word-spacing|min|max|row-gap|column-gap)/.test(name) && !v.endsWith("%")) { const n = lengthOf(v, null, size()); if (n !== null) return show(n); return v === "thin" ? "1px" : v === "medium" ? "3px" : v === "thick" ? "5px" : v; }
+  if (name === "border-width" || /^(margin|padding|top|right|bottom|left|border|letter|word-spacing|min|max|row-gap|column-gap|flex-basis|text-indent|outline-width|outline-offset)/.test(name) && !v.endsWith("%")) { const n = lengthOf(v, null, size()); if (n !== null) return show(n); return v === "thin" ? "1px" : v === "medium" ? "3px" : v === "thick" ? "5px" : v; }
   if (v === "" && /^(border|outline|background|font|flex|transition|animation|text-decoration|list-style)$/.test(name)) { if (name === "flex") return ["flex-grow", "flex-shrink", "flex-basis"].map((n) => computedValue(e, n, "")).join(" "); if (name === "font") return `${computedValue(e, "font-style", "") === "normal" ? "" : "italic "}${computedValue(e, "font-weight", "") === "400" ? "" : computedValue(e, "font-weight", "") + " "}${show(size())} ${computedValue(e, "font-family", "")}`; if (name === "border") return `${computedValue(e, "border-top-width", "")} ${computedValue(e, "border-top-style", "")} ${computedValue(e, "border-top-color", "")}`; if (name === "background") return `${computedValue(e, "background-color", "")} none repeat scroll 0% 0% / auto padding-box border-box`; return "none"; }
   return v;
 };
