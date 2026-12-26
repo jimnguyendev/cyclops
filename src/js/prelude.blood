@@ -282,7 +282,7 @@ class EventTarget {
     const target = self(this);
     if (listener === null || listener === undefined) return;
     if (!isObject(listener)) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
-    type = String(type);
+    type = String(type); host.takeWritten?.(target, type);
     const capture = captureOf(options), list = listenersOf(target), signal = options?.signal;
     if (signal?.aborted) return;
     for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
@@ -316,7 +316,7 @@ const runAll = (event, node, phase, capture) => {
     const before = window.event;
     window.event = event;
     try {
-      if (l.isHandler) handled(event, call(l.listener, node, event), type);
+      if (l.isHandler) handle(l, node, event, type);
       else if (typeof l.listener === "function") call(l.listener, node, event);
       else { const f = l.listener.handleEvent; if (typeof f !== "function") throw new TypeError("The listener has no handleEvent method"); call(f, l.listener, event); }
     } catch (e) { host.reportIn(host.windowOf?.(node), e); }
@@ -325,7 +325,12 @@ const runAll = (event, node, phase, capture) => {
     if (s.stoppedNow) return;
   }
 };
-const handled = (event, answer, type) => { if (type === "beforeunload" ? answer !== undefined && answer !== null : answer === false) event.preventDefault(); };
+/** Runs an `on...` handler, whose answer counts. The one for errors of a window gets the parts one by one and returns true to say "handled". */
+const handle = (l, node, event, type) => {
+  const f = made(l); if (f === null) return;
+  if (type === "error" && event instanceof window.ErrorEvent && (node === window || host.isWorld?.(node))) { if (call(f, node, event.message, event.filename, event.lineno, event.colno, event.error) === true) event.preventDefault(); return; }
+  const answer = call(f, node, event); if (type === "beforeunload" ? answer !== undefined && answer !== null : answer === false) event.preventDefault();
+};
 /** Capture down to the target, then bubble up. The DOM says who is above whom. */
 const dispatch = host.dispatch = (target, event) => {
   const s = event[STATE];
@@ -353,24 +358,23 @@ host.trust = (e) => { e[STATE].trusted = true; return e; };
 host.setHook("fire", (target, type, bubbles) => host.fire(target, type, { bubbles: !!bubbles }));
 
 const HANDLERS = host.weakKey();
-/** `on...` properties: one listener each that can be exchanged. `source` compiles an attribute. */
+/** The function of a handler. One that is written in the page is only compiled when it is needed. */
+const made = (l) => { if (l.compile !== undefined) { const f = l.compile; l.compile = undefined; l.listener = f(); } return l.listener; };
+/** Makes `f` the handler of `target`, or what `compile` returns. It keeps its place among the listeners if there was one. */
+const setHandler = host.setHandler = (target, type, f, compile = undefined) => {
+  let all = host.weakGet(target, HANDLERS); if (all === undefined) host.weakSet(target, HANDLERS, all = {});
+  const known = all[type];
+  if (f === null && compile === undefined) { if (known) { drop(target, known); all[type] = undefined; } return; }
+  if (known) { known.listener = f; known.compile = compile; return; }
+  listenersOf(target).push(all[type] = { type, listener: f, compile, capture: false, once: false, passive: false, removed: false, isHandler: true }); heard(target, type);
+};
+/** `on...` properties: one listener each that can be exchanged. */
 host.handlers = (proto, names) => {
   for (const name of names) {
     const type = name.slice(2);
     defineProperty(proto, name, {
-      get() { const target = self(this); host.compileFor?.(target, type); return host.weakGet(target, HANDLERS)?.[type]?.listener ?? null; },
-      set(f) {
-        const target = self(this);
-        let all = host.weakGet(target, HANDLERS);
-        if (all === undefined) host.weakSet(target, HANDLERS, all = {});
-        const known = all[type];
-        if (!isObject(f)) { if (known) { drop(target, known); all[type] = undefined; } return; }
-        if (typeof f !== "function") return;
-        if (known) { known.listener = f; return; }
-        const entry = { type, listener: f, capture: false, once: false, passive: false, removed: false, isHandler: true };
-        all[type] = entry;
-        listenersOf(target).push(entry); heard(target, type);
-      },
+      get() { const target = self(this); host.takeWritten?.(target, type); const l = host.weakGet(target, HANDLERS)?.[type]; return l === undefined ? null : made(l); },
+      set(f) { const target = self(this); host.takeWritten?.(target, type); if (typeof f === "function") setHandler(target, type, f); else if (!isObject(f)) setHandler(target, type, null); },
       enumerable: true, configurable: true,
     });
   }
@@ -494,10 +498,7 @@ host.setHook("report", (error, isClosed = false) => {
     const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
     const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
     const file = at[1] ?? at[4] ?? "", init = isClosed || host.closedScripts.has(file) ? { message: "Script error.", filename: "", lineno: 0, colno: 0, error: null, cancelable: true } : { message, filename: file, lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
-    const to = reportTo, f = to.onerror;
-    // `onerror` of the window gets the parts one by one and returns true to say "handled".
-    if (typeof f === "function") { to.onerror = null; try { if (call(f, to, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { to.onerror = f; } }
-    const handled = !host.fire(to, "error", init, window.ErrorEvent);
+    const handled = !host.fire(reportTo, "error", init, window.ErrorEvent);
     if (!handled) { host.onError?.(init); if (!isClosed) host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }
@@ -1433,7 +1434,8 @@ const Parent = {
   append(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), null, "append"); },
   prepend(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), host.first(this), "prepend"); },
   replaceChildren(...items) { const n = items.length ? gather(items, ownerOf(this)) : null; if (n !== null) check(this, n, null, "replaceChildren"); replaceAll(this, n); },
-  moveBefore(child, before) { insert(this, child, before ?? null, "moveBefore"); },
+  /** A frame that is moved this way keeps its page. */
+  moveBefore(child, before) { host.isMoving = host.isNode(child) && host.isConnected(child) && host.isConnected(this); try { insert(this, child, before ?? null, "moveBefore"); } finally { host.isMoving = false; } },
 };
 const Child = {
   before(...items) { const p = host.parent(this); if (p === null) return; let prev = host.prev(this); while (prev !== null && items.includes(prev)) prev = host.prev(prev); const n = gather(items, ownerOf(this)); insert(p, n, prev === null ? host.first(p) : host.next(prev), "before"); },
@@ -1544,7 +1546,7 @@ const setAttr = host.changeAttr = (e, name, value) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName: localOf(e, name), attributeNamespace: spaceOf(e, name), oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, value, null);
-  host.attrHooks.get(name)?.(e, value, oldValue); if (host.wantsLook) host.lookSoon();
+  if (host.attrHooks.has(name) && spaceOf(e, name) === null) host.attrHooks.get(name)(e, value, oldValue); if (host.wantsLook) host.lookSoon();
 };
 const removeAttr = (e, name) => {
   const oldValue = host.attr(e, name);
@@ -1556,7 +1558,7 @@ const removeAttr = (e, name) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName, attributeNamespace, oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, null, null);
-  host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
+  if (attributeNamespace === null) host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
 };
 host.attrHooks = new Map();
 host.dropAttr = removeAttr;
@@ -1751,7 +1753,7 @@ class Document extends Node {
   get characterSet() { return infoOf(this).charset ?? "UTF-8"; } get charset() { return infoOf(this).charset ?? "UTF-8"; } get inputEncoding() { return infoOf(this).charset ?? "UTF-8"; } get compatMode() { if (!infoOf(this).isHtml) return "CSS1Compat"; const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
-  get cookie() { return this === document ? host.getCookies() : ""; } set cookie(v) { if (this === document) host.setCookie(String(v)); }
+  get cookie() { return host.mayRun(this) ? host.getCookies() : ""; } set cookie(v) { if (host.mayRun(this)) host.setCookie(String(v)); }
   get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
   get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
@@ -1846,24 +1848,34 @@ const mirror = host.mirror = (C, kind, names, ...rest) => {
 // Handlers written in the page: `<a onclick="...">`. In them the names of the element, its form and the
 // document count as well.
 
-const COMPILED = field();
-const compile = (node, type) => {
-  const name = "on" + type, source = attr(node, name);
-  if (source === null) return;
-  const done = COMPILED.get(node) ?? COMPILED.set(node, {});
-  if (done[type] === source) return;
-  done[type] = source;
-  const d = host.ownerOf(node); if (!host.mayRun(d)) return;
-  const F = d === document ? Function : host.functionIn(d), isBody = /^(body|frameset)$/.test(host.name(node)), form = isBody ? null : node.form ?? null;
-  const text = `function ${name}(${type === "error" && isBody ? "event, source, lineno, colno, error" : "event"}) {\n${source}\n}`;
-  try { new F(source); node[name] = new F(`with (arguments[0]) with (arguments[1]) with (arguments[2]) return ${text}`)(d, form === null ? {} : host.withFields(form), isBody ? {} : node); } catch (e) { host.reportIn(host.windowOf(node), e); }
+const WRITTEN = field(), isPageBody = (e) => /^(body|frameset)$/.test(host.name(e)) && host.space(e) === 0; // element -> the text of each handler that counts
+/** What is written on `<body>` for these events is the handler of the window. */
+const OF_WINDOW = new Set("afterprint beforeprint beforeunload blur error focus hashchange languagechange load message messageerror offline online pagehide pageshow popstate rejectionhandled resize scroll storage unhandledrejection unload".split(" "));
+const compile = (node, type, source) => {
+  const d = host.ownerOf(node), F = d === document ? Function : host.functionIn(d), isBody = isPageBody(node), isForm = isHtml(node, "form"), form = isBody || isForm ? null : node.form ?? null;
+  const text = `function on${type}(${type === "error" && isBody ? "event, source, lineno, colno, error" : "event"}) {\n${source}\n}`;
+  try { new F(source); return new F(`with (arguments[0]) with (arguments[1]) with (arguments[2]) return ${text}`)(d, form === null ? {} : host.withFields(form), isBody ? {} : isForm ? host.withFields(node) : node); } catch (e) { host.reportIn(host.windowOf(node), e); return null; }
 };
-/** What is written on `<body>` for some events is the handler of the window. */
-host.compileFor = (target, type) => { const node = host.isNode(target) ? target : target === window ? document.body : host.isWorld(target) ? target.document.body : null; if (node !== null && host.kind(node) === 1 && has(node, "on" + type)) compile(node, type); };
+const heldBy = (node, type) => isPageBody(node) && OF_WINDOW.has(type) ? windowOf(node) : node;
+/** Makes what is written on an element its handler. */
+const take = (node, type) => {
+  const source = attr(node, "on" + type); if (source === null) return;
+  const done = WRITTEN.get(node) ?? WRITTEN.set(node, {}); if (done[type] === source || !host.mayRun(host.ownerOf(node))) return;
+  done[type] = source; host.setHandler(heldBy(node, type), type, null, () => compile(node, type, source));
+};
+/** Nobody hears of the handlers while a page is read. So this comes before anything that they count for: events, and whatever a script does with listeners of that type. */
+host.takeWritten = (target, type) => {
+  if (host.isNode(target)) { if (host.kind(target) === 1) take(target, type); return; }
+  if (!OF_WINDOW.has(type) || target !== window && !host.isWorld(target)) return;
+  // The whole page of a frame is there at once, but for the scripts in its head it has no body yet.
+  const d = target === window ? document : target.document, { body } = d, s = host.currentScript; if (body !== null && (d === document || !s || host.ownerOf(s) !== d || host.holds(body, s))) take(body, type);
+};
 const parentOf = host.eventParent;
-host.eventParent = (node, event) => { host.compileFor(node, event.type); return parentOf(node, event); };
-for (const name of host.EVENT_NAMES) host.attrHooks.set("on" + name, (e, value) => { if (value === null) { const done = COMPILED.get(e); if (done && done[name.replace(/^on/, "")] !== undefined) { done[name.replace(/^on/, "")] = undefined; e["on" + name.replace(/^on/, "")] = null; } } });
-const ALL_HANDLERS = host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n);
+host.eventParent = (node, event) => { host.takeWritten(node, event.type); return parentOf(node, event); };
+for (const name of new Set([...host.EVENT_NAMES, ...[...OF_WINDOW].map((n) => "on" + n)])) host.attrHooks.set(name, (e, value) => {
+  const type = name.slice(2), done = WRITTEN.get(e); if (done !== undefined) done[type] = undefined;
+  if (value !== null) take(e, type); else if (host.mayRun(host.ownerOf(e))) host.setHandler(heldBy(e, type), type, null);
+});
 
 // HTMLElement
 
@@ -1879,14 +1891,14 @@ class HTMLElement extends Element {
   get innerText() { return host.isConnected(this) ? host.visibleText(this) : host.text(this); } set innerText(v) { host.replaceAll(this, linesOf(this, String(v))); }
   get outerText() { return this.innerText; } set outerText(v) { this.replaceWith(linesOf(this, String(v))); }
   get offsetParent() { return host.offsetParent(this); } get offsetTop() { return Math.round(host.offsetOf(this).y); } get offsetLeft() { return Math.round(host.offsetOf(this).x); } get offsetWidth() { return Math.round(host.flatOf(this).width); } get offsetHeight() { return Math.round(host.flatOf(this).height); }
-  click() { if (this.disabled) return; host.dispatch(this, new window.PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: window })); }
+  click() { if (this.disabled) return; host.dispatch(this, new window.PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: viewOf(this) })); }
   focus() { focusOn(this); } blur() { if (focused.element === this) moveFocus(null); }
   attachInternals() { return new ElementInternals(this, KEY); }
   showPopover() { this.togglePopover(true); } hidePopover() { this.togglePopover(false); } togglePopover(force = undefined) { const open = POPOVER.get(this) === true, want = force ?? !open; if (open !== want) { POPOVER.set(this, want); host.fire(this, "toggle", { oldState: open ? "open" : "closed", newState: want ? "open" : "closed" }, window.ToggleEvent ?? Event); } return want; }
 }
 const DATASET = field(), POPOVER = field(), KEY = {};
 mirror(HTMLElement, "text", "title lang accessKey nonce"); mirror(HTMLElement, "one", "dir", ["ltr", "rtl", "auto"]); mirror(HTMLElement, "one", "inputMode", ["none", "text", "tel", "url", "email", "numeric", "decimal", "search"]); mirror(HTMLElement, "one", "enterKeyHint", ["enter", "done", "go", "next", "previous", "search", "send"]); mirror(HTMLElement, "bool", "autofocus inert"); mirror(HTMLElement, "maybe", "popover"); mirror(HTMLElement, "text", "autocapitalize");
-host.handlers(HTMLElement.prototype, ALL_HANDLERS); host.handlers(window.Document.prototype, [...ALL_HANDLERS, "onreadystatechange", "onvisibilitychange"]);
+host.handlers(HTMLElement.prototype, host.EVENT_NAMES); host.handlers(window.Document.prototype, [...host.EVENT_NAMES, "onreadystatechange", "onvisibilitychange"]);
 platform(HTMLElement);
 class DOMStringMap { constructor() { throw new TypeError("Illegal constructor"); } } platform(DOMStringMap);
 const dashed = (k) => "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()), camel = (a) => a.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -1942,8 +1954,8 @@ defineProperty(PROTOS.title, "text", { get() { return host.text(this); }, set(v)
 defineProperty(PROTOS.base, "href", { get() { const v = attr(this, "href"); return v === null ? host.ownerOf(this).baseURI : resolve(v, this); }, set(v) { setAttr(this, "href", String(v)); }, enumerable: true, configurable: true });
 defineProperty(PROTOS.datalist, "options", { get() { return liveList(() => host.query(this, "option", true)); }, enumerable: true, configurable: true });
 class HTMLBodyElement extends HTMLElement {} kind(HTMLBodyElement, "body", { text: "text link vLink aLink bgColor background" });
-const windowOf = (body) => { const d = host.ownerOf(body); return d === document ? window : host.worldIn(d) ?? {}; };
-for (const n of ["blur", "error", "focus", "load", "resize", "scroll", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"]) defineProperty(HTMLBodyElement.prototype, "on" + n, { get() { return windowOf(this)["on" + n]; }, set(f) { windowOf(this)["on" + n] = f; }, enumerable: true, configurable: true });
+const viewOf = (e) => { const d = host.ownerOf(e); return d === document ? window : host.worldIn(d) ?? null; }, windowOf = (body) => viewOf(body) ?? {};
+for (const n of OF_WINDOW) for (const proto of [HTMLBodyElement.prototype, PROTOS.frameset]) defineProperty(proto, "on" + n, { get() { return windowOf(this)["on" + n]; }, set(f) { windowOf(this)["on" + n] = f; }, enumerable: true, configurable: true });
 
 /** The parts of a URL as properties, for links. */
 const urlParts = (C) => { for (const name of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) defineProperty(C.prototype, name, { get() { try { return new window.URL(this.href)[name]; } catch { return name === "protocol" ? ":" : ""; } }, set(v) { try { const u = new window.URL(this.href); u[name] = v; this.href = u.href; } catch {} }, enumerable: true, configurable: true }); defineProperty(C.prototype, "origin", { get() { try { return new window.URL(this.href).origin; } catch { return ""; } }, enumerable: true, configurable: true }); };
@@ -2258,7 +2270,7 @@ class SVGAnimatedString { get baseVal() { const [e, name] = ANIMATED.get(this); 
 class SVGAnimatedLength { get baseVal() { const [e, name] = ANIMATED.get(this), text = attr(e, name) ?? "0", value = parseFloat(text) || 0; return { value, valueInSpecifiedUnits: value, valueAsString: text, unitType: 1, convertToSpecifiedUnits() {}, newValueSpecifiedUnits(_, v) { setAttr(e, name, String(v)); } }; } get animVal() { return this.baseVal; } } platform(SVGAnimatedLength);
 const animated = (e, name, C = SVGAnimatedString) => { const v = host.create(C.prototype); ANIMATED.set(v, [e, name]); return v; };
 class SVGElement extends Element { get style() { return host.styleOf(this); } set style(v) { setAttr(this, "style", String(v)); } get dataset() { return DATASET.get(this) ?? DATASET.set(this, new Proxy(host.create(DOMStringMap.prototype), datasetHandler(this))); } get className() { return animated(this, "class"); } get ownerSVGElement() { return above(this, (p) => nameOf(p) === "svg"); } get viewportElement() { return this.ownerSVGElement; } focus() {} blur() {} get tabIndex() { return integer(attr(this, "tabindex")) ?? -1; } }
-host.handlers(SVGElement.prototype, ALL_HANDLERS); platform(SVGElement);
+host.handlers(SVGElement.prototype, host.EVENT_NAMES); platform(SVGElement);
 /** The box of a shape in its own numbers, then the matrix from those to the page if it is shown. */
 const shapeOf = (e) => { if (!host.isConnected(e)) return [0, 0, 0, 0]; host.flatOf(e); return host.shapeAt(e); };
 const toPage = (e) => { const m = shapeOf(e).slice(4); return m.length === 0 ? null : new window.DOMMatrix(m); };
@@ -2282,7 +2294,7 @@ class SVGGeometryElement extends SVGGraphicsElement {
 class SVGTextContentElement extends SVGGraphicsElement { getComputedTextLength() { return shapeOf(this)[2]; } } platform(SVGTextContentElement);
 const SVG_PROTOS = { svg: SVGSVGElement.prototype };
 for (const [name, names, Base] of [["SVGGElement", "g", SVGGraphicsElement], ["SVGPathElement", "path", SVGGeometryElement], ["SVGCircleElement", "circle", SVGGeometryElement], ["SVGRectElement", "rect", SVGGeometryElement], ["SVGLineElement", "line", SVGGeometryElement], ["SVGEllipseElement", "ellipse", SVGGeometryElement], ["SVGPolygonElement", "polygon", SVGGeometryElement], ["SVGPolylineElement", "polyline", SVGGeometryElement], ["SVGTextElement", "text", SVGTextContentElement], ["SVGTSpanElement", "tspan", SVGTextContentElement], ["SVGUseElement", "use", SVGGraphicsElement], ["SVGImageElement", "image", SVGGraphicsElement], ["SVGForeignObjectElement", "foreignObject", SVGGraphicsElement], ["SVGAElement", "a", SVGGraphicsElement], ["SVGDefsElement", "defs", SVGGraphicsElement], ["SVGSymbolElement", "symbol", SVGElement], ["SVGStyleElement", "style", SVGElement], ["SVGTitleElement", "title", SVGElement]]) { const C = { [name]: class extends Base {} }[name]; platform(C); SVG_PROTOS[names] = C.prototype; }
-class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, ALL_HANDLERS); platform(MathMLElement);
+class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, host.EVENT_NAMES); platform(MathMLElement);
 
 const KNOWN = new Set("abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr".split(" "));
 const Unknown = window.HTMLUnknownElement.prototype;
@@ -2631,7 +2643,8 @@ const holds = (text, of) => {
 const inMedia = (name, inner) => name === "" ? feature(inner) : null;
 /** Of a container, what is asked about its style or how it is scrolled never holds here. */
 const inContainer = (name, inner) => name === "" ? feature(inner) : name === "style" || name === "scroll-state" ? false : null;
-const mediaMatches = host.mediaMatches = (query) => {
+const mediaMatches = host.mediaMatches = (query, size = undefined) => {
+  if (size !== undefined) return inSize(size, () => mediaMatches(query));
   query = query.trim().toLowerCase(); if (query === "") return true;
   return split(query, ",").some((q) => {
     const m = /^(?:(not|only)\s+)?(?!(?:not|and|or|only)\b)([a-z][\w-]*)(?:\s+and\b(?!\()([^]*))?$/.exec(q = q.trim());
@@ -2641,10 +2654,14 @@ const mediaMatches = host.mediaMatches = (query) => {
     return ok !== (m[1] === "not");
   });
 };
-class MediaQueryList extends window.EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get media() { return QUERY.get(this).text; } get matches() { return mediaMatches(QUERY.get(this).text); } addListener(f) { this.addEventListener("change", f); } removeListener(f) { this.removeEventListener("change", f); } }
+class MediaQueryList extends window.EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get media() { return QUERY.get(this).text; } get matches() { const q = QUERY.get(this); return mediaMatches(q.text, q.size?.()); } addListener(f) { this.addEventListener("change", f); } removeListener(f) { this.removeEventListener("change", f); } }
 const QUERY = field(), queries = []; host.handlers(MediaQueryList.prototype, ["onchange"]); platform(MediaQueryList);
 class MediaQueryListEvent extends window.Event { #i; constructor(t, i = {}) { super(t, i); this.#i = i; } get media() { return this.#i.media ?? ""; } get matches() { return !!this.#i.matches; } } platform(MediaQueryListEvent);
-host.def(window, { matchMedia(q) { const l = host.create(MediaQueryList.prototype), text = String(q).trim(); QUERY.set(l, { text, was: mediaMatches(text) }); queries.push(l); return l; } });
+/** `size` asks for the size of the window, if that is the one of a frame. Whoever listens there hears nothing of a change. */
+host.queryList = (q, size = undefined) => { const l = host.create(MediaQueryList.prototype), text = String(q).trim(); QUERY.set(l, { text, size, was: mediaMatches(text, size?.()) }); if (size === undefined) queries.push(l); return l; };
+host.def(window, { matchMedia(q) { return host.queryList(q); } });
+/** What `f` answers in a window of that size. */
+const inSize = (size, f) => { const { width, height } = view; Object.assign(view, size); try { return f(); } finally { view.width = width; view.height = height; } };
 /** Another window size or colour scheme, as set over CDP. */
 host.setView = (change) => { const { width, height } = view; Object.assign(view, change); sheetChanges++; for (const l of queries) { const q = QUERY.get(l), now = mediaMatches(q.text); if (now !== q.was) { q.was = now; host.dispatch(l, host.trust(new MediaQueryListEvent("change", { media: q.text, matches: now }))); } } if (view.width !== width || view.height !== height) host.fire(window, "resize", {}); for (const e of host.byTag(document, "img")) if (host.hasAttr(e, "srcset") || host.isHtml(host.parent(e), "picture")) host.changeImage(e, false); };
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
@@ -2698,11 +2715,15 @@ const inside = (r, outer) => {
 /** What the browser says itself, below all sheets of the page. */
 let own; const ownRules = () => own ??= sheetRules(newSheet(host.OWN_SHEET_TEXT, document, null));
 /** All rules that count in one tree (a document or a shadow root), by the id, class or tag that their last part asks for. */
-const ruleIndex = (root) => {
-  let index = INDEX.get(root); const now = host.changes();
-  if (index !== undefined && index.key === sheetChanges && index.at === now) return index;
-  const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets], key = sheetChanges;
-  if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return index; }
+const measured = new Set(), ruleIndex = (root) => {
+  if (measured.has(root)) return;
+  // In a frame the conditions are about its own size, and to know that, the page around it is laid out.
+  const { frame } = root === document ? {} : host.infoOf(host.ownerOf(host.HOST.get(root) ?? root)); let size;
+  if (frame !== undefined) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } }
+  let index = INDEX.get(root); const now = host.changes(), key = size === undefined ? sheetChanges : `${sheetChanges} ${size.width} ${size.height}`;
+  if (index !== undefined && index.key === key && index.at === now) return;
+  const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
+  if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return; }
   const id = host.startIndex(root); let order = 0;
   const faces = []; let base;
   const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
@@ -2716,7 +2737,7 @@ const ruleIndex = (root) => {
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSPropertyRule) registered(r);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
-    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
+    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSContainerRule) { if (holds(RULE.get(r).condition.toLowerCase().replace(/^(?!(not|style|scroll-state)\b)[\w-]+\s*(?=\(|not\b)/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"), inContainer)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer); }
@@ -2728,9 +2749,9 @@ const ruleIndex = (root) => {
     m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
   };
   for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
-  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media)) walk(sheetRules(s)); }
+  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media, size)) walk(sheetRules(s)); }
   if (root === document) host.setFontRules?.(faces);
-  INDEX.set(root, { key: sheetChanges, at: host.changes(), sheets });
+  INDEX.set(root, { key, at: host.changes(), sheets });
 };
 /** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
 const NUMBERED = [];
@@ -6296,7 +6317,7 @@ const named = (k) => { if (typeof k !== "string" || k === "") return undefined; 
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
 for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });
-host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n), "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
+host.handlers(window, [...host.EVENT_NAMES, "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
 
 // Where the page is
 
@@ -6407,7 +6428,7 @@ const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(
 const sourceOf = (s) => isHtml(s, "script") ? attr(s, "src") : attr(s, "href") ?? attr(s, "xlink:href"), hasSource = (s) => sourceOf(s) !== null;
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
 /** `document.login` is the form with that name, and so with pictures and frames. A name is looked for once a script could ask. */
-const NAMED = field(), WITH_NAMES = ["form", "img", "iframe", "embed", "object"].map((n) => `${n}[name]`).join() + ",object[id]", nameOf = (e, k) => attr(e, "name") === k || host.name(e) === "object" && attr(e, "id") === k;
+const NAMED = field(), WITH_NAMES = ["form", "img", "iframe", "embed", "object"].map((n) => `${n}[name]`).join() + ",object[id]", nameOf = (e, k) => attr(e, "name") === k || attr(e, "id") === k && (host.name(e) === "object" || host.name(e) === "img" && !!attr(e, "name"));
 const giveNames = (d) => {
   const n = host.changes(); if (host.nameCount() === 0 || NAMED.get(d) === n) return; NAMED.set(d, n);
   for (const e of host.query(d, WITH_NAMES, true)) for (const k of [attr(e, "name"), attr(e, "id")]) {
@@ -6506,7 +6527,7 @@ host.changeSource = (e) => {
   const box = host.parent(e); if (box !== null && isHtml(box, "picture")) for (const i of host.childrenOf(box)) if (isHtml(i, "img")) host.changeImage(i, true);
 };
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
-host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
+host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
 host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
@@ -6553,7 +6574,7 @@ const WRITTEN = field(), WRITING = field(), OPENED = field(), HAVE_RUN = field()
 /** `document.open()` empties the page, unless the page is still being read. What is written then is read like a page that comes in slowly. */
 host.openDocument = (doc) => {
   const isPage = doc === document; if (isPage && (ahead !== undefined || info.ready !== "complete" && !WRITING.has(doc) && host.currentScript)) return;
-  for (const n of [doc, ...host.query(doc, "*", true)]) host.hush(n); const w = host.infoOf(doc).window; if (w) host.hush(w);
+  for (const n of [doc, ...host.query(doc, "*", true)]) host.hush(n); const { window: w, frame } = host.infoOf(doc); if (w) host.hush(w); if (frame !== undefined) frame.visit = undefined; // nor does it go elsewhere now
   for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); HAVE_RUN.drop(doc); OPENED.set(doc, (OPENED.get(doc) ?? 0) + 1); if (!isPage) return;
   read = tape.length; unread.clear(); queue.length = deferred.length = untilRead.length = 0; lost = undefined;
   info.ready = "loading"; isLoaded = isParsed = false; isOpen = isIdle = isStarted = true; host.openReader();
@@ -6848,22 +6869,36 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isAwaited: false };
+  const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isAwaited: false, isSealed: isSealed(e) };
   const part = (name) => new window.URL(f.url)[name];
-  f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { e.src = v; }, assign(v) { e.src = v; }, replace(v) { e.src = v; }, reload() { loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
+  f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
     get: (_, k) => k === "window" || k === "self" || k === "frames" ? f.window : worldOf(f)[k], set(_, k, v) { worldOf(f)[k] = v; return true; }, has: (_, k) => k in worldOf(f), deleteProperty: (_, k) => delete worldOf(f)[k],
     getOwnPropertyDescriptor(_, k) { const d = Object.getOwnPropertyDescriptor(worldOf(f), k); return d && { ...d, configurable: true }; }, ownKeys: () => Reflect.ownKeys(worldOf(f)), defineProperty: (_, k, d) => Reflect.defineProperty(worldOf(f), k, d), getPrototypeOf: () => window.Window.prototype, setPrototypeOf: () => false,
   };
   // One window for as long as the frame is there, whatever page is in it.
-  const far = farTraps({ window: f.number }, (url) => { visitFar(f, host.resolve(String(url), e)); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(e), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
-  for (const k of Object.keys(near)) traps[k] = (...a) => { if (f.isFar && f.page && !(k === "get" && isOpen(a[1])) && !(k === "set" && a[1] === "location")) comeNear(f); return (f.isFar ? far : near)[k](...a); };
+  const far = farTraps({ window: f.number }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
+  for (const k of Object.keys(near)) traps[k] = (...a) => { const isPlace = k === "set" && a[1] === "location"; if (!isPlace && !(k === "get" && isOpen(a[1]))) reach(f); return (f.isFar || f.isSealed || isPlace ? far : near)[k](...a); };
   const isOpen = (k) => typeof k === "symbol" || /^(postMessage|closed?|focus|blur|window|self|frames|parent|top|opener|length|then)$/.test(k);
   f.window = new Proxy({}, traps); BEHIND.set(f.window, f); host.windowBehind = (it) => { const f = BEHIND.get(it); return f === undefined || f.isFar ? undefined : worldOf(f); };
-  Object.assign(host.infoOf(doc), { window: f.window, frame: f }); FRAME.set(e, f); return f;
+  Object.assign(host.infoOf(doc), { url: f.url, window: f.window, frame: f }); FRAME.set(e, f); return f;
 };
-/** The window around a frame, which may be in a frame itself. */
-const around = (e) => host.infoOf(host.ownerOf(e)).window ?? window;
+/** The window around a frame, which may be in a frame itself. A frame that is gone has none. */
+const around = (f) => isThere(f) ? host.infoOf(host.ownerOf(f.element)).window ?? window : null;
+/** Whether a frame is still in the page, and the frames around it are too. */
+const isThere = (f) => { if (!host.isConnected(f.element)) return false; const d = host.ownerOf(f.element); if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
+/** A script of this page wants to see what is in the frame. So its page has to be here, now or once it has come. */
+const reach = (f) => { f.isNear = true; if (f.isFar && f.page) comeNear(f); };
+/** Shows another page in the frame, for a script that stands in `from`. */
+const goTo = (f, url, from = /^https?:/.test(f.url) ? f.document : f.element) => {
+  const e = f.element, to = host.resolve(String(url), from), at = f.url.split("#")[0]; if (!isThere(f)) return;
+  if (!f.isFar && to.includes("#") && to.split("#")[0] === at) { f.url = host.infoOf(f.document).url = to; return; }
+  if (/^javascript:/i.test(to)) { if (!f.isFar) runAddress(f, to); return; }
+  if (host.infoOf(f.document).ready !== "complete") f.left = f.document; // it is not loaded any more
+  if (/^about:/i.test(to)) { leaveFar(f); later(() => showNear(e, "", to)); } else visitFrame(e, to);
+};
+/** `javascript:...` as the address of a frame. If it comes to a text, that is the page. */
+const runAddress = (f, url) => { if (!host.mayRun(f.document)) return false; let text = url.slice(11), value; try { text = decodeURIComponent(text); } catch {} const g = worldOf(f); try { value = g.eval(text); } catch (x) { host.reportIn(g, x); } if (typeof value !== "string") return false; showNear(f.element, value, f.url); return true; };
 
 // Scripts in frames
 //
@@ -6878,9 +6913,10 @@ const around = (e) => host.infoOf(host.ownerOf(e)).window ?? window;
 host.mayRun = (d) => {
   if (d === document) return true;
   const { frame } = host.infoOf(d); if (frame === undefined || frame.document !== d) return false;
-  const kept = attr(frame.element, "sandbox")?.toLowerCase().split(/[\t\n\f\r ]+/);
-  return (kept === undefined || kept.includes("allow-scripts") && kept.includes("allow-same-origin")) && host.mayRun(host.ownerOf(frame.element));
+  const kept = keptIn(frame.element); return (kept === undefined || kept.includes("allow-scripts") && kept.includes("allow-same-origin")) && host.mayRun(host.ownerOf(frame.element));
 };
+/** What a sandbox lets a frame do. */
+const keptIn = (e) => attr(e, "sandbox")?.toLowerCase().split(/[\t\n\f\r ]+/), isSealed = (e) => keptIn(e)?.includes("allow-same-origin") === false;
 const BEHIND = field(), { WORLD } = host; // the window that scripts outside see -> the frame; the global object -> the frame
 /** The global object of the frame that a document is in, made if need be. */
 host.worldIn = (d) => { const { frame } = host.infoOf(d); return frame === undefined || frame.document !== d ? undefined : worldOf(frame); };
@@ -6889,20 +6925,23 @@ host.functionIn = (d) => { const w = host.worldIn(d); return w === undefined ? F
 host.windowSeen = (w) => WORLD.get(w)?.window;
 const worldOf = (f) => {
   if (f.world !== undefined) return f.world;
-  const { web } = host, g = f.world = host.frameWindow(f.past), e = f.element, d = f.document, life = f.life = {}; f.past = undefined; f.Function = g.Function;
+  const { web } = host, g = f.world = host.frameWindow(f.past), e = f.element, d = f.document, life = f.life = {}, timers = f.timers = new Set(); f.past = undefined; f.Function = g.Function; worlds.add(f); host.whenRemoved(dropFrames);
   WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k];
   // Names that nobody has made may be those of elements.
-  const named = (k) => typeof k === "string" && k !== "" && host.mayName(k) ? f.document.getElementById(k) ?? undefined : undefined;
+  const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(f.document, "iframe", true)[k]?.contentWindow ?? undefined; return host.mayName(k) ? f.document.getElementById(k) ?? undefined : undefined; };
   Object.setPrototypeOf(g, new Proxy(web, { get: (t, k, it) => k in t ? Reflect.get(t, k, it) : named(k), has: (t, k) => k in t || named(k) !== undefined, getPrototypeOf: () => window.Window.prototype }));
-  const guarded = (task) => (...a) => { if (f.life !== life || !host.isConnected(e)) return; const run = typeof task === "function" ? () => host.call(task, g, ...a) : () => host.load(String(task), f.url, g); try { run(); } catch (x) { host.reportIn(g, x); } };
+  const guarded = (task) => (...a) => { if (f.life !== life) return; const run = typeof task === "function" ? () => host.call(task, g, ...a) : () => host.load(String(task), f.url, g); try { run(); } catch (x) { host.reportIn(g, x); } };
+  // A frame that is gone lets go of all that waits for a time, and with it of its window.
+  const timer = (run, ms, again) => { const id = host.setTimer(again ? run : (...a) => { timers.delete(id); run(...a); }, ms, again); timers.add(id); return id; }, stop = (id) => { timers.delete(id); host.clearTimer(id); };
   const at = (url) => host.resolve(String(url), f.document), size = () => host.contentSize(e), listen = window.EventTarget.prototype; let state = null;
   const move = (s, url) => { state = host.clone(s); if (url !== undefined && url !== null) f.url = host.infoOf(f.document).url = at(url); };
   define(g, {
-    window: g, self: g, frames: g, get document() { return f.document; }, get location() { return f.location; }, set location(v) { e.src = at(v); }, get parent() { return around(e); }, get top() { return window.top; }, get frameElement() { return e; }, opener: null, get closed() { return !host.isConnected(e); },
+    window: g, self: g, frames: g, get document() { return f.document; }, get location() { return f.location; }, set location(v) { goTo(f, v); }, get parent() { return around(f); }, get top() { return isThere(f) ? window.top : null; }, get frameElement() { return isThere(f) ? e : null; }, opener: null, get closed() { return !isThere(f); },
     name: attr(e, "name") ?? "", get length() { return host.query(f.document, "iframe", true).length; }, get event() { return window.event; },
     get innerWidth() { return size().width; }, get innerHeight() { return size().height; }, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, scroll() {}, scrollTo() {}, scrollBy() {}, focus() {}, blur() {}, close() {}, stop() {},
     addEventListener(...a) { host.call(listen.addEventListener, this ?? g, ...a); }, removeEventListener(...a) { host.call(listen.removeEventListener, this ?? g, ...a); }, dispatchEvent(event) { return host.call(listen.dispatchEvent, this ?? g, event); }, postMessage: host.deliverTo(g),
-    setTimeout(task, ms = 0, ...a) { return host.setTimer(guarded(task), ms, false, ...a); }, setInterval(task, ms = 0, ...a) { return host.setTimer(guarded(task), ms, true, ...a); }, requestAnimationFrame(task) { return host.setTimer(() => guarded(task)(host.now()), 16, false); },
+    setTimeout(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, false); }, setInterval(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, true); }, requestAnimationFrame(task) { const run = guarded(task); return timer(() => run(host.now()), 16, false); },
+    clearTimeout(id = undefined) { stop(id); }, clearInterval(id = undefined) { stop(id); }, cancelAnimationFrame(id) { stop(id); }, matchMedia(q) { return host.queryList(q, size); },
     fetch(what, options = undefined) { return web.fetch(typeof what === "string" || what instanceof window.URL ? at(what) : what, options); }, XMLHttpRequest: class XMLHttpRequest extends web.XMLHttpRequest { open(method, url, ...rest) { super.open(method, at(url), ...rest); } },
     history: define(host.create(web.History.prototype), { get length() { return 1; }, get state() { return state; }, scrollRestoration: "auto", pushState(s, _, url) { move(s, url); }, replaceState(s, _, url) { move(s, url); }, back() {}, forward() {}, go() {} }),
     customElements: f.registry = host.newRegistry(d, f.registry),
@@ -6911,12 +6950,14 @@ const worldOf = (f) => {
 };
 /** Another page is in the frame now. Its first one was blank, and hands its window on. */
 const enter = (f, d, url, charset) => {
-  const isFirst = f.isFirst !== false; f.document = d; f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f });
+  const isFirst = f.isFirst !== false, { url: before } = host.infoOf(host.ownerOf(f.element)), from = /^https?:/.test(before) ? before.split("#")[0] : ""; f.document = d; dropFrames(); f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f, referrer: from }); f.isSealed = isSealed(f.element);
   if (f.world === undefined) return;
   if (isFirst) { host.infoOf(d).world = f.world; f.registry = host.newRegistry(d, f.registry); return; }
   leaveWorld(f);
 };
-const leaveWorld = (f) => { if (f.world === undefined) return; host.hush(f.world); f.past = f.world; f.world = f.registry = undefined; f.life = undefined; };
+const worlds = new Set(); // the frames that have one
+const stopWorld = (f) => { f.life = undefined; worlds.delete(f); for (const id of f.timers) host.clearTimer(id); f.timers.clear(); };
+const leaveWorld = (f) => { if (f.world === undefined) return; stopWorld(f); host.hush(f.world); f.past = f.world; f.world = f.registry = undefined; };
 
 const LINE = field();
 /** Runs `jobs` of a document one after the other. Each says when it is done. A script that writes others has them run at once. */
@@ -6947,15 +6988,15 @@ const jobFor = (d, s, isNow) => (next) => {
 };
 /** Runs scripts that have been written into a frame. */
 host.runInFrame = (d, scripts) => { inLine(d, scripts.filter(runs).map((s) => jobFor(d, s, false))); };
-/** Runs the page in a frame from its start to its `load`. */
-const runPage = (f, isNow, done) => {
-  const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true);
+/** Runs the page in a frame from its start to its `load`. One that leaves for another page before has none, and then `tell` is not called. */
+const runPage = (f, isNow, tell, done) => {
+  const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
   for (const s of host.byTag(d, "script")) if (host.scripts.kindOf(s) === "module") host.log("warning", "Module scripts do not run in a frame that the page around it can reach into.");
-  if (scripts.length === 0 && inner.length === 0 && f.world === undefined) { done(); return; }
-  const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d) what(); next(); };
+  if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); return; }
+  const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d && f.left !== d) what(); next(); };
   about.ready = "loading"; for (const e of inner) loadFrame(e);
   inLine(d, [...scripts.filter((s) => !isLast(s)).map((s) => jobFor(d, s, isNow)), step(() => say("interactive")), ...scripts.filter(isLast).map((s) => jobFor(d, s, isNow)),
-    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); say("complete"); if (f.world !== undefined) host.fire(f.world, "load", {}); done(); })]);
+    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); say("complete"); if (f.world !== undefined || onLoad) host.fire(worldOf(f), "load", {}); }), step(tell), (next) => { done(); next(); }]);
 };
 /** `document.close()` of a frame that was written into. */
 host.frameClosed = (d) => { inLine(d, [(next) => { const { world, frame } = host.infoOf(d); if (world !== undefined) { host.fire(d, "DOMContentLoaded", { bubbles: true }); host.fire(world, "load", {}); } if (frame !== undefined) later(() => loaded(frame.element)); next(); }]); };
@@ -6968,7 +7009,7 @@ const documentOf = (text, type = "text/html") => {
 };
 const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);
 /** The page wants to see what is in the frame. */
-const comeNear = (f) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; leaveFar(f); enter(f, d, url, charset); host.startImages(d); runPage(f, true, () => { if (wasAwaited) later(() => loaded(f.element)); }); };
+const comeNear = (f) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; leaveFar(f); enter(f, d, url, charset); host.startImages(d); runPage(f, true, () => { if (wasAwaited) later(() => loaded(f.element)); }, () => {}); };
 const await_ = (f, yes) => { if (f.isAwaited !== yes) { f.isAwaited = yes; host.holdLoad(yes ? 1 : -1); } };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body } = {}) => {
@@ -6979,13 +7020,18 @@ const visitFar = (f, url, { type, method, body } = {}) => {
 };
 const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
-const dropFrames = () => { for (const f of [...windows.values()]) if (f.element && !host.isConnected(f.element)) { leaveFar(f); FRAME.drop(f.element); } };
+const dropFrames = () => {
+  if (host.isMoving) return;
+  for (const f of [...windows.values()]) if (f.element && !isThere(f)) { leaveFar(f); FRAME.drop(f.element); }
+  for (const f of [...worlds]) if (!isThere(f)) { stopWorld(f); if (FRAME.get(f.element) === f) FRAME.drop(f.element); }
+};
 const loaded = (e) => { if (host.isConnected(e)) host.fire(e, "load", {}); };
-const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); host.holdLoad(1); runPage(f, false, () => { loaded(e); host.holdLoad(-1); }); };
+const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); host.holdLoad(1); runPage(f, false, () => loaded(e), () => host.holdLoad(-1)); };
 const loadFrame = host.loadFrame = (e) => {
-  const f = host.frameOf(e);
-  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"); later(() => showNear(e, t, "about:srcdoc")); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { leaveFar(f); if (/^javascript:/i.test(src ?? "")) later(() => loaded(e)); else loaded(e); return; } // a blank page is there at once
+  if (host.isMoving) return;
+  const f = host.frameOf(e), visit = f.visit = {};
+  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"); later(() => { if (f.visit === visit) showNear(e, t, "about:srcdoc"); }); return; }
+  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank"); else loaded(e); return; } // a blank page is there at once
   visitFrame(e, e.src);
 };
 /** What a page is in if nothing else says it: the same as the page around it. XML is UTF-8. */
@@ -6993,30 +7039,33 @@ const charsetAround = (type) => /xml/i.test(type) ? "" : info.charset ?? "";
 const isOther = (url) => /^https?:/.test(url) && !host.sameOrigin(url, info.url);
 /** Shows another page in a frame. `options` are for forms: a method, a type and a body. */
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
-  const f = host.frameOf(e), known = host.localAnswer(url);
+  const f = host.frameOf(e), known = host.localAnswer(url), visit = f.visit = {}, isOver = () => f.visit !== visit || !isThere(f);
   if (known === null && isOther(url)) { visitFar(f, url, options); return; }
   leaveFar(f); host.holdLoad(1);
-  if (known !== null) { later(() => { const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); host.holdLoad(-1); }); return; }
+  if (known !== null) { later(() => { if (isOver()) { host.holdLoad(-1); return; } const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); host.holdLoad(-1); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
+    if (isOver()) { host.holdLoad(-1); return; }
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isShown = error === null && isText(type);
     // The page of another origin is sealed, and only the browser knows where it has come from.
-    if (head?.opaque && error === null) { if (host.isConnected(e)) visitFar(f, url, { body: bytes }); }
+    if (head?.opaque && error === null) { visitFar(f, url, { body: bytes }); }
     else if (!isShown) loaded(e);
     else {
       // A page without scripts needs no machine, unless a debugger wants to see the frame.
       const [html, charset] = host.readPage(bytes, type, charsetAround(type));
-      if (f.isNear || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset); else if (host.isConnected(e)) { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
+      if (f.isNear || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset); else { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
     }
     host.holdLoad(-1);
   }, options);
 };
 host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; if (f.loads++ > 0) f.page = undefined; await_(f, false); host.fire(f.element, "load", {}); });
+/** The page in a frame, if it is in this machine. */
+host.documentIn = (e) => { const f = host.frameOf(e); return f.isFar ? null : f.document; };
 /** The debugger's name for a frame. */
 host.setHook("frameId", (n, id) => { const f = windows.get(n); if (f !== undefined) f.id = id; });
 host.setHook("frameFocused", (n) => { const f = windows.get(n); if (f?.element !== undefined) host.setFocused(f.element); });
 host.farFrame = (e) => { const f = e === null ? undefined : FRAME.get(e); return f?.isFar ? f : undefined; };
 host.farFrameById = (id) => { for (const f of windows.values()) if (f.id === id) return f.element; return undefined; };
-defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { if (!host.isConnected(this)) return null; const f = host.frameOf(this); if (f.isFar && f.page) comeNear(f); return f.isFar ? null : f.document; }, enumerable: true, configurable: true });
+defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { if (!host.isConnected(this)) return null; const f = host.frameOf(this); reach(f); return f.isFar || f.isSealed ? null : f.document; }, enumerable: true, configurable: true });
 
 // Windows that the page opens
 
@@ -7738,7 +7787,7 @@ const describeNode = (n, depth, pierce) => {
   if (kind === 1) {
     out.attributes = host.attrNames(n).flatMap((k) => [k, attr(n, k)]);
     if (n === document.documentElement) out.frameId = setup.frame;
-    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = host.farFrame(n) ? null : n.contentDocument; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
+    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = host.documentIn(n); if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
     const shadow = host.SHADOW.get(n); if (shadow) out.shadowRoots = [{ ...describeNode(shadow, pierce ? depth : 0, pierce), shadowRootType: shadow.mode }];
     if (isHtml(n, "template")) out.templateContent = describeNode(host.content(n), 0, false);
   } else if (kind === 9) Object.assign(out, { documentURL: n.URL, baseURL: n.baseURI, xmlVersion: "", compatibilityMode: n.compatMode === "BackCompat" ? "QuirksMode" : "NoQuirksMode" });

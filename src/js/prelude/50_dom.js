@@ -335,7 +335,8 @@ const Parent = {
   append(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), null, "append"); },
   prepend(...items) { if (items.length) insert(this, gather(items, ownerOf(this)), host.first(this), "prepend"); },
   replaceChildren(...items) { const n = items.length ? gather(items, ownerOf(this)) : null; if (n !== null) check(this, n, null, "replaceChildren"); replaceAll(this, n); },
-  moveBefore(child, before) { insert(this, child, before ?? null, "moveBefore"); },
+  /** A frame that is moved this way keeps its page. */
+  moveBefore(child, before) { host.isMoving = host.isNode(child) && host.isConnected(child) && host.isConnected(this); try { insert(this, child, before ?? null, "moveBefore"); } finally { host.isMoving = false; } },
 };
 const Child = {
   before(...items) { const p = host.parent(this); if (p === null) return; let prev = host.prev(this); while (prev !== null && items.includes(prev)) prev = host.prev(prev); const n = gather(items, ownerOf(this)); insert(p, n, prev === null ? host.first(p) : host.next(prev), "before"); },
@@ -446,7 +447,7 @@ const setAttr = host.changeAttr = (e, name, value) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName: localOf(e, name), attributeNamespace: spaceOf(e, name), oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, value, null);
-  host.attrHooks.get(name)?.(e, value, oldValue); if (host.wantsLook) host.lookSoon();
+  if (host.attrHooks.has(name) && spaceOf(e, name) === null) host.attrHooks.get(name)(e, value, oldValue); if (host.wantsLook) host.lookSoon();
 };
 const removeAttr = (e, name) => {
   const oldValue = host.attr(e, name);
@@ -458,7 +459,7 @@ const removeAttr = (e, name) => {
   if (watchers.size) record("attributes", e, () => ({ attributeName, attributeNamespace, oldValue }));
   const d = CUSTOM.get(e);
   if (d !== undefined && d.observed.includes(name)) react(e, "attributeChangedCallback", name, oldValue, null, null);
-  host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
+  if (attributeNamespace === null) host.attrHooks.get(name)?.(e, null, oldValue); if (host.wantsLook) host.lookSoon();
 };
 host.attrHooks = new Map();
 host.dropAttr = removeAttr;
@@ -653,7 +654,7 @@ class Document extends Node {
   get characterSet() { return infoOf(this).charset ?? "UTF-8"; } get charset() { return infoOf(this).charset ?? "UTF-8"; } get inputEncoding() { return infoOf(this).charset ?? "UTF-8"; } get compatMode() { if (!infoOf(this).isHtml) return "CSS1Compat"; const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
-  get cookie() { return this === document ? host.getCookies() : ""; } set cookie(v) { if (this === document) host.setCookie(String(v)); }
+  get cookie() { return host.mayRun(this) ? host.getCookies() : ""; } set cookie(v) { if (host.mayRun(this)) host.setCookie(String(v)); }
   get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
   get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }

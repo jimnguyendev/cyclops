@@ -17,7 +17,7 @@ const named = (k) => { if (typeof k !== "string" || k === "") return undefined; 
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
 for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });
-host.handlers(window, [...host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n), "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
+host.handlers(window, [...host.EVENT_NAMES, "onafterprint", "onbeforeprint", "onbeforeunload", "onhashchange", "onlanguagechange", "onmessage", "onmessageerror", "onoffline", "ononline", "onpagehide", "onpageshow", "onpopstate", "onrejectionhandled", "onstorage", "onunhandledrejection", "onunload"]);
 
 // Where the page is
 
@@ -128,7 +128,7 @@ const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(
 const sourceOf = (s) => isHtml(s, "script") ? attr(s, "src") : attr(s, "href") ?? attr(s, "xlink:href"), hasSource = (s) => sourceOf(s) !== null;
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
 /** `document.login` is the form with that name, and so with pictures and frames. A name is looked for once a script could ask. */
-const NAMED = field(), WITH_NAMES = ["form", "img", "iframe", "embed", "object"].map((n) => `${n}[name]`).join() + ",object[id]", nameOf = (e, k) => attr(e, "name") === k || host.name(e) === "object" && attr(e, "id") === k;
+const NAMED = field(), WITH_NAMES = ["form", "img", "iframe", "embed", "object"].map((n) => `${n}[name]`).join() + ",object[id]", nameOf = (e, k) => attr(e, "name") === k || attr(e, "id") === k && (host.name(e) === "object" || host.name(e) === "img" && !!attr(e, "name"));
 const giveNames = (d) => {
   const n = host.changes(); if (host.nameCount() === 0 || NAMED.get(d) === n) return; NAMED.set(d, n);
   for (const e of host.query(d, WITH_NAMES, true)) for (const k of [attr(e, "name"), attr(e, "id")]) {
@@ -227,7 +227,7 @@ host.changeSource = (e) => {
   const box = host.parent(e); if (box !== null && isHtml(box, "picture")) for (const i of host.childrenOf(box)) if (isHtml(i, "img")) host.changeImage(i, true);
 };
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
-host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
+host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
 host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
@@ -274,7 +274,7 @@ const WRITTEN = field(), WRITING = field(), OPENED = field(), HAVE_RUN = field()
 /** `document.open()` empties the page, unless the page is still being read. What is written then is read like a page that comes in slowly. */
 host.openDocument = (doc) => {
   const isPage = doc === document; if (isPage && (ahead !== undefined || info.ready !== "complete" && !WRITING.has(doc) && host.currentScript)) return;
-  for (const n of [doc, ...host.query(doc, "*", true)]) host.hush(n); const w = host.infoOf(doc).window; if (w) host.hush(w);
+  for (const n of [doc, ...host.query(doc, "*", true)]) host.hush(n); const { window: w, frame } = host.infoOf(doc); if (w) host.hush(w); if (frame !== undefined) frame.visit = undefined; // nor does it go elsewhere now
   for (const c of host.childrenOf(doc)) host.remove(c); WRITING.set(doc, ""); HAVE_RUN.drop(doc); OPENED.set(doc, (OPENED.get(doc) ?? 0) + 1); if (!isPage) return;
   read = tape.length; unread.clear(); queue.length = deferred.length = untilRead.length = 0; lost = undefined;
   info.ready = "loading"; isLoaded = isParsed = false; isOpen = isIdle = isStarted = true; host.openReader();

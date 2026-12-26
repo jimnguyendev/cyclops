@@ -41,24 +41,34 @@ const mirror = host.mirror = (C, kind, names, ...rest) => {
 // Handlers written in the page: `<a onclick="...">`. In them the names of the element, its form and the
 // document count as well.
 
-const COMPILED = field();
-const compile = (node, type) => {
-  const name = "on" + type, source = attr(node, name);
-  if (source === null) return;
-  const done = COMPILED.get(node) ?? COMPILED.set(node, {});
-  if (done[type] === source) return;
-  done[type] = source;
-  const d = host.ownerOf(node); if (!host.mayRun(d)) return;
-  const F = d === document ? Function : host.functionIn(d), isBody = /^(body|frameset)$/.test(host.name(node)), form = isBody ? null : node.form ?? null;
-  const text = `function ${name}(${type === "error" && isBody ? "event, source, lineno, colno, error" : "event"}) {\n${source}\n}`;
-  try { new F(source); node[name] = new F(`with (arguments[0]) with (arguments[1]) with (arguments[2]) return ${text}`)(d, form === null ? {} : host.withFields(form), isBody ? {} : node); } catch (e) { host.reportIn(host.windowOf(node), e); }
+const WRITTEN = field(), isPageBody = (e) => /^(body|frameset)$/.test(host.name(e)) && host.space(e) === 0; // element -> the text of each handler that counts
+/** What is written on `<body>` for these events is the handler of the window. */
+const OF_WINDOW = new Set("afterprint beforeprint beforeunload blur error focus hashchange languagechange load message messageerror offline online pagehide pageshow popstate rejectionhandled resize scroll storage unhandledrejection unload".split(" "));
+const compile = (node, type, source) => {
+  const d = host.ownerOf(node), F = d === document ? Function : host.functionIn(d), isBody = isPageBody(node), isForm = isHtml(node, "form"), form = isBody || isForm ? null : node.form ?? null;
+  const text = `function on${type}(${type === "error" && isBody ? "event, source, lineno, colno, error" : "event"}) {\n${source}\n}`;
+  try { new F(source); return new F(`with (arguments[0]) with (arguments[1]) with (arguments[2]) return ${text}`)(d, form === null ? {} : host.withFields(form), isBody ? {} : isForm ? host.withFields(node) : node); } catch (e) { host.reportIn(host.windowOf(node), e); return null; }
 };
-/** What is written on `<body>` for some events is the handler of the window. */
-host.compileFor = (target, type) => { const node = host.isNode(target) ? target : target === window ? document.body : host.isWorld(target) ? target.document.body : null; if (node !== null && host.kind(node) === 1 && has(node, "on" + type)) compile(node, type); };
+const heldBy = (node, type) => isPageBody(node) && OF_WINDOW.has(type) ? windowOf(node) : node;
+/** Makes what is written on an element its handler. */
+const take = (node, type) => {
+  const source = attr(node, "on" + type); if (source === null) return;
+  const done = WRITTEN.get(node) ?? WRITTEN.set(node, {}); if (done[type] === source || !host.mayRun(host.ownerOf(node))) return;
+  done[type] = source; host.setHandler(heldBy(node, type), type, null, () => compile(node, type, source));
+};
+/** Nobody hears of the handlers while a page is read. So this comes before anything that they count for: events, and whatever a script does with listeners of that type. */
+host.takeWritten = (target, type) => {
+  if (host.isNode(target)) { if (host.kind(target) === 1) take(target, type); return; }
+  if (!OF_WINDOW.has(type) || target !== window && !host.isWorld(target)) return;
+  // The whole page of a frame is there at once, but for the scripts in its head it has no body yet.
+  const d = target === window ? document : target.document, { body } = d, s = host.currentScript; if (body !== null && (d === document || !s || host.ownerOf(s) !== d || host.holds(body, s))) take(body, type);
+};
 const parentOf = host.eventParent;
-host.eventParent = (node, event) => { host.compileFor(node, event.type); return parentOf(node, event); };
-for (const name of host.EVENT_NAMES) host.attrHooks.set("on" + name, (e, value) => { if (value === null) { const done = COMPILED.get(e); if (done && done[name.replace(/^on/, "")] !== undefined) { done[name.replace(/^on/, "")] = undefined; e["on" + name.replace(/^on/, "")] = null; } } });
-const ALL_HANDLERS = host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n);
+host.eventParent = (node, event) => { host.takeWritten(node, event.type); return parentOf(node, event); };
+for (const name of new Set([...host.EVENT_NAMES, ...[...OF_WINDOW].map((n) => "on" + n)])) host.attrHooks.set(name, (e, value) => {
+  const type = name.slice(2), done = WRITTEN.get(e); if (done !== undefined) done[type] = undefined;
+  if (value !== null) take(e, type); else if (host.mayRun(host.ownerOf(e))) host.setHandler(heldBy(e, type), type, null);
+});
 
 // HTMLElement
 
@@ -74,14 +84,14 @@ class HTMLElement extends Element {
   get innerText() { return host.isConnected(this) ? host.visibleText(this) : host.text(this); } set innerText(v) { host.replaceAll(this, linesOf(this, String(v))); }
   get outerText() { return this.innerText; } set outerText(v) { this.replaceWith(linesOf(this, String(v))); }
   get offsetParent() { return host.offsetParent(this); } get offsetTop() { return Math.round(host.offsetOf(this).y); } get offsetLeft() { return Math.round(host.offsetOf(this).x); } get offsetWidth() { return Math.round(host.flatOf(this).width); } get offsetHeight() { return Math.round(host.flatOf(this).height); }
-  click() { if (this.disabled) return; host.dispatch(this, new window.PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: window })); }
+  click() { if (this.disabled) return; host.dispatch(this, new window.PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: viewOf(this) })); }
   focus() { focusOn(this); } blur() { if (focused.element === this) moveFocus(null); }
   attachInternals() { return new ElementInternals(this, KEY); }
   showPopover() { this.togglePopover(true); } hidePopover() { this.togglePopover(false); } togglePopover(force = undefined) { const open = POPOVER.get(this) === true, want = force ?? !open; if (open !== want) { POPOVER.set(this, want); host.fire(this, "toggle", { oldState: open ? "open" : "closed", newState: want ? "open" : "closed" }, window.ToggleEvent ?? Event); } return want; }
 }
 const DATASET = field(), POPOVER = field(), KEY = {};
 mirror(HTMLElement, "text", "title lang accessKey nonce"); mirror(HTMLElement, "one", "dir", ["ltr", "rtl", "auto"]); mirror(HTMLElement, "one", "inputMode", ["none", "text", "tel", "url", "email", "numeric", "decimal", "search"]); mirror(HTMLElement, "one", "enterKeyHint", ["enter", "done", "go", "next", "previous", "search", "send"]); mirror(HTMLElement, "bool", "autofocus inert"); mirror(HTMLElement, "maybe", "popover"); mirror(HTMLElement, "text", "autocapitalize");
-host.handlers(HTMLElement.prototype, ALL_HANDLERS); host.handlers(window.Document.prototype, [...ALL_HANDLERS, "onreadystatechange", "onvisibilitychange"]);
+host.handlers(HTMLElement.prototype, host.EVENT_NAMES); host.handlers(window.Document.prototype, [...host.EVENT_NAMES, "onreadystatechange", "onvisibilitychange"]);
 platform(HTMLElement);
 class DOMStringMap { constructor() { throw new TypeError("Illegal constructor"); } } platform(DOMStringMap);
 const dashed = (k) => "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()), camel = (a) => a.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -137,8 +147,8 @@ defineProperty(PROTOS.title, "text", { get() { return host.text(this); }, set(v)
 defineProperty(PROTOS.base, "href", { get() { const v = attr(this, "href"); return v === null ? host.ownerOf(this).baseURI : resolve(v, this); }, set(v) { setAttr(this, "href", String(v)); }, enumerable: true, configurable: true });
 defineProperty(PROTOS.datalist, "options", { get() { return liveList(() => host.query(this, "option", true)); }, enumerable: true, configurable: true });
 class HTMLBodyElement extends HTMLElement {} kind(HTMLBodyElement, "body", { text: "text link vLink aLink bgColor background" });
-const windowOf = (body) => { const d = host.ownerOf(body); return d === document ? window : host.worldIn(d) ?? {}; };
-for (const n of ["blur", "error", "focus", "load", "resize", "scroll", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"]) defineProperty(HTMLBodyElement.prototype, "on" + n, { get() { return windowOf(this)["on" + n]; }, set(f) { windowOf(this)["on" + n] = f; }, enumerable: true, configurable: true });
+const viewOf = (e) => { const d = host.ownerOf(e); return d === document ? window : host.worldIn(d) ?? null; }, windowOf = (body) => viewOf(body) ?? {};
+for (const n of OF_WINDOW) for (const proto of [HTMLBodyElement.prototype, PROTOS.frameset]) defineProperty(proto, "on" + n, { get() { return windowOf(this)["on" + n]; }, set(f) { windowOf(this)["on" + n] = f; }, enumerable: true, configurable: true });
 
 /** The parts of a URL as properties, for links. */
 const urlParts = (C) => { for (const name of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) defineProperty(C.prototype, name, { get() { try { return new window.URL(this.href)[name]; } catch { return name === "protocol" ? ":" : ""; } }, set(v) { try { const u = new window.URL(this.href); u[name] = v; this.href = u.href; } catch {} }, enumerable: true, configurable: true }); defineProperty(C.prototype, "origin", { get() { try { return new window.URL(this.href).origin; } catch { return ""; } }, enumerable: true, configurable: true }); };
@@ -453,7 +463,7 @@ class SVGAnimatedString { get baseVal() { const [e, name] = ANIMATED.get(this); 
 class SVGAnimatedLength { get baseVal() { const [e, name] = ANIMATED.get(this), text = attr(e, name) ?? "0", value = parseFloat(text) || 0; return { value, valueInSpecifiedUnits: value, valueAsString: text, unitType: 1, convertToSpecifiedUnits() {}, newValueSpecifiedUnits(_, v) { setAttr(e, name, String(v)); } }; } get animVal() { return this.baseVal; } } platform(SVGAnimatedLength);
 const animated = (e, name, C = SVGAnimatedString) => { const v = host.create(C.prototype); ANIMATED.set(v, [e, name]); return v; };
 class SVGElement extends Element { get style() { return host.styleOf(this); } set style(v) { setAttr(this, "style", String(v)); } get dataset() { return DATASET.get(this) ?? DATASET.set(this, new Proxy(host.create(DOMStringMap.prototype), datasetHandler(this))); } get className() { return animated(this, "class"); } get ownerSVGElement() { return above(this, (p) => nameOf(p) === "svg"); } get viewportElement() { return this.ownerSVGElement; } focus() {} blur() {} get tabIndex() { return integer(attr(this, "tabindex")) ?? -1; } }
-host.handlers(SVGElement.prototype, ALL_HANDLERS); platform(SVGElement);
+host.handlers(SVGElement.prototype, host.EVENT_NAMES); platform(SVGElement);
 /** The box of a shape in its own numbers, then the matrix from those to the page if it is shown. */
 const shapeOf = (e) => { if (!host.isConnected(e)) return [0, 0, 0, 0]; host.flatOf(e); return host.shapeAt(e); };
 const toPage = (e) => { const m = shapeOf(e).slice(4); return m.length === 0 ? null : new window.DOMMatrix(m); };
@@ -477,7 +487,7 @@ class SVGGeometryElement extends SVGGraphicsElement {
 class SVGTextContentElement extends SVGGraphicsElement { getComputedTextLength() { return shapeOf(this)[2]; } } platform(SVGTextContentElement);
 const SVG_PROTOS = { svg: SVGSVGElement.prototype };
 for (const [name, names, Base] of [["SVGGElement", "g", SVGGraphicsElement], ["SVGPathElement", "path", SVGGeometryElement], ["SVGCircleElement", "circle", SVGGeometryElement], ["SVGRectElement", "rect", SVGGeometryElement], ["SVGLineElement", "line", SVGGeometryElement], ["SVGEllipseElement", "ellipse", SVGGeometryElement], ["SVGPolygonElement", "polygon", SVGGeometryElement], ["SVGPolylineElement", "polyline", SVGGeometryElement], ["SVGTextElement", "text", SVGTextContentElement], ["SVGTSpanElement", "tspan", SVGTextContentElement], ["SVGUseElement", "use", SVGGraphicsElement], ["SVGImageElement", "image", SVGGraphicsElement], ["SVGForeignObjectElement", "foreignObject", SVGGraphicsElement], ["SVGAElement", "a", SVGGraphicsElement], ["SVGDefsElement", "defs", SVGGraphicsElement], ["SVGSymbolElement", "symbol", SVGElement], ["SVGStyleElement", "style", SVGElement], ["SVGTitleElement", "title", SVGElement]]) { const C = { [name]: class extends Base {} }[name]; platform(C); SVG_PROTOS[names] = C.prototype; }
-class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, ALL_HANDLERS); platform(MathMLElement);
+class MathMLElement extends Element { get style() { return host.styleOf(this); } } host.handlers(MathMLElement.prototype, host.EVENT_NAMES); platform(MathMLElement);
 
 const KNOWN = new Set("abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr".split(" "));
 const Unknown = window.HTMLUnknownElement.prototype;

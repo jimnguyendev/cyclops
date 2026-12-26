@@ -143,7 +143,7 @@ class EventTarget {
     const target = self(this);
     if (listener === null || listener === undefined) return;
     if (!isObject(listener)) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
-    type = String(type);
+    type = String(type); host.takeWritten?.(target, type);
     const capture = captureOf(options), list = listenersOf(target), signal = options?.signal;
     if (signal?.aborted) return;
     for (const l of list) if (l.type === type && l.listener === listener && l.capture === capture) return;
@@ -177,7 +177,7 @@ const runAll = (event, node, phase, capture) => {
     const before = window.event;
     window.event = event;
     try {
-      if (l.isHandler) handled(event, call(l.listener, node, event), type);
+      if (l.isHandler) handle(l, node, event, type);
       else if (typeof l.listener === "function") call(l.listener, node, event);
       else { const f = l.listener.handleEvent; if (typeof f !== "function") throw new TypeError("The listener has no handleEvent method"); call(f, l.listener, event); }
     } catch (e) { host.reportIn(host.windowOf?.(node), e); }
@@ -186,7 +186,12 @@ const runAll = (event, node, phase, capture) => {
     if (s.stoppedNow) return;
   }
 };
-const handled = (event, answer, type) => { if (type === "beforeunload" ? answer !== undefined && answer !== null : answer === false) event.preventDefault(); };
+/** Runs an `on...` handler, whose answer counts. The one for errors of a window gets the parts one by one and returns true to say "handled". */
+const handle = (l, node, event, type) => {
+  const f = made(l); if (f === null) return;
+  if (type === "error" && event instanceof window.ErrorEvent && (node === window || host.isWorld?.(node))) { if (call(f, node, event.message, event.filename, event.lineno, event.colno, event.error) === true) event.preventDefault(); return; }
+  const answer = call(f, node, event); if (type === "beforeunload" ? answer !== undefined && answer !== null : answer === false) event.preventDefault();
+};
 /** Capture down to the target, then bubble up. The DOM says who is above whom. */
 const dispatch = host.dispatch = (target, event) => {
   const s = event[STATE];
@@ -214,24 +219,23 @@ host.trust = (e) => { e[STATE].trusted = true; return e; };
 host.setHook("fire", (target, type, bubbles) => host.fire(target, type, { bubbles: !!bubbles }));
 
 const HANDLERS = host.weakKey();
-/** `on...` properties: one listener each that can be exchanged. `source` compiles an attribute. */
+/** The function of a handler. One that is written in the page is only compiled when it is needed. */
+const made = (l) => { if (l.compile !== undefined) { const f = l.compile; l.compile = undefined; l.listener = f(); } return l.listener; };
+/** Makes `f` the handler of `target`, or what `compile` returns. It keeps its place among the listeners if there was one. */
+const setHandler = host.setHandler = (target, type, f, compile = undefined) => {
+  let all = host.weakGet(target, HANDLERS); if (all === undefined) host.weakSet(target, HANDLERS, all = {});
+  const known = all[type];
+  if (f === null && compile === undefined) { if (known) { drop(target, known); all[type] = undefined; } return; }
+  if (known) { known.listener = f; known.compile = compile; return; }
+  listenersOf(target).push(all[type] = { type, listener: f, compile, capture: false, once: false, passive: false, removed: false, isHandler: true }); heard(target, type);
+};
+/** `on...` properties: one listener each that can be exchanged. */
 host.handlers = (proto, names) => {
   for (const name of names) {
     const type = name.slice(2);
     defineProperty(proto, name, {
-      get() { const target = self(this); host.compileFor?.(target, type); return host.weakGet(target, HANDLERS)?.[type]?.listener ?? null; },
-      set(f) {
-        const target = self(this);
-        let all = host.weakGet(target, HANDLERS);
-        if (all === undefined) host.weakSet(target, HANDLERS, all = {});
-        const known = all[type];
-        if (!isObject(f)) { if (known) { drop(target, known); all[type] = undefined; } return; }
-        if (typeof f !== "function") return;
-        if (known) { known.listener = f; return; }
-        const entry = { type, listener: f, capture: false, once: false, passive: false, removed: false, isHandler: true };
-        all[type] = entry;
-        listenersOf(target).push(entry); heard(target, type);
-      },
+      get() { const target = self(this); host.takeWritten?.(target, type); const l = host.weakGet(target, HANDLERS)?.[type]; return l === undefined ? null : made(l); },
+      set(f) { const target = self(this); host.takeWritten?.(target, type); if (typeof f === "function") setHandler(target, type, f); else if (!isObject(f)) setHandler(target, type, null); },
       enumerable: true, configurable: true,
     });
   }
@@ -355,10 +359,7 @@ host.setHook("report", (error, isClosed = false) => {
     const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
     const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
     const file = at[1] ?? at[4] ?? "", init = isClosed || host.closedScripts.has(file) ? { message: "Script error.", filename: "", lineno: 0, colno: 0, error: null, cancelable: true } : { message, filename: file, lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
-    const to = reportTo, f = to.onerror;
-    // `onerror` of the window gets the parts one by one and returns true to say "handled".
-    if (typeof f === "function") { to.onerror = null; try { if (call(f, to, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { to.onerror = f; } }
-    const handled = !host.fire(to, "error", init, window.ErrorEvent);
+    const handled = !host.fire(reportTo, "error", init, window.ErrorEvent);
     if (!handled) { host.onError?.(init); if (!isClosed) host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }

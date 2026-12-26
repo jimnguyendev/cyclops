@@ -331,7 +331,8 @@ const holds = (text, of) => {
 const inMedia = (name, inner) => name === "" ? feature(inner) : null;
 /** Of a container, what is asked about its style or how it is scrolled never holds here. */
 const inContainer = (name, inner) => name === "" ? feature(inner) : name === "style" || name === "scroll-state" ? false : null;
-const mediaMatches = host.mediaMatches = (query) => {
+const mediaMatches = host.mediaMatches = (query, size = undefined) => {
+  if (size !== undefined) return inSize(size, () => mediaMatches(query));
   query = query.trim().toLowerCase(); if (query === "") return true;
   return split(query, ",").some((q) => {
     const m = /^(?:(not|only)\s+)?(?!(?:not|and|or|only)\b)([a-z][\w-]*)(?:\s+and\b(?!\()([^]*))?$/.exec(q = q.trim());
@@ -341,10 +342,14 @@ const mediaMatches = host.mediaMatches = (query) => {
     return ok !== (m[1] === "not");
   });
 };
-class MediaQueryList extends window.EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get media() { return QUERY.get(this).text; } get matches() { return mediaMatches(QUERY.get(this).text); } addListener(f) { this.addEventListener("change", f); } removeListener(f) { this.removeEventListener("change", f); } }
+class MediaQueryList extends window.EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get media() { return QUERY.get(this).text; } get matches() { const q = QUERY.get(this); return mediaMatches(q.text, q.size?.()); } addListener(f) { this.addEventListener("change", f); } removeListener(f) { this.removeEventListener("change", f); } }
 const QUERY = field(), queries = []; host.handlers(MediaQueryList.prototype, ["onchange"]); platform(MediaQueryList);
 class MediaQueryListEvent extends window.Event { #i; constructor(t, i = {}) { super(t, i); this.#i = i; } get media() { return this.#i.media ?? ""; } get matches() { return !!this.#i.matches; } } platform(MediaQueryListEvent);
-host.def(window, { matchMedia(q) { const l = host.create(MediaQueryList.prototype), text = String(q).trim(); QUERY.set(l, { text, was: mediaMatches(text) }); queries.push(l); return l; } });
+/** `size` asks for the size of the window, if that is the one of a frame. Whoever listens there hears nothing of a change. */
+host.queryList = (q, size = undefined) => { const l = host.create(MediaQueryList.prototype), text = String(q).trim(); QUERY.set(l, { text, size, was: mediaMatches(text, size?.()) }); if (size === undefined) queries.push(l); return l; };
+host.def(window, { matchMedia(q) { return host.queryList(q); } });
+/** What `f` answers in a window of that size. */
+const inSize = (size, f) => { const { width, height } = view; Object.assign(view, size); try { return f(); } finally { view.width = width; view.height = height; } };
 /** Another window size or colour scheme, as set over CDP. */
 host.setView = (change) => { const { width, height } = view; Object.assign(view, change); sheetChanges++; for (const l of queries) { const q = QUERY.get(l), now = mediaMatches(q.text); if (now !== q.was) { q.was = now; host.dispatch(l, host.trust(new MediaQueryListEvent("change", { media: q.text, matches: now }))); } } if (view.width !== width || view.height !== height) host.fire(window, "resize", {}); for (const e of host.byTag(document, "img")) if (host.hasAttr(e, "srcset") || host.isHtml(host.parent(e), "picture")) host.changeImage(e, false); };
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
@@ -398,11 +403,15 @@ const inside = (r, outer) => {
 /** What the browser says itself, below all sheets of the page. */
 let own; const ownRules = () => own ??= sheetRules(newSheet(host.OWN_SHEET_TEXT, document, null));
 /** All rules that count in one tree (a document or a shadow root), by the id, class or tag that their last part asks for. */
-const ruleIndex = (root) => {
-  let index = INDEX.get(root); const now = host.changes();
-  if (index !== undefined && index.key === sheetChanges && index.at === now) return index;
-  const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets], key = sheetChanges;
-  if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return index; }
+const measured = new Set(), ruleIndex = (root) => {
+  if (measured.has(root)) return;
+  // In a frame the conditions are about its own size, and to know that, the page around it is laid out.
+  const { frame } = root === document ? {} : host.infoOf(host.ownerOf(host.HOST.get(root) ?? root)); let size;
+  if (frame !== undefined) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } }
+  let index = INDEX.get(root); const now = host.changes(), key = size === undefined ? sheetChanges : `${sheetChanges} ${size.width} ${size.height}`;
+  if (index !== undefined && index.key === key && index.at === now) return;
+  const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
+  if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return; }
   const id = host.startIndex(root); let order = 0;
   const faces = []; let base;
   const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
@@ -416,7 +425,7 @@ const ruleIndex = (root) => {
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSPropertyRule) registered(r);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
-    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition)) walk(inside(r, outer), layer, outer); }
+    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSContainerRule) { if (holds(RULE.get(r).condition.toLowerCase().replace(/^(?!(not|style|scroll-state)\b)[\w-]+\s*(?=\(|not\b)/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"), inContainer)) walk(inside(r, outer), layer, outer); }
     else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer); }
@@ -428,9 +437,9 @@ const ruleIndex = (root) => {
     m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
   };
   for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
-  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media)) walk(sheetRules(s)); }
+  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media, size)) walk(sheetRules(s)); }
   if (root === document) host.setFontRules?.(faces);
-  INDEX.set(root, { key: sheetChanges, at: host.changes(), sheets });
+  INDEX.set(root, { key, at: host.changes(), sheets });
 };
 /** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
 const NUMBERED = [];
