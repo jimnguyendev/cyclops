@@ -17,12 +17,12 @@ const DEV = process.env.CYCLOPS_DEV ?? join(homedir(), "Library/Caches/cyclops-d
 const tools = fileURLToPath(new URL(".", import.meta.url));
 /** name, arguments, seconds it takes alone, and for the suites the number of tests that pass. */
 const QUICK = [
-  ["pages", ["pages.mjs"], 1], ["boxes", ["boxes.mjs"], 3], ["hits", ["hits.mjs"], 3], ["mouse", ["mouse.mjs"], 2], ["frames", ["frames.mjs"], 2], ["pictures", ["pictures.mjs"], 5], ["hostile", ["hostile.mjs"], 15], ["houses", ["houses.mjs"], 12], ["shots", ["shots.mjs"], 5],
-  ["images", ["images.mjs"], 10], ["fonts", ["fonts.mjs"], 10], ["profiles", ["profiles.mjs"], 5], ["files", ["files.mjs"], 5], ["code", ["code.mjs"], 6], ["tls", ["tls.mjs"], 10], ["http2", ["http2.mjs"], 5], ["sandbox", ["sandbox.mjs"], 5], ["origins", ["origins.mjs"], 8], ["proxies", ["proxies.mjs"], 4], ["mcp", ["mcp.mjs"], 17], ["leaks", ["leaks.mjs"], 25], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
+  ["pages", ["pages.mjs"], 2], ["boxes", ["boxes.mjs"], 1], ["hits", ["hits.mjs"], 1], ["mouse", ["mouse.mjs"], 1], ["frames", ["frames.mjs"], 1], ["pictures", ["pictures.mjs"], 1], ["hostile", ["hostile.mjs"], 66], ["houses", ["houses.mjs"], 28], ["shots", ["shots.mjs"], 1],
+  ["images", ["images.mjs"], 8], ["fonts", ["fonts.mjs"], 9], ["profiles", ["profiles.mjs"], 1], ["files", ["files.mjs"], 24], ["code", ["code.mjs"], 4], ["tls", ["tls.mjs"], 37], ["http2", ["http2.mjs"], 3], ["sandbox", ["sandbox.mjs"], 1], ["origins", ["origins.mjs"], 11], ["proxies", ["proxies.mjs"], 5], ["mcp", ["mcp.mjs"], 15], ["leaks", ["leaks.mjs"], 37], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
 ];
 const FULL = [
-  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 240, 40368], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 30, 1875],
-  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 60, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 60, 20],
+  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 67, 40368], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 1, 1875],
+  ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 4, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 45, 20],
 ];
 
 /** What to run after a change, by where the change was. */
@@ -65,14 +65,17 @@ const run = ([name, [tool, ...rest], , mark]) => new Promise((done) => {
   });
 });
 
-const queue = [...wanted].sort((a, b) => b[2] - a[2]), from = Date.now(); let bad = 0;
-if (loadavg()[0] > 12) console.log(`the machine is busy already (load ${loadavg()[0].toFixed(0)}): times will be longer`);
-await Promise.all(Array.from({ length: jobs }, async () => {
+/** These mostly wait, for a clock or for the web. They run beside the others and take no place from them. */
+const WAITING = new Set(["leaks", "tls", "files"]);
+const from = Date.now(), lane = (all, size) => { const queue = all.sort((a, b) => b[2] - a[2]); return Array.from({ length: size }, async () => {
   for (let next; (next = queue.shift());) {
     const r = await run(next); if (r.state === "BAD") bad++;
     console.log(`${r.state.padEnd(8)} ${r.name.padEnd(10)} ${`${r.seconds ?? "-"} s`.padStart(6)}  ${r.line}`); for (const l of r.lines ?? []) console.log(`           ${l.slice(0, 220)}`);
   }
-}));
+}); };
+let bad = 0;
+if (loadavg()[0] > 12) console.log(`the machine is busy already (load ${loadavg()[0].toFixed(0)}): times will be longer`);
+await Promise.all([...lane(wanted.filter(([name]) => !WAITING.has(name)), jobs), ...lane(wanted.filter(([name]) => WAITING.has(name)), jobs > 1 ? 3 : 1)]);
 rmSync(dir, { recursive: true });
 console.log(`${bad ? `${bad} of ${wanted.length} groups failed` : `all ${wanted.length} groups passed`} in ${((Date.now() - from) / 1000).toFixed(0)} s: ${bin}`);
 process.exitCode = bad ? 1 : 0;
