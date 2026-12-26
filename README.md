@@ -7,7 +7,7 @@
 
 <p align="center">
 <strong>A headless browser for AI agents that also sees the page.</strong><br>
-Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file of 49 MB.
+Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file of 50 MB.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-- **Small and quick.** It prints a small page in 23 ms, where headless Chrome takes 544.
+- **Small and quick.** It prints a small page in 23 ms, where headless Chrome takes 515.
 - **It paints.** Real screenshots and PDFs, with fonts, images, gradients and shadows, and no Chrome installed.
 - **Speaks to agents.** `cyclops mcp` gives Claude Code, Codex, Cursor and others a browser with seven tools.
 - **Works with what you have.** Puppeteer and Playwright connect to it as they do to Chrome.
@@ -124,20 +124,20 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 
 Median of 7 runs on an Apple M1 Max, on pages from a local server. The best of each row is bold.
 
-| | Cyclops | Lightpanda | obscura | moli | Chrome |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Install size | **49.2 MB** | 93.0 MB | 142.8 MB | 106.4 MB | 791.4 MB |
-| Start and print a small page | 23 ms | 28 ms | **18 ms** | 29 ms | 544 ms |
-| Large page, 5,000 elements | **38 ms** | 41 ms | 50 ms | 95 ms | 655 ms |
-| App that renders 2,000 rows | 142 ms | **78 ms** | 2,419 ms | 292 ms | 633 ms |
-| JavaScript computation | 39 ms | 42 ms | **38 ms** | 46 ms | 560 ms |
-| `serve` until the first page answers | 26 ms | 25 ms | **22 ms** | 35 ms | 434 ms |
-| Peak memory, large page | 38 MB | **30 MB** | 49 MB | 58 MB | 207 MB * |
-| Memory with 10 large pages open | 86 MB | **40 MB** | 129 MB | 88 MB | 680 MB |
+| | Cyclops | Blood Browser | Lightpanda | obscura | moli | Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Install size | 50.5 MB | **24.8 MB** | 92.6 MB | 142.8 MB | 106.4 MB | 791.4 MB |
+| Start and print a small page | 23 ms | **7 ms** | 23 ms | 16 ms | 25 ms | 515 ms |
+| Large page, 5,000 elements | **36 ms** | 272 ms | 47 ms | 39 ms | 89 ms | 607 ms |
+| App that renders 2,000 rows | 100 ms | 79 ms | **71 ms** | 2,312 ms | 278 ms | 613 ms |
+| JavaScript computation | 38 ms | 57 ms | 46 ms | **33 ms** | 43 ms | 495 ms |
+| `serve` until the first page answers | 26 ms | **10 ms** | 22 ms | 20 ms | 34 ms | 397 ms |
+| Peak memory, large page | 40 MB | 35 MB | **30 MB** | 48 MB | 58 MB | 208 MB * |
+| Memory with 10 large pages open | 92 MB | 232 MB | **38 MB** | 126 MB | 88 MB | 665 MB |
 
 \* Chrome's largest process only. All its processes together take about 1,000 MB.
 
-A few milliseconds are noise. [Lightpanda](https://github.com/lightpanda-io/browser) is faster on the app and holds open pages in less than half the memory. It does not paint pages the way they look: its pictures have the text in its place, without colors or images. Measured on 2026-12-25; [docs/benchmarks.md](docs/benchmarks.md) has the method and every number, and `tools/bench.mjs` repeats it on your machine.
+A few milliseconds are noise. [Blood Browser](https://github.com/context-dot-dev/blood-browser), written in Blood too, starts sooner and is smaller, but takes longer over large pages. [Lightpanda](https://github.com/lightpanda-io/browser) is faster on the app and holds open pages in less than half the memory. It does not paint pages the way they look: its pictures have the text in its place, without colors or images. Measured on 2026-12-26; [docs/benchmarks.md](docs/benchmarks.md) has the method and every number, and `tools/bench.mjs` repeats it on your machine.
 
 ## What works
 

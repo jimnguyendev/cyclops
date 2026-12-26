@@ -1,6 +1,6 @@
 # Roadmap
 
-What is missing, roughly in the order it will be done. Numbers are from 2026-12-25.
+What is missing, roughly in the order it will be done. Numbers are from 2026-12-25 and 26.
 
 The browser is built like an operating system: first what isolates and schedules, then what draws, then the long tail. A tab that hangs hurts more than a rare feature that is missing.
 
@@ -19,7 +19,7 @@ In this order, what comes first counts most:
 2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `dom` 96% pass. Conditions such as those of `@supports` are read properly now; of the twelve folders of CSS that were looked at, 42% pass. Next there are keyword sizes such as `stretch`, `subgrid`, the static position in flex boxes, and animating more values.
 3. **The rest of painting.** Screenshots and canvases work. Missing are AVIF images, `::marker`, `all`, the text in SVG files, and in a PDF the letters as shapes, headers and footers.
 4. **Layout of what changed.** Every change lays the whole page out again. It was the first suspect for the slow app of the [benchmarks](benchmarks.md), but measured, most of that was `children[i]` counting from the start after every change, which is mended. So measure first what a page loses here.
-5. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
+5. **Smaller pages.** Lightpanda holds ten large pages in about half the memory. Of the 9 MB that one more large page takes here, 4 are there before it has any content: every tab has a V8 of its own, so that one that hangs or runs out of memory does not take the others along. Lightpanda has one for all pages of a client. Scripts that touch every element take 2.6 MB, the tree 2.1, styles 0.2. Tabs of the same site could share a V8 if somebody asks for it. This waits for a page that needs it.
 6. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
 
 ## Later

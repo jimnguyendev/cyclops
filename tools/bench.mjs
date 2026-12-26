@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Compares Cyclops with obscura, moli and headless Chrome on pages served from this process.
+// Compares Cyclops with other headless browsers and with Chrome on pages served from this process.
 //
-//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--lightpanda PATH] [--chrome PATH]
+//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--lightpanda PATH] [--blood-browser PATH] [--chrome PATH]
 //                        [--full] [--runs N] [--only a,b] [--out DIR]
 //
 // The paths can also come from CYCLOPS_BIN, OBSCURA_BIN, MOLI_BIN,
-// LIGHTPANDA_BIN and CHROME_BIN.
+// LIGHTPANDA_BIN, BLOOD_BROWSER_BIN and CHROME_BIN.
 // Needs macOS (/usr/bin/time -l, /usr/bin/top) and Node 22 or newer. No packages.
 // A default run takes two to three minutes.
 
@@ -49,6 +49,7 @@ const paths = {
   obscura: option('--obscura', process.env.OBSCURA_BIN ?? '/tmp/bench/obscura/obscura'),
   moli: option('--moli', process.env.MOLI_BIN ?? findMoli()),
   lightpanda: option('--lightpanda', process.env.LIGHTPANDA_BIN),
+  bloodbrowser: option('--blood-browser', process.env.BLOOD_BROWSER_BIN),
   chrome: option('--chrome', process.env.CHROME_BIN ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
 }
 
@@ -240,6 +241,12 @@ const BROWSERS = {
     text: (url) => ['fetch', '--load-resources', 'stylesheet', '--dump', 'markdown', url],
     page: (url, _dir, name) => ['fetch', '--load-resources', 'stylesheet', ...(name === 'app' ? ['--wait-selector', '#done:not(:empty)'] : []), '--dump', 'html', url],
     serve: (port) => ['serve', '--load-resources', 'stylesheet', '--host', '127.0.0.1', '--port', String(port)],
+  },
+  bloodbrowser: {
+    text: (url) => ['text', url],
+    // Its eval takes 120 ms and 400 MB more than its other commands, so the answer is read from the text.
+    page: (url, _dir, name) => ['text', url, ...(name === 'app' ? ['--wait-for', '#done:not(:empty)'] : [])],
+    serve: (port) => ['serve', '--cdp', `--port=${port}`],
   },
   chrome: {
     // Chrome has no text dump on the command line, so both kinds dump the DOM.

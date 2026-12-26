@@ -86,7 +86,7 @@ Try: take `SYS_execve` out of the list in `fence.c`, or `(deny process-exec*)` o
 
 The document is a `Vec<Node>`. Nodes refer to each other by index. This suits Blood's ownership: one owner has the whole tree, and parents and children do not own each other.
 
-`Document.changes` goes up with every change. Answers that depend on the tree, such as live lists and computed styles, are kept until it moves. `child_at` remembers where the last lookup ended, so a script that reads `children[0]`, `children[1]`, … does not count from the front each time.
+`Document.changes` goes up with every change. Answers that depend on the tree, such as live lists and computed styles, are kept until it moves. `child_at` remembers where the last lookup ended, so a script that reads `children[0]`, `children[1]`, … does not count from the front each time. When a child comes or goes, the remembered place moves along with it.
 
 Try: remove the remembered place from `child_at` and time a script that reverses 2,000 rows.
 

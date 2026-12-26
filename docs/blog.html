@@ -126,7 +126,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6
     <p>A headless browser has the same trouble. It has no window. Nobody looks at it, so nobody asks what is inside, and what is inside is usually Chrome. An agent that wants the text of one page starts from an install of 791 MB, and with a large page open all its processes together hold about 1,000 MB.</p>
     <p>I wanted something small for my agents. I also wanted to know how a browser works, and that second wish decided how it was made.</p>
     <p>There are good ways to assemble one. <a href="https://github.com/nocompiler-dev/h5i-browser">h5i-browser</a>, a browser for coding agents in Rust, says of its engine that it is “assembled rather than written”: one project brings the DOM, another the CSS, a third runs the scripts. That is a sound decision, and it would have skipped everything I came for.</p>
-    <p>So Cyclops is written. It is no fork and no port, and there is no other browser underneath. The HTML parser, the DOM, the cascade, flexbox and grid, the painter that turns letters into pixels, the network, the DevTools protocol: all of it was made for this repository. Two things were not, and the README names them in its second paragraph. V8 runs the scripts, and Blood’s own package speaks TLS.</p>
+    <p>So Cyclops is written. It is no fork and no port, and there is no other browser underneath. The HTML parser, the DOM, the cascade, flexbox and grid, the painter that turns letters into pixels, the network, the DevTools protocol: all of it was made for this repository. Two things were not, and the README names them. V8 runs the scripts, and Blood’s own package speaks TLS.</p>
     <p>There is no company behind it and no team. There is me, and there is Claude, an AI model, which wrote most of the code. I set the goals, chose between the trade-offs and sent things back.</p>
   </div>
 </section>
@@ -143,7 +143,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6
     <pre><b>pub fn</b> parse(source: str) -> cyclops.dom.Document {
 
 <b>pub fn</b> Fonts.load(mut f: Fonts, face: u64) <b>needs</b> { std.sys.Fs } {</pre>
-    <p>The first one is the HTML parser. It reads whatever strangers put on the web, and it has no <code>needs</code>. The same goes for more than two hundred functions of HTML, CSS and the DOM. They cannot open a file or a socket, and I do not have to take anybody’s word for that, because the compiler would refuse to build them. In layout and painting together, four functions may read files. All four load fonts.</p>
+    <p>The first one is the HTML parser. It reads whatever strangers put on the web, and it has no <code>needs</code>. The same goes for more than two hundred functions of HTML, CSS and the DOM. They cannot open a file or a socket, and I do not have to take anybody’s word for that, because the compiler would refuse to build them. In layout and painting together, seven functions may read files. All seven are there for fonts.</p>
 
     <h3>It does not let a socket get lost</h3>
     <pre><b>linear struct</b> Parked { origin: str, wire: Wire, fd: i32, until: u64 }</pre>
@@ -160,11 +160,11 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6
     <h3>It is fast enough to stand next to the others</h3>
     <div class="wide"><table class="race">
       <tr><th></th><th>Cyclops</th><th>obscura</th><th>moli</th><th>Chrome</th></tr>
-      <tr><td>Start, print a small page</td><td>23.3 ms</td><td><b>18.4 ms</b></td><td>29.0 ms</td><td>544 ms</td></tr>
-      <tr><td>App with 2,000 rows</td><td><b>142 ms</b></td><td>2,419 ms</td><td>292 ms</td><td>633 ms</td></tr>
-      <tr><td>10 large pages open</td><td><b>86 MB</b></td><td>129 MB</td><td>88 MB</td><td>680 MB</td></tr>
+      <tr><td>Start, print a small page</td><td>23 ms</td><td><b>16 ms</b></td><td>25 ms</td><td>515 ms</td></tr>
+      <tr><td>App with 2,000 rows</td><td><b>100 ms</b></td><td>2,312 ms</td><td>278 ms</td><td>613 ms</td></tr>
+      <tr><td>10 large pages open</td><td>92 MB</td><td>126 MB</td><td><b>88 MB</b></td><td>665 MB</td></tr>
     </table></div>
-    <p class="note">Median of seven runs on an Apple M1 Max, three for memory. The best of each row is red, and a millisecond is noise. <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">How it was measured.</a></p>
+    <p class="note">Median of seven runs on an Apple M1 Max, three for memory. The best of each row is red, and a millisecond is noise. Numbers from 26 December. Lightpanda and Blood Browser are ahead of all of these in places. <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">How it was measured.</a></p>
 
     <h3>And it is thirteen days old</h3>
     <p>Reading a binary file into the program at build time was not there yet, so our tables went in as text. An <code>if</code> with a <code>try</code> in it does not mean what it looks like. The TLS package knew nothing older than version 1.3, and nobody has audited it. We keep <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/blood.md">notes on all of this</a>, and they change with every version.</p>
@@ -225,7 +225,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6
     <p>I cannot promise you a finished browser. The first public version is a day old, and this is what I would want to know before using it:</p>
     <ul>
       <li>All tabs share one process. A sandbox stands around it, but a hole in V8 opens every tab.</li>
-      <li>There is no HTTP/2 yet, and no support for proxies.</li>
+      <li>Version 0.7.2 has no HTTP/2 and no support for proxies. Both have been written since this story, and until the next release you get them by building it yourself.</li>
       <li>Nobody has audited the TLS code. Do not log in to accounts you care about.</li>
       <li>On 20 of 24 public sites it prints at least 97% of the words that Chrome does. Three of the others answer robots with something else.</li>
     </ul>
