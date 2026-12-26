@@ -1,7 +1,7 @@
 /// Names and values of CSS, each kept once and known by a number.
 namespace cyclops.layout
 
-const NONE: u32 = 4294967295
+pub const NONE: u32 = 4294967295
 
 @derive(Copy)
 enum Unit { Px, Percent, Em, Rem, Height, Width, Smaller, Larger }
@@ -16,10 +16,10 @@ enum Length {
     Call,
 }
 
-struct Words { texts: Vec<str>, ids: Map<str, u32>, lengths: Vec<Length>, has_var: Vec<bool>, has_zeros: Vec<bool> }
+struct Words { texts: Vec<str>, ids: Map<str, u32>, lengths: Vec<Length>, has_var: Vec<bool>, has_zeros: Vec<bool>, has_shares: Vec<bool>, asks_boxes: bool }
 
 fn Words.new() -> Words {
-    let w = Words { texts: [], ids: Map.new(), lengths: [], has_var: [], has_zeros: [] }
+    let w = Words { texts: [], ids: Map.new(), lengths: [], has_var: [], has_zeros: [], has_shares: [], asks_boxes: false }
     for text in first_words() { let _ = w.id(text) }
     w
 }
@@ -29,6 +29,9 @@ fn Words.id(mut w: Words, text: str) -> u32 {
     let id = w.texts.len().to_u32()
     w.has_var.push(text.contains("var("))
     w.has_zeros.push(text.contains("ch") && next_zeros(text, 0).is_some())
+    let is_share = text.contains("cq") && next_share(text, 0).is_some()
+    if is_share { w.asks_boxes = true }
+    w.has_shares.push(is_share)
     w.lengths.push(.Unread)
     w.texts.push(text.clone())
     w.ids.insert(text.clone(), id)
@@ -54,6 +57,26 @@ fn next_zeros(text: str, from: u64) -> Option<(u64, u64)> {
         }
         let end = number_end(src, i)
         if end > i && end + 1 < src.len && (src[end] is 'c' | 'C') && (src[end + 1] is 'h' | 'H') && (end + 2 == src.len || !cyclops.css.is_ident(src[end + 2])) { return .Some((i, end)) }
+        i = if end > i { end } else { i + 1 }
+    }
+    .None
+}
+
+/// The next length that counts in shares of a container, such as `cqw`: where it begins, where its digits end, and where it ends.
+fn next_share(text: str, from: u64) -> Option<(u64, u64, u64)> {
+    let src: [u8] = text
+    let i = from
+    while i < src.len {
+        if i > 0 && cyclops.css.is_ident(src[i - 1]) && src[i - 1] != '-' {
+            i += 1
+            continue
+        }
+        let end = number_end(src, i)
+        if end > i {
+            let last = end
+            while last < src.len && cyclops.css.is_ident(src[last]) { last += 1 }
+            if last - end >= 3 && (src[end] | 32) == 'c' && (src[end + 1] | 32) == 'q' && (cyclops.html.lower(text[end..last]) is "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax") { return .Some((i, end, last)) }
+        }
         i = if end > i { end } else { i + 1 }
     }
     .None
@@ -96,8 +119,11 @@ fn unit(name: str) -> Option<(f64, Unit)> {
         "rem" => (1.0, .Rem),
         "vh" | "dvh" | "svh" | "lvh" => (1.0, .Height),
         "vw" | "dvw" | "svw" | "lvw" => (1.0, .Width),
-        "vmin" => (1.0, .Smaller),
-        "vmax" => (1.0, .Larger),
+        // Those of a container. Its size is put in before, see `without_shares`.
+        "cqh" | "cqb" => (1.0, .Height),
+        "cqw" | "cqi" => (1.0, .Width),
+        "vmin" | "cqmin" => (1.0, .Smaller),
+        "vmax" | "cqmax" => (1.0, .Larger),
         "pt" => (4.0 / 3.0, .Px),
         "pc" => (16.0, .Px),
         "in" => (96.0, .Px),

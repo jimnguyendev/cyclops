@@ -16,6 +16,8 @@ struct Item {
     rule: u32
     /// Looks below or beside the element with `:has`.
     far: bool
+    /// The `@container` around the rule, as a place in `Index.conditions`, or `NONE`.
+    when: u32
 }
 
 /// Rules by the id, class or tag that their last part asks for.
@@ -37,8 +39,9 @@ fn Keys.new() -> Keys { Keys { ids: Map.new(), classes: Map.new(), tags: Map.new
 struct Across { item: u32, near: cyclops.css.Selector, parts: Vec<str> }
 
 /// The rules of one tree. Those for `::before` and its like are kept apart. `gates` has for each item
-/// what must stand above an element for the rule to apply, see `Selector.gate`.
-struct Index { items: Vec<Item>, gates: Vec<u32>, plain: Keys, pseudo: Keys, has_far: bool, slotted: Vec<Across>, parts: Vec<Across> }
+/// what must stand above an element for the rule to apply, see `Selector.gate`. In a page of the old kind
+/// `is_loose`: ids and classes are kept in small letters.
+struct Index { items: Vec<Item>, gates: Vec<u32>, plain: Keys, pseudo: Keys, has_far: bool, slotted: Vec<Across>, parts: Vec<Across>, conditions: Vec<Condition>, is_loose: bool }
 
 /// More than there are layers in one tree. What a page says about a part goes before what the
 /// element says itself.
@@ -107,6 +110,11 @@ pub struct Styles {
     above: cyclops.css.Above
     above_of: (u64, u64)
     pub view: (f64, f64)
+    /// Containers, as large as the last layout made them. See `boxes.blood`.
+    boxes: Map<u64, Box>
+    /// Whether any rule stands in an `@container`, and whether any says `container-type`.
+    has_conditions: bool
+    has_containers: bool
     /// The document whose styles these are: the page, or what is in a frame.
     pub tree: u64 = cyclops.dom.ROOT
 }
@@ -114,13 +122,13 @@ pub struct Styles {
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), has_broken: false, needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new(), above: cyclops.css.Above.new(), above_of: (cyclops.dom.NIL, 0)
+        known: [], ghosts: Map.new(), has_broken: false, needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new(), above: cyclops.css.Above.new(), above_of: (cyclops.dom.NIL, 0), boxes: Map.new(), has_conditions: false, has_containers: false
     }
 }
 
 /// Starts the index of a tree anew.
-pub fn Styles.start_index(mut s: Styles, root: u64) -> u32 {
-    let fresh = Index { items: [], gates: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false, slotted: [], parts: [] }
+pub fn Styles.start_index(mut s: Styles, root: u64, is_loose: bool) -> u32 {
+    let fresh = Index { items: [], gates: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false, slotted: [], parts: [], conditions: [], is_loose }
     s.generation += 1
     if s.roots.lookup(root) is .Some(old) {
         s.indexes[old.to_u64()] = fresh
@@ -139,8 +147,8 @@ fn put(mut map: Map<str, Vec<u32>>, move key: str, item: u32) {
 }
 
 /// Adds rule number `rule`, if all its selectors can be read. Answers whether one of them
-/// looks at `style` attributes.
-pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str) -> bool {
+/// looks at `style` attributes. `when` is what `add_condition` answered for the `@container` around it, or `NONE`.
+pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str, when: u32) -> bool {
     let reads_style = selectors.contains("[style")
     while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
     // One that cannot be read spoils the whole rule.
@@ -159,21 +167,30 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
         let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(plain)
         match move parsed { .Ok(good) => ready.push((good, pseudo, is_host)), .Err(_) => return reads_style }
     }
-    for part in across { let _ = s.add_across(index, rule, layer, part) }
+    for part in across { let _ = s.add_across(index, rule, layer, part, when) }
     for (selector, pseudo, is_host) in move ready {
         s.watched |= selector.moods()
         let far = selector.looks_around()
         let weight = selector.weight() + (if pseudo.is_empty() { 0 } else { 1 })
-        let key = selector.key()
         let at = index.to_u64()
+        let key = if s.indexes[at].is_loose { in_small_letters(selector.key()) } else { selector.key() }
         let item = s.indexes[at].items.len().to_u32()
         if far && pseudo.is_empty() { s.indexes[at].has_far = true }
         let is_plain = pseudo.is_empty()
         s.indexes[at].gates.push(selector.gate())
-        s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { weight + 1000 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
+        s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { weight + 1000 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far, when })
         if is_plain { s.indexes[at].plain.add(move key, is_host, item) } else { s.indexes[at].pseudo.add(move key, is_host, item) }
     }
     reads_style
+}
+
+fn in_small_letters(key: cyclops.css.Key) -> cyclops.css.Key {
+    match key {
+        .Id(name) => cyclops.css.Key.Id(cyclops.html.lower(name)),
+        .Class(name) => cyclops.css.Key.Class(cyclops.html.lower(name)),
+        .Tag(name) => cyclops.css.Key.Tag(name.clone()),
+        .Any => cyclops.css.Key.Any,
+    }
 }
 
 /// `:host` or `:host(...)` and nothing after it.
@@ -191,7 +208,7 @@ fn is_host_only(text: str) -> bool {
 
 /// Adds a rule with `::slotted(...)` or `::part(...)`, and answers whether it was one. Nothing may
 /// follow these but words like `:hover`, and such rules are left out.
-fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str) -> bool {
+fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str, when: u32) -> bool {
     let is_part = text.contains("::part(")
     let mark = if is_part { "::part(" } else { "::slotted(" }
     let at = text.find(mark) ?? return false
@@ -209,7 +226,7 @@ fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str
     let item = s.indexes[i].items.len().to_u32()
     let weight = place.weight() + selector.weight() + 1
     s.indexes[i].gates.push(0)
-    s.indexes[i].items.push(Item { selector, pseudo: "", weight, layer: if is_part { OUTER + layer } else { 0 }, rule, far: true })
+    s.indexes[i].items.push(Item { selector, pseudo: "", weight, layer: if is_part { OUTER + layer } else { 0 }, rule, far: true, when })
     let across = Across { item, near: place, parts: if is_part { cyclops.css.classes(what) } else { [] } }
     if is_part { s.indexes[i].parts.push(across) } else { s.indexes[i].slotted.push(across) }
     true
@@ -270,14 +287,14 @@ pub fn Styles.set_own(mut s: Styles, text: str, names: Vec<str>, values: Vec<str
 
 /// Reads the style sheets and `style` attributes of an image file, where no script does it.
 fn Styles.read_alone(mut s: Styles, doc: cyclops.dom.Document) {
-    let index = s.start_index(cyclops.dom.ROOT)
+    let index = s.start_index(cyclops.dom.ROOT, false)
     let bodies: Vec<str> = []
     let elements = [node for node in doc.descendants(cyclops.dom.ROOT) if doc.is_element(node)]
     for node in elements {
         if doc.nodes[node].name != "style" { continue }
         for rule in cyclops.css.rules(doc.text_content(node)) {
             if rule.is_statement || rule.head.starts_with("@") { continue }
-            let _ = s.add_rule(index, bodies.len().to_u32(), 0, rule.head)
+            let _ = s.add_rule(index, bodies.len().to_u32(), 0, rule.head, NONE)
             bodies.push(rule.body.clone())
         }
     }
@@ -318,6 +335,7 @@ fn declarations(text: str) -> (Vec<str>, Vec<str>, Vec<bool>) {
 fn Styles.block(mut s: Styles, names: Vec<str>, values: Vec<str>, important: Vec<bool>) -> Block {
     s.supplies += 1
     let out: Vec<Declaration> = []
+    for name in names { if name is "container-type" | "container-name" { s.has_containers = true } }
     for i in 0..names.len() { out.push(Declaration { name: s.words.id(names[i]), value: s.words.id(values[i]), important: important[i] }) }
     .Here(out)
 }
@@ -421,6 +439,13 @@ fn Styles.matching_across(s: Styles, doc: cyclops.dom.Document, node: u64, root:
 fn Styles.search(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, k: Keys, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
     if k.count == 0 { return }
     for attr in doc.nodes[node].attrs {
+        if s.indexes[index.to_u64()].is_loose && (attr.name is "id" | "class") {
+            let low = cyclops.html.lower(attr.value)
+            if attr.name == "id" { if k.ids.get_view(low) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } } else {
+                for class in cyclops.css.classes(low) { if k.classes.get_view(class) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
+            }
+            continue
+        }
         if attr.name == "id" { if k.ids.get_view(attr.value) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
         if attr.name == "class" {
             for class in cyclops.css.classes(attr.value) { if k.classes.get_view(class) is .Some(list) { s.hits(doc, node, index, list, pseudo, far, mut out) } }
@@ -433,10 +458,15 @@ fn Styles.search(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, k:
     s.hits(doc, node, index, k.rest, pseudo, far, mut out)
 }
 
-/// Rule numbers, the weakest first.
-fn Styles.in_order(s: Styles, hits: Vec<(u32, u32)>) -> Vec<u32> {
+/// Rule numbers, the weakest first. What stands in an `@container` counts only if the condition holds
+/// for a container that is `around` the element or further out.
+fn Styles.in_order(mut s: Styles, doc: cyclops.dom.Document, around: u64, hits: Vec<(u32, u32)>) -> Vec<u32> {
     let order: Vec<(u64, u64, u32)> = []
     for hit in hits {
+        if s.has_conditions {
+            let when = s.indexes[hit.0.to_u64()].items[hit.1.to_u64()].when
+            if when != NONE && !s.holds_at(doc, around, hit.0, when) { continue }
+        }
         let it = s.indexes[hit.0.to_u64()].items[hit.1.to_u64()]
         let entry = (it.layer.to_u64() * 4_294_967_296 + hit.1.to_u64(), it.weight, it.rule)
         // Few rules apply to one element, and most come in order.
@@ -473,13 +503,14 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
         let far: Vec<(u32, u32)> = []
         if (index != NONE && s.indexes[index.to_u64()].has_far) || (inner != NONE && s.indexes[inner.to_u64()].has_far) { s.matching(doc, node, index, inner, "", true, mut far) }
         if doc.has_shadows() { s.matching_across(doc, node, root, mut far) }
-        let far_rules = s.in_order(far)
+        let around = if s.has_conditions { box_around(doc, node) } else { cyclops.dom.NIL }
+        let far_rules = s.in_order(doc, around, far)
         let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node) < s.known[node].at && far_rules == s.known[node].far
         s.known[node].at = now
         if stays { return s.known[node].merged }
         s.matching(doc, node, index, inner, "", false, mut far)
         s.find_ghosts(doc, node, index, inner)
-        s.known[node].rules = s.in_order(far)
+        s.known[node].rules = s.in_order(doc, around, far)
         s.known[node].far = far_rules
         s.known[node].generation = s.generation
         s.known[node].merged = NONE
@@ -505,7 +536,7 @@ fn Styles.find_ghosts(mut s: Styles, doc: cyclops.dom.Document, node: u64, index
         let hits: Vec<(u32, u32)> = []
         s.matching(doc, node, index, inner, pseudo, false, mut hits)
         s.matching(doc, node, index, inner, pseudo, true, mut hits)
-        if hits.is_empty() && !is_quote { let _ = s.ghosts.remove(node * 2 + side) } else { s.ghosts.insert(node * 2 + side, (s.in_order(hits), NONE)) }
+        if hits.is_empty() && !is_quote { let _ = s.ghosts.remove(node * 2 + side) } else { s.ghosts.insert(node * 2 + side, (s.in_order(doc, node, hits), NONE)) }
     }
 }
 
@@ -594,7 +625,7 @@ fn Styles.declared_pseudo(mut s: Styles, doc: cyclops.dom.Document, node: u64, p
     let hits: Vec<(u32, u32)> = []
     s.matching(doc, node, index, inner, pseudo, false, mut hits)
     s.matching(doc, node, index, inner, pseudo, true, mut hits)
-    let merged = s.merge(s.in_order(hits), NONE)
+    let merged = s.merge(s.in_order(doc, node, hits), NONE)
     if merged == NONE { return NONE }
     s.merged[merged.to_u64()].values.lookup(name) ?? NONE
 }

@@ -419,8 +419,16 @@ fn Layout.line_end(mut l: Layout, doc: cyclops.dom.Document, node: u64, is_cut: 
     r.x + r.width - look.border.right - either(l.len(doc, look.padding.1, r.width, look.size), 0.0)
 }
 
+/// Whether what `node` holds are items of a flex box or grid: each is painted as a whole, one after the other.
+fn Layout.has_items(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> bool {
+    let at = node
+    while at != NIL && l.look(doc, at).outer == Outer.Contents { at = doc.above(at) }
+    at != NIL && (l.look(doc, at).inner is .Flex | .Box | .Grid)
+}
+
 fn Layout.paint_round(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, round: Round, depth: u64) {
     if depth > DEEPEST { return }
+    let has_items = l.has_items(doc, node)
     for child in doc.shown(node) {
         if doc.nodes[child].kind == cyclops.dom.Kind.Text {
             if round == Round.Lines && child < l.texts.len() && l.texts[child].0 == l.runs { l.paint_text(doc, mut s, child) }
@@ -433,11 +441,11 @@ fn Layout.paint_round(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             l.paint_round(doc, mut s, child, round, depth + 1)
             continue
         }
-        if look.float == V_LEFT || look.float == V_RIGHT {
+        if !has_items && (look.float == V_LEFT || look.float == V_RIGHT) {
             if round == Round.Floats { l.paint_alone(doc, mut s, child) }
             continue
         }
-        if look.outer == Outer.InlineBlock || look.natural.is_some() {
+        if has_items || look.outer == Outer.InlineBlock || look.natural.is_some() {
             // It stands on a line like a letter, with all that is in it.
             if round == Round.Lines { l.paint_alone(doc, mut s, child) }
             continue
@@ -459,7 +467,8 @@ fn Layout.paint_round(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
 }
 
 fn Layout.paint_alone(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64) {
-    if s.deep > 60 { return }
+    // What lies too deep has no place either, so this goes no further down than the layout did.
+    if s.deep > DEEPEST || l.placed[node].run != l.runs { return }
     s.deep += 1
     l.paint_box(doc, mut s, node)
     l.paint_content(doc, mut s, node)

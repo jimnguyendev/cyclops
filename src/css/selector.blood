@@ -687,8 +687,8 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
     match simple {
         .Any => true,
         .Tag(name, low) => doc.nodes[id].name == name || (doc.nodes[id].space == cyclops.dom.Space.Html && doc.nodes[id].name == low),
-        .Id(want) => matches_attr(doc, id, "id", .Equals, want, .Plain),
-        .Class(want) => matches_attr(doc, id, "class", .Word, want, .Plain),
+        .Id(want) => if doc.is_quirky { is_named_loosely(doc, id, "id", want) } else { matches_attr(doc, id, "id", .Equals, want, .Plain) },
+        .Class(want) => if doc.is_quirky { is_named_loosely(doc, id, "class", want) } else { matches_attr(doc, id, "class", .Word, want, .Plain) },
         .Attr { name, low, op, value, case, has_any_space } => {
             if has_any_space {
                 for attr in doc.nodes[id].attrs { if attr.name == name || attr.name == low || attr.name.ends_with(":${name}") { return fits(attr.value, op, value, case) } }
@@ -898,6 +898,29 @@ fn matches_attr(doc: cyclops.dom.Document, id: u64, name: str, op: AttrTest, wan
         return fits(attr.value, op, want, if case == Case.Usual && doc.nodes[id].space != cyclops.dom.Space.Html { .Plain } else { case })
     }
     false
+}
+
+/// `.Menu` and `#Menu` in a page of the old kind, where capital letters make no difference to them.
+fn is_named_loosely(doc: cyclops.dom.Document, id: u64, name: str, want: str) -> bool {
+    for attr in doc.nodes[id].attrs {
+        if attr.name != name { continue }
+        if name == "id" { return is_alike(attr.value, 0, attr.value.len(), want) }
+        let from: u64 = 0
+        while from < attr.value.len() {
+            let to = from
+            while to < attr.value.len() && !(attr.value.byte(to) is ' ' | '\n' | '\t' | '\r' | 12) { to += 1 }
+            if to > from && is_alike(attr.value, from, to, want) { return true }
+            from = to + 1
+        }
+        return false
+    }
+    false
+}
+
+fn is_alike(text: str, from: u64, to: u64, want: str) -> bool {
+    if to - from != want.len() { return false }
+    for i in 0..want.len() { if cyclops.html.lower_byte(text.byte(from + i)) != cyclops.html.lower_byte(want.byte(i)) { return false } }
+    true
 }
 
 fn fits(value: str, op: AttrTest, want: str, case: Case) -> bool {

@@ -4,7 +4,7 @@ namespace cyclops.js
 @derive(Copy, Eq)
 enum HostFn {
     SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
-    SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, ConditionCss, ColorParts, CssRules, BytesOf, TextOf, FromBase64, ToBase64
+    SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, ConditionCss, ContainerCss, ColorParts, CssRules, BytesOf, TextOf, FromBase64, ToBase64
     EncodingName, ReadText, EncodeText, ReadPage, ReadPart
 }
 
@@ -13,7 +13,7 @@ fn host_table() -> Vec<(str, HostFn)> {
         ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
         ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
-        ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("conditionCss", .ConditionCss), ("colorParts", .ColorParts), ("cssRules", .CssRules)
+        ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("conditionCss", .ConditionCss), ("isContainerCss", .ContainerCss), ("colorParts", .ColorParts), ("cssRules", .CssRules)
         ("latinBytes", .BytesOf), ("latinText", .TextOf), ("bytesOfBase64", .FromBase64), ("base64Of", .ToBase64)
         ("encodingName", .EncodingName), ("readText", .ReadText), ("encodeAs", .EncodeText), ("readPage", .ReadPage), ("readPart", .ReadPart)
     ]
@@ -183,6 +183,10 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let parts = cyclops.css.split(text, by.byte(0))
             let out: Vec<Value> = [vm.str_(part) for part in parts]
             return vm.array(out)
+        },
+        .ContainerCss => {
+            let is_good = cyclops.layout.is_container_rule(vm.to_utf8(a)?)
+            return .Bool(is_good)
         },
         .ConditionCss => {
             let pieces = cyclops.css.condition(vm.to_utf8(a)?)

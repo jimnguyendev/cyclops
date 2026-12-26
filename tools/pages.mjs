@@ -131,6 +131,17 @@ const PAGES = [
       window.seen = [...log, ticks === was, w.parent, w.closed, g.contentDocument, h.contentDocument.body.innerHTML]; };</script>`,
     ask: `seen`, want: [["?1", "/inside", true, "rgb(9, 9, 9)"], "about:srcdoc", true, true, "about:blank", "?2", true, null, true, null, "<p>made</p>"] },
   { name: "an emoji on a canvas", html: `<canvas id="c" width="60" height="40"></canvas><script>const x = c.getContext("2d"); x.font = "30px Arial"; x.fillText("😀", 5, 30); const d = x.getImageData(5, 5, 30, 30).data; var n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 150 && d[i + 2] < 120) n++;</script>`, ask: `n > 200`, want: true },
+  { name: "rules that ask how large a container is", html: `<style>.c { container-type: inline-size } .n { width: 300px; padding: 0 20px } .w { width: 700px } p { margin: 0; color: red; height: 10px }
+    @container (min-width: 500px) { p { color: green } } @container (max-width: 300px) { p { height: 20px } } @container side (100px < width <= 15em) { b { color: blue } @container (width > 250px) { b { color: lime } } } @container (height > 1px) { p { color: gold } } @container not (width) { p { color: gold } }
+    #s { container: side / inline-size; width: 240px } u { width: 50cqw; height: 10cqh; display: block; font-size: 5cqi } #in { container-type: inline-size; width: 50% } #q::before { content: "x"; display: block; width: 100cqw } @container (width < 200px) { i { color: green } }</style>
+    <p id="z"></p><div class="c n"><p id="a"></p><u id="d"></u><div id="in"><i id="i">i</i></div></div><div class="c w"><p id="b"></p><div id="s"><b id="t">b</b></div></div><section id="q" class="c" style="width: 80px"></section>`,
+    ask: `(() => { const color = (e) => getComputedStyle(e).color, box = () => [color(z), color(a), a.offsetHeight, color(b), b.offsetHeight, color(t), d.offsetWidth, getComputedStyle(d).fontSize, color(i), getComputedStyle(q, "::before").width], first = box(); const s = getComputedStyle(document.getElementById("s")); a.parentNode.style.width = "600px"; const then = box(); a.parentNode.className = "n"; return [first, then, color(a), a.offsetHeight, d.offsetWidth === innerWidth / 2, s.container, CSS.supports("width", "1cqmin"), document.styleSheets[0].cssRules.length, z.offsetHeight]; })()`,
+    want: [["rgb(255, 0, 0)", "rgb(255, 0, 0)", 20, "rgb(0, 128, 0)", 10, "rgb(0, 0, 255)", 150, "15px", "rgb(0, 128, 0)", "80px"], ["rgb(255, 0, 0)", "rgb(0, 128, 0)", 10, "rgb(0, 128, 0)", 10, "rgb(0, 0, 255)", 300, "30px", "rgb(0, 0, 0)", "80px"], "rgb(255, 0, 0)", 10, true, "side / inline-size", true, 14, 10] },
+  { name: "names without regard to capitals in a page of the old kind", isOld: true, html: `<style>.Menu { color: red } #Top { color: green } [class=Menu] { color: blue }</style><p class="a mENU" id="x">a</p><p id="tOP" class="menu">b</p>`,
+    ask: `[getComputedStyle(x).color, getComputedStyle(tOP).color, document.querySelectorAll(".MENU").length, document.querySelector("#top") === tOP, tOP.matches("#TOP.Menu"), document.getElementsByClassName("MENU").length, document.getElementById("top")]`, want: ["rgb(255, 0, 0)", "rgb(0, 128, 0)", 2, true, true, 2, null] },
+  { name: "containers with a height, and in shadow trees", html: `<style>#a { container-type: size; width: 200px; height: 100px; padding: 5px; box-sizing: border-box } @container (orientation: landscape) and (aspect-ratio > 2/1) { #b { color: green } } @container (height: 90px) { #c { width: 10cqh; height: 10cqmax } } #e { container-type: size } #h { container: --h / inline-size; width: 120px }</style>
+    <div id="a"><p id="b">b</p><p id="c"></p></div><div id="e"><p>much text</p></div><div id="h"></div>`,
+    ask: `(() => { const r = h.attachShadow({ mode: "open" }); r.innerHTML = "<style>@container --h (width = 120px) { p { color: green } }</style><p>x</p>"; return [getComputedStyle(b).color, c.offsetWidth, c.offsetHeight, e.offsetHeight, getComputedStyle(r.querySelector("p")).color]; })()`, want: ["rgb(0, 128, 0)", 9, 19, 0, "rgb(0, 128, 0)"] },
 ];
 // The same page in parts, with a pause after each: what is here runs, and the end is as if it had come at once.
 const PARTS = [`<script>var log = [], ticks = 0; setInterval(() => ticks++, 10); addEventListener("DOMContentLoaded", () => log.push("read")); addEventListener("load", () => log.push("loaded"));</script>
@@ -174,7 +185,7 @@ const server = createServer((request, response) => {
   if (path === "/open.png") response.setHeader("access-control-allow-origin", "*");
   response.setHeader("content-type", file?.[0] ?? "text/html");
   if (wanted[n]?.parts) { inParts(response, wanted[n]); return; }
-  response.end(file?.[1] ?? `<!doctype html><title>x</title><body>${wanted[n].html.replaceAll("PORT", port)}`);
+  response.end(file?.[1] ?? `${wanted[n].isOld ? "" : "<!doctype html>"}<title>x</title><body>${wanted[n].html.replaceAll("PORT", port)}`);
 }).listen(0);
 await new Promise((done) => server.on("listening", done));
 

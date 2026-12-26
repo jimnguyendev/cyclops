@@ -172,6 +172,8 @@ pub struct Layout {
     is_bare: bool
     is_heard: bool
     said: Vec<Said>
+    /// Elements with a `container-type`, in the order of the page.
+    boxed: Vec<u64>
     /// The state of things at the last run.
     stamp: (u64, u64, u64)
 }
@@ -179,7 +181,7 @@ pub struct Layout {
 pub fn Layout.new() -> Layout {
     Layout {
         styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, sticky: [], stuck: Map.new(), dotted: [], edges: Map.new(), is_counting: false, scroll: (0.0, 0.0)
-        scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], stamp: (NIL, 0, 0)
+        scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], boxed: [], stamp: (NIL, 0, 0)
     }
 }
 
@@ -212,8 +214,20 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
         l.scroll = scroll
         if l.has_fixed { l.stamp = (NIL, 0, 0) }
     }
-    if l.stamp.0 == doc.changes && l.stamp.1 == l.styles.generation && l.stamp.2 == l.styles.supplies { return true }
-    l.styles.tidy()
+    for round in 0..ROUNDS {
+        if l.is_current(doc) { return true }
+        l.styles.tidy()
+        if !l.run_once(mut doc) { return false }
+        // The last round stands, whatever came of it.
+        if !l.styles.asks_boxes() || round + 1 == ROUNDS || !l.note_boxes(doc) { return true }
+    }
+    true
+}
+
+fn Layout.is_current(l: Layout, doc: cyclops.dom.Document) -> bool { l.stamp.0 == doc.changes && l.stamp.1 == l.styles.generation && l.stamp.2 == l.styles.supplies }
+
+fn Layout.run_once(mut l: Layout, mut doc: cyclops.dom.Document) -> bool {
+    let view = l.styles.view
     let root = doc.nodes[l.styles.tree].first
     while root != NIL && !doc.is_element(root) { root = doc.nodes[root].next }
     l.runs += 1
@@ -224,6 +238,7 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
     l.dotted = []
     l.is_counting = false
     l.gauges = Map.new()
+    l.boxed = []
     if root != NIL {
         l.prepare(mut doc, root)
         if l.is_counting { l.count(mut doc, root, mut [], 0) }
@@ -248,10 +263,12 @@ fn Layout.prepare(mut l: Layout, mut doc: cyclops.dom.Document, root: u64) {
     while at != NIL {
         if doc.nodes[at].kind == cyclops.dom.Kind.Element {
             let _ = l.styles.merged_of(doc, at)
+            if l.styles.has_containers && l.styles.box_kind(doc, at) != BoxKind.None { l.boxed.push(at) }
             if has_ghosts { l.raise_ghosts(mut doc, at) }
             let shadow = doc.shadow_of(at)
             if shadow != NIL { for inside in doc.descendants(shadow) { if doc.is_element(inside) {
                 let _ = l.styles.merged_of(doc, inside)
+                if l.styles.has_containers && l.styles.box_kind(doc, inside) != BoxKind.None { l.boxed.push(inside) }
                 if has_ghosts { l.raise_ghosts(mut doc, inside) }
             } } }
         }
@@ -393,6 +410,8 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
         }
     }
     l.deep -= 1
+    // How high it is may not depend on what is inside.
+    if look.natural.is_none() && l.holds_size(doc, e) == BoxKind.Size { content = 0.0 }
     if look.inner is .Flex | .Box | .Grid { l.stand_on_first(doc, e) }
     // The margin of the last block hangs out of a box without a lower edge.
     let hanging = std.mem.replace(mut l.hanging, 0.0)
@@ -686,7 +705,7 @@ fn Layout.reach_in(l: Layout, x: f64, room: f64, top: f64) -> (f64, f64) {
 /// those of others instead of letting its lines flow around them.
 fn Layout.keeps_floats(mut l: Layout, doc: cyclops.dom.Document, e: u64, shrinks: bool) -> bool {
     let look = l.look(doc, e)
-    shrinks || look.clips || look.inner != Inner.Flow || look.natural.is_some() || look.lines > 0 || look.outer == Outer.InlineBlock || look.display == V_TABLE_CELL || l.styles.is_word(look.display, "flow-root") || doc.above(e) == NIL || l.look(doc, doc.above(e)).inner != Inner.Flow
+    shrinks || look.clips || look.inner != Inner.Flow || look.natural.is_some() || look.lines > 0 || look.outer == Outer.InlineBlock || look.display == V_TABLE_CELL || l.styles.is_word(look.display, "flow-root") || doc.above(e) == NIL || l.look(doc, doc.above(e)).inner != Inner.Flow || l.holds_size(doc, e) != BoxKind.None
 }
 
 /// Ends a line. Now that its height is known, everything on it goes to its place, and to where

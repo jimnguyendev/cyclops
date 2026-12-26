@@ -54,7 +54,8 @@ fn initial(name: str) -> str {
         "text-shadow" | "counter-reset" | "counter-increment" | "counter-set" | "-webkit-line-clamp" => "none",
         "text-decoration-thickness" | "text-underline-offset" | "text-decoration-skip-ink" => "auto",
         "background-image" | "float" | "clear" | "transform" | "animation-name" | "text-decoration-line" | "text-transform" | "box-shadow" | "filter" | "max-width" | "max-height" => "none",
-        "contain" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" => "none",
+        "container-type" => "normal",
+        "contain" | "container-name" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" => "none",
         _ => {
             if name.starts_with("margin-") || name.starts_with("padding-") || (name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))) { return "0px" }
             if name.starts_with("border-") && name.ends_with("-style") { return "none" }
@@ -79,6 +80,7 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
         if v == NONE || v == V_UNSET { v = if is_inherited(s.words.texts[name.to_u64()]) { V_INHERIT } else { V_INITIAL } }
         if v == V_INITIAL { break }
         if v != V_INHERIT {
+            if s.words.has_shares[v.to_u64()] { v = s.without_shares(doc, at, v) }
             // `<center>` moves a table, but not the text in it.
             if s.words.has_zeros[v.to_u64()] && !(name is P_FONT_SIZE | P_FONT_FAMILY | P_LETTER_SPACING | P_CONTENT) { v = s.without_zeros(doc, at, v) }
             return if from_table && (v == V_WEBKIT_CENTER || v == V_WEBKIT_RIGHT || v == V_WEBKIT_LEFT) { V_START } else { v }
@@ -365,6 +367,7 @@ fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 
     while at != cyclops.dom.NIL {
         let v = s.declared(doc, at, P_FONT_SIZE)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, P_FONT_SIZE, v) }
+        if v != NONE && s.words.has_shares[v.to_u64()] { v = s.without_shares(doc, at, v) }
         if v == NONE { v = s.hint(doc, at, P_FONT_SIZE) }
         if v == V_REVERT || v == V_REVERT_LAYER { v = NONE }
         let own = built_in(doc, at, P_FONT_SIZE)
@@ -647,7 +650,8 @@ pub fn Styles.pseudo_value(mut s: Styles, doc: cyclops.dom.Document, node: u64, 
     let v = s.declared_pseudo(doc, node, pseudo, id)
     if v == NONE { return .None }
     let text = s.words.text(v)
-    .Some(if s.words.has_var[v.to_u64()] { s.variables(doc, node, text, 0) ?? "" } else { text })
+    if s.words.has_var[v.to_u64()] { text = s.variables(doc, node, text, 0) ?? "" }
+    .Some(if s.words.asks_boxes { s.shares_counted(doc, node, text) } else { text })
 }
 
 pub fn Styles.text_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 { s.font_size(doc, node) }

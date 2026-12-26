@@ -5,11 +5,11 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
-        ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
+        ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addCondition", .AddCondition), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
@@ -46,7 +46,7 @@ pub fn Vm.trade_layout(mut vm: Vm, i: u64) {
 fn Vm.tree_of(mut vm: Vm, f: StyleFn, args: Args) -> u64 needs { Engine } {
     let named: Option<u64> = match f {
         .SetBlock => return vm.needy,
-        .AddRule | .AddFrames => return vm.indexed,
+        .AddRule | .AddCondition | .AddFrames => return vm.indexed,
         .Run | .HitAt | .WantedImages | .PageExtent | .AddPhoto | .PhotoSize => {
             let last = vm.arg(args, if f == .Run { 4u64 } else if f is .HitAt | .AddPhoto { 2 } else if f == .PhotoSize { 1 } else { 0 })
             vm.node_of(last)
@@ -81,12 +81,18 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
     let c = vm.arg(args, 2)
     let d = vm.arg(args, 3)
     match f {
-        .StartIndex => return .Number(vm.layout.styles.start_index(vm.need_node(a)?).to_f64()),
-        // index, number of the rule, layer, selectors
+        .StartIndex => return .Number(vm.layout.styles.start_index(vm.need_node(a)?, vm.document.is_quirky).to_f64()),
+        // index, the condition around it, what stands behind `@container`
+        .AddCondition => {
+            let (index, outer) = (vm.to_number(a)?.to_u32(), if b is .Number(n) { n.to_u32() } else { cyclops.layout.NONE })
+            let text = vm.to_utf8(c)?
+            return .Number(vm.layout.styles.add_condition(index, outer, text).to_f64())
+        },
+        // index, number of the rule, layer, selectors, the condition around it
         .AddRule => {
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
             let selectors = vm.to_utf8(d)?
-            if vm.layout.styles.add_rule(index, rule, layer, selectors) { vm.document.style_is_matched = true }
+            if vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE }) { vm.document.style_is_matched = true }
             vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
             return .Undefined
         },
@@ -240,8 +246,9 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             .Number(vm.layout.letter_in(vm.document, node, text, at).to_f64())
         },
         .WasSeen => .Bool(vm.layout.styles.was_seen(node)),
-        // element, name, name of a pseudo-element
+        // element, name, name of a pseudo-element, whether it may be out of date. Answers `true` if the layout has to run first
         .Value => {
+            if !vm.truthy(d) && vm.layout.lags(vm.document) { return .Bool(true) }
             let name = vm.to_utf8(b)?
             if c is .Undefined {
                 let value = vm.layout.styles.value(vm.document, node, name)
@@ -253,6 +260,7 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             if value is .Some(text) { vm.str_(text) } else { .Undefined }
         },
         .FontSize => {
+            if !vm.truthy(d) && vm.layout.lags(vm.document) { return .Bool(true) }
             let size = vm.layout.styles.text_size(vm.document, node)
             vm.needs() ?? .Number(size)
         },

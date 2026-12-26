@@ -55,12 +55,13 @@ fn Layout.hit_content(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (
 
 fn Layout.hit_round(mut l: Layout, doc: cyclops.dom.Document, node: u64, round: Round, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
     if depth > DEEPEST { return }
+    let has_items = l.has_items(doc, node)
     for child in doc.shown(node) {
         if !doc.is_element(child) || child >= l.placed.len() { continue }
         let look = l.look(doc, child)
         if look.outer == Outer.None || l.depth_of(doc, child).is_some() { continue }
-        let is_float = look.float == V_LEFT || look.float == V_RIGHT
-        if look.outer != Outer.Contents && (is_float || look.outer == Outer.InlineBlock || look.natural.is_some()) {
+        let is_float = !has_items && (look.float == V_LEFT || look.float == V_RIGHT)
+        if look.outer != Outer.Contents && (is_float || has_items || look.outer == Outer.InlineBlock || look.natural.is_some()) {
             if round == (if is_float { Round.Floats } else { Round.Lines }) {
                 l.hit_box(doc, child, at, mut found)
                 l.hit_content(doc, child, at, mut found, depth + 1)

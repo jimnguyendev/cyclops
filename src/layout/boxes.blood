@@ -1,0 +1,387 @@
+/// `@container`: rules that ask how large a box around an element is, and lengths in shares of it, such as `10cqw`.
+///
+/// Only the layout knows how large a container is, and the layout needs the rules first. So it runs with
+/// the sizes that containers had before, and again if that has changed them, see `Layout.run`. What a
+/// container holds has no part in its size, so this comes to rest: each round settles one more level
+/// of containers in containers.
+namespace cyclops.layout
+
+/// How often a page is laid out in one go at most.
+const ROUNDS: u64 = 8
+
+@derive(Copy, Eq)
+enum BoxKind { None, Named, Width, Size }
+
+/// A container after a layout.
+struct Box {
+    /// The size of what is inside, without padding. `UNKNOWN` if it has no box, or that side may not be asked for.
+    width: f64
+    height: f64
+    kind: BoxKind
+    /// The size of its text and of the page's, for `em` and `rem` in a condition.
+    size: f64
+    root: f64
+    names: str
+}
+
+/// An `@container` rule. It holds if one of its queries does and the rule around it as well.
+struct Condition { outer: u32, any: Vec<Query> }
+
+struct Query { name: str, asks_width: bool, asks_height: bool, steps: Vec<Step>, is_good: bool }
+
+@derive(Copy, Eq)
+enum Side { Width, Height, Ratio, Shape }
+
+@derive(Copy, Eq)
+enum Order { Less, AtMost, Equal, AtLeast, More }
+
+/// A query, each word after what it is about.
+enum Step { Not, Both, Either, Unknown, Never, Has(Side), Is(Side, Order, str) }
+
+/// Reads what stands behind `@container`, and answers with its place for `add_rule`. `outer` is the one around it, or `NONE`.
+pub fn Styles.add_condition(mut s: Styles, index: u32, outer: u32, text: str) -> u32 {
+    s.has_conditions = true
+    // One that cannot be read spoils the whole rule.
+    let any = if is_container_rule(text) { queries(text) } else { [] }
+    let i = index.to_u64()
+    s.indexes[i].conditions.push(Condition { outer, any })
+    s.indexes[i].conditions.len().to_u32() - 1
+}
+
+/// Whether `text` may stand behind `@container`.
+pub fn is_container_rule(text: str) -> bool {
+    // Nothing between two commas is no query.
+    let src: [u8] = text
+    let is_open = true
+    let depth: i64 = 0
+    for c in src {
+        if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        if c == ',' && depth == 0 {
+            if is_open { return false }
+            is_open = true
+        } else if !(c is ' ' | '\t' | '\n' | '\r') { is_open = false }
+    }
+    !is_open && queries(text).all({ q => q.is_good })
+}
+
+fn queries(text: str) -> Vec<Query> { [read_query(part.trim().clone()) for part in cyclops.css.split(text, ',')] }
+
+fn read_query(text: str) -> Query {
+    let src: [u8] = text
+    let end: u64 = 0
+    while end < src.len && cyclops.css.is_ident(src[end]) { end += 1 }
+    let first = text[0..end].clone()
+    // `not (...)` and `style(...)` have no name in front.
+    let has_name = end > 0 && cyclops.html.lower(first) != "not" && (end == src.len || src[end] != '(')
+    let rest = (if has_name { text[end..text.len()].clone() } else { text.clone() }).trim().clone()
+    let is_name = !has_name || (!(first.byte(0) >= '0' && first.byte(0) <= '9') && !(cyclops.html.lower(first) is "none" | "and" | "or" | "default" | "inherit" | "initial" | "unset" | "revert" | "revert-layer"))
+    let q = Query { name: if has_name { first } else { "" }, asks_width: false, asks_height: false, steps: [], is_good: is_name && (has_name || !rest.is_empty()) }
+    if rest.is_empty() { return q }
+    let pieces = cyclops.css.condition(rest)
+    if pieces.is_empty() { q.is_good = false }
+    for piece in pieces {
+        match piece {
+            "!" => q.steps.push(.Not),
+            "&" => q.steps.push(.Both),
+            "|" => q.steps.push(.Either),
+            _ => if piece.starts_with("(") { read_feature(cyclops.html.lower(piece[1..piece.len()]), mut q.steps) } else { q.steps.push(if piece.starts_with("style(") || piece.starts_with("scroll-state(") { .Never } else { .Unknown }) },
+        }
+    }
+    for step in q.steps { if step is .Has(side) | .Is(side, _, _) { if side == Side.Width { q.asks_width = true } else { q.asks_height = true } } }
+    q
+}
+
+fn side_named(name: str) -> Option<Side> {
+    .Some(match name {
+        "width" | "inline-size" => .Width,
+        "height" | "block-size" => .Height,
+        "aspect-ratio" => .Ratio,
+        "orientation" => .Shape,
+        _ => return .None,
+    })
+}
+
+/// `min-width: 400px`, `width > 400px` or `400px <= width < 50em`.
+fn read_feature(text: str, mut out: Vec<Step>) {
+    if side_named(text.trim()) is .Some(side) { return out.push(.Has(side)) }
+    if text.contains(":") {
+        let colon = text.find(":") ?? 0
+        let name = text[0..colon].trim().clone()
+        let value = text[colon + 1..text.len()].trim().clone()
+        let order: Order = if name.starts_with("min-") { .AtLeast } else if name.starts_with("max-") { .AtMost } else { .Equal }
+        let side = side_named(if order == Order.Equal { name } else { name[4..name.len()].clone() }) ?? return out.push(.Unknown)
+        if side == Side.Shape && (order != Order.Equal || !(value is "portrait" | "landscape")) { return out.push(.Unknown) }
+        return out.push(.Is(side, order, value))
+    }
+    let parts: Vec<str> = []
+    let orders: Vec<Order> = []
+    let src: [u8] = text
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < src.len {
+        if !(src[i] is '<' | '>' | '=') {
+            i += 1
+            continue
+        }
+        parts.push(text[from..i].trim().clone())
+        let is_wide = i + 1 < src.len && src[i + 1] == '=' && src[i] != '='
+        orders.push(match src[i] { '<' => if is_wide { .AtMost } else { .Less }, '>' => if is_wide { .AtLeast } else { .More }, _ => .Equal })
+        i += if is_wide { 2 } else { 1 }
+        from = i
+    }
+    parts.push(text[from..text.len()].trim().clone())
+    if orders.is_empty() || orders.len() > 2 { return out.push(.Unknown) }
+    let at: u64 = if side_named(parts[0]).is_some() { 0 } else { 1 }
+    let side = side_named(parts[at]) ?? return out.push(.Unknown)
+    // Both signs of `1px < width < 2px` look the same way.
+    let is_odd = orders.len() == 2 && (at == 0 || orders[0] == Order.Equal || orders[1] == Order.Equal || is_down(orders[0]) != is_down(orders[1]))
+    if side == Side.Shape || is_odd { return out.push(.Unknown) }
+    if at == 0 { return out.push(.Is(side, orders[0], parts[1].clone())) }
+    out.push(.Is(side, mirrored(orders[0]), parts[0].clone()))
+    if orders.len() == 2 {
+        out.push(.Is(side, orders[1], parts[2].clone()))
+        out.push(.Both)
+    }
+}
+
+fn is_down(order: Order) -> bool { order is .Less | .AtMost }
+
+/// What stands to the right of the sign is asked about the left.
+fn mirrored(order: Order) -> Order { match order { .Less => .More, .AtMost => .AtLeast, .Equal => .Equal, .AtLeast => .AtMost, .More => .Less } }
+
+/// The element whose box is the first that `node` can ask about.
+fn box_around(doc: cyclops.dom.Document, node: u64) -> u64 {
+    let above = doc.above(node)
+    if above == NIL || !doc.has_shadows() || doc.is_ghost(node) || doc.nodes[node].parent != above || doc.shadow_of(above) == NIL { return above }
+    let slot = doc.slot_of(node)
+    if slot == NIL { above } else { slot }
+}
+
+/// Whether the conditions around a rule hold for something in `around`.
+fn Styles.holds_at(mut s: Styles, doc: cyclops.dom.Document, around: u64, index: u32, when: u32) -> bool {
+    if s.boxes.len() == 0 { return false }
+    let i = index.to_u64()
+    let at = when
+    while at != NONE {
+        let place = at.to_u64()
+        let holds = false
+        for k in 0..s.indexes[i].conditions[place].any.len() {
+            let q = s.indexes[i].conditions[place].any[k].clone()
+            if s.answer(doc, around, q) {
+                holds = true
+                break
+            }
+        }
+        if !holds { return false }
+        at = s.indexes[i].conditions[place].outer
+    }
+    true
+}
+
+fn Styles.answer(mut s: Styles, doc: cyclops.dom.Document, around: u64, q: Query) -> bool {
+    let at = around
+    while at != NIL {
+        if s.boxes.lookup(at) is .Some(b) {
+            if (!q.asks_height || b.kind == BoxKind.Size) && (!q.asks_width || b.kind != BoxKind.Named) && (q.name.is_empty() || cyclops.css.classes(b.names).contains(q.name)) { return s.weigh(doc, at, b, q.steps) ?? false }
+        }
+        at = box_around(doc, at)
+    }
+    false
+}
+
+/// What a query comes to for one container. `None`: nobody can say.
+fn Styles.weigh(mut s: Styles, doc: cyclops.dom.Document, node: u64, b: Box, steps: Vec<Step>) -> Option<bool> {
+    if steps.is_empty() { return .Some(true) }
+    let found: Vec<Option<bool>> = []
+    for step in steps {
+        match step {
+            .Not => {
+                let v = found.try_pop() ?? .None
+                found.push(if v is .Some(yes) { .Some(!yes) } else { .None })
+            },
+            .Both | .Either => {
+                let right = found.try_pop() ?? .None
+                let left = found.try_pop() ?? .None
+                let wins = step is .Either
+                found.push(if (left is .Some(x) && x == wins) || (right is .Some(y) && y == wins) { .Some(wins) } else if left.is_none() || right.is_none() { .None } else { .Some(!wins) })
+            },
+            .Unknown => found.push(.None),
+            .Never => found.push(.Some(false)),
+            .Has(side) => found.push(match side {
+                .Width => if is_known(b.width) { .Some(b.width != 0.0) } else { .None },
+                .Height => if is_known(b.height) { .Some(b.height != 0.0) } else { .None },
+                .Ratio => if is_known(b.width) && is_known(b.height) { .Some(b.width != 0.0) } else { .None },
+                .Shape => if is_known(b.width) && is_known(b.height) { .Some(true) } else { .None },
+            }),
+            .Is(side, order, value) => found.push(s.compare(doc, node, b, side, order, value)),
+        }
+    }
+    found.try_pop() ?? .None
+}
+
+fn Styles.compare(mut s: Styles, doc: cyclops.dom.Document, node: u64, b: Box, side: Side, order: Order, value: str) -> Option<bool> {
+    if side == Side.Shape {
+        if !is_known(b.width) || !is_known(b.height) { return .None }
+        return .Some((b.height >= b.width) == (value == "portrait"))
+    }
+    if side == Side.Ratio {
+        if !is_known(b.width) || !is_known(b.height) { return .None }
+        let sides = cyclops.css.split(value, '/')
+        let above = s.plain_number(doc, sides[0].trim().clone())
+        let below = if sides.len() > 1 { s.plain_number(doc, sides[1].trim().clone()) } else { 1.0 }
+        if !is_known(above) || !is_known(below) || sides.len() > 2 { return .None }
+        return .Some(is_in_order(b.width * below, order, above * b.height, 0.0001))
+    }
+    let have = if side == Side.Width { b.width } else { b.height }
+    let src: [u8] = value
+    if !is_known(have) || src.len == 0 { return .None }
+    // Only nothing at all needs no unit.
+    if number_end(src, 0) == src.len && s.plain_number(doc, value) != 0.0 { return .None }
+    let text = if s.words.asks_boxes || value.contains("cq") { s.shares_counted(doc, box_around(doc, node), value) } else { value.clone() }
+    let id = s.words.id(text)
+    if s.words.has_zeros[id.to_u64()] { id = s.without_zeros(doc, node, id) }
+    let want = s.pixels(doc, id, UNKNOWN, b.size)
+    if is_known(want) { .Some(is_in_order(have, order, want, 1.0 / 64.0)) } else { .None }
+}
+
+fn Styles.plain_number(mut s: Styles, doc: cyclops.dom.Document, text: str) -> f64 {
+    let src: [u8] = text
+    if number_end(src, 0) != src.len && !text.ends_with(")") { return UNKNOWN }
+    s.length_of(doc, text, UNKNOWN, 16.0)
+}
+
+/// Sizes are no finer than `grain`.
+fn is_in_order(a: f64, order: Order, b: f64, grain: f64) -> bool {
+    let is_equal = std.f64.abs(a - b) < grain
+    match order { .Less => a < b && !is_equal, .AtMost => a < b || is_equal, .Equal => is_equal, .AtLeast => a > b || is_equal, .More => a > b && !is_equal }
+}
+
+// Lengths
+
+/// Counts what is given in shares of a container in pixels, for a value that `node` declares.
+fn Styles.without_shares(mut s: Styles, doc: cyclops.dom.Document, node: u64, value: u32) -> u32 {
+    let text = s.shares_counted(doc, box_around(doc, node), s.words.text(value))
+    s.words.id(text)
+}
+
+/// `10cqw` as pixels: a tenth of the nearest container in `around` that has a width.
+fn Styles.shares_counted(s: Styles, doc: cyclops.dom.Document, around: u64, text: str) -> str {
+    if next_share(text, 0).is_none() { return text.clone() }
+    let (width, height) = (UNKNOWN, UNKNOWN)
+    let at = if s.boxes.len() == 0 { NIL } else { around }
+    while at != NIL && !(is_known(width) && is_known(height)) {
+        if s.boxes.lookup(at) is .Some(b) {
+            if !is_known(width) { width = b.width }
+            if !is_known(height) { height = b.height }
+        }
+        at = box_around(doc, at)
+    }
+    width = either(width, s.view.0)
+    height = either(height, s.view.1)
+    let out = ""
+    let from: u64 = 0
+    while next_share(text, from) is .Some((start, digits, end)) {
+        let one = match cyclops.html.lower(text[digits..end]) { "cqw" | "cqi" => width, "cqh" | "cqb" => height, "cqmin" => std.f64.min(width, height), _ => std.f64.max(width, height) }
+        out.push(text[from..start])
+        let n = (read_number(text[start..digits].clone()) ?? 0.0) * one / 100.0
+        out.push(if std.f64.trunc(n) == n && std.f64.abs(n) < 1000000000.0 { "${n.to_i64()}px" } else { "${n}px" })
+        from = end
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+// The sizes
+
+/// Whether the sizes of containers have a part in how the page looks.
+pub fn Styles.asks_boxes(s: Styles) -> bool { s.has_conditions || s.words.asks_boxes }
+
+/// Whether `value` and the like would answer with sizes that are out of date.
+pub fn Layout.lags(l: Layout, doc: cyclops.dom.Document) -> bool { l.styles.asks_boxes() && !l.is_current(doc) }
+
+fn Styles.box_kind(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> BoxKind {
+    if s.declared(doc, node, P_CONTAINER_TYPE) != NONE {
+        let text = s.words.text(s.specified(doc, node, P_CONTAINER_TYPE))
+        if text.contains("inline-size") { return .Width }
+        if text.contains("size") { return .Size }
+        if text.contains("scroll-state") { return .Named }
+    }
+    if s.has_conditions && s.declared(doc, node, P_CONTAINER_NAME) != NONE && s.specified(doc, node, P_CONTAINER_NAME) != V_NONE { .Named } else { .None }
+}
+
+/// Whether what is in the box has no part in its width, or neither in its height with `Size`. Tables and their cells do not do that.
+fn Layout.holds_size(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> BoxKind {
+    if !l.styles.has_containers { return .None }
+    let kind = l.styles.box_kind(doc, e)
+    if !(kind is .Width | .Size) { return .None }
+    let look = l.look(doc, e)
+    if look.inner is .Table | .Row || look.display == V_TABLE_CELL || look.outer is .Inline | .Contents | .None { .None } else { kind }
+}
+
+/// Keeps how large containers are now, and answers whether that changes anything.
+fn Layout.note_boxes(mut l: Layout, doc: cyclops.dom.Document) -> bool {
+    let now: Map<u64, Box> = Map.new()
+    let changed: Vec<u64> = []
+    let boxed = std.mem.take(mut l.boxed)
+    for e in boxed {
+        let look = l.look(doc, e)
+        let (kind, holds) = (l.styles.box_kind(doc, e), l.holds_size(doc, e))
+        let root = l.styles.root_em(doc)
+        let (width, height) = (UNKNOWN, UNKNOWN)
+        if l.placed[e].run == l.runs && holds != BoxKind.None {
+            let p = l.edges(doc, look.padding, l.placed[e].room, look.size)
+            width = std.f64.max(0.0, l.placed[e].rect.width - p.left - p.right - look.border.left - look.border.right)
+            if holds == BoxKind.Size { height = std.f64.max(0.0, l.placed[e].rect.height - p.top - p.bottom - look.border.top - look.border.bottom) }
+        }
+        let names = l.styles.words.text(l.styles.specified(doc, e, P_CONTAINER_NAME))
+        let b = Box { width, height, kind, size: look.size, root, names }
+        if !(l.styles.boxes.lookup(e) is .Some(old) && is_same(old.width, width) && is_same(old.height, height) && old.kind == kind && old.size == look.size && old.root == root && old.names == b.names) { changed.push(e) }
+        now.insert(e, move b)
+    }
+    for e in l.styles.boxes.keys() { if !now.contains(e) { changed.push(e) } }
+    if changed.is_empty() { return false }
+    l.styles.boxes = move now
+    l.styles.supplies += 1
+    if l.styles.has_conditions { for e in changed { l.styles.forget_inside(doc, e, 0) } }
+    true
+}
+
+/// The rules for `node` and all that is shown in it are looked for again.
+fn Styles.forget_inside(mut s: Styles, doc: cyclops.dom.Document, node: u64, depth: u64) {
+    if node < s.known.len() { s.known[node].generation = 0 }
+    if depth > DEEPEST { return }
+    for child in doc.shown(node) { if doc.is_element(child) { s.forget_inside(doc, child, depth + 1) } }
+}
+
+fn steps_of(text: str) -> str {
+    let q = read_query(text)
+    let out = "${q.name}${if q.asks_height { "+" } else { "" }}:"
+    for step in q.steps {
+        out.push(match step {
+            .Not => " !", .Both => " &", .Either => " |", .Unknown => " ?", .Never => " no"
+            .Has(_) => " has"
+            .Is(_, order, value) => " ${match order { .Less => "<", .AtMost => "<=", .Equal => "=", .AtLeast => ">=", .More => ">" }}${value}"
+        })
+    }
+    out
+}
+
+test "conditions of containers are read" {
+    assert steps_of("(min-width: 400px)") == ": >=400px"
+    assert steps_of("Card (width > 10em)") == "Card: >10em"
+    assert steps_of("not (width < 1px)") == ": <1px !"
+    assert steps_of("a not (width < 1px)") == "a: <1px !"
+    assert steps_of("(100px <= inline-size < 200px)") == ": >=100px <200px &"
+    assert steps_of("(orientation: portrait) or (width)") == "+: =portrait has |"
+    assert steps_of("style(--a: b)") == ": no"
+    assert steps_of("(foo: 1px)") == ": ?"
+    assert steps_of("(1px < width > 2px)") == ": ?"
+    assert steps_of("side") == "side:"
+    assert is_container_rule("a, (width)")
+    for text in ["", "(width),", "none (width)", "a b (width)", "1px (width)", "screen and (width)"] { assert !is_container_rule(text) }
+}
+
+test "shares of a container are found" {
+    assert next_share("calc(1px + 12.5cqw)", 0).is_some()
+    assert next_share("a10cqw 10cqx 1cq", 0).is_none()
+}

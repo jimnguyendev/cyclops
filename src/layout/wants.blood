@@ -47,7 +47,7 @@ fn Layout.wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, depth: u64) ->
     if l.widths[e].0 == l.runs { return Wants { least: l.widths[e].1, most: l.widths[e].2 } }
     let look = l.look(doc, e)
     // What asks how wide it is cannot be as wide as its content.
-    if l.styles.is_container(doc, e) {
+    if l.holds_size(doc, e) != BoxKind.None {
         l.widths[e] = (l.runs, 0.0, 0.0)
         return Wants { least: 0.0, most: 0.0 }
     }
@@ -65,15 +65,6 @@ fn Layout.wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, depth: u64) ->
     w = Wants { least: snug(w.least), most: snug(std.f64.max(w.least, w.most)) }
     l.widths[e] = (l.runs, w.least, w.most)
     w
-}
-
-/// `container-type: inline-size` or `size`, also as the end of `container`.
-fn Styles.is_container(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
-    for name in [P_CONTAINER_TYPE, P_CONTAINER] {
-        let v = s.specified(doc, node, name)
-        if v != NONE && s.words.texts[v.to_u64()].contains("size") { return true }
-    }
-    false
 }
 
 fn Layout.rule(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Look, mut r: Ruler, depth: u64) {

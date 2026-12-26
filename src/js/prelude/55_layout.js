@@ -25,8 +25,18 @@ const windowAt = host.windowAt = (d) => {
   if (d === document) return view; const { frame } = host.infoOf(d);
   return frame === undefined || frame.document !== d || boxOf(frame.element) === undefined ? undefined : host.contentSize(frame.element);
 };
-const layout = (d = document) => {
-  if (d === document) { host.motionsAt?.(null); host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); }
+/** Goes up while a layout runs. */
+let laying = 0;
+const layout = (d = document) => { laying++; try { return laidOut(d); } finally { laying--; } };
+/** Runs the layout of the page that `e` is in, unless this is asked by the layout itself. */
+host.settleLayout = (e) => { const d = docOf(e); if (laying === 0 && (d === document || windowAt(d) !== undefined)) layout(d); };
+const laidOut = (d) => {
+  if (d === document) {
+    const run = () => { host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); };
+    // What `@container` changes is known only after a layout. It is no change that a transition starts from.
+    host.indexStyles(); if (host.asksContainers) run();
+    host.motionsAt?.(null); return run();
+  }
   const w = windowAt(d), s = scrollOf(d); host.indexStyles(d); return host.askStyle(host.runLayout, w.width, w.height, s.x, s.y, d);
 };
 /** Where an element is on the page, or `undefined` if it is not shown. */
@@ -115,7 +125,7 @@ host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom
 defineScroll("scrollWidth", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
 defineScroll("clientTop", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "top")); defineScroll("clientLeft", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "left"));
 defineScroll("scrollTop", (e) => isTop(e) ? scrollOf(e).y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => isTop(e) ? scrollOf(e).x : host.scrolled.get(e)?.[0] ?? 0, 1);
-defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => isTop(e) ? windowAt(docOf(e))?.height ?? 0 : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
+defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => isTop(e) ? windowAt(docOf(e))?.height ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
 function defineScroll(name, read) { const old = Object.getOwnPropertyDescriptor(window.Element.prototype, name); Object.defineProperty(window.Element.prototype, name, { ...old, get: Object.getOwnPropertyDescriptor({ get [name]() { return Math.round(read(this)); } }, name).get }); }
 /** The words on the page as a person would read them: `innerText`. */
 host.visibleText = (root) => {

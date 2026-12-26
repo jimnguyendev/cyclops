@@ -17,7 +17,7 @@ const BOXES = { margin: SIDES.map((s) => "margin-" + s), padding: SIDES.map((s) 
 const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"], "inset-block": ["top", "bottom"], "inset-inline": ["left", "right"] };
 const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-filter": "filter", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height", "inset-block-start": "top", "inset-block-end": "bottom", "inset-inline-start": "left", "inset-inline-end": "right" };
 for (const n of NAMES) if (/^(animation|transition)(-|$)/.test(n)) ALIASES["-webkit-" + n] = n;
-const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax)\(/i;
+const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|cqw|cqh|cqi|cqb|cqmin|cqmax|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax)\(/i;
 /** A value that is one piece of arithmetic, and what it may be worked out for: properties that are a plain number, an angle or a time. */
 const WORKED = /^(round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, MATH = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, NUMBERS = { "z-index": "", order: "", opacity: "", "flex-grow": "", "flex-shrink": "", "font-weight": "", scale: "", rotate: "deg", "transition-delay": "s", "transition-duration": "s", "animation-delay": "s", "animation-duration": "s" };
 /** Splits at spaces (or commas), but not inside brackets or quotes. */
@@ -67,12 +67,14 @@ const accept = (name, value) => {
   if (name === "z-index" || name === "order") return /^[+-]?\d+$/.test(value) || value === "auto" || FUNCTION.test(value) ? value : null;
   if (name === "position") return /^(static|relative|absolute|fixed|sticky|-webkit-sticky)$/i.test(value) ? value.toLowerCase() : null;
   if (/^(transition|animation)-(duration|delay)$/.test(name)) return split(value, ",").every((x) => IS_TIME.test(x = x.trim()) && !(name.endsWith("duration") && x[0] === "-") || /^calc\(/i.test(x) || x === "auto" && name === "animation-duration") ? value.toLowerCase() : null;
+  if (name === "container-type") return /^(normal|scroll-state|(inline-size|size)(\s+scroll-state)?|scroll-state\s+(inline-size|size))$/i.test(value) ? value.toLowerCase() : null;
+  if (name === "container-name") return /^none$/i.test(value) ? "none" : split(value).every((x) => /^-?[a-z_\u0080-\uffff\\-][^\s()"',]*$/i.test(x) && !/^(none|and|or|not|default|inherit|initial|unset|revert|revert-layer)$/i.test(x)) ? value.replace(/\s+/g, " ") : null;
   if (name === "visibility") return /^(visible|hidden|collapse)$/i.test(value) ? value.toLowerCase() : null;
   if (LENGTHS.has(name)) { if (FUNCTION.test(value)) return value; if (/^[a-z-]+$/i.test(value)) return value.toLowerCase(); const m = IS_LENGTH.exec(value); if (m === null || (m[2] === undefined && +m[1] !== 0)) return null; if (/^-/.test(value) && !/^(margin|top|right|bottom|left)/.test(name)) return null; const n = String(+value.slice(0, value.length - (m[2] ?? "").length)); return n + (m[2] === undefined ? "px" : m[2].toLowerCase()); }
   return value;
 };
 /** What a shorthand with parts of different kinds sets. */
-const LONG = { background: ["background-color", "background-image", "background-rest"], flex: ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow": ["flex-direction", "flex-wrap"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"], "grid-template": ["grid-template-rows", "grid-template-columns", "grid-template-areas"], grid: ["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"], "list-style": ["list-style-type", "list-style-position", "list-style-image"], "text-decoration": ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"], outline: ["outline-width", "outline-style", "outline-color"], transition: ["property", "duration", "timing-function", "delay", "behavior"].map((n) => "transition-" + n), animation: ["duration", "timing-function", "delay", "iteration-count", "direction", "fill-mode", "play-state", "name"].map((n) => "animation-" + n), border: SIDES.flatMap((s) => [`border-${s}-width`, `border-${s}-style`, `border-${s}-color`]) };
+const LONG = { container: ["container-name", "container-type"], background: ["background-color", "background-image", "background-rest"], flex: ["flex-grow", "flex-shrink", "flex-basis"], "flex-flow": ["flex-direction", "flex-wrap"], "grid-column": ["grid-column-start", "grid-column-end"], "grid-row": ["grid-row-start", "grid-row-end"], "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"], "grid-template": ["grid-template-rows", "grid-template-columns", "grid-template-areas"], grid: ["grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-auto-rows", "grid-auto-columns"], font: ["font-style", "font-weight", "font-size", "line-height", "font-family"], "list-style": ["list-style-type", "list-style-position", "list-style-image"], "text-decoration": ["text-decoration-line", "text-decoration-style", "text-decoration-color", "text-decoration-thickness"], outline: ["outline-width", "outline-style", "outline-color"], transition: ["property", "duration", "timing-function", "delay", "behavior"].map((n) => "transition-" + n), animation: ["duration", "timing-function", "delay", "iteration-count", "direction", "fill-mode", "play-state", "name"].map((n) => "animation-" + n), border: SIDES.flatMap((s) => [`border-${s}-width`, `border-${s}-style`, `border-${s}-color`]) };
 for (const s of SIDES) LONG["border-" + s] = ["width", "style", "color"].map((k) => `border-${s}-${k}`);
 const FONT = /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d\d|(?:ultra-|extra-|semi-)?(?:condensed|expanded))\s+)*)((?:x{1,3}-)?(?:small|large)|medium|smaller|larger|[+]?[\d.]+(?:[a-z]+|%)|0|(?:calc|min|max|clamp)\((?:[^()]|\([^()]*\))*\))(?:\s*\/\s*([^\s,]+))?\s+(\S[^]*)$/i;
 const IS_TIME = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?m?s$/i, IS_EASE = /^(ease|linear|ease-in|ease-out|ease-in-out|step-start|step-end)$|^(cubic-bezier|steps|linear)\(/i, STILL = { "transition-property": "all", "transition-behavior": "normal", "animation-iteration-count": "1", "animation-direction": "normal", "animation-fill-mode": "none", "animation-play-state": "running", "animation-name": "none" };
@@ -112,6 +114,7 @@ const parts = (name, value) => {
   if (name === "flex") { if (/^none$/i.test(value)) return [["flex-grow", "0"], ["flex-shrink", "0"], ["flex-basis", "auto"]]; if (/^auto$/i.test(value)) return [["flex-grow", "1"], ["flex-shrink", "1"], ["flex-basis", "auto"]]; const n = v.filter((x) => /^[\d.]+$/.test(x)), b = v.find((x) => !/^[\d.]+$/.test(x)); return [["flex-grow", n[0] ?? "1"], ["flex-shrink", n[1] ?? "1"], ["flex-basis", b ?? "0%"]]; }
   if (/^grid-(area|row|column)$/.test(name)) { const p = split(value, "/").map((x) => x.trim()), same = (x) => /^(?!auto$|span\b)[a-z_-][\w-]*$/i.test(x) ? x : "auto", n = LONG[name].length; if (p.length > n || p.length === 0) return null; if (n === 2) return [[LONG[name][0], p[0]], [LONG[name][1], p[1] ?? same(p[0])]]; const c = p[1] ?? same(p[0]); return [[LONG[name][0], p[0]], [LONG[name][1], c], [LONG[name][2], p[2] ?? same(p[0])], [LONG[name][3], p[3] ?? same(c)]]; }
   if (name === "grid-template" || name === "grid") return gridOf(name, value);
+  if (name === "container") { const p = split(value, "/").map((x) => x.trim()); return p.length === 0 || p.length > 2 ? null : [["container-name", p[0]], ["container-type", p[1] ?? "normal"]]; }
   if (name === "flex-flow") return [["flex-direction", v.find((x) => /row|column/.test(x)) ?? "row"], ["flex-wrap", v.find((x) => /wrap/.test(x)) ?? "nowrap"]];
   return undefined;
 };
@@ -145,6 +148,7 @@ const put = (map, name, value, important) => {
 const shortBox = (v) => v[3] !== v[1] ? v.join(" ") : v[2] !== v[0] ? v.slice(0, 3).join(" ") : v[1] !== v[0] ? v.slice(0, 2).join(" ") : v[0];
 /** A shorthand that was set in one piece, because it has a variable in it or is a word like `inherit`. */
 const wholeOf = (map, name) => { const names = LONG[name], v = map.get(names?.[0])?.value; return v !== undefined && (WIDE.test(v) || /\bvar\(/i.test(v)) && names.every((n) => map.get(n)?.value === v) ? v : undefined; };
+const containerText = ([name, type]) => name === undefined || type === undefined ? "" : type === "normal" ? name : `${name} / ${type}`;
 const read = (map, name) => {
   const own = map.get(name);
   if (own !== undefined) return own.value;
@@ -160,6 +164,7 @@ const read = (map, name) => {
   if (/^grid-(area|row|column)$/.test(name)) { const v = LONG[name].map((n) => map.get(n)?.value); if (v.includes(undefined)) return ""; while (v.length > 1 && (v.at(-1) === "auto" || v.at(-1) === v[v.length > 2 ? v.length - 3 : 0]) && !/^(\d|span)/.test(v.at(-1))) v.pop(); return v.join(" / "); }
   if (name === "grid-template") { const [r, c, a] = LONG[name].map((n) => map.get(n)?.value); if (r === undefined || c === undefined) return ""; if (a === undefined || a === "none") return `${r} / ${c}`; const sizes = split(r); return split(a).map((x, i) => sizes[i] === undefined || sizes[i] === "auto" ? x : `${x} ${sizes[i]}`).join(" ") + (c === "none" ? "" : ` / ${c}`); }
   if (name === "transition" || name === "animation") { const v = LONG[name].map((n) => map.get(n)?.value); return v.includes(undefined) || v.some((x) => WIDE.test(x)) ? "" : timesText(name, v) ?? ""; }
+  if (name === "container") return containerText(LONG[name].map((n) => map.get(n)?.value));
   if (name === "flex") { const g = map.get("flex-grow")?.value; return g === undefined || !map.has("flex-basis") ? "" : `${g} ${map.get("flex-shrink")?.value ?? 1} ${map.get("flex-basis").value}`; }
   return "";
 };
@@ -178,7 +183,7 @@ const writeBlock = (map) => {
     else for (const [s, names] of [...Object.entries(BOXES), ...Object.entries(PAIRS)]) if (names.includes(name) && names.every((n) => map.has(n) && map.get(n).important === important) && !/^(margin|padding|inset)-(inline|block)$/.test(s)) { short = s; for (const n of names) done.add(n); break; }
     if (short === undefined && name.startsWith("background-") && map.has("background-rest") !== undefined && map.has("background-color") && map.has("background-image")) { short = "background"; for (const n of ["color", "image", "rest"]) done.add("background-" + n); }
     if (short === undefined && name.startsWith("flex-") && read(map, "flex") !== "" && name !== "flex-direction" && name !== "flex-wrap") { short = "flex"; for (const n of ["grow", "shrink", "basis"]) done.add("flex-" + n); }
-    for (const s of ["transition", "animation"]) if (short === undefined && name.startsWith(s + "-") && read(map, s) !== "" && LONG[s].every((n) => map.get(n)?.important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
+    for (const s of ["transition", "animation", "container"]) if (short === undefined && name.startsWith(s + "-") && read(map, s) !== "" && LONG[s].every((n) => map.get(n)?.important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
     out.push(short === undefined ? `${name}: ${value}${mark};` : `${short}: ${read(map, short)}${mark};`);
   }
   return out.join(" ");
@@ -230,6 +235,7 @@ const readRules = (text, sheet, parent = null) => {
     if (body === undefined) { if (head.startsWith("@import")) out.push(makeRule(CSSImportRule, { head, sheet, parent })); else if (head.startsWith("@layer")) out.push(makeRule(CSSLayerStatementRule, { head, sheet, parent })); continue; }
     if (head[0] !== "@") { const rule = makeRule(CSSStyleRule, { selector: /\s\s|[\t\n\r]/.test(head) ? head.replace(/\s+/g, " ") : head, body, sheet, parent }); if (inner !== "") RULE.get(rule).rules = readRules(inner, sheet, rule); out.push(rule); continue; }
     const [, word, rest] = /^@([\w-]+)\s*([\s\S]*)$/.exec(head) ?? [, "", ""], C = AT_RULES[word.replace(/^-webkit-/, "")];
+    if (word === "container" && !host.isContainerCss(rest)) continue;
     if (C !== undefined) out.push(makeRule(C(), { condition: rest.trim(), body, sheet, parent }));
   }
   return out;
@@ -248,7 +254,7 @@ const rulesOf = (r) => { const a = RULE.get(r); return a.rules ??= readRules(a.b
 class CSSConditionRule extends CSSGroupingRule { get conditionText() { return RULE.get(this).condition; } } platform(CSSConditionRule);
 class CSSMediaRule extends CSSConditionRule { get type() { return 4; } get media() { const t = RULE.get(this).condition; return { mediaText: t, length: 1, item: () => t, toString: () => t }; } } platform(CSSMediaRule);
 class CSSSupportsRule extends CSSConditionRule { get type() { return 12; } } platform(CSSSupportsRule);
-class CSSContainerRule extends CSSConditionRule {} platform(CSSContainerRule);
+class CSSContainerRule extends CSSConditionRule { get containerName() { return /^(?!not\s)([\w\\-]+)(?=[\s]|$)/i.exec(this.conditionText)?.[1] ?? ""; } get containerQuery() { return this.conditionText.slice(this.containerName.length).trim(); } } platform(CSSContainerRule);
 class CSSLayerBlockRule extends CSSGroupingRule { get name() { return RULE.get(this).condition; } } platform(CSSLayerBlockRule);
 class CSSKeyframeRule extends CSSRule { get type() { return 8; } get keyText() { return RULE.get(this).selector; } get style() { return styled(this); } get cssText() { return `${this.keyText} { ${writeBlock(mapOf(this))} }`; } } platform(CSSKeyframeRule);
 class CSSKeyframesRule extends CSSRule { get type() { return 7; } get name() { return RULE.get(this).condition; } get cssRules() { return ruleList(framesOf(this)); } appendRule(t) { framesOf(this).push(...readRules(t, null, this).map((r) => makeRule(CSSKeyframeRule, RULE.get(r)))); } get cssText() { return `@keyframes ${this.name} { \n${framesOf(this).map((r) => "  " + r.cssText).join("\n")}\n}`; } } platform(CSSKeyframesRule);
@@ -329,8 +335,6 @@ const holds = (text, of) => {
   return found[0] ?? null;
 };
 const inMedia = (name, inner) => name === "" ? feature(inner) : null;
-/** Of a container, what is asked about its style or how it is scrolled never holds here. */
-const inContainer = (name, inner) => name === "" ? feature(inner) : name === "style" || name === "scroll-state" ? false : null;
 const mediaMatches = host.mediaMatches = (query, size = undefined) => {
   if (size !== undefined) return inSize(size, () => mediaMatches(query));
   query = query.trim().toLowerCase(); if (query === "") return true;
@@ -355,7 +359,7 @@ host.setView = (change) => { const { width, height } = view; Object.assign(view,
 host.setHook("view", (json) => host.setView(JSON.parse(json)));
 /** Read and kept, but nothing is done with them, or Chrome does not have them: a page that asks is better told no. */
 const UNDONE = new Set("border-image border-image-source column-count column-width columns writing-mode view-transition-name -webkit-touch-callout -webkit-overflow-scrolling -webkit-box-direction".split(" "));
-const UNITS = /^(px|em|ex|ch|rem|vh|dvh|svh|lvh|vw|dvw|svw|lvw|vmin|vmax|pt|pc|in|cm|mm|q|fr|%|deg|rad|grad|turn|s|ms|x|dppx|dpi)?$/i;
+const UNITS = /^(px|em|ex|ch|rem|vh|dvh|svh|lvh|vw|dvw|svw|lvw|vmin|vmax|cqw|cqh|cqi|cqb|cqmin|cqmax|pt|pc|in|cm|mm|q|fr|%|deg|rad|grad|turn|s|ms|x|dppx|dpi)?$/i;
 const CALLS = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax|repeat|rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|url|(repeating-)?(linear|radial|conic)-gradient|image-set|translate([xyz]|3d)?|scale([xyz]|3d)?|rotate([xyz]|3d)?|skew[xy]?|matrix(3d)?|perspective|cubic-bezier|steps|linear|attr|counters?|blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|opacity|saturate|sepia|circle|ellipse|inset|polygon|path)$/i;
 /** Whether `property: value` is understood here. */
 const declares = host.declares = (name, value) => {
@@ -415,20 +419,20 @@ const measured = new Set(), ruleIndex = (root) => {
   const id = host.startIndex(root); let order = 0;
   const faces = []; let base;
   const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
-  const walk = (rules, layer = "", outer = null) => { for (const r of rules) {
+  const walk = (rules, layer = "", outer = null, when = undefined) => { for (const r of rules) {
     if (r instanceof CSSStyleRule) {
       const a = RULE.get(r), all = outer === null ? a.selector : split(a.selector, ",").map((s) => /&/.test(s) ? s.replace(/&/g, `:is(${outer.selector})`) : `:is(${outer.selector}) ${s}`).join(", ");
-      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all); }
-      if (a.rules) walk(a.rules, layer, { selector: all });
+      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
+      if (a.rules) walk(a.rules, layer, { selector: all }, when);
     }
     else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSPropertyRule) registered(r);
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
-    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer); }
-    else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer); }
-    else if (r instanceof CSSContainerRule) { if (holds(RULE.get(r).condition.toLowerCase().replace(/^(?!(not|style|scroll-state)\b)[\w-]+\s*(?=\(|not\b)/, "").replace(/\b(inline-size|block-size)\b/g, (n) => n[0] === "i" ? "width" : "height"), inContainer)) walk(inside(r, outer), layer, outer); }
-    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer); }
+    else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer, when); }
+    else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer, when); }
+    else if (r instanceof CSSContainerRule) { host.asksContainers = true; walk(inside(r, outer), layer, outer, host.addCondition(id, when, RULE.get(r).condition)); }
+    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer, when); }
   } };
   // The initial value of a registered property is a rule below all others: on every element, or on the root if it is inherited.
   const registered = (r) => {
@@ -453,8 +457,10 @@ const index = (root) => { host.beforeStyles(); const now = host.changes(); if (i
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
 const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(readBlock(n)))); } };
 /** The value that applies, before lengths are worked out. */
-const specified = host.specified = (e, name) => { index(host.rootOf(e)); return ask(host.styleValue, e, name); };
-const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return ask(host.fontSizeAt, e); };
+const specified = host.specified = (e, name) => { index(host.rootOf(e)); return settled(host.styleValue, e, name); };
+const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return settled(host.fontSizeAt, e); };
+/** Asks for a style. If the size of a container may have a part in it, the page is laid out first; while that is done, the sizes of before count. */
+const settled = (f, e, name, pseudo) => { const v = ask(f, e, name, pseudo); if (v !== true) return v; host.settleLayout(e); return ask(f, e, name, pseudo, true); };
 /** A length in pixels: `calc()`, percentages of `whole`, `em` of `size`. `null` for words like `auto`. */
 const lengthOf = host.lengthOf = (text, whole, size) => host.lengthIn(text, whole, size);
 const custom = specified;
@@ -494,7 +500,7 @@ const inset = (e, side, v, position) => {
 const computedValue = (e, name, pseudo) => {
   if (!host.isConnected(e)) return "";
   if (name.startsWith("--")) return custom(e, name);
-  if (pseudo) { index(host.rootOf(e)); return ask(host.styleValue, e, name, pseudo) ?? (name === "display" ? "inline" : name === "content" ? "none" : host.isInherited(name) ? computedValue(e, name, "") : host.initialOf(name)); }
+  if (pseudo) { index(host.rootOf(e)); const v = settled(host.styleValue, e, name, pseudo); if (v !== undefined && name.endsWith("color") && !v.includes("(")) return /^(currentcolor)?$/i.test(v) ? computedValue(e, "color", name === "color" ? "" : pseudo) : colorOf(v) ?? v; return v ?? (name === "display" ? "inline" : name === "content" ? "none" : host.isInherited(name) ? computedValue(e, name, "") : host.initialOf(name)); }
   const box = BOXES[name] ?? PAIRS[name];
   if (box !== undefined) { const v = box.map((n) => computedValue(e, n, "")); return v.length === 4 ? shortBox(v) : v[0] === v[1] ? v[0] : v.join(" "); }
   const size = () => fontSize(e), show = (n) => +n.toFixed(4) + "px";
@@ -516,6 +522,7 @@ const computedValue = (e, name, pseudo) => {
   if (name === "line-height") { if (/^[\d.]+$/.test(v)) return show(v * size()); const n = lengthOf(v, size(), size()); return n === null ? v : show(n); }
   if (name === "font-weight") return { bold: "700", normal: "400", bolder: "700", lighter: "100" }[v] ?? v;
   if (/^(transition|animation)-(duration|delay)$/.test(name)) return split(v, ",").map((x) => { x = x.trim(); return IS_TIME.test(x) ? +(parseFloat(x) * (x.endsWith("ms") ? 0.001 : 1)).toPrecision(6) + "s" : x; }).join(", ");
+  if (name === "container") return containerText(LONG[name].map((n) => computedValue(e, n, "")));
   if (name === "transition" || name === "animation") return timesText(name, LONG[name].map((n) => computedValue(e, n, ""))) ?? "";
   if (name === "text-shadow" && v !== "none") return split(v, ",").map((one) => { const p = split(one.trim()), c = p.find((x) => /^currentcolor$/i.test(x) || colorOf(x) !== null); return [c === undefined || /^currentcolor$/i.test(c) ? computedValue(e, "color", "") : computedColor(c, "black") ?? colorOf(c), ...[0, 1, 2].map((i) => show(lengthOf(p.filter((x) => x !== c)[i] ?? "0", null, size()) ?? 0))].join(" "); }).join(", ");
   if (name === "text-decoration") { const [line, style, color, thick] = LONG[name].map((n) => specified(e, n)); return [line, thick === "auto" ? "" : computedValue(e, "text-decoration-thickness", ""), style === "solid" ? "" : style, color === "currentcolor" ? "" : computedValue(e, "text-decoration-color", "")].filter(Boolean).join(" "); }
