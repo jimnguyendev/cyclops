@@ -89,6 +89,7 @@ X *new_buffers(Store **store);
 void forget_memories(Page *p);
 void on_native(const X *info);
 void on_own(const X *info);
+void on_caller(const X *info);
 void mark_thing(const X *object, uintptr_t word);
 /* An object that scripts can hold but not open: `what`, a buffer or a text, and a note about it. */
 const X *seal(Page *p, const X *what, const X *note);
@@ -105,6 +106,7 @@ const X *shared_text(Page *p, const char *text, size_t len);
 bool use_image(uint64_t *params);
 void read_image(Page *p);
 void find_image(void);
+const X *new_context(Page *p, const X *global); /* one without the prelude */
 void close_contents(Page *p);
 void close_rest(Page *p);
 void end_profiler(Page *p);

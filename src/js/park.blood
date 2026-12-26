@@ -36,7 +36,7 @@ fn Vm.go_on(mut vm: Vm) needs { Engine } {
     let answer = if vm.parked is .Some(p) { p.answer ?? return } else { return }
     vm.parked = .None
     let step = Engine.answer(vm.page, answer, false, mut vm.note)
-    match vm.turns(step) {
+    match vm.turns(step, true) {
         .Came(_) => {},
         .Threw(value) => vm.report(value),
         .Waits(id) => vm.parked = .Some(Parked { id, answer: .None }),

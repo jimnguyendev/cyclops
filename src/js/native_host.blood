@@ -262,7 +262,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
+    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, NameCount, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
@@ -270,7 +270,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
         ("document", .Document), ("kind", .Kind), ("name", .Name), ("space", .Space), ("parent", .Parent), ("rootOf", .Root), ("first", .First), ("last", .Last), ("next", .Next)
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
         ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
-        ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("hasBase", .HasBase)
+        ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("nameCount", .NameCount), ("hasBase", .HasBase)
         ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("openReader", .OpenReader), ("writeLater", .WriteLater), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
@@ -305,6 +305,7 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
         .Document => return vm.node(cyclops.dom.ROOT),
         .Changes => return .Number(vm.document.changes.to_f64()),
         .MayName => return .Bool(vm.document.may_name(vm.to_utf8(a)?)),
+        .NameCount => return .Number(vm.document.names.len().to_f64()),
         .HasBase => return .Bool(vm.document.may_have("base")),
         // name, nodes: from now on these are the ones
         .SetMood => {

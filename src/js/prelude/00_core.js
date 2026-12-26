@@ -7,6 +7,8 @@
 "use strict";
 const { defineProperty, getOwnPropertyDescriptor, setPrototypeOf, create, freeze } = Object;
 const { ownKeys, construct } = Reflect;
+/** What is there before the web is: the language. */
+host.LANGUAGE = new Set(ownKeys(window));
 // A name that `host` lacks must not be looked up in `Object.prototype`, where a page can wait for it.
 setPrototypeOf(host, null);
 /** For the browser's own messages, whatever a page puts in the place of `JSON.parse`. */

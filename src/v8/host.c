@@ -31,30 +31,31 @@ static void source_of(uint64_t *source, const X *text, const X *name, bool is_mo
   v8__ScriptCompiler__Source__CONSTRUCT(source, text, origin, code);
 }
 /* A script, or a module. If V8 has seen it before, most of the work is done, see code.c. */
-static const X *compile(Page *p, const X *text, const X *name, bool is_module) {
+static const X *compile(Page *p, const X *context, const X *text, const X *name, bool is_module) {
   uint64_t source[64]; Code code;
   bool is_ours = v8__String__IsExternal(text); /* a part of the prelude */
   text = text_in_file(p, text);
   if (is_ours) code = (Code){0}; else code_find(p, &code, text, is_module);
   source_of(source, text, name, is_module, code.cached);
   int how = code.cached ? 1 : 0; /* to use the code or not */
-  const X *made = is_module ? v8__ScriptCompiler__CompileModule(p->isolate, source, how, 0) : v8__ScriptCompiler__Compile(p->context, source, how, 0);
+  const X *made = is_module ? v8__ScriptCompiler__CompileModule(p->isolate, source, how, 0) : v8__ScriptCompiler__Compile(context, source, how, 0);
   code_used(p, &code, text, made);
   v8__ScriptCompiler__Source__DESTRUCT(source);
   free(code.at);
   return made;
 }
-const X *load_script(Page *p, const X *text, const X *name) {
+static const X *load_in(Page *p, const X *context, const X *text, const X *name) {
   if (!text) { fail_with(p->isolate, "The script is too long"); return 0; }
-  const X *script = compile(p, text, name, false);
-  return script ? v8__Script__Run(script, p->context) : 0;
+  const X *script = compile(p, context, text, name, false);
+  return script ? v8__Script__Run(script, context) : 0;
 }
+const X *load_script(Page *p, const X *text, const X *name) { return load_in(p, p->context, text, name); }
 /* A script that the page may run but not read. Even what is wrong with it would say something about
  * it: other files than scripts can be asked for as well. So the error comes back sealed, as a text. */
-static const X *load_closed(Page *p, const X *text, const X *name) {
+static const X *load_closed(Page *p, const X *context, const X *text, const X *name) {
   uint64_t tried[16]; const X *error = 0;
   v8__TryCatch__CONSTRUCT(tried, p->isolate);
-  if (!load_script(p, text, name)) {
+  if (!load_in(p, context, text, name)) {
     if (v8__TryCatch__HasTerminated(tried)) v8__TryCatch__ReThrow(tried);
     else {
       const X *m = v8__TryCatch__Message(tried);
@@ -64,10 +65,11 @@ static const X *load_closed(Page *p, const X *text, const X *name) {
   v8__TryCatch__DESTRUCT(tried);
   return error;
 }
-/* load(text or file, name) answers the value of the script. A file, which may be sealed, answers nothing
+/* load(text or file, name, window of a frame or nothing) answers the value of the script. A file, which may be sealed, answers nothing
  * or an error for `report`. */
 static void load(Page *p, const X *info) {
   const X *text = v8__FunctionCallbackInfo__Get(info, 0), *name = v8__Value__ToString(v8__FunctionCallbackInfo__Get(info, 1), p->context);
+  const X *window = v8__FunctionCallbackInfo__Get(info, 2), *context = v8__Value__IsObject(window) ? v8__Object__GetCreationContext(window) : p->context;
   bool is_closed = false, is_file = v8__Value__IsObject(text);
   if (is_sealed(text)) {
     char kind[2] = {0}; const X *note = v8__Object__GetInternalField(text, 1);
@@ -82,14 +84,42 @@ static void load(Page *p, const X *info) {
     if (len >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3)) { bytes += 3; len -= 3; }
     text = text_of(p, bytes, len);
   } else text = v8__Value__ToString(text, p->context);
-  if (!text || !name) return;
+  if (!text || !name || !context) return;
   if (is_closed) {
-    const X *error = load_closed(p, text, name);
+    const X *error = load_closed(p, context, text, name);
     if (error) { answer(info, error); v8__Global__Reset(error); }
     return;
   }
-  const X *v = load_script(p, text, name);
+  const X *v = load_in(p, context, text, name);
   if (v && !is_file) answer(info, v);
+}
+
+/* frameWindow(old one or nothing): the global object of a context with nothing in it but JavaScript, for a
+ * frame. An old one goes on as the new one, and what was in it is out of its reach. */
+static void new_window(Page *p, const X *info) {
+  const X *old = v8__FunctionCallbackInfo__Get(info, 0), *c = v8__Value__IsObject(old) ? v8__Object__GetCreationContext(old) : 0;
+  if (c) v8__Context__DetachGlobal(c); else old = 0;
+  c = new_context(p, old);
+  if (!c) return;
+  v8__Context__SetSecurityToken(c, v8__Context__GetSecurityToken(p->context)); /* each may look into the other */
+  answer(info, v8__Context__Global(c));
+}
+
+/* fromCaller(f): a function that calls `f` with the window of the script that called it, and what it was given. */
+void on_caller(const X *info) {
+  X *isolate = v8__FunctionCallbackInfo__GetIsolate(info); Page *p = page_of(isolate);
+  int n = v8__FunctionCallbackInfo__Length(info);
+  const X *few[8], **args = n > 7 ? malloc((size_t)(n + 1) * sizeof *args) : few;
+  args[0] = v8__Context__Global(v8__Isolate__GetIncumbentContext(isolate));
+  for (int i = 0; i < n; i++) args[i + 1] = v8__FunctionCallbackInfo__Get(info, i);
+  const X *v = v8__Function__Call(v8__FunctionCallbackInfo__Data(info), p->context, v8__FunctionCallbackInfo__This(info), n + 1, args);
+  if (v) answer(info, v);
+  if (args != few) free(args);
+}
+static void from_caller(Page *p, const X *info) {
+  const X *f = v8__Function__New(p->context, on_caller, v8__FunctionCallbackInfo__Get(info, 0), 0, 0, 0);
+  v8__Function__SetName(f, v8__Value__ToString(v8__FunctionCallbackInfo__Get(info, 1), p->context));
+  answer(info, f);
 }
 
 /* parses(text) tells whether V8 can read it as a script, and runs nothing. */
@@ -128,7 +158,7 @@ static const X *type_in(Page *p, const X *attributes, int step) {
 }
 /* readModule(text, address) answers its number, then for each request the name and the type. */
 static void read_module(Page *p, const X *info) {
-  const X *m = compile(p, v8__FunctionCallbackInfo__Get(info, 0), v8__FunctionCallbackInfo__Get(info, 1), true);
+  const X *m = compile(p, p->context, v8__FunctionCallbackInfo__Get(info, 0), v8__FunctionCallbackInfo__Get(info, 1), true);
   if (!m) return;
   const X *requests = v8__Module__GetModuleRequests(m);
   int n = v8__FixedArray__Length(requests);
@@ -276,7 +306,7 @@ static void park(Page *p, const X *info) {
 
 typedef void (*Own)(Page *, const X *);
 static const struct { const char *name; Own f; } OWN[] = {
-  { "load", load }, { "parses", parses }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
+  { "load", load }, { "frameWindow", new_window }, { "fromCaller", from_caller }, { "parses", parses }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
   { "moduleSpace", module_space }, { "onModules", on_modules }, { "isClass", is_class }, { "promiseState", promise_state }, { "sourceName", source_name },
   { "canMove", can_move }, { "moduleBytes", module_bytes }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
 };

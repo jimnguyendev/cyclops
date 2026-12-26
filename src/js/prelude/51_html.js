@@ -38,7 +38,8 @@ const mirror = host.mirror = (C, kind, names, ...rest) => {
   }
 };
 
-// Handlers written in the page: `<a onclick="...">`
+// Handlers written in the page: `<a onclick="...">`. In them the names of the element, its form and the
+// document count as well.
 
 const COMPILED = field();
 const compile = (node, type) => {
@@ -47,10 +48,15 @@ const compile = (node, type) => {
   const done = COMPILED.get(node) ?? COMPILED.set(node, {});
   if (done[type] === source) return;
   done[type] = source;
-  try { node[name] = new Function(type === "error" ? "event, source, lineno, colno, error" : "event", source); } catch (e) { host.report(e); }
+  const d = host.ownerOf(node); if (!host.mayRun(d)) return;
+  const F = d === document ? Function : host.functionIn(d), isBody = /^(body|frameset)$/.test(host.name(node)), form = isBody ? null : node.form ?? null;
+  const text = `function ${name}(${type === "error" && isBody ? "event, source, lineno, colno, error" : "event"}) {\n${source}\n}`;
+  try { new F(source); node[name] = new F(`with (arguments[0]) with (arguments[1]) with (arguments[2]) return ${text}`)(d, form === null ? {} : host.withFields(form), isBody ? {} : node); } catch (e) { host.reportIn(host.windowOf(node), e); }
 };
+/** What is written on `<body>` for some events is the handler of the window. */
+host.compileFor = (target, type) => { const node = host.isNode(target) ? target : target === window ? document.body : host.isWorld(target) ? target.document.body : null; if (node !== null && host.kind(node) === 1 && has(node, "on" + type)) compile(node, type); };
 const parentOf = host.eventParent;
-host.eventParent = (node, event) => { if (host.isNode(node) && host.kind(node) === 1 && has(node, "on" + event.type)) compile(node, event.type); return parentOf(node, event); };
+host.eventParent = (node, event) => { host.compileFor(node, event.type); return parentOf(node, event); };
 for (const name of host.EVENT_NAMES) host.attrHooks.set("on" + name, (e, value) => { if (value === null) { const done = COMPILED.get(e); if (done && done[name.replace(/^on/, "")] !== undefined) { done[name.replace(/^on/, "")] = undefined; e["on" + name.replace(/^on/, "")] = null; } } });
 const ALL_HANDLERS = host.EVENT_NAMES.map((n) => n.startsWith("on") ? n : "on" + n);
 
@@ -131,7 +137,8 @@ defineProperty(PROTOS.title, "text", { get() { return host.text(this); }, set(v)
 defineProperty(PROTOS.base, "href", { get() { const v = attr(this, "href"); return v === null ? host.ownerOf(this).baseURI : resolve(v, this); }, set(v) { setAttr(this, "href", String(v)); }, enumerable: true, configurable: true });
 defineProperty(PROTOS.datalist, "options", { get() { return liveList(() => host.query(this, "option", true)); }, enumerable: true, configurable: true });
 class HTMLBodyElement extends HTMLElement {} kind(HTMLBodyElement, "body", { text: "text link vLink aLink bgColor background" });
-for (const n of ["blur", "error", "focus", "load", "resize", "scroll", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"]) defineProperty(HTMLBodyElement.prototype, "on" + n, { get() { return window["on" + n]; }, set(f) { window["on" + n] = f; }, enumerable: true, configurable: true });
+const windowOf = (body) => { const d = host.ownerOf(body); return d === document ? window : host.worldIn(d) ?? {}; };
+for (const n of ["blur", "error", "focus", "load", "resize", "scroll", "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online", "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload"]) defineProperty(HTMLBodyElement.prototype, "on" + n, { get() { return windowOf(this)["on" + n]; }, set(f) { windowOf(this)["on" + n] = f; }, enumerable: true, configurable: true });
 
 /** The parts of a URL as properties, for links. */
 const urlParts = (C) => { for (const name of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) defineProperty(C.prototype, name, { get() { try { return new window.URL(this.href)[name]; } catch { return name === "protocol" ? ":" : ""; } }, set(v) { try { const u = new window.URL(this.href); u[name] = v; this.href = u.href; } catch {} }, enumerable: true, configurable: true }); defineProperty(C.prototype, "origin", { get() { try { return new window.URL(this.href).origin; } catch { return ""; } }, enumerable: true, configurable: true }); };
@@ -364,6 +371,8 @@ const METHODS = ["get", "post", "dialog"], ENCODINGS = ["application/x-www-form-
 kind(HTMLFormElement, "form", { text: "name target acceptCharset:accept-charset autocomplete rel", bool: "noValidate", one: [["method", METHODS, "get"], ["enctype", ENCODINGS, ENCODINGS[0]], ["encoding:enctype", ENCODINGS, ENCODINGS[0]]] });
 // `form.email` and `form[0]` find controls. Such names are looked up last, below the class.
 const formProto = new Proxy(create(HTMLFormElement.prototype), { get(t, k, form) { if (k in t) return Reflect.get(t, k, form); if (typeof k !== "string" || !host.isNode(form)) return undefined; const all = elementsOf(form); return String(+k >>> 0) === k ? all[+k] : all.namedItem(k) ?? undefined; }, has(t, k) { return k in t; } });
+/** A form as a handler sees it: the names of its fields count. */
+host.withFields = (form) => new Proxy(form, { has: (t, k) => k in t || typeof k === "string" && elementsOf(t).namedItem(k) !== null, get(t, k) { const v = t[k]; return typeof v === "function" ? v.bind(t) : v; }, set(t, k, v) { t[k] = v; return true; } });
 const resetControl = (e) => { if (isHtml(e, "input", "textarea")) { host.forget(e, [VALUE, CHECKED, CARET, FILES, TYPED, MIXED]); } else if (isHtml(e, "select")) { host.forget(e, [LAST]); for (const o of optionsOf(e)) host.forget(o, [SELECTED]); } };
 const trySubmit = (form, button) => { if (!host.isConnected(form)) return; if (!has(form, "novalidate") && !(button && has(button, "formnovalidate")) && !form.checkValidity()) return; if (host.fire(form, "submit", { bubbles: true, cancelable: true, submitter: button }, window.SubmitEvent)) send(form, button); };
 /** What custom elements have said is their value, and whether any has. */
@@ -480,6 +489,6 @@ host.setHook("adopt", (node) => {
   else setPrototypeOf(node, space === 1 ? SVG_PROTOS[name] ?? SVGElement.prototype : MathMLElement.prototype);
 });
 // The state of controls goes along with a copy.
-host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, ready: "complete" }); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea", true)], b = [to, ...host.query(to, "input, textarea", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
+host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, ready: "complete" }); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea, script", true)], b = [to, ...host.query(to, "input, textarea, script", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED, host.started]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
 Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optionsOf, focusOn, HTMLElement });
 })

@@ -154,7 +154,7 @@ enum Turn { Came(Value), Threw(Value), Waits(f64) }
 ///
 /// This is the one place where scripts and the browser meet. A script runs on a stack of its own
 /// (`src/v8/fiber.h`), so that a native function is not called by V8, but by this loop.
-fn Vm.turns(mut vm: Vm, first: u32) -> Turn needs { Engine } {
+fn Vm.turns(mut vm: Vm, first: u32, may_wait: bool) -> Turn needs { Engine } {
     let step = first
     loop {
         let (count, value) = (vm.note.count.to_u64(), vm.note.value)
@@ -173,7 +173,7 @@ fn Vm.turns(mut vm: Vm, first: u32) -> Turn needs { Engine } {
                 step = match said { .Ok(v) => Engine.answer(vm.page, v, false, mut vm.note), .Err(e) => Engine.answer(vm.page, e.value, true, mut vm.note) }
             },
             _ => {
-                if vm.depth == 0 && vm.parked is .None && value is .Number(id) { return .Waits(id) }
+                if may_wait && vm.depth == 0 && vm.parked is .None && value is .Number(id) { return .Waits(id) }
                 step = Engine.answer(vm.page, .Bool(false), false, mut vm.note)
             },
         }
@@ -182,7 +182,7 @@ fn Vm.turns(mut vm: Vm, first: u32) -> Turn needs { Engine } {
 
 /// The same for what cannot wait.
 fn Vm.follow(mut vm: Vm, first: u32) -> Value needs { Engine } fails { Throw } {
-    match vm.turns(first) { .Came(value) => value, .Threw(value) => fail Throw { value }, .Waits(_) => .Undefined }
+    match vm.turns(first, false) { .Came(value) => value, .Threw(value) => fail Throw { value }, .Waits(_) => .Undefined }
 }
 
 pub fn Vm.call(mut vm: Vm, function: Value, this_: Value, args: Vec<Value>) -> Value needs { Engine } fails { Throw } {
@@ -203,7 +203,7 @@ pub fn Vm.call_hook(mut vm: Vm, name: str, args: Vec<Value>) -> Value needs { En
 fn Vm.run_jobs(mut vm: Vm) needs { Engine } {
     if vm.parked is .Some(_) { return }
     let step = Engine.jobs(vm.page, mut vm.note)
-    if vm.turns(step) is .Waits(id) { vm.parked = .Some(Parked { id, answer: .None }) }
+    if vm.turns(step, true) is .Waits(id) { vm.parked = .Some(Parked { id, answer: .None }) }
 }
 
 /// Runs a script and everything it leaves to do right after it.
@@ -231,7 +231,7 @@ pub fn Vm.run_task(mut vm: Vm, function: Value, args: Vec<Value>) needs { Engine
     vm.begin_task(mut needed)
     let f = needed.try_pop() ?? .Undefined
     let step = Engine.call(vm.page, f, .Undefined, needed[..], mut vm.note)
-    match vm.turns(step) {
+    match vm.turns(step, true) {
         .Came(_) => {},
         .Threw(value) => vm.report(value),
         .Waits(id) => vm.parked = .Some(Parked { id, answer: .None }),

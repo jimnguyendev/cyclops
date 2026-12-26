@@ -15,6 +15,7 @@ void v8__SnapshotCreator__CONSTRUCT(X *, const uint64_t *params);
 void v8__SnapshotCreator__DESTRUCT(X *);
 X *v8__SnapshotCreator__GetIsolate(X *);
 void v8__SnapshotCreator__SetDefaultContext(X *, const X *);
+size_t v8__SnapshotCreator__AddContext(X *, const X *);
 size_t v8__SnapshotCreator__AddData_to_context(X *, const X *, const X *);
 Blob v8__SnapshotCreator__CreateBlob(X *, int);
 const X *v8__Context__GetDataFromSnapshotOnce(const X *, size_t);
@@ -85,7 +86,7 @@ const X *shared_text(Page *p, const char *text, size_t len) {
 
 /* What objects of the prelude know of ours. In a copy it is whatever has the same number. */
 #define S(i) (intptr_t)&shared[i], (intptr_t)&shared[i + 1], (intptr_t)&shared[i + 2], (intptr_t)&shared[i + 3]
-static const intptr_t outside[] = { (intptr_t)on_native, (intptr_t)on_own, S(0), S(4), S(8), S(12), S(16), S(20), S(24), S(28), 0 };
+static const intptr_t outside[] = { (intptr_t)on_native, (intptr_t)on_own, (intptr_t)on_caller, S(0), S(4), S(8), S(12), S(16), S(20), S(24), S(28), 0 };
 #undef S
 
 enum { SNAPSHOT = 8, OUTSIDE = 15 }; /* their places in the parameters */
@@ -103,6 +104,8 @@ bool use_image(uint64_t *params) {
   params[SNAPSHOT] = (uint64_t)&i->blob; params[OUTSIDE] = (uint64_t)outside;
   return true;
 }
+/* A copy finds an empty context beside its own in the image: V8 would answer `New` with another copy. */
+const X *new_context(Page *p, const X *global) { return p->is_copy ? v8__Context__FromSnapshot(p->isolate, 0, global, 0) : v8__Context__New(p->isolate, 0, global, 0); }
 static int64_t write_one(Page *p, const X *v) { return v ? (int64_t)v8__SnapshotCreator__AddData_to_context(p->model, p->context, v) : -1; }
 static const X *read_one(Page *p, int64_t at) {
   const X *v = at < 0 ? 0 : v8__Context__GetDataFromSnapshotOnce(p->context, (size_t)at);
@@ -143,6 +146,7 @@ void cyv8_freeze(uint64_t page, const char *notes, size_t len) {
   if (node) mark_thing(node, 0);
   i->node = write_one(p, node);
   v8__SnapshotCreator__SetDefaultContext(model, p->context);
+  v8__SnapshotCreator__AddContext(model, v8__Context__New(p->isolate, 0, 0, 0));
   close_contents(p);
   i->blob = v8__SnapshotCreator__CreateBlob(model, 1); /* with the code of functions that have run */
   v8__SnapshotCreator__DESTRUCT(model);

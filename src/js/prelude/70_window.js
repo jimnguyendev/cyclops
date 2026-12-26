@@ -9,7 +9,7 @@ const { defineProperty, setPrototypeOf } = Object;
 const attr = host.attr, has = host.hasAttr;
 const own = (values) => { for (const k of Object.keys(values)) defineProperty(window, k, { value: values[k], writable: true, enumerable: true, configurable: true }); };
 /** Properties of the window that a script may replace. Their functions are named and check `this`. */
-const getter = host.windowGetters = (names) => { for (const k of Object.keys(names)) { const own = (self) => { if (self !== window && self !== undefined && self !== null) throw new TypeError("Illegal invocation"); }, d = Object.getOwnPropertyDescriptor({ get v() { own(this); return names[k](); }, set v(v) { own(this); defineProperty(window, k, { value: v, writable: true, enumerable: true, configurable: true }); } }, "v"); for (const how of ["get", "set"]) defineProperty(d[how], "name", { value: `${how} ${k}`, configurable: true }); defineProperty(window, k, { ...d, enumerable: true, configurable: true }); } };
+const getter = host.windowGetters = (names) => { for (const k of Object.keys(names)) { const own = (self) => { if (self !== window && self !== undefined && self !== null && !host.isWorld(self)) throw new TypeError("Illegal invocation"); }, d = Object.getOwnPropertyDescriptor({ get v() { own(this); return names[k](); }, set v(v) { own(this); defineProperty(this ?? window, k, { value: v, writable: true, enumerable: true, configurable: true }); } }, "v"); for (const how of ["get", "set"]) defineProperty(d[how], "name", { value: `${how} ${k}`, configurable: true }); defineProperty(window, k, { ...d, enumerable: true, configurable: true }); } };
 
 class Window extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(Window, { TEMPORARY: 0, PERSISTENT: 1 });
 /** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window. */
@@ -75,10 +75,16 @@ def(window, {
   open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { if (!host.leaveTo(target, to)) navigate(to); return window; } if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
   alert(m = "") { host.dialog("alert", String(m)); }, confirm(m = "") { return host.dialog("confirm", String(m)); }, prompt(m = "", d = "") { return host.dialog("prompt", String(m), String(d)); },
   scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); }, scrollBy(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(host.scroll.x + (+x || 0), host.scroll.y + (+y || 0)); },
-  postMessage(data, to = "/", transfer = undefined) { if (isObject(to)) { transfer = to.transfer; to = to.targetOrigin ?? "/"; } const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports, host.giftsIn(transfer)), origin = location.origin; if (to !== "*" && to !== "/" && !host.sameOrigin(String(to), info.url)) return; host.setTimer(() => host.fire(window, "message", { data: v, origin, source: window, ports }, window.MessageEvent), 0, false); },
   requestIdleCallback(f, o = {}) { return host.setTimer(() => { const from = host.now(); f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (host.now() - from)) }); }, 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); }, captureEvents() {}, releaseEvents() {}, find() { return false; },
   reportError(e) { host.report(e); },
 });
+/** Gives the window `to` a message from the window `from`: a frame may be either of the two. */
+const deliver = host.deliverTo = (to) => host.fromCaller((from, data, target = "/", transfer = undefined) => {
+  if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
+  const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports, host.giftsIn(transfer)), origin = location.origin;
+  if (target !== "*" && target !== "/" && !host.sameOrigin(String(target), info.url)) return;
+  const source = host.windowSeen?.(from) ?? window; host.setTimer(() => host.fire(to, "message", { data: v, origin, source, ports }, window.MessageEvent), 0, false);
+}, "postMessage");
 /** Nobody is there to answer. The debugger is told, and may say in advance what the answer is. */
 const answers = []; host.answerDialog = (accept, text) => { answers.push({ accept, text }); }; host.setHook("dialogAnswer", host.answerDialog);
 host.dialog = (type, message, preset = "") => { const a = answers.shift(); ask("dialog", { type, message, defaultPrompt: preset, handled: a !== undefined }); if (type === "alert") return undefined; return type === "confirm" ? a?.accept ?? false : a?.accept ? a.text ?? preset : null; };
@@ -121,8 +127,18 @@ const JAVASCRIPT = /^((text|application)\/(x-)?(java|ecma)script(1\.\d)?|text\/(
 /** The address of a script, or `null`. In an SVG it is in another place. */
 const sourceOf = (s) => isHtml(s, "script") ? attr(s, "src") : attr(s, "href") ?? attr(s, "xlink:href"), hasSource = (s) => sourceOf(s) !== null;
 const kindOf = (s) => { const t = attr(s, "type"); if (t === null) { const l = attr(s, "language"); return l === null || l === "" || /^(javascript|jscript|ecmascript)/i.test(l) ? "classic" : "data"; } const w = t.trim().toLowerCase(); return w === "" || JAVASCRIPT.test(w) ? "classic" : w === "module" ? "module" : w === "importmap" ? "importmap" : "data"; };
+/** `document.login` is the form with that name, and so with pictures and frames. A name is looked for once a script could ask. */
+const NAMED = field(), WITH_NAMES = ["form", "img", "iframe", "embed", "object"].map((n) => `${n}[name]`).join() + ",object[id]", nameOf = (e, k) => attr(e, "name") === k || host.name(e) === "object" && attr(e, "id") === k;
+const giveNames = (d) => {
+  const n = host.changes(); if (host.nameCount() === 0 || NAMED.get(d) === n) return; NAMED.set(d, n);
+  for (const e of host.query(d, WITH_NAMES, true)) for (const k of [attr(e, "name"), attr(e, "id")]) {
+    if (!k || k in d || !nameOf(e, k)) continue;
+    const find = () => host.query(d, WITH_NAMES, true).filter((x) => nameOf(x, k));
+    defineProperty(d, k, { get() { const all = find(); return all.length > 1 ? host.freshList(find) : host.name(all[0] ?? d) === "iframe" ? all[0].contentWindow : all[0]; }, set() {}, enumerable: true, configurable: true });
+  }
+};
 /** Runs the text of a script; its errors belong to the page. With no other script around it (`isAlone`), its promises come before anything else. */
-const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript; host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { const bad = host.load(text, url); if (typeof text !== "string" && bad !== undefined) host.report(bad); } catch (e) { host.report(e); } if (isAlone) host.runJobs(); host.currentScript = before; };
+const runScript = (s, text, url, isAlone = false) => { const before = host.currentScript, d = host.ownerOf(s), at = d === document ? undefined : host.worldIn(d); giveNames(d); host.currentScript = host.kind(host.rootOf(s)) === 9 ? s : null; try { const bad = host.load(text, url, at); if (typeof text !== "string" && bad !== undefined) host.reportIn(at, bad); } catch (e) { host.reportIn(at, e); } if (isAlone) host.runJobs(); host.currentScript = before; };
 const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => { const k = host.kindOf(n); return k === 3 || k === 4; }).map(host.data).join("");
 /** Fetches a script. `then(file, url)`, with `null` for the file if it failed. Only the engine gets to read it. */
 const fetchScript = (s, then) => { const url = isHtml(s, "script") ? s.src : host.resolve(sourceOf(s)), known = sourceOf(s) === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true, charset: host.encodingName(attr(s, "charset") ?? "") ?? info.charset }); };
@@ -134,15 +150,18 @@ const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers
 const inOrder = []; // scripts a page added with `async = false` wait for each other
 const drainOrder = () => { while (inOrder.length && inOrder[0].ready) { const { s, text, url } = inOrder.shift(); finish(s, text, url); pendingLoad(-1); } };
 const startScript = (s) => {
-  if (host.started.has(s) || !host.isConnected(s) || host.kind(host.rootOf(s)) === 11 && !host.HOST.has(host.rootOf(s)) || host.infoOf(host.ownerOf(s)).isFrame || host.ownerOf(s) !== document) return;
+  if (host.started.has(s) || !host.isConnected(s) || host.kind(host.rootOf(s)) === 11 && !host.HOST.has(host.rootOf(s))) return;
+  const d = host.ownerOf(s); if (!host.mayRun(d)) return;
   const kind = kindOf(s); if (!hasSource(s) && childText(s) === "") return; host.started.set(s, true);
   if (kind === "data" || (kind === "classic" && has(s, "nomodule"))) return;
+  if (d !== document && kind !== "classic") { host.log("warning", "Module scripts do not run in a frame that the page around it can reach into."); return; }
   if (kind === "module" || kind === "importmap") { if (kind === "importmap") host.importMap(childText(s)); else runModule(s); return; }
   if (!hasSource(s)) { runScript(s, childText(s), info.url); return; }
   pendingLoad(1);
   if (host.forcedAsync.get(s) === false && !has(s, "async")) { const item = { s, ready: false }; inOrder.push(item); fetchScript(s, (text, url) => { Object.assign(item, { ready: true, text, url }); drainOrder(); }); }
   else fetchScript(s, (text, url) => { finish(s, text, url); pendingLoad(-1); });
 };
+host.scripts = { kindOf, hasSource, childText, fetchScript, finish, runScript };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
 const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, hasSource(s) ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (hasSource(s)) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
 /** Style sheets of the page that are on their way. A script waits for those before it. */
@@ -210,7 +229,7 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e, value) => { if (value !== null && isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).window && isHtml(e, "img") && !host.images.has(e)) loadImage(e); return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (doc !== document) { writeFrame(doc, text); return; }
   if (ahead === undefined) {
@@ -241,14 +260,16 @@ const joins = (parent, node, before) => {
 };
 /** All that was written into a frame is read each time, but no script runs twice. */
 const writeFrame = (doc, text) => {
-  if (!WRITING.has(doc)) host.openDocument(doc);
+  if (!WRITING.has(doc)) {
+    const s = host.currentScript; if (host.infoOf(doc).ready === "loading" && s && host.ownerOf(s) === doc) { writeAt(s, text); return; }
+    host.openDocument(doc);
+  }
   const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c);
   const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); }
   const scripts = host.byTag(doc, "script"), first = HAVE_RUN.get(doc) ?? 0; HAVE_RUN.set(doc, scripts.length);
   for (const s of scripts) host.started.set(s, true);
-  if (host.infoOf(doc).isFrame) for (const s of scripts.slice(first)) if (kindOf(s) === "classic" && !hasSource(s)) runInFrame(doc, childText(s));
+  if (host.infoOf(doc).frame !== undefined) host.runInFrame(doc, scripts.slice(first));
 };
-const runInFrame = (doc, text) => { const w = host.infoOf(doc).window; try { new Function("window", "self", "document", "location", "parent", "top", text)(w, w, doc, w.location, window, window); } catch (e) { host.report(e); } };
 const WRITTEN = field(), WRITING = field(), OPENED = field(), HAVE_RUN = field();
 /** `document.open()` empties the page, unless the page is still being read. What is written then is read like a page that comes in slowly. */
 host.openDocument = (doc) => {
@@ -260,7 +281,7 @@ host.openDocument = (doc) => {
 };
 /** `document.close()`: what was written is the whole page now, and it says so once more. */
 host.closeDocument = (doc) => {
-  if (!WRITING.has(doc)) return; WRITING.drop(doc); if (doc !== document) return;
+  if (!WRITING.has(doc)) return; WRITING.drop(doc); if (doc !== document) { host.frameClosed(doc); return; }
   const end = () => { isOpen = false; if (isIdle) { isIdle = false; step(); } if (isParsed) finishLoad(); }, times = OPENED.get(doc);
   if (ahead === undefined) end(); else later(() => { if (OPENED.get(doc) === times) end(); });
 };
@@ -464,7 +485,7 @@ const takeMore = () => {
 /** Who the browser is, and who a client wants it to be. */
 const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
 host.setHook("agent", (json) => introduce(JSON.parse(json)));
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.charset) info.charset = c.charset; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.charset) info.charset = c.charset; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } own({ postMessage: deliver(window) }); /* not in the image: a function of V8 that holds one would hold another window there */ for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

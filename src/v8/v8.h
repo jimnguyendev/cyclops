@@ -66,6 +66,11 @@ const X *v8__Context__New(X *, const X *, const X *, X *);
 void v8__Context__Enter(const X *);
 void v8__Context__Exit(const X *);
 const X *v8__Context__Global(const X *);
+const X *v8__Context__FromSnapshot(X *, size_t, const X *, X *);
+void v8__Context__DetachGlobal(const X *);
+const X *v8__Context__GetSecurityToken(const X *);
+void v8__Context__SetSecurityToken(const X *, const X *);
+const X *v8__Object__GetCreationContext(const X *);
 
 /* Handles that outlive a scope */
 const X *v8__Global__New(X *, const X *);
@@ -179,6 +184,8 @@ X *v8__FunctionCallbackInfo__GetIsolate(const X *);
 int v8__FunctionCallbackInfo__Length(const X *);
 const X *v8__FunctionCallbackInfo__Get(const X *, int);
 const X *v8__FunctionCallbackInfo__Data(const X *);
+const X *v8__FunctionCallbackInfo__This(const X *);
+const X *v8__Isolate__GetIncumbentContext(X *) CXX("_ZN2v87Isolate19GetIncumbentContextEv");
 uintptr_t *v8__FunctionCallbackInfo__GetReturnValue(const X *);
 void v8__ReturnValue__Value__Set(X *, const X *);
 void v8__TryCatch__CONSTRUCT(X *, X *);

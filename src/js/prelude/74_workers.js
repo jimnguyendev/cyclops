@@ -111,4 +111,8 @@ host.beWorker = (owner) => {
     ready();
   });
 };
+/** What the web adds to the language, as it is before a page has changed anything. The windows of frames have it from here. */
+host.web = Object.create(window.EventTarget.prototype);
+for (const k of Reflect.ownKeys(window)) if (!host.LANGUAGE.has(k) || k === "console" || k === "WebAssembly") Object.defineProperty(host.web, k, Object.getOwnPropertyDescriptor(window, k));
+host.gone = [...host.LANGUAGE].filter((k) => !Object.hasOwn(window, k));
 })

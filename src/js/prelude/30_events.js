@@ -136,9 +136,11 @@ const heard = (target, type) => { if (MOTIONS.test(type)) host.onMotionHeard?.()
 const captureOf = (o) => typeof o === "boolean" ? o : !!o?.capture;
 /** Those that would hold up scrolling cannot, on the page as a whole, unless they say so. */
 const isPassive = (target, type) => /^(touchstart|touchmove|wheel|mousewheel)$/.test(type) && (target === window || target === window.document || target === window.document.documentElement || target === window.document.body);
+/** What `this` is. Without one it is the window, and the window of a frame is known by two objects. */
+const self = (it) => it === undefined || it === null ? window : host.windowBehind === undefined ? it : host.windowBehind(it) ?? it;
 class EventTarget {
   addEventListener(type, listener, options = undefined) {
-    const target = this ?? window;
+    const target = self(this);
     if (listener === null || listener === undefined) return;
     if (!isObject(listener)) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
     type = String(type);
@@ -150,7 +152,7 @@ class EventTarget {
     if (signal) signal.addEventListener("abort", () => drop(target, entry), { once: true });
   }
   removeEventListener(type, listener, options = undefined) {
-    const target = this ?? window, capture = captureOf(options);
+    const target = self(this), capture = captureOf(options);
     type = String(type);
     for (const l of listenersOf(target)) if (l.type === type && l.listener === listener && l.capture === capture) { drop(target, l); return; }
   }
@@ -158,7 +160,7 @@ class EventTarget {
     if (!(event instanceof Event)) throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
     if (event[STATE].dispatching || event[STATE].isBlank) throw fault("InvalidStateError", "Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched, or was never initialized.");
     event[STATE].trusted = false;
-    return dispatch(this ?? window, event);
+    return dispatch(self(this), event);
   }
 }
 platform(EventTarget);
@@ -178,7 +180,7 @@ const runAll = (event, node, phase, capture) => {
       if (l.isHandler) handled(event, call(l.listener, node, event), type);
       else if (typeof l.listener === "function") call(l.listener, node, event);
       else { const f = l.listener.handleEvent; if (typeof f !== "function") throw new TypeError("The listener has no handleEvent method"); call(f, l.listener, event); }
-    } catch (e) { host.report(e); }
+    } catch (e) { host.reportIn(host.windowOf?.(node), e); }
     window.event = before;
     s.passive = false;
     if (s.stoppedNow) return;
@@ -217,9 +219,9 @@ host.handlers = (proto, names) => {
   for (const name of names) {
     const type = name.slice(2);
     defineProperty(proto, name, {
-      get() { const target = this ?? window; return host.weakGet(target, HANDLERS)?.[type]?.listener ?? null; },
+      get() { const target = self(this); host.compileFor?.(target, type); return host.weakGet(target, HANDLERS)?.[type]?.listener ?? null; },
       set(f) {
-        const target = this ?? window;
+        const target = self(this);
         let all = host.weakGet(target, HANDLERS);
         if (all === undefined) host.weakSet(target, HANDLERS, all = {});
         const known = all[type];
@@ -341,7 +343,9 @@ expose({ console });
 
 // Errors nobody caught
 
-let reporting = false;
+let reporting = false, reportTo = window;
+/** Reports an error to the window of a frame. */
+host.reportIn = (to, e) => { const before = reportTo; reportTo = to ?? window; try { host.report(e); } finally { reportTo = before; } };
 /** Addresses of scripts that other sites have sent. A page hears that something is wrong with one, but not what. */
 host.closedScripts = new Set();
 host.setHook("report", (error, isClosed = false) => {
@@ -351,10 +355,10 @@ host.setHook("report", (error, isClosed = false) => {
     const at = /\(([^()]*):(\d+):(\d+)\)|at ([^() ]*):(\d+):(\d+)/.exec(isObject(error) && typeof error.stack === "string" ? error.stack : "") ?? [];
     const message = "Uncaught " + (isObject(error) ? host.isClass(error, "Error") || error instanceof DOMException ? `${error.name}: ${error.message}` : inspect(error) : String(error));
     const file = at[1] ?? at[4] ?? "", init = isClosed || host.closedScripts.has(file) ? { message: "Script error.", filename: "", lineno: 0, colno: 0, error: null, cancelable: true } : { message, filename: file, lineno: +(at[2] ?? at[5] ?? 0), colno: +(at[3] ?? at[6] ?? 0), error, cancelable: true };
-    const f = window.onerror;
+    const to = reportTo, f = to.onerror;
     // `onerror` of the window gets the parts one by one and returns true to say "handled".
-    if (typeof f === "function") { window.onerror = null; try { if (call(f, window, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { window.onerror = f; } }
-    const handled = !host.fire(window, "error", init, window.ErrorEvent);
+    if (typeof f === "function") { to.onerror = null; try { if (call(f, to, init.message, init.filename, init.lineno, init.colno, init.error) === true) return true; } finally { to.onerror = f; } }
+    const handled = !host.fire(to, "error", init, window.ErrorEvent);
     if (!handled) { host.onError?.(init); if (!isClosed) host.onUncaught?.(error); }
     return handled;
   } finally { reporting = false; }

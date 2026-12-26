@@ -144,12 +144,14 @@ const childList = (key, find, C, elements) => (node) => key.get(node) ?? key.set
 
 const childrenOf = host.children;
 const canHold = (p) => { const k = host.kind(p); return k === ELEMENT || k === DOCUMENT || k === FRAGMENT; };
-const customs = new Map(); // name -> definition
+const customs = new Map(), REGISTRY = field(); let isCustom = false; // name -> definition
+/** The definitions that count in a document. A frame has its own. */
+const customsIn = (d) => d === document ? customs : infoOf(d).customs ?? customs;
 /** What an element does by itself once it is in the document: scripts run, styles "load". */
 const inserted = (node) => {
-  for (const e of host.special(node)) { const isOwn = host.name(e).includes("-"); if (isOwn || customs.size > 0 && host.attr(e, "is") !== null) { upgrade(e); react(e, "connectedCallback"); } if (!isOwn) host.onInsert?.(e); }
+  for (const e of host.special(node)) { const isOwn = host.name(e).includes("-"); if (isOwn || isCustom && host.attr(e, "is") !== null) { upgrade(e); react(e, "connectedCallback"); } if (!isOwn) host.onInsert?.(e); }
 };
-const removed = (node) => { if (customs.size > 0) for (const e of host.special(node)) react(e, "disconnectedCallback"); host.onRemove?.(node); };
+const removed = (node) => { if (isCustom) for (const e of host.special(node)) react(e, "disconnectedCallback"); host.onRemove?.(node); };
 const leavers = new Set();
 /** `f` hears of every node that leaves the page. Listening costs time, so it only begins when somebody must know. */
 host.whenRemoved = (f) => { leavers.add(f); host.onRemove = (n) => { for (const l of leavers) l(n); }; };
@@ -208,7 +210,7 @@ const cdata = (doc, data) => { const n = host.createNode(TEXT, data, "#cdata-sec
 const remove = host.remove = (child, isQuiet = false) => {
   const parent = host.parent(child);
   if (parent === null) return;
-  const wasConnected = (customs.size > 0 || host.onRemove) && isConnected(child), previousSibling = watchers.size ? host.prev(child) : null, nextSibling = watchers.size ? host.next(child) : null;
+  const wasConnected = (isCustom || host.onRemove) && isConnected(child), previousSibling = watchers.size ? host.prev(child) : null, nextSibling = watchers.size ? host.next(child) : null;
   if (ranges.size > 0 || iterators.size > 0) left(parent, child);
   if (watchers.size && !isQuiet) record("childList", parent, () => ({ removedNodes: list([child]), previousSibling, nextSibling }));
   host.detach(child);
@@ -250,7 +252,7 @@ const replaceAll = (parent, node) => {
 };
 /** `context` says what the text is parsed inside of, which for the content of a template is the template. */
 const setInner = (node, html, context = node) => {
-  const old = watchers.size || customs.size || ranges.size || iterators.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
+  const old = watchers.size || isCustom || ranges.size || iterators.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
   if (old.length) { for (const c of old) { if (ranges.size > 0 || iterators.size > 0) left(node, c); host.detach(c); if (connected) removed(c); } }
   host.setInner(context, html);
   // Scripts that came in as text never run, by the standard.
@@ -558,7 +560,7 @@ const fragmentOf = host.fragmentOf = (html, context) => { if (isXml(context)) re
 const building = []; // the elements whose constructors run right now
 const upgrade = (e) => {
   if (CUSTOM.has(e)) return;
-  const d = customs.get(host.attr(e, "is") ?? host.name(e));
+  const d = customsIn(ownerOf(e)).get(host.attr(e, "is") ?? host.name(e));
   if (d === undefined || (d.base !== undefined && d.base !== host.name(e))) return;
   CUSTOM.set(e, d);
   setPrototypeOf(e, d.C.prototype);
@@ -572,13 +574,16 @@ host.buildElement = (target) => {
   const waiting = building.pop();
   if (waiting !== undefined && getPrototypeOf(waiting) === target.prototype) return waiting;
   if (waiting !== undefined) building.push(waiting);
-  for (const [name, d] of customs) if (d.C === target) { const e = host.createNode(ELEMENT, d.base ?? name); CUSTOM.set(e, d); return setPrototypeOf(e, target.prototype); }
+  for (const all of host.registries) for (const [name, d] of all) if (d.C === target) { const e = host.createNode(ELEMENT, d.base ?? name); CUSTOM.set(e, d); return setPrototypeOf(e, target.prototype); }
   throw new TypeError("Illegal constructor");
 };
-const promises = new Map();
+host.registries = [customs];
+/** Gives the frame with the document `d` a registry of its own, or one it had. */
+host.newRegistry = (d, old) => { const r = old ?? host.create(CustomElementRegistry.prototype), all = old ? REGISTRY.get(old).customs : new Map(); if (!old) host.registries.push(all); REGISTRY.set(r, { customs: all, document: d, promises: REGISTRY.get(r)?.promises ?? new Map() }); infoOf(d).customs = all; return r; };
+const promised = new Map(), registry = (r) => REGISTRY.get(r) ?? { customs, document, promises: promised };
 class CustomElementRegistry {
   define(name, C, options = undefined) {
-    name = String(name); need(C);
+    const { customs, document, promises } = registry(this); name = String(name); need(C);
     if (!/^[a-z][^A-Z\0\t\n\f\r />]*-[^A-Z\0\t\n\f\r />]*$/.test(name) || /^(annotation-xml|color-profile|font-face|font-face-(src|uri|format|name)|missing-glyph)$/.test(name)) throw fault("SyntaxError", `Failed to execute 'define' on 'CustomElementRegistry': "${name}" is not a valid custom element name`);
     if (customs.has(name)) throw fault("NotSupportedError", `Failed to execute 'define' on 'CustomElementRegistry': the name "${name}" has already been used with this registry`);
     for (const d of customs.values()) if (d.C === C) throw fault("NotSupportedError", "Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry");
@@ -587,13 +592,13 @@ class CustomElementRegistry {
     const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [] };
     for (const k of ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"]) if (typeof p[k] === "function") d[k] = p[k];
     if (d.attributeChangedCallback && C.observedAttributes) d.observed = [...C.observedAttributes].map(String);
-    customs.set(name, d); host.define(name);
+    customs.set(name, d); isCustom = true; host.define(name);
     for (const e of d.base === undefined ? host.query(document, escapeCss(name), true) : host.query(document, `${d.base}[is="${name}"]`, true)) { upgrade(e); react(e, "connectedCallback"); }
     promises.get(name)?.resolve(C); promises.delete(name);
   }
-  get(name) { return customs.get(String(name))?.C; }
-  getName(C) { for (const [name, d] of customs) if (d.C === C) return name; return null; }
-  whenDefined(name) { name = String(name); const d = customs.get(name); if (d) return Promise.resolve(d.C); if (!promises.has(name)) promises.set(name, Promise.withResolvers()); return promises.get(name).promise; }
+  get(name) { return registry(this).customs.get(String(name))?.C; }
+  getName(C) { for (const [name, d] of registry(this).customs) if (d.C === C) return name; return null; }
+  whenDefined(name) { name = String(name); const { customs, promises } = registry(this), d = customs.get(name); if (d) return Promise.resolve(d.C); if (!promises.has(name)) promises.set(name, Promise.withResolvers()); return promises.get(name).promise; }
   upgrade(root) { for (const e of host.special(root)) if (host.name(e).includes("-")) upgrade(e); }
 }
 platform(CustomElementRegistry);
@@ -609,8 +614,8 @@ const make = (doc, name, space, options) => {
   if (doc !== document) OWNER.set(e, doc);
   const is = isObject(options) ? options.is : undefined;
   if (is !== undefined) host.setAttr(e, "is", String(is));
-  if (customs.size && space === 0 && (name.includes("-") || is !== undefined)) {
-    const d = customs.get(is ?? name);
+  if (isCustom && space === 0 && (name.includes("-") || is !== undefined)) {
+    const d = customsIn(doc).get(is ?? name);
     if (d && !CUSTOM.has(e)) upgrade(e);
   }
   return e;
@@ -644,12 +649,12 @@ class Document extends Node {
   getElementsByName(name) { name = String(name); return live(() => host.query(this, "[name]", true).filter((e) => host.attr(e, "name") === name), NodeList); }
   get forms() { return formsOf(this); } get images() { return imagesOf(this); } get links() { return linksOf(this); } get scripts() { return scriptsOf(this); } get embeds() { return embedsOf(this); } get plugins() { return embedsOf(this); } get anchors() { return anchorsOf(this); }
   get readyState() { return infoOf(this).ready; } get URL() { return infoOf(this).url; } get documentURI() { return infoOf(this).url; } get contentType() { return infoOf(this).type; }
-  get baseURI() { const b = host.hasBase() ? host.query(this, "base[href]", false) : null, own = infoOf(this).url === "about:blank" ? document === this ? infoOf(this).url : infoOf(document).url : infoOf(this).url; if (b === null) return own; const u = host.parseUrl(host.attr(b, "href"), host.parseUrl(own)); return u === null ? own : host.writeUrl(u); }
+  get baseURI() { const b = host.hasBase() ? host.query(this, "base[href]", false) : null, own = /^about:(blank|srcdoc)$/.test(infoOf(this).url) ? document === this ? infoOf(this).url : infoOf(document).url : infoOf(this).url; if (b === null) return own; const u = host.parseUrl(host.attr(b, "href"), host.parseUrl(own)); return u === null ? own : host.writeUrl(u); }
   get characterSet() { return infoOf(this).charset ?? "UTF-8"; } get charset() { return infoOf(this).charset ?? "UTF-8"; } get inputEncoding() { return infoOf(this).charset ?? "UTF-8"; } get compatMode() { if (!infoOf(this).isHtml) return "CSS1Compat"; const t = this.doctype, mode = infoOf(this).mode; return mode ?? ( t !== null && !/^(-\/\/(ietf|w3c)\/\/dtd html (2|3|4\.0 transitional)|html$)/i.test(t.publicId) ? "CSS1Compat" : "BackCompat"); }
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   get cookie() { return this === document ? host.getCookies() : ""; } set cookie(v) { if (this === document) host.setCookie(String(v)); }
-  get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { return host.currentScript ?? null; } get scrollingElement() { return this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
+  get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
   get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
@@ -689,9 +694,12 @@ host.eventParent = (node, event) => {
   if (p !== null) return p;
   const h = HOST.get(node);
   if (h !== undefined) return event.composed || event[STATE].path[0].node !== node && !event[STATE].path.some((x) => x.node === h) && event.composed ? [h] : null;
-  return node === document && event.type !== "load" ? window : null;
+  return event.type === "load" ? null : node === document ? window : INFO.get(node)?.world ?? null;
 };
 host.describeNode = (n) => { const k = host.kind(n); return k === ELEMENT ? host.outer(n).slice(0, 300) : k === TEXT ? JSON.stringify(host.data(n)) : k === DOCUMENT ? "#document" : n.nodeName; };
+/** The windows of frames, see 72_frames.js. */
+const WORLD = host.WORLD = field(); host.isWorld = (it) => WORLD.has(it);
+host.windowOf = (node) => WORLD.has(node) ? node : isNode(node) ? infoOf(ownerOf(node)).world : undefined;
 host.expose({ document });
 defineProperty(window, "document", { value: document, writable: false, enumerable: true, configurable: true });
 Object.assign(host, { own, attrSpace: spaceOf, NAMESPACE, NS, insertNode: insert, childrenOf, elementsIn, HTML, SVG, isNode, setAttr2: setAttr, ownerOf, rootOf: rootOf2, HTMLCollection, NodeList, Element, Document, live, cachedLive, SHADOW, HOST, infoOf, replaceAll });
