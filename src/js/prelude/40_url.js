@@ -230,7 +230,7 @@ class URL {
   }
   static canParse(url, base = undefined) { try { new URL(url, base); return true; } catch { return false; } }
   static parse(url, base = undefined) { try { return new URL(url, base); } catch { return null; } }
-  static createObjectURL(blob) { if (arguments.length === 0) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present."); if (!host.isBlob?.(blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob'."); const url = `blob:${window.location?.origin ?? "null"}/${window.crypto.randomUUID()}`; host.blobs.set(url, blob); return url; }
+  static createObjectURL(blob) { if (arguments.length === 0) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present."); if (!host.isBlob?.(blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': parameter 1 is not of type 'Blob'."); const url = `blob:${host.ownOrigin?.() ?? "null"}/${window.crypto.randomUUID()}`; host.blobs.set(url, blob); return url; }
   static revokeObjectURL(url) { host.blobs.delete(String(url)); }
   #sync() { if (this.#params) tie(this.#params, this.#listen, readQuery(this.#u.query ?? "")); }
   #listen = (text) => { this.#u.query = text === "" ? null : text; };

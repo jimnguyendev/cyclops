@@ -761,6 +761,8 @@ const openNow = (name, wanted, request, done) => load(name, (found, trouble) => 
     PARENT.drop(request);
   });
 });
+/** A page without an origin has nowhere to keep anything. */
+const mayKeep = (how) => { if (host.isShut()) throw fault("SecurityError", `Failed to execute '${how}' on 'IDBFactory': access to the Indexed Database API is denied in this context.`); };
 class IDBFactory {
   constructor() { illegal(); }
   open(name, version = undefined) {
@@ -768,14 +770,14 @@ class IDBFactory {
     need(1, arguments.length, what);
     name = String(name);
     if (version !== undefined) { version = Math.trunc(+version); if (!(version >= 1 && version <= Number.MAX_SAFE_INTEGER)) throw new TypeError(`Failed to execute '${what}': The version provided must be greater than 0.`); }
-    const request = newRequest(null, null, IDBOpenDBRequest);
+    mayKeep("open"); const request = newRequest(null, null, IDBOpenDBRequest);
     inLine(name, (done) => openNow(name, version, request, done));
     return request;
   }
   deleteDatabase(name) {
     need(1, arguments.length, "deleteDatabase' on 'IDBFactory");
     name = String(name);
-    const request = newRequest(null, null, IDBOpenDBRequest);
+    mayKeep("deleteDatabase"); const request = newRequest(null, null, IDBOpenDBRequest);
     inLine(name, (done) => load(name, (data) => {
       const old = data?.version ?? 0;
       const gone = () => { databases.delete(name); if (host.keeps) host.ask("db.drop", { name }); answer(request, undefined); done(); fire(request, "success", { oldVersion: old, newVersion: null }, IDBVersionChangeEvent); };

@@ -53,11 +53,14 @@ pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u6
     let maker = cyclops.page.Maker { tab: outer, document: b.targets[i].tab.number, window, around, is_frame: true, is_worker: false, top }
     let tab = b.new_tab(b.targets[i].tab.context, .Some(maker))
     tab.name = name.clone()
+    if visit.cage is .Some(c) { tab.cage = c }
     tab.width = size.0
     tab.height = size.1
     // Frames in the document have its origin.
     for _ in 0..levels + 1 { tab.ancestors.push(b.targets[i].tab.origin()) }
     for origin in b.targets[i].tab.ancestors { tab.ancestors.push(origin.clone()) }
+    tab.above = [outer]
+    for k in b.targets[i].tab.above { tab.above.push(k) }
     if b.target(top) is .Some(t) { tab.top_host = b.targets[t].tab.host() }
     let id = tab.id
     let frame = q(page_name(id))
@@ -67,6 +70,19 @@ pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u6
     b.open(move tab, move visit)
     // For the debugger of the outer page the frame is now somebody else's.
     b.emit(outer, .Page, "Page.frameDetached", "{\"frameId\":${frame},\"reason\":\"swap\"}")
+}
+
+/// The page in tab `i` has reached out for the page around it. Both are of one origin, so it may; but
+/// for that it has to be in the same machine. The outer page opens it once more as a part of itself.
+/// Answers whether it does.
+pub fn Browser.come_near(mut b: Browser, i: u64, url: str) -> bool needs { cyclops.js.Engine } {
+    let .Some(m) = b.targets[i].tab.maker else { return false }
+    let .Some(outer) = b.target(m.tab) else { return false }
+    let origin = b.targets[i].tab.origin()
+    if !m.is_frame || b.targets[outer].tab.number != m.document || origin == "null" || origin != b.targets[outer].tab.origin() { return false }
+    let told = b.targets[outer].tab.vm.str_(url)
+    b.targets[outer].tab.vm.run_hook("comeNear", [.Number(m.window.to_f64()), told])
+    true
 }
 
 /// Closes the frames and workers of tab `id` that belong to a document it does not show any more.

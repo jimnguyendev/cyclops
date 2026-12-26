@@ -213,6 +213,7 @@ const X *v8__ScriptCompiler__Compile(const X *, X *, int, int);
 const X *v8__ScriptCompiler__CompileModule(X *, X *, int, int);
 const X *v8__Script__Run(const X *, const X *);
 const X *v8__Module__GetModuleRequests(const X *);
+int v8__Module__GetStatus(const X *);
 const X *v8__Module__GetModuleNamespace(const X *);
 Maybe v8__Module__InstantiateModule(const X *, const X *, const X *(*)(const X *, const X *, const X *, const X *), const X *(*)(const X *, const X *, const X *, const X *));
 const X *v8__Module__Evaluate(const X *, const X *);

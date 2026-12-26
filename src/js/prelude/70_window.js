@@ -28,7 +28,7 @@ const moveTo = (url, how, by = 0) => { info.url = url; host.setUrl(url); host.se
 const navigate = host.navigate = (url, options = {}) => {
   const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined);
   if (u === null) throw fault("SyntaxError", `Failed to set the 'href' property on 'Location': '${url}' is not a valid URL.`);
-  if (u.scheme === "javascript" || /^javascript:/i.test(String(url).trim())) { const code = decodeURIComponent(String(url).trim().slice(11)); host.setTimer(() => { (0, eval)(code); }, 0, false); return; }
+  if (u.scheme === "javascript" || /^javascript:/i.test(String(url).trim())) { if (!host.mayRun(document)) return; const code = decodeURIComponent(String(url).trim().slice(11)); host.setTimer(() => { (0, eval)(code); }, 0, false); return; }
   const to = host.writeUrl(u), from = info.url;
   if (!options.method && to !== from && to.includes("#") && to.split("#")[0] === from.split("#")[0]) { if (options.replace) entries[at].url = to; else push(null, to); moveTo(to, options.replace ? "replace" : "push"); host.setTimer(() => host.fire(window, "hashchange", { oldURL: from, newURL: to }, window.HashChangeEvent), 0, false); const t = u.fragment ? host.byId(document, decodeURIComponent(u.fragment)) : null; if (t !== null) host.scrollTo(t); return; }
   const { body, ...rest } = options;
@@ -45,14 +45,26 @@ defineProperty(Location.prototype, "hash", { get() { return new window.URL(info.
 platform(Location);
 const location = host.create(Location.prototype);
 defineProperty(window, "location", { get() { return location; }, set(v) { navigate(v); }, enumerable: true, configurable: false });
-getter({ origin: () => location.origin, isSecureContext: () => /^(blob:)?((https|file|about):|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:\/]|$))/.test(info.url), crossOriginIsolated: () => false, originAgentCluster: () => false });
+/** What the sandbox of a frame takes from the page in it, as bits: the browser has the same in `Cage`. With `bound` its windows are in the sandbox too. `FREE` gives: it may send the whole page elsewhere unasked. */
+const NOT = host.NOT = { origin: 1, scripts: 2, leaving: 4, windows: 8, forms: 16, downloads: 32, dialogs: 64, bound: 128 }; host.FREE = 256; host.cage = 0;
+/** What the page of a document may not do. */
+host.cageAt = (d) => d === document ? host.cage : host.infoOf(d).frame?.cage ?? host.cage;
+const isKept = (d, bit, what) => { if (!(host.cageAt(d) & bit)) return false; host.log("error", `Blocked ${what} because the frame is sandboxed and the permission for it is not set.`); return true; };
+/** A page in a sandbox has an address, but no origin. */
+host.ownOrigin = () => host.isSealed ? "null" : location.origin;
+/** Whether the page may keep nothing: it is in a sandbox, or its address is all there is of it. */
+host.isShut = () => host.isSealed || info.url.startsWith("data:");
+/** Whether an address is of the same origin as this page. */
+host.isOwn = (url) => !host.isSealed && host.sameOrigin(url, info.url);
+getter({ origin: () => host.ownOrigin(), isSecureContext: () => /^(blob:)?((https|file|about):|http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:\/]|$))/.test(info.url), crossOriginIsolated: () => false, originAgentCluster: () => false });
 
 const entries = [{ state: null, url: info.url }]; let at = 0;
 const push = (state, url) => { entries.splice(++at); entries.push({ state, url }); };
 const scrolling = { mode: "auto" };
 /** Whether the document can go by another address without being loaded again. */
-const canBecome = (to) => { const from = info.url, cut = (u) => u.split(from.startsWith("file:") ? /[?#]/ : "#")[0]; return /^https?:/.test(from) ? host.sameOrigin(to, from) : cut(to) === cut(from); };
-const changeState = function (state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !canBecome(host.writeUrl(u))) throw fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${location.origin}' and URL '${info.url}'.`); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); };
+const canBecome = host.canBecome = (to, from = info.url) => { const cut = (u) => u.split(from.startsWith("file:") ? /[?#]/ : "#")[0]; return /^https?:/.test(from) ? host.sameOrigin(to, from) : cut(to) === cut(from); };
+const noState = host.noState = (how, url, at) => fault("SecurityError", `Failed to execute '${how}State' on 'History': A history state object with URL '${url}' cannot be created in a document with origin '${window.origin}' and URL '${at}'.`);
+const changeState = function (state, url, how) { state = host.clone(state); let to = info.url; if (url !== undefined && url !== null && url !== "") { const u = host.parseUrl(String(url), host.parseUrl(document.baseURI) ?? undefined); if (u === null || !canBecome(host.writeUrl(u))) throw noState(how, url, info.url); to = host.writeUrl(u); } if (how === "push") push(state, to); else entries[at] = { state, url: to }; if (how === "push" || to !== info.url) moveTo(to, how); };
 class History {
   constructor() { throw new TypeError("Illegal constructor"); }
   get length() { return entries.length; } get state() { return entries[at].state; } get scrollRestoration() { return scrolling.mode; } set scrollRestoration(v) { if (v === "auto" || v === "manual") scrolling.mode = v; }
@@ -61,18 +73,35 @@ class History {
 }
 platform(History); own({ history: host.create(History.prototype) });
 host.setHook("go", (n) => { window.history.go(n); });
-host.followLink = (e, event) => { const target = attr(e, "target") ?? "", href = attr(e, "href"); if (href === null) return; if (has(e, "download")) { ask("download", { url: e.href, name: attr(e, "download") }); return; } if (/^(mailto|tel|sms|intent):/i.test(href)) return; if (target === "_blank" || event.ctrlKey || event.metaKey) { ask("open", { url: e.href, opener: false }); return; } const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined; if (frame) frame.src = e.href; else if (!event.isTrusted || !host.leaveTo(target, e.href)) navigate(e.href); };
+/** Where a link or a form of the document `d` leads, or a script there. In a frame that is the frame, and not the page around it. */
+const lead = host.lead = (d, target, url, options = {}) => {
+  const frame = d === document ? undefined : host.infoOf(d).frame, cage = host.cageAt(d), name = target.toLowerCase(), refuse = () => { host.log("error", `Unsafe attempt to initiate navigation from the frame with URL '${d.URL}' to '${url}'.`); };
+  if (!host.isLive(d) || /^javascript:/i.test(url) && !host.mayRun(d)) return;
+  if (name === "_blank") { if (!isKept(d, NOT.windows, `opening '${url}' in a new window`)) ask("open", { url, opener: false }); return; }
+  if (name === "_top" || name === "_parent") {
+    if (frame === undefined) { if (!host.leaveTo(target, url, options)) navigate(url, options); return; }
+    const outer = host.frameAround(frame); if (outer !== undefined && name === "_parent") { if (cage) refuse(); else host.goTo(outer, url, d, options); return; }
+    if (cage & NOT.leaving || cage && !(cage & host.FREE) && !host.isPressed()) refuse(); else lead(document, name === "_top" ? "_top" : "", url, options); return;
+  }
+  const known = target && !target.startsWith("_") ? (cage ? [d] : [d, document]).flatMap((x) => [...host.query(x, "iframe", true)]).find((f) => attr(f, "name") === target) : undefined;
+  if (known !== undefined) host.goTo(host.frameOf(known), url, d, options); else if (frame !== undefined) host.goTo(frame, url, d, options); else navigate(url, options);
+};
+host.followLink = (e, event) => {
+  const d = host.ownerOf(e); if (!has(e, "href") || /^(mailto|tel|sms|intent):/i.test(attr(e, "href"))) return;
+  if (has(e, "download")) { if (!isKept(d, NOT.downloads, `the download of '${e.href}'`)) ask("download", { url: e.href, name: attr(e, "download") }); return; }
+  lead(d, event.ctrlKey || event.metaKey ? "_blank" : attr(e, "target") ?? "", e.href);
+};
+host.maySubmit = (form) => !isKept(host.ownerOf(form), NOT.forms, `a form to '${form.action}'`);
 /** What a form sends its text in: the first encoding it names that there is, or that of the page. */
 const charsetOf = (form) => { for (const label of (attr(form, "accept-charset") ?? "").split(/\s+/)) { const name = label === "" ? undefined : host.encodingName(label); if (name !== undefined) return host.outputOf(name); } return host.outputOf(host.infoOf(host.ownerOf(form)).charset); };
 host.submitForm = (form, { method, action, target, encoding, data }) => {
   const charset = charsetOf(form), list = host.PAIRS.get(data).map(([k, v]) => [k, k.toLowerCase() === "_charset_" && host.isHidden(form, k) ? charset : v]), u = new window.URL(action), clean = (t) => t.replace(/\r\n?|\n/g, "\r\n"), plain = list.map(([k, v]) => [clean(k), clean(typeof v === "string" ? v : v.name)]), query = plain.map((p) => p.map((t) => host.formEncode(host.bytesAs(t, charset))).join("=")).join("&");
-  const frame = target && !target.startsWith("_") ? host.query(document, "iframe", true).find((f) => attr(f, "name") === target) : undefined;
-  if (method === "get") { u.search = query; if (frame) host.visitFrame(frame, u.href); else if (!host.leaveTo(target ?? "", u.href)) navigate(u.href); return; }
+  if (method === "get") { u.search = query; lead(host.ownerOf(form), target ?? "", u.href); return; }
   const [body, type] = encoding === "multipart/form-data" ? host.multipart(list, charset) : encoding === "text/plain" ? [host.bytesAs(plain.map(([k, v]) => `${k}=${v}\r\n`).join(""), charset), encoding] : [host.encode(query), encoding];
-  if (frame) host.visitFrame(frame, u.href, { method: "POST", type, body }); else if (!host.leaveTo(target ?? "", u.href, { method: "POST", type, body })) navigate(u.href, { method: "POST", type, body });
+  lead(host.ownerOf(form), /^_blank$/i.test(target ?? "") ? "" : target ?? "", u.href, { method: "POST", type, body }); // a new window gets no body
 };
 def(window, {
-  open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { if (!host.leaveTo(target, to)) navigate(to); return window; } if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
+  open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { lead(document, target, to); return window; } if (isKept(document, NOT.windows, `opening '${to}' in a new window`)) return null; if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
   alert(m = "") { host.dialog("alert", String(m)); }, confirm(m = "") { return host.dialog("confirm", String(m)); }, prompt(m = "", d = "") { return host.dialog("prompt", String(m), String(d)); },
   scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { host.scrollWindow(document, x, y); }, scrollBy(x, y) { host.scrollWindow(document, x, y, true); },
   requestIdleCallback(f, o = {}) { return host.setTimer(() => { const from = host.now(); f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (host.now() - from)) }); }, 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); }, captureEvents() {}, releaseEvents() {}, find() { return false; },
@@ -81,18 +110,18 @@ def(window, {
 /** Gives the window `to` a message from the window `from`: a frame may be either of the two. */
 const deliver = host.deliverTo = (to) => host.fromCaller((from, data, target = "/", transfer = undefined) => {
   if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
-  const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports, host.giftsIn(transfer)), origin = location.origin;
-  if (target !== "*" && target !== "/" && !host.sameOrigin(String(target), info.url)) return;
+  const ports = transfer === undefined ? [] : [...transfer].filter((p) => p instanceof window.MessagePort), v = host.clone(data, ports, host.giftsIn(transfer)), origin = host.ownOrigin();
+  if (target !== "*" && target !== "/" && !host.isOwn(String(target))) return;
   const source = host.windowSeen?.(from) ?? window; host.setTimer(() => host.fire(to, "message", { data: v, origin, source, ports }, window.MessageEvent), 0, false);
 }, "postMessage");
 /** Nobody is there to answer. The debugger is told, and may say in advance what the answer is. */
 const answers = []; host.answerDialog = (accept, text) => { answers.push({ accept, text }); }; host.setHook("dialogAnswer", host.answerDialog);
-host.dialog = (type, message, preset = "") => { const a = answers.shift(); ask("dialog", { type, message, defaultPrompt: preset, handled: a !== undefined }); if (type === "alert") return undefined; return type === "confirm" ? a?.accept ?? false : a?.accept ? a.text ?? preset : null; };
+host.dialog = (type, message, preset = "") => { if (isKept(document, NOT.dialogs, `${type}()`)) return type === "confirm" ? false : type === "prompt" ? null : undefined; const a = answers.shift(); ask("dialog", { type, message, defaultPrompt: preset, handled: a !== undefined }); if (type === "alert") return undefined; return type === "confirm" ? a?.accept ?? false : a?.accept ? a.text ?? preset : null; };
 
 // What the window looks like
 
 getter({ innerWidth: () => view.width, innerHeight: () => view.height, outerWidth: () => view.width, outerHeight: () => view.height, devicePixelRatio: () => view.scale, scrollX: () => host.scroll.x, scrollY: () => host.scroll.y, pageXOffset: () => host.scroll.x, pageYOffset: () => host.scroll.y, screenX: () => 0, screenY: () => 0, screenLeft: () => 0, screenTop: () => 0, length: () => host.query(document, "iframe", true).length });
-own({ name: "", status: "", closed: false, opener: null, external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, frameElement: null });
+own({ name: "", status: "", closed: false, opener: null, external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} } });
 class ScreenOrientation extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get type() { return view.width >= view.height ? "landscape-primary" : "portrait-primary"; } get angle() { return 0; } lock() { return Promise.reject(fault("NotSupportedError", "screen.orientation.lock() is not available on this device.")); } unlock() {} } host.handlers(ScreenOrientation.prototype, ["onchange"]); platform(ScreenOrientation);
 class Screen extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } get width() { return view.width; } get height() { return view.height; } get availWidth() { return view.width; } get availHeight() { return view.height; } get availLeft() { return 0; } get availTop() { return 0; } get colorDepth() { return 24; } get pixelDepth() { return 24; } get orientation() { return orientation; } get isExtended() { return false; } } platform(Screen);
 const orientation = host.create(ScreenOrientation.prototype); own({ screen: host.create(Screen.prototype) });
@@ -142,9 +171,9 @@ const runScript = (s, text, url, isAlone = false) => { const before = host.curre
 const source = (s) => childText(s), childText = (s) => host.childrenOf(s).filter((n) => { const k = host.kindOf(n); return k === 3 || k === 4; }).map(host.data).join("");
 /** Fetches a script. `then(file, url)`, with `null` for the file if it failed. Only the engine gets to read it. */
 const fetchScript = (s, then) => { const url = isHtml(s, "script") ? s.src : host.resolve(sourceOf(s)), known = sourceOf(s) === "" ? { error: "empty" } : host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : known.bytes, url)); return; } const cors = attr(s, "crossorigin"); host.loadFile(url, "Script", (error, head, file) => { if (error !== null) host.log("error", `Failed to load resource: ${error} ${url}`); if (head?.opaque) host.closedScripts.add(url); then(error !== null || !head.isGood ? null : file, head?.url || url); }, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", seal: true, charset: host.encodingName(attr(s, "charset") ?? "") ?? info.charset }); };
-const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } isOutside = ahead === undefined; runScript(s, text, url, true); isOutside = false; host.fire(s, "load", {}); };
-/** A script from elsewhere that nothing waits for may not write. */
-let isOutside = false;
+const finish = (s, text, url) => { if (text === null) { host.fire(s, "error", {}); return; } const d = host.ownerOf(s); if (!host.isLive(d)) return; const run = () => runScript(s, text, url, true); if (d === document && ahead === undefined) host.withoutWriting(d, run); else run(); host.fire(s, "load", {}); };
+/** A script from elsewhere that nothing waits for may not write into its page, and neither may a module. */
+let closed; host.withoutWriting = (d, run) => { const before = closed; closed = d; try { return run(); } finally { closed = before; } };
 let loadBlockers = 0, isParsed = false, isLoaded = false;
 const pendingLoad = host.holdLoad = (n) => { loadBlockers += n; if (loadBlockers === 0 && isParsed && !isLoaded) later(finishLoad); };
 const inOrder = []; // scripts a page added with `async = false` wait for each other
@@ -154,16 +183,15 @@ const startScript = (s) => {
   const d = host.ownerOf(s); if (!host.mayRun(d)) return;
   const kind = kindOf(s); if (!hasSource(s) && childText(s) === "") return; host.started.set(s, true);
   if (kind === "data" || (kind === "classic" && has(s, "nomodule"))) return;
-  if (d !== document && kind !== "classic") { host.log("warning", "Module scripts do not run in a frame that the page around it can reach into."); return; }
-  if (kind === "module" || kind === "importmap") { if (kind === "importmap") host.importMap(childText(s)); else runModule(s); return; }
+  if (kind === "module" || kind === "importmap") { if (kind === "importmap") host.importMap(childText(s), d); else runModule(s); return; }
   if (!hasSource(s)) { runScript(s, childText(s), info.url); return; }
   pendingLoad(1);
   if (host.forcedAsync.get(s) === false && !has(s, "async")) { const item = { s, ready: false }; inOrder.push(item); fetchScript(s, (text, url) => { Object.assign(item, { ready: true, text, url }); drainOrder(); }); }
   else fetchScript(s, (text, url) => { finish(s, text, url); pendingLoad(-1); });
 };
-host.scripts = { kindOf, hasSource, childText, fetchScript, finish, runScript };
+host.scripts = { kindOf, hasSource, childText, fetchScript, finish, runScript, runModule: (...a) => runModule(...a) };
 /** A module script, with `done` for the one after it. The page is loaded when it has run. */
-const runModule = (s, done) => { pendingLoad(1); host.runModuleScript(s, hasSource(s) ? null : childText(s), (error) => { if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else host.report(error.reason); } else if (hasSource(s)) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, (error) => host.report(error.reason)); };
+const runModule = (s, done) => { const tell = (error) => host.reportIn(host.ownerOf(s) === document ? undefined : host.worldIn(host.ownerOf(s)), error.reason); pendingLoad(1); host.runModuleScript(s, hasSource(s) ? null : childText(s), (error) => { if (!host.isLive(host.ownerOf(s))) { done?.(); pendingLoad(-1); return; } if (error !== undefined) { if (error.isLoad) { host.log("error", String(error.reason)); host.fire(s, "error", {}); } else tell(error); } else if (hasSource(s)) host.fire(s, "load", {}); done?.(); pendingLoad(-1); }, tell); };
 /** Style sheets of the page that are on their way. A script waits for those before it. */
 const coming = new Set(); let onStyled, isStarted = false;
 const isUnstyled = () => { for (const e of coming) if (host.isConnected(e)) return true; return false; };
@@ -231,9 +259,9 @@ host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
 host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
+  if (closed === doc && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
   if (doc !== document) { writeFrame(doc, text); return; }
   if (ahead === undefined) {
-    if (isOutside && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
     if (info.ready === "complete") host.openDocument(doc);
     if (WRITING.has(doc)) { host.writeLater(text, false); takeMore(); return; }
   }
@@ -445,6 +473,7 @@ const sort = (scripts) => {
   const blocking = [];
   for (const s of inTurn(scripts)) {
     if (host.started.has(s)) continue;
+    if (host.isMute) { host.started.set(s, true); continue; }
     const kind = kindOf(s); if (kind === "importmap") { host.started.set(s, true); host.importMap(childText(s)); continue; }
     if (kind === "data" || (kind === "classic" && has(s, "nomodule") && !host.noModules)) { host.started.set(s, true); continue; }
     if (kind === "module") { host.started.set(s, true); if (has(s, "async")) { runModule(s); continue; } host.prepareModule(s); deferred.push(s); continue; }
@@ -485,7 +514,7 @@ const takeMore = () => {
 /** Who the browser is, and who a client wants it to be. */
 const introduce = (c) => { Object.assign(agent, USUAL, { userAgent: c.userAgent }, c.agent); };
 host.setHook("agent", (json) => introduce(JSON.parse(json)));
-host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.charset) info.charset = c.charset; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } own({ postMessage: deliver(window) }); /* not in the image: a function of V8 that holds one would hold another window there */ for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
+host.setHook("start", (json) => { const c = JSON.parse(json); host.keeps = !!c.keeps; host.cage = c.cage ?? 0; host.isSealed = !!(host.cage & NOT.origin); host.isMute = !!(host.cage & NOT.scripts); if (c.base) info.base = c.base; introduce(c); if (c.view) Object.assign(view, c.view); info.referrer = c.referrer ?? ""; if (c.contentType) info.type = c.contentType; if (c.charset) info.charset = c.charset; if (c.local) host.fillStorage("local", c.local); if (c.session) host.fillStorage("session", c.session); if (c.name) window.name = c.name; if (c.worker) { host.beWorker(c.worker); return; } own({ postMessage: deliver(window) }); /* not in the image: a function of V8 that holds one would hold another window there */ for (const k of ["window", "document", "top"]) defineProperty(window, k, { configurable: false }); host.join(c); });
 host.setHook("run", start);
 /** The page is about to be left for another one. */
 host.setHook("leave", () => { const e = new window.BeforeUnloadEvent("beforeunload", { cancelable: true }); host.dispatch(window, host.trust(e)); host.fire(window, "pagehide", { persisted: false }, window.PageTransitionEvent); host.fire(document, "visibilitychange", { bubbles: true }); host.fire(window, "unload", {}); });

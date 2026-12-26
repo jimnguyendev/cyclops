@@ -14,7 +14,9 @@ const path = (e) => { const out = []; for (let n = e; n !== null && n !== undefi
 const reach = (e) => { const all = path(e), i = all.findIndex((x) => raised.includes(x)); return i < 0 ? all : all.slice(0, i + 1); };
 
 host.setHovered = (e) => setMood("hover", reach(e)); host.setActive = (e) => setMood("active", reach(e));
-let isByKey = true; host.onPress = (isKey) => { isByKey = isKey; };
+let isByKey = true, pressed = -Infinity; host.onPress = (isKey) => { isByKey = isKey; pressed = host.now(); };
+/** Whether the user has just pressed something here. For some seconds a page may do more then. */
+host.isPressed = () => host.now() - pressed < 5000;
 const isField = (e) => isHtml(e, "textarea", "select") || isHtml(e, "input") && !/^(checkbox|radio|button|submit|reset|image|file|color|range)$/.test(e.type) || has(e, "contenteditable");
 host.onFocusMoved = (e) => { const all = reach(e), own = all.filter((x) => x === e || host.SHADOW.has(x) && host.isInside(e, host.SHADOW.get(x))); setMood("focus", own); setMood("focus-within", all); setMood("focus-visible", e !== null && (isByKey || isField(e)) ? own : []); };
 host.setTarget = (url) => { const at = url.indexOf("#"), id = at < 0 ? "" : url.slice(at + 1); let e = null; if (id !== "") { e = host.byId(document, id); if (e === null) try { e = host.byId(document, decodeURIComponent(id)); } catch {} } setMood("target", e === null ? [] : [e]); };

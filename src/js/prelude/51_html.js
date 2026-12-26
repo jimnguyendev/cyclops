@@ -385,7 +385,7 @@ const formProto = new Proxy(create(HTMLFormElement.prototype), { get(t, k, form)
 /** A form as a handler sees it: the names of its fields count. */
 host.withFields = (form) => new Proxy(form, { has: (t, k) => k in t || typeof k === "string" && elementsOf(t).namedItem(k) !== null, get(t, k) { const v = t[k]; return typeof v === "function" ? v.bind(t) : v; }, set(t, k, v) { t[k] = v; return true; } });
 const resetControl = (e) => { if (isHtml(e, "input", "textarea")) { host.forget(e, [VALUE, CHECKED, CARET, FILES, TYPED, MIXED]); } else if (isHtml(e, "select")) { host.forget(e, [LAST]); for (const o of optionsOf(e)) host.forget(o, [SELECTED]); } };
-const trySubmit = (form, button) => { if (!host.isConnected(form)) return; if (!has(form, "novalidate") && !(button && has(button, "formnovalidate")) && !form.checkValidity()) return; if (host.fire(form, "submit", { bubbles: true, cancelable: true, submitter: button }, window.SubmitEvent)) send(form, button); };
+const trySubmit = (form, button) => { if (!host.isConnected(form) || !host.maySubmit(form)) return; if (!has(form, "novalidate") && !(button && has(button, "formnovalidate")) && !form.checkValidity()) return; if (host.fire(form, "submit", { bubbles: true, cancelable: true, submitter: button }, window.SubmitEvent)) send(form, button); };
 /** What custom elements have said is their value, and whether any has. */
 const GIVEN = field(); let isAnyGiven = false;
 const senders = (form) => { const all = listed(form, form); if (!isAnyGiven) return all; const known = new Set(all); return host.query(host.rootOf(form), "*", true).filter((e) => known.has(e) || GIVEN.has(e) && formOf(e) === form); };
@@ -409,6 +409,7 @@ host.isHidden = (form, name) => listed(form, form).some((e) => attr(e, "name") =
 const send = (form, button) => {
   const own = (a) => button !== null && has(button, "form" + a) ? button : form, method = own("method") === form ? form.method : button.formMethod || "get";
   if (method === "dialog") { above(form, (p) => isHtml(p, "dialog"))?.close(button?.value); return; }
+  if (!host.maySubmit(form)) return;
   const data = new window.FormData(form, button), action = button !== null && attr(button, "formaction") ? button.formAction : form.action, target = (own("target") === form ? form.target : button.formTarget) || "";
   host.submitForm(form, { method, action, target, encoding: own("enctype") === form ? form.enctype : button.formEnctype || ENCODINGS[0], data });
 };

@@ -263,7 +263,7 @@ def(window, { fetch(input, init = undefined) {
           const closed = about.opaque ? "opaque" : a.redirect === "manual" && about.status === 0 ? "opaqueredirect" : null;
           if (closed !== null) { answer = host.create(Response.prototype); RESPONSE.set(answer, { status: 0, statusText: "", url: closed === "opaque" ? "" : a.url, redirected: false, type: closed, headers: headersWith([], "immutable") }); setBody(answer, null, null); yes(answer); return; }
           const empty = NULL_BODY.has(about.status) || a.method === "HEAD";
-          answer = host.create(Response.prototype); RESPONSE.set(answer, { status: about.status, statusText: about.statusText ?? "", url: about.url, redirected: !!about.redirected, type: sameOrigin(about.url, document.URL) ? "basic" : "cors", headers: headersWith(about.headers.filter((h) => !/^set-cookie2?$/i.test(h[0])), "immutable") });
+          answer = host.create(Response.prototype); RESPONSE.set(answer, { status: about.status, statusText: about.statusText ?? "", url: about.url, redirected: !!about.redirected, type: host.isOwn(about.url) ? "basic" : "cors", headers: headersWith(about.headers.filter((h) => !/^set-cookie2?$/i.test(h[0])), "immutable") });
           const s = empty ? null : new ReadableStream({ start(k) { c = k; }, cancel() { off(); } }, { highWaterMark: Infinity }); setBody(answer, s, null); yes(answer); return;
         }
         if (bytes !== undefined && bytes.length) try { c?.enqueue(bytes); } catch {}
@@ -369,7 +369,7 @@ class Storage {
 platform(Storage);
 const storageOf = (name) => { const s = host.create(Storage.prototype), a = { name, map: new Map(), size: 0 }; AREA.set(s, a); const p = new Proxy(s, { get: (t, k) => typeof k === "string" && !(k in t) ? a.map.get(k) : Reflect.get(t, k, t), set: (t, k, v) => { if (typeof k === "symbol") return Reflect.set(t, k, v); s.setItem(k, v); return true; }, has: (t, k) => k in t || a.map.has(k), deleteProperty: (t, k) => { if (typeof k === "string") s.removeItem(k); return true; }, ownKeys: () => [...a.map.keys()], getOwnPropertyDescriptor: (t, k) => a.map.has(k) ? { value: a.map.get(k), writable: true, enumerable: true, configurable: true } : undefined, defineProperty: (t, k, d) => { s.setItem(k, d.value); return true; } }); AREA.set(p, a); return [p, a]; };
 const [localStorage, localArea] = storageOf("local"), [sessionStorage, sessionArea] = storageOf("session");
-const canStore = () => { if (/^(data|about):/.test(document.URL)) throw fault("SecurityError", "Failed to read the 'localStorage' property from 'Window': Access is denied for this document."); };
+const canStore = () => { if (host.isSealed || /^(data|about):/.test(document.URL)) throw fault("SecurityError", "Failed to read the 'localStorage' property from 'Window': Access is denied for this document."); };
 defineProperty(window, "localStorage", { get() { canStore(); return localStorage; }, enumerable: true, configurable: true }); defineProperty(window, "sessionStorage", { get() { canStore(); return sessionStorage; }, enumerable: true, configurable: true });
 host.fillStorage = (area, pairs) => { const a = area === "local" ? localArea : sessionArea; a.map = new Map(pairs); a.size = pairs.reduce((n, p) => n + p[0].length + p[1].length, 0); };
 /** Another tab of the same origin wrote to localStorage. */

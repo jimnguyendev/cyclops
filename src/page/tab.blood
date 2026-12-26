@@ -25,6 +25,27 @@ pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll, std.sys.F
     drawer.close()
 }
 
+/// What the `sandbox` of a frame takes from the page in it, as bits. They are named in `70_window.js`.
+@derive(Copy)
+pub struct Cage { pub bits: u64 = 0 }
+
+/// It has no origin, so it is a stranger to all pages, those of its own site too.
+pub fn Cage.is_sealed(c: Cage) -> bool { c.bits & 1 != 0 }
+/// It may not send the pages around it elsewhere.
+priv fn Cage.is_held(c: Cage) -> bool { c.bits & 4 != 0 }
+priv fn Cage.has_no_windows(c: Cage) -> bool { c.bits & 8 != 0 }
+/// What a window is in that is opened from here.
+pub fn Cage.for_window(c: Cage) -> Cage { if c.bits & 128 != 0 { c } else { Cage {} } }
+/// It may send the whole page elsewhere without waiting for the user to press something.
+const FREE: u64 = 256
+
+/// What a frame of this page is in: what is in a cage inside another one obeys both. Nobody can give
+/// away a right that is not theirs.
+pub fn Tab.cage_for(tab: Tab, c: Cage) -> Cage {
+    let is_home = tab.ancestors.is_empty() || !tab.cage.is_sealed() && tab.origin() != "null" && tab.ancestors[tab.ancestors.len() - 1] == tab.origin()
+    Cage { bits: (if is_home { c.bits } else { c.bits & (FREE - 1) }) | tab.cage.bits }
+}
+
 /// Where to go, and how.
 pub struct Visit {
     pub url: str
@@ -42,6 +63,10 @@ pub struct Visit {
     pub is_given: bool = false
     /// Everything of the page comes from the network, whatever has been kept.
     pub is_fresh: bool = false
+    /// What the frame allows from this page on, if it is the frame that sends it.
+    pub cage: Option<Cage> = .None
+    /// Where addresses start from in a page that has none itself.
+    pub base: str = ""
 }
 
 /// The page that has made a tab, as a frame or as a window.
@@ -73,7 +98,8 @@ priv struct Rest { key: u64, content_type: str, size: u64, read_at: u64 }
 /// A page that takes longer than this is shown as far as it is here, and read on as often.
 priv const PATIENT_NS: u64 = 50_000_000
 
-pub struct Stop { pub id: u64, pub url: str, pub title: str, pub number: u64 }
+/// A step in the history. `from` says who led there, as in a `Visit`.
+pub struct Stop { pub id: u64, pub url: str, pub from: str, pub title: str, pub number: u64 }
 
 /// A request that waits for the debugger's decision.
 pub struct Held { pub id: str, pub request: cyclops.net.Request, pub kind: str }
@@ -95,6 +121,9 @@ pub struct Tab {
     /// For a frame: its name, the origins around it from the inside out, its size, and the host of the outermost page.
     pub name: str = ""
     pub ancestors: Vec<str> = []
+    /// The tabs that the frame is in, from the one around it to the outermost.
+    pub above: Vec<u64> = []
+    pub cage: Cage = Cage {}
     pub width: u64 = 0
     pub height: u64 = 0
     pub top_host: str = ""
@@ -184,6 +213,8 @@ pub enum Notice {
     /// `window` is the frame it comes from, or 0.
     Binding { name: str, payload: str, window: u64 }
     /// Something has become of a frame that is a part of the page.
+    /// The page wants to be a part of the one around it, see `Browser.come_near`.
+    ComeNear { url: str, key: u64 }
     FrameSeen { what: str, window: u64, parent: u64, name: str, url: str }
     Sent { id: str, number: u64, url: str, method: str, headers: Vec<(str, str)>, body: Vec<u8>, kind: str, before: Option<Before> }
     Got { id: str, number: u64, url: str, status: u64, reason: str, headers: Vec<(str, str)>, kind: str, is_kept: bool, protocol: str }
@@ -205,7 +236,7 @@ pub enum Notice {
     Open { url: str, window: u64, has_opener: bool }
     /// The page wants another page in one of its windows, a frame for the most part.
     /// `levels` says how many frames there are around it in the document, and `around` is the innermost.
-    Frame { window: u64, around: u64, levels: u64, name: str, size: (u64, u64), visit: Visit }
+    Frame { window: u64, around: u64, levels: u64, name: str, size: (u64, u64), visit: Visit, cage: Cage }
     /// The page wants a worker to run what the visit brings.
     Worker { window: u64, visit: Visit }
     WindowGone(u64)
@@ -249,7 +280,7 @@ priv const BLANK: str = "<html><head></head><body></body></html>"
 pub fn Tab.new(id: u64, context: u64) -> Tab needs { std.sys.Clock, cyclops.js.Engine } {
     let tab = Tab { id, context, vm: cyclops.js.Vm.new(cyclops.html.parse(BLANK), "about:blank", [], 0.0, true), is_bare: true }
     tab.started = std.sys.Clock.now()
-    tab.history.push(Stop { id: 1, url: "about:blank", title: "", number: 1 })
+    tab.history.push(Stop { id: 1, url: "about:blank", from: "", title: "", number: 1 })
     tab
 }
 
@@ -291,7 +322,7 @@ pub fn Tab.name_of(tab: Tab, key: u64) -> str {
 
 pub fn Tab.loader(tab: Tab, number: u64) -> str { "LOADER${tab.id}.${number}" }
 
-pub fn Tab.origin(tab: Tab) -> str { origin_of(tab.url) }
+pub fn Tab.origin(tab: Tab) -> str { if tab.cage.is_sealed() { "null" } else { origin_of(tab.url) } }
 
 pub fn origin_of(url: str) -> str {
     // A blob belongs to the page that has made it.
@@ -358,8 +389,9 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
     let asker = if visit.from.is_empty() { visit.referrer.clone() } else { visit.from.clone() }
     if visit.method != "GET" && !asker.is_empty() { headers.push(("Origin", origin_of(asker))) }
     // In a frame the page around it counts, in the tab itself whoever leads there.
-    let site = if tab.top_host.is_empty() && !visit.from.is_empty() { party_of(visit.from) } else { tab.top_host.clone() }
-    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site, is_visit: tab.top_host.is_empty(), asker: origin_of(asker) }
+    let own = party_of(visit.from)
+    let site = if tab.top_host.is_empty() && !visit.from.is_empty() { own.clone() } else { tab.top_host.clone() }
+    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site, is_abroad: !visit.from.is_empty() && tab.is_abroad(own), is_visit: tab.top_host.is_empty(), asker: origin_of(asker) }
     tab.send(mut shared, move request, "Document")
     number
 }
@@ -419,6 +451,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     }
     tab.vm = machine(move page, arrival.url, if tab.is_frame() || tab.is_worker() { FRAME_MEMORY } else { cyclops.js.PAGE_MEMORY })
     tab.url = arrival.url.clone()
+    if arrival.visit.cage is .Some(c) { tab.cage = c }
     if !arrival.is_done { tab.vm.reader = .Some(move reader) } else if !is_xml && !tab.is_worker() { tab.vm.source = source.clone() }
     if !tab.is_cache_off { tab.vm.keep_code("${tab.context} ${tab.site()}", tab.context, tab.context == 0 && shared.net.has_cache()) }
     if shared.ends != 0 { tab.vm.limit_time(std.num.min(cyclops.js.PATIENCE_MS, (shared.ends - std.num.min(shared.ends, std.sys.Clock.now())) / 1_000_000 + 40)) }
@@ -441,7 +474,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
             tab.history[tab.place].number = tab.number
             tab.history[tab.place].url = tab.url.clone()
         },
-        .None => tab.add_stop(arrival.visit.replaces || (tab.history.len() == 1 && tab.history[0].url == "about:blank")),
+        .None => tab.add_stop(arrival.visit.from, arrival.visit.replaces || (tab.history.len() == 1 && tab.history[0].url == "about:blank")),
     }
     if tab.is_watched {
         tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
@@ -454,7 +487,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     let local = pairs_json(shared.net.commons.with_mutex { mut c => c.stores[c.store(context, origin)].pairs.clone() })
     let session = "[]"
     for s in tab.session { if s.0 == origin { session = pairs_json(s.1) } }
-    tab.hook("start", ["{${tab.who()},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"charset\":\"${charset}\",\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},${tab.surroundings()}}"])
+    tab.hook("start", ["{${tab.who()},\"view\":${tab.view},\"referrer\":${cyclops.js.quote(referrer)},\"contentType\":${cyclops.js.quote(mime)},\"charset\":\"${charset}\",\"local\":${local},\"session\":${session},\"keeps\":${origin != "null"},\"cage\":${tab.cage.bits},\"base\":${cyclops.js.quote(arrival.visit.base)},${tab.surroundings()}}"])
     if tab.is_worker() { return tab.work(move arrival.body) }
     if is_xml { tab.hook("xml", [source]) }
     tab.show_cookies(shared)
@@ -549,7 +582,7 @@ priv fn Tab.surroundings(tab: Tab) -> str {
     if m.is_worker { return "\"worker\":${m.tab}" }
     if !m.is_frame { return "\"opener\":${m.tab}" }
     let origins: Vec<str> = [cyclops.js.quote(o) for o in tab.ancestors]
-    "\"parent\":${m.tab},\"isInner\":${m.around != 0},\"top\":${m.top},\"name\":${cyclops.js.quote(tab.name)},\"ancestors\":[${std.text.join(origins, ",")}],\"width\":${tab.width},\"height\":${tab.height}"
+    "\"parent\":${m.tab},\"isInner\":${m.around != 0},\"top\":${m.top},\"name\":${cyclops.js.quote(tab.name)},\"above\":[${std.text.join(["$k" for k in tab.above], ",")}],\"ancestors\":[${std.text.join(origins, ",")}],\"width\":${tab.width},\"height\":${tab.height}"
 }
 
 pub fn Tab.is_frame(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_frame } else { false } }
@@ -590,10 +623,10 @@ pub fn frame_name(id: u64) -> str {
     out
 }
 
-priv fn Tab.add_stop(mut tab: Tab, replaces: bool) {
+priv fn Tab.add_stop(mut tab: Tab, from: str, replaces: bool) {
     let id: u64 = 1
     for s in tab.history { if s.id >= id { id = s.id + 1 } }
-    let stop = Stop { id, url: tab.url.clone(), title: "", number: tab.number }
+    let stop = Stop { id, url: tab.url.clone(), from: from.clone(), title: "", number: tab.number }
     if replaces {
         tab.history[tab.place] = stop
         return
@@ -613,7 +646,7 @@ pub fn Tab.go(mut tab: Tab, mut shared: Shared, to: u64) -> bool
         tab.vm.run_hook("go", [.Number(by.to_f64())])
         return true
     }
-    let _ = tab.visit(mut shared, Visit { url: tab.history[to].url.clone(), step: .Some(to) })
+    let _ = tab.visit(mut shared, Visit { url: tab.history[to].url.clone(), from: tab.history[to].from.clone(), step: .Some(to) })
     true
 }
 
@@ -725,11 +758,13 @@ priv fn Tab.answer_with(mut tab: Tab, key: u64, what: str, json: str, buffer: cy
 
 /// Gives the page its copy of the cookies it may see.
 pub fn Tab.show_cookies(mut tab: Tab, shared: Shared) needs { std.sys.Clock, cyclops.js.Engine } {
+    if tab.cage.is_sealed() { return }
     let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(tab.url)
     let .Ok(url) = parsed else { return }
     let context = tab.context
+    let is_abroad = tab.is_abroad(tab.host())
     let now_ms = cyclops.net.wall_ms()
-    let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, .Same, true)) }
+    let (changes, text) = shared.net.commons.with_mutex { mut c => (c.jars[context].changes, c.jars[context].header(url, now_ms, if is_abroad { .Other } else { .Same }, true)) }
     tab.cookies_seen = changes
     // Scripts in a worker cannot see cookies.
     if tab.is_worker() { return }
@@ -802,7 +837,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             if !protocols.is_empty() { headers.push(("Sec-WebSocket-Protocol", protocols)) }
             tab.dress(mut headers)
             tab.tell(.SocketCreated { id: tab.name_of(key), url })
-            shared.net.start(cyclops.net.Request { owner: tab.id, id: key, url: address, headers, is_socket: true, jar: tab.context, site: tab.site() })
+            shared.net.start(cyclops.net.Request { owner: tab.id, id: key, url: address, headers, is_socket: true, jar: tab.context, site: tab.site(), is_abroad: tab.is_abroad(tab.host()) })
         },
         "ws.send" => {
             let to = key_of(tab.number, number(about, "id"))
@@ -844,7 +879,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             if !is_same_document(tab.url, url) { return }
             tab.url = url
             match text(about, "how") {
-                "push" => tab.add_stop(false),
+                "push" => tab.add_stop(tab.history[tab.place].from.clone(), false),
                 "go" => {
                     let to = tab.place.to_i64() + (try { about.i64_or("by", 0)? } catch { _ => 0 })
                     if to >= 0 && to.to_u64() < tab.history.len() { tab.place = to.to_u64() }
@@ -858,16 +893,17 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             let to = tab.place.to_i64() + (try { about.i64_or("by", 0)? } catch { _ => 0 })
             if to >= 0 { let _ = tab.go(mut shared, to.to_u64()) }
         },
-        "open" => if tab.may_go(text(about, "url")) { tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }) },
-        "frame" => tab.notices.push(.Frame { window: number(about, "window"), around: number(about, "around"), levels: number(about, "levels"), name: text(about, "name"), size: (std.num.min(number(about, "width"), WIDEST), std.num.min(number(about, "height"), WIDEST)), visit: tab.visit_of(about, r) }),
+        "open" => if !tab.cage.has_no_windows() && tab.may_go(text(about, "url")) { tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }) },
+        "frame" => tab.notices.push(.Frame { window: number(about, "window"), around: number(about, "around"), levels: number(about, "levels"), name: text(about, "name"), size: (std.num.min(number(about, "width"), WIDEST), std.num.min(number(about, "height"), WIDEST)), visit: tab.visit_of(about, r), cage: Cage { bits: number(about, "cage") } }),
         "worker" => {
             let url = text(about, "url")
             if tab.speaks_for(url) || url.starts_with("data:") { tab.notices.push(.Worker { window: number(about, "window"), visit: Visit { url, is_given: true, body: r.body.clone(), content_type: "text/javascript" } }) }
         },
         "broadcast" => tab.notices.push(.Broadcast { json: r.text.clone(), body: r.body.clone() }),
         "frameSeen" => tab.notices.push(.FrameSeen { what: text(about, "what"), window: number(about, "window"), parent: number(about, "parent"), name: text(about, "name"), url: text(about, "url") }),
+        "comeNear" => tab.notices.push(.ComeNear { url: text(about, "url"), key }),
         "frameGone" => tab.notices.push(.WindowGone(number(about, "window"))),
-        "visitAround" => if tab.may_go(text(about, "url")) { tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: tab.visit_of(about, r) }) },
+        "visitAround" => if !tab.cage.is_held() && tab.may_go(text(about, "url")) { tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: tab.visit_of(about, r) }) },
         "post" => {
             let to = number(about, "window")
             tab.notices.push(.Post { document: tab.number, window: if to == 0 { .None } else { .Some(to) }, tab: number(about, "tab"), target: text(about, "target"), json: r.text.clone(), body: std.mem.take(mut r.body) })
@@ -887,7 +923,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             let context = tab.context
             let now_ms = cyclops.net.wall_ms()
             let line = text(about, "text")
-            if parsed is .Ok(url) { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
+            if parsed is .Ok(url) && !tab.cage.is_sealed() { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
         },
         "storage" => tab.store(mut shared, about),
         "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
@@ -928,9 +964,21 @@ fn host_of(url: str) -> str { try { cyclops.url.parse(url)?.host } catch { _ => 
 
 /// The site whose cookies count. Inside a page of another site it is that one.
 fn Tab.site(tab: Tab) -> str {
+    if tab.cage.is_sealed() { return "null" }
     let own = tab.host()
     if tab.top_host.is_empty() || cyclops.net.site_of(own) == cyclops.net.site_of(tab.top_host) { own } else { tab.top_host.clone() }
 }
+
+/// Whether somebody of `host` who asks for something from here is not at home: the page or one that it
+/// stands in is of another site. Cookies meant for their own site only stay behind then, whatever is asked for.
+fn Tab.is_abroad(tab: Tab, host: str) -> bool {
+    if tab.top_host.is_empty() { return tab.cage.is_sealed() }
+    let home = cyclops.net.site_of(tab.top_host)
+    tab.cage.is_sealed() || cyclops.net.site_of(host) != home || tab.ancestors.any({ o => cyclops.net.site_of(party_of(o)) != home })
+}
+
+/// How others see the page when it sends them somewhere.
+pub fn Tab.sender(tab: Tab) -> str { if tab.cage.is_sealed() { "null" } else { tab.url.clone() } }
 
 /// Adds what the debugger wants on every request.
 priv fn Tab.dress(tab: Tab, mut headers: Vec<(str, str)>) {
@@ -1319,6 +1367,7 @@ priv fn Tab.watch_quiet(mut tab: Tab, shared: Shared) {
 
 priv fn Tab.store(mut tab: Tab, mut shared: Shared, about: std.json.Cursor) needs { std.sys.Fs } {
     let origin = tab.origin()
+    if origin == "null" { return }
     let name = maybe(about, "key")
     let value = maybe(about, "value")
     if text(about, "area") == "session" {

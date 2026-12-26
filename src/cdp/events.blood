@@ -243,15 +243,22 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             if b.is_single { return }
             let maker = cyclops.page.Maker { tab, document: b.targets[i].tab.number, window, is_frame: false, is_worker: false, top: tab }
             let made = b.new_tab(b.targets[i].tab.context, if has_opener { .Some(maker) } else { .None })
-            b.open(move made, cyclops.page.Visit { referrer: if has_opener { b.targets[i].tab.referrer_to(url) } else { "" }, from: b.targets[i].tab.url.clone(), url })
+            made.cage = b.targets[i].tab.cage.for_window()
+            b.open(move made, cyclops.page.Visit { referrer: if has_opener { b.targets[i].tab.referrer_to(url) } else { "" }, from: b.targets[i].tab.sender(), url })
         },
         .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
-        .Frame { window, around, levels, name, size, visit } => b.show_in(i, window, name, size, move visit, around, levels),
+        .Frame { window, around, levels, name, size, visit, cage } => {
+            // A window that was opened from here has got its own already.
+            let is_window = if b.window(i, window) is .Some(k) { !b.targets[k].tab.is_frame() } else { false }
+            if !is_window { visit.cage = .Some(b.targets[i].tab.cage_for(cage)) }
+            b.show_in(i, window, name, size, move visit, around, levels)
+        },
         .Worker { window, visit } => b.hire(i, window, move visit),
         .Broadcast { json, body } => {
             let origin = b.targets[i].tab.origin()
             if origin != "null" { b.share(i, origin, .Broadcast { json, body }) }
         },
+        .ComeNear { url, key } => if !b.come_near(i, url) { b.targets[i].tab.answer(key, "fail", "{}", .None) },
         .WindowGone(window) => {
             let document = b.targets[i].tab.number
             b.dismiss([m for m in b.hired if m.tab == tab && m.document == document && m.window == window])
@@ -259,7 +266,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
         },
         .Around { is_top, visit } => {
             let .Some(m) = b.targets[i].tab.maker else { return }
-            if m.is_frame && b.target(if is_top { m.top } else { m.tab }) is .Some(k) && !visit.url.starts_with("file:") { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
+            if !m.is_worker && b.target(if is_top && m.is_frame { m.top } else { m.tab }) is .Some(k) && !visit.url.starts_with("file:") { let _ = b.targets[k].tab.visit(mut b.shared, visit) }
         },
         .Post { document, window, tab: to, target, json, body } => b.mail.push_back(Letter { from: tab, document, window, tab: to, target, json, body }),
         .Look { window, key, how } => match b.window(i, window) {

@@ -133,8 +133,13 @@ static void parses(Page *p, const X *info) {
 
 /* Modules: finding and fetching them is up to 65_modules.js. Here they have numbers. */
 
+static void drop_one(Module *m) {
+  if (m->module) v8__Global__Reset(m->module);
+  if (m->value) v8__Global__Reset(m->value);
+  free(m->needs); *m = (Module){0};
+}
 void forget_modules(Page *p) {
-  for (uint32_t i = 0; i < p->modules_len; i++) { v8__Global__Reset(p->modules[i].module); if (p->modules[i].value) v8__Global__Reset(p->modules[i].value); free(p->modules[i].needs); }
+  for (uint32_t i = 0; i < p->modules_len; i++) drop_one(&p->modules[i]);
   free(p->modules);
   if (p->import_) v8__Global__Reset(p->import_);
   if (p->meta) v8__Global__Reset(p->meta);
@@ -147,7 +152,7 @@ static uint32_t add_module(Page *p, const X *module, int count) {
 static Module *module_at(Page *p, const X *info) {
   const X *n = v8__FunctionCallbackInfo__Get(info, 0);
   double i = v8__Value__IsNumber(n) ? v8__Number__Value(n) : -1;
-  if (i >= 0 && i < p->modules_len) return &p->modules[(uint32_t)i];
+  if (i >= 0 && i < p->modules_len && p->modules[(uint32_t)i].module) return &p->modules[(uint32_t)i];
   fail_with(p->isolate, "There is no such module");
   return 0;
 }
@@ -175,7 +180,7 @@ static void read_module(Page *p, const X *info) {
 static const X *say_value(const X *context, const X *module) {
   Page *p = page_of(v8__Isolate__GetCurrent());
   const X *made;
-  for (uint32_t i = 0; i < p->modules_len; i++) if (v8__Data__EQ(p->modules[i].module, module)) v8__Module__SetSyntheticModuleExport(module, p->isolate, text_of(p, "default", 7), p->modules[i].value);
+  for (uint32_t i = 0; i < p->modules_len; i++) if (p->modules[i].module && v8__Data__EQ(p->modules[i].module, module)) v8__Module__SetSyntheticModuleExport(module, p->isolate, text_of(p, "default", 7), p->modules[i].value);
   made = v8__Promise__Resolver__New(context);
   v8__Promise__Resolver__Resolve(made, context, v8__Undefined(p->isolate));
   return v8__Promise__Resolver__GetPromise(made);
@@ -193,34 +198,38 @@ static void tie_module(Page *p, const X *info) { Module *m = module_at(p, info);
 static const X *resolve(const X *context, const X *name, const X *attributes, const X *asker) {
   Page *p = page_of(v8__Isolate__GetCurrent()); (void)context;
   for (uint32_t k = 0; k < p->modules_len; k++) {
-    if (!v8__Data__EQ(p->modules[k].module, asker)) continue;
+    if (!p->modules[k].module || !v8__Data__EQ(p->modules[k].module, asker)) continue;
     const X *requests = v8__Module__GetModuleRequests(asker), *type = type_in(p, attributes, 3);
     for (int i = 0; i < p->modules[k].count; i++) {
       const X *r = v8__FixedArray__Get(requests, i);
-      if (v8__Value__StrictEquals(v8__ModuleRequest__GetSpecifier(r), name) && v8__Value__StrictEquals(type_in(p, v8__ModuleRequest__GetImportAttributes(r), 3), type)) return p->modules[p->modules[k].needs[i]].module;
+      if (v8__Value__StrictEquals(v8__ModuleRequest__GetSpecifier(r), name) && v8__Value__StrictEquals(type_in(p, v8__ModuleRequest__GetImportAttributes(r), 3), type) && p->modules[p->modules[k].needs[i]].module) return p->modules[p->modules[k].needs[i]].module;
     }
   }
   fail_with(p->isolate, "The module was not read yet");
   return 0;
 }
-static void link_module(Page *p, const X *info) { Module *m = module_at(p, info); if (m) v8__Module__InstantiateModule(m->module, p->context, resolve, 0); }
-/* Answers a promise. */
-static void run_module(Page *p, const X *info) { Module *m = module_at(p, info); const X *v = m ? v8__Module__Evaluate(m->module, p->context) : 0; if (v) answer(info, v); }
+/* linkModule and runModule(number, window of a frame or nothing). */
+static const X *context_in(Page *p, const X *info) { const X *w = v8__FunctionCallbackInfo__Get(info, 1), *c = v8__Value__IsObject(w) ? v8__Object__GetCreationContext(w) : 0; return c ? c : p->context; }
+static void link_module(Page *p, const X *info) { Module *m = module_at(p, info); if (m) v8__Module__InstantiateModule(m->module, context_in(p, info), resolve, 0); }
+/* Answers a promise. V8 ends the process over a module that is not linked (2). */
+static void run_module(Page *p, const X *info) { Module *m = module_at(p, info); if (m && v8__Module__GetStatus(m->module) < 2) { fail_with(p->isolate, "The module is not linked"); return; } const X *v = m ? v8__Module__Evaluate(m->module, context_in(p, info)) : 0; if (v) answer(info, v); }
+/* dropModule(number): the frame it ran in is gone. */
+static void drop_module(Page *p, const X *info) { Module *m = module_at(p, info); if (m) drop_one(m); }
 static void module_space(Page *p, const X *info) { Module *m = module_at(p, info); if (m) answer(info, v8__Module__GetModuleNamespace(m->module)); }
 
 static const X *on_import(const X *context, const X *options, const X *from, const X *name, const X *attributes) {
   Page *p = page_of(v8__Isolate__GetCurrent()); (void)options;
-  const X *args[3] = { name, from, type_in(p, attributes, 2) };
-  return p->import_ ? v8__Function__Call(p->import_, context, v8__Undefined(p->isolate), 3, args) : 0;
+  const X *args[4] = { name, from, type_in(p, attributes, 2), v8__Context__Global(context) };
+  return p->import_ ? v8__Function__Call(p->import_, context, v8__Undefined(p->isolate), 4, args) : 0;
 }
 static void on_meta(const X *context, const X *module, const X *meta) {
   Page *p = page_of(v8__Isolate__GetCurrent());
-  for (uint32_t i = 0; i < p->modules_len; i++) if (p->meta && v8__Data__EQ(p->modules[i].module, module)) {
+  for (uint32_t i = 0; i < p->modules_len; i++) if (p->meta && p->modules[i].module && v8__Data__EQ(p->modules[i].module, module)) {
     const X *args[2] = { meta, v8__Number__New(p->isolate, i) };
     v8__Function__Call(p->meta, context, v8__Undefined(p->isolate), 2, args);
   }
 }
-/* onModules(import, meta): import(name, from, type) answers a promise, meta(object, number) fills in `import.meta`. */
+/* onModules(import, meta): import(name, from, type, window) answers a promise, meta(object, number) fills in `import.meta`. */
 static void on_modules(Page *p, const X *info) {
   p->import_ = v8__Global__New(p->isolate, v8__FunctionCallbackInfo__Get(info, 0));
   p->meta = v8__Global__New(p->isolate, v8__FunctionCallbackInfo__Get(info, 1));
@@ -306,7 +315,7 @@ static void park(Page *p, const X *info) {
 
 typedef void (*Own)(Page *, const X *);
 static const struct { const char *name; Own f; } OWN[] = {
-  { "load", load }, { "frameWindow", new_window }, { "fromCaller", from_caller }, { "parses", parses }, { "readModule", read_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
+  { "load", load }, { "frameWindow", new_window }, { "fromCaller", from_caller }, { "parses", parses }, { "readModule", read_module }, { "dropModule", drop_module }, { "valueModule", value_module }, { "tieModule", tie_module }, { "linkModule", link_module }, { "runModule", run_module },
   { "moduleSpace", module_space }, { "onModules", on_modules }, { "isClass", is_class }, { "promiseState", promise_state }, { "sourceName", source_name },
   { "canMove", can_move }, { "moduleBytes", module_bytes }, { "encodeText", encode_text }, { "decodeText", decode_text }, { "defer", defer }, { "runJobs", run_jobs }, { "park", park }, { "weigh", weigh_more },
 };

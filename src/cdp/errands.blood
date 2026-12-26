@@ -35,6 +35,7 @@ pub struct Hired {
     pub agent: str
     pub view: str
     pub top_host: str
+    pub cage: cyclops.page.Cage
     pub is_profiled: bool
     pub rules: Rules
 }
@@ -70,7 +71,7 @@ fn Browser.hire_abroad(mut b: Browser, i: u64, maker: cyclops.page.Maker, move v
     let tab: view cyclops.page.Tab = b.targets[i].tab
     let hired = Hired {
         context: tab.context, visit, agent: tab.agent.clone(), view: tab.view.clone(), is_profiled: tab.is_profiled, rules: b.rules(i)
-        top_host: if b.target(maker.top) is .Some(t) { b.targets[t].tab.host() } else { tab.top_host.clone() }
+        cage: b.targets[i].tab.cage, top_host: if b.target(maker.top) is .Some(t) { b.targets[t].tab.host() } else { tab.top_host.clone() }
     }
     b.hired.push(maker)
     b.run_errand(maker, true, .Hire(hired))
@@ -118,6 +119,7 @@ pub fn Browser.do_errand(mut b: Browser, maker: cyclops.page.Maker, is_for_worke
             tab.agent = hired.agent.clone()
             tab.view = hired.view.clone()
             tab.top_host = hired.top_host.clone()
+            tab.cage = hired.cage
             tab.is_profiled = hired.is_profiled
             let id = tab.id
             b.open(move tab, hired.visit.clone())

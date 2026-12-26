@@ -253,8 +253,15 @@ void close_rest(Page *p) {
   fiber_close(&p->fiber);
   free(p->locals.at); free(p->spare); free(p->dead); free(p);
 }
+/* A script that still waits for an answer has scopes open on its stack, and V8 wants them closed in their
+ * order. It is told to stop, and on its way out it closes them. */
+static void end_waiting(Page *p) {
+  Value none = { .tag = UNDEFINED }; Note note;
+  for (int i = 0; p->depth > 0 && i < 100; i++) { v8__Isolate__TerminateExecution(p->isolate); turn(p, (Command){ .kind = ANSWER, .f = &none, .threw = true }, &note); }
+}
 void cyv8_close(uint64_t page) {
   Page *p = page_in(page);
+  end_waiting(p);
   close_contents(p);
   v8__Isolate__Dispose(p->isolate);
   close_rest(p);

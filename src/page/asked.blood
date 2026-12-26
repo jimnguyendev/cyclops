@@ -74,9 +74,9 @@ fn is_beside(page: str, url: str) -> bool {
 /// What to say about where the visitor comes from: all of it to the own site, to others only which site
 /// it was, and nothing where others could listen.
 pub fn Tab.referrer_to(tab: Tab, url: str) -> str {
-    if !(tab.url.starts_with("http:") || tab.url.starts_with("https:")) { return "" }
+    if tab.cage.is_sealed() || !(tab.url.starts_with("http:") || tab.url.starts_with("https:")) { return "" }
     if origin_of(url) == tab.origin() { return tab.url[0..tab.url.find("#") ?? tab.url.len()].clone() }
-    if tab.url.starts_with("https:") && !url.starts_with("https:") { "" } else { "${tab.origin()}/" }
+    if tab.url.starts_with("https:") && !url.starts_with("https:") { "" } else { "${origin_of(tab.url)}/" }
 }
 
 /// A visit that a page asks for, here or in another window. Without a method the body is the page, if
@@ -85,13 +85,13 @@ fn Tab.visit_of(tab: Tab, about: std.json.Cursor, r: cyclops.js.Request) -> Visi
     let url = text(about, "url")
     if r.note.len() > 1 && r.note.byte(1) == 'd' {
         let line = r.note.find("\n") ?? r.note.len() - 1
-        return Visit { url: r.note[line + 1..r.note.len()].clone(), is_given: true, body: r.body.clone(), content_type: r.note[2..line].clone(), referrer: tab.referrer_to(url), from: tab.url.clone() }
+        return Visit { url: r.note[line + 1..r.note.len()].clone(), is_given: true, body: r.body.clone(), content_type: r.note[2..line].clone(), referrer: tab.referrer_to(url), from: tab.sender() }
     }
     let method = text(about, "method")
     let type = text(about, "type")
     let referrer = if text(about, "referrer").is_empty() { "" } else { tab.referrer_to(url) }
-    let visit = Visit { url: url.clone(), referrer, from: tab.url.clone() }
-    if method.is_empty() && !r.body.is_empty() && tab.speaks_for(url) {
+    let visit = Visit { url: url.clone(), referrer, from: tab.sender(), base: text(about, "base") }
+    if method.is_empty() && !r.body.is_empty() && (url == "about:srcdoc" || tab.speaks_for(url)) {
         visit.is_given = true
         visit.body = r.body.clone()
         visit.content_type = type
@@ -125,7 +125,7 @@ fn Tab.fetch(mut tab: Tab, mut shared: Shared, about: std.json.Cursor, key: u64,
         headers: [h.clone() for h in pairs(about, "headers") if cyclops.net.is_clean(h) && !cyclops.net.is_ours(h.0)]
         redirect: match how { "manual" => .Manual, "error" => .Error, _ => .Follow }
         has_cookies: cookies != "omit", cookies_stay_home: cookies == "same-origin", mode, asker: asker.clone()
-        jar: tab.context, site: tab.site()
+        jar: tab.context, site: tab.site(), is_abroad: tab.is_abroad(tab.host())
         is_stream: flag(about, "stream"), may_keep: kind is "Script" | "Stylesheet" && !tab.is_cache_off && !tab.is_fresh
     }
     if request.method is "CONNECT" | "TRACE" | "TRACK" { return tab.answer(key, "fail", "{\"error\":\"net::ERR_FAILED\"}", .None) }

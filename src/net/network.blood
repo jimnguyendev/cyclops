@@ -20,6 +20,8 @@ pub struct Request {
     pub jar: u64 = 0
     /// The host of the page that asks; empty when the user does.
     pub site: str = ""
+    /// The page is not at home there, so only cookies that are meant for strangers go along.
+    pub is_abroad: bool = false
     /// It asks for a page to be shown in the tab, by which a visitor may also come from elsewhere.
     pub is_visit: bool = false
     /// Who will see the answer, and for a script the origin of its page.
@@ -462,7 +464,7 @@ priv fn Network.headers_for(mut n: Network, r: Request) -> Vec<(str, str)> needs
     }
     if r.has_cookies {
         let now_ms = wall_ms()
-        let is_own = r.site.is_empty() || site_of(r.site) == site_of(r.url.host)
+        let is_own = !r.is_abroad && (r.site.is_empty() || site_of(r.site) == site_of(r.url.host))
         let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, if is_own { .Same } else if r.is_visit && r.method == "GET" { .Visit } else { .Other }, false) }
         if !cookies.is_empty() { out.push(("Cookie", cookies)) }
         let login = n.commons.with_mutex { mut c => c.login(r.jar, origin_of(r.url)) }

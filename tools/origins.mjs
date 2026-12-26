@@ -19,10 +19,12 @@ const RED = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR",
 const KINDS = { css: ["text/css", ".secret { color: red }"], js: ["text/javascript", "export const x = 'SECRET'"], work: ["text/javascript", "postMessage('SECRET')"], png: ["image/png", RED], events: ["text/event-stream", "data: SECRET\n\n"], html: ["text/html", "<title>theirs</title><p>SECRET"], loud: ["text/javascript", "ran = 1; throw new Error('SECRET')"], broken: ["text/javascript", "SECRET SECRET"] };
 
 const seen = [];
-/** `/x.css` is a file of that kind, `/open.css` one that everybody may read, `/go?URL` sends the browser on. */
+/** `/x.css` is a file of that kind, `/open.css` one that everybody may read, `/go?URL` sends the browser on, and `/say?N` is a page that `say` was given. */
+const said = [];
 const serve = async () => {
   const s = createServer((q, r) => {
     const [path, rest = ""] = q.url.split("?"), kind = path.split(".")[1] ?? "html"; seen.push({ at: `${q.method} ${path}`, names: q.headers["access-control-request-headers"], origin: q.headers.origin, cookie: q.headers.cookie, referer: q.headers.referer, all: q.headers }); const now = seen.at(-1); q.on("data", (x) => { now.text = (now.text ?? "") + x; });
+    if (path === "/say") { r.setHeader("content-type", "text/html"); return r.end(said[rest]); }
     if (path.startsWith("/open")) r.setHeader("access-control-allow-origin", "*");
     if (path.startsWith("/known")) { r.setHeader("access-control-allow-origin", q.headers.origin ?? "-"); r.setHeader("access-control-allow-credentials", "true"); }
     if (path.startsWith("/set")) r.setHeader("set-cookie", ["plain=SECRET; Path=/", "lax=SECRET; Path=/; SameSite=Lax", "hidden=SECRET; Path=/; HttpOnly", "strict=SECRET; Path=/; SameSite=Strict"]);
@@ -31,7 +33,7 @@ const serve = async () => {
     if (path.startsWith("/strict")) r.setHeader("x-content-type-options", "nosniff");
     if (path.endsWith("/go")) { r.statusCode = 302; r.setHeader("location", decodeURIComponent(rest)); return r.end(); }
     if (path === "/asks" && q.method === "OPTIONS") { r.setHeader("access-control-allow-origin", "*"); r.setHeader("access-control-allow-headers", "x-a"); r.setHeader("access-control-max-age", rest || "0"); }
-    r.setHeader("content-type", KINDS[kind][0]); r.end(KINDS[kind][1]);
+    r.setHeader("content-type", (KINDS[kind] ?? KINDS.html)[0]); r.end((KINDS[kind] ?? KINDS.html)[1]);
   }).listen(0, "127.0.0.1"); await new Promise((d) => s.on("listening", d)); return s;
 };
 const servers = [await serve(), await serve()], [theirs, port] = servers.map((s) => s.address().port), THEM = `http://127.0.0.1:${theirs}`, US = `http://localhost:${port}`;
@@ -43,6 +45,9 @@ await p.send("Page.navigate", { url: `${US}/ours` }); await until(() => p.run(`l
 const run = (body, where = p) => where.run(`Promise.race([(async () => { try { return await (async () => { ${body} })(); } catch (e) { return e.name; } })(), new Promise((d) => setTimeout(d, 2000, "nothing"))])`);
 const fetched = (url, how = {}) => run(`const r = await fetch(${JSON.stringify(url)}, ${JSON.stringify(how)}); return [r.type, r.status, await r.text()].join()`);
 const HTML = KINDS.html[1], FRAME = `const f = document.createElement("iframe"); const load = (url) => new Promise((d) => { f.onload = d; f.src = url; document.body.append(f); });`;
+
+/** The address of a page with that text. */
+const say = (site, text) => `${site}/say?${said.push(text) - 1}`;
 
 const cases = {
   async "fetch"() {
@@ -182,6 +187,66 @@ const cases = {
   async "pages without a site are strangers to every site"() {
     const n = seen.length, text = `<script>fetch('${THEM}/known3', { method: 'POST', mode: 'no-cors', credentials: 'include', body: 'x' }); new Worker("data:text/javascript,fetch('${THEM}/known4', { method: 'POST', mode: 'no-cors', credentials: 'include' })")</script>`;
     await p.run(`open(${JSON.stringify(`data:text/html,${text}`)}), 0`); await until(() => ["/known3", "/known4"].every((x) => seen.slice(n).some((y) => y.at === `POST ${x}`)), "both requests"); for (const x of seen.slice(n)) if (x.at.startsWith("POST /known")) check(!x.cookie?.includes("lax=") && !x.cookie?.includes("strict="), `${x.at} brings ${x.cookie}`);
+  },
+  async "a frame of another site does not speak for the page around it"() {
+    // The outer page has cookies for its own site only. A frame in it that asks there is still a stranger, and so is what stands in that frame.
+    const ask = (name) => `<script>fetch("${THEM}/${name}", { mode: "no-cors", credentials: "include" }); parent.postMessage(["${name}", document.cookie], "*")</script>`;
+    const q = await c.page(say(THEM, `<script>got = {}; onmessage = (e) => { got[e.data[0]] = e.data[1]; };</script>${ask("own")}<iframe src="${say(US, `${ask("other")}<iframe src="${say(THEM, ask("within"))}"></iframe>`)}"></iframe><iframe sandbox="allow-scripts" src="${say(THEM, `<script>fetch("${THEM}/caged", { mode: "no-cors", credentials: "include" })</script>`)}"></iframe><iframe src="${THEM}/visited"></iframe><iframe src="${say(US, `<script>location = "${THEM}/sent"</script>`)}"></iframe>`));
+    const names = ["own", "other", "within", "caged", "visited", "sent"], last = (name) => seen.findLast((x) => x.at === `GET /${name}`); await until(() => names.every(last), "all requests");
+    same(names.map((name) => /strict=/.test(last(name).cookie)), [true, false, false, false, true, false], "who got the strict cookie"); same(names.map((name) => /lax=|plain=/.test(last(name).cookie)), [true, false, false, false, true, false], "and the others"); same(last("caged").referer, undefined, "who a sandbox says it is");
+    check((await q.run("got.own")).includes("strict="), "the page itself reads its cookies"); await c.send("Target.closeTarget", { targetId: q.targetId });
+  },
+  async "a frame in a sandbox has no origin"() {
+    const tries = ["localStorage.x", "sessionStorage.x", "document.cookie", "parent.secret", "parent.document", "top.location.href", "indexedDB.open('x').onerror", "(document.cookie = 'mine=1')"].map((t) => `try { ${t}; r.push("reached"); } catch (e) { r.push(e.name); }`).join(" ");
+    const tell = (name) => `<script>(async () => { const r = [origin]; ${tries} r.push(await new Promise((d) => { new Worker(URL.createObjectURL(new Blob(["postMessage(origin)"]))).onmessage = (e) => d(e.data); })); r.push(await fetch("${US}/a").then(() => "read", (e) => e.name)); parent.postMessage(["${name}", ...r], "*"); })()</script>`;
+    const within = `<iframe src="${say(US, tell("within").replace("parent.post", "top.post"))}"></iframe>`, quoted = (t) => t.replaceAll("&", "&amp;").replaceAll('"', "&quot;"), frames = { "allow-scripts": tell("sealed") + within, "allow-scripts allow-same-origin": tell("open"), "allow-same-origin": tell("mute"), "": tell("shut") };
+    const q = await c.page(say(US, `<script>secret = 1; got = {}; onmessage = (e) => { got[e.data[0]] = [e.origin, ...e.data.slice(1)]; };</script>${Object.entries(frames).map(([k, t]) => `<iframe sandbox="${k}" src="${say(US, t)}"></iframe>`).join("")}<iframe sandbox="allow-scripts" srcdoc="${quoted(tell("written"))}"></iframe><iframe src="data:text/html,${encodeURIComponent(tell("data"))}"></iframe><iframe sandbox src="${say(THEM, tell("theirs"))}"></iframe>`));
+    await until(() => q.run("Object.keys(got).length >= 5"), "five frames"); await pause(200); const got = await q.run("got"), no = "SecurityError", stranger = ["null", "null", no, no, no, no, no, no, no, no, "null", "TypeError"];
+    for (const name of ["sealed", "within", "written", "data"]) same(got[name], stranger, name); same(got.open, [US, US, ...Array(8).fill("reached"), US, "read"], "with its origin"); same(Object.keys(got).length, 5, "none has scripts that may not");
+    same(await q.run(`[...document.querySelectorAll("iframe")].map((f) => f.contentDocument !== null).join()`), "false,true,true,false,false,false,false", "what the page around them sees"); await c.send("Target.closeTarget", { targetId: q.targetId });
+  },
+  async "a message goes to the window it is for, however deep the frames are"() {
+    // Four pages of two sites in each other. The innermost one says to each around it how far out that is.
+    const hear = (n) => `<script>onmessage = (e) => top.postMessage([${n}, e.data], "*")</script>`, last = `<script>let w = parent; for (let i = 1; i < 4; i++) { w.postMessage(i, "*"); w = w.parent; } parent.postMessage(parent.parent.parent === top && top.parent === top, "*")</script>`;
+    const q = await c.page(say(THEM, `<script>got = []; onmessage = (e) => { got.push(e.data); }</script><iframe src="${say(US, `${hear(2)}<iframe src="${say(THEM, `${hear(1)}<iframe src="${say(US, last)}"></iframe>`)}"></iframe>`)}"></iframe>`));
+    await until(() => q.run("got.length === 4"), "four messages"); same((await q.run("got")).map(String).sort(), ["1,1", "1,true", "2,2", "3"], "who heard what"); await c.send("Target.closeTarget", { targetId: q.targetId });
+  },
+  async "nothing gets out of a sandbox"() {
+    const quoted = (t) => t.replaceAll("&", "&amp;").replaceAll('"', "&quot;"), BIG = "border: 0; width: 300px; height: 200px", cover = "position: fixed; inset: 0";
+    const evil = say(THEM, `<script>top.postMessage("ran as " + origin, "*")</script><button style="${cover}" onclick="top.location = '/gone'">x</button>`), steal = "top.stolen = [origin, top.secret]";
+    /** What becomes of a page with that frame when the user presses it: what it heard, whether it stands, and what the frame has asked for. */
+    const press = async (frame, more = "") => {
+      const n = seen.length, q = await c.page(say(US, `<body style="margin: 0"><script>secret = 1; got = []; onmessage = (e) => got.push(e.data)</script>${frame}${more}`)); await until(() => q.run("document.readyState === 'complete'"), "the page"); await pause(150);
+      for (const type of ["mousePressed", "mouseReleased"]) await q.send("Input.dispatchMouseEvent", { type, x: 50, y: 50, button: "left", clickCount: 1 }); await pause(200);
+      const out = [await q.run("typeof got === 'undefined' ? 'gone' : got.join()"), await q.run("typeof stolen"), seen.slice(n).filter((x) => / \/(gone|left)/.test(x.at)).length]; await c.send("Target.closeTarget", { targetId: q.targetId }); return out.join("|");
+    };
+    const written = (cage, text) => `<iframe ${cage} style="${BIG}" srcdoc="${quoted(`<body style="margin: 0">${text}`)}"></iframe>`, inner = `<iframe style="${BIG}" src="${evil}"></iframe>`, calm = "|undefined|0";
+    same(await press(written("sandbox", inner)), calm, "no scripts in what is inside either"); same(await press(written(`sandbox="allow-scripts"`, inner)), `ran as null${calm}`, "nor an origin");
+    same(await press(written(`sandbox="allow-scripts allow-same-origin"`, inner)), `ran as ${THEM}${calm}`, "nor the right to leave");
+    for (const [name, a, asks] of [["a script", `href="javascript:${steal}"`, 0], ["the page", `href="${THEM}/gone" target="_top"`, 0], ["a window", `href="${THEM}/gone" target="_blank"`, 0], ["the frame", `href="${THEM}/left"`, 1]]) same(await press(written("sandbox", `<a ${a} style="${cover}">x</a>`)), `|undefined|${asks}`, `a link for ${name}`);
+    same(await press(written("sandbox", `<form action="${THEM}/gone"><button style="${cover}">x</button></form>`)), calm, "a form");
+    same(await press(`<iframe src="data:text/html,${encodeURIComponent(`<iframe srcdoc="${quoted(`<script>${steal}</script>`)}"></iframe>`)}"></iframe>`), calm, "a page that is only an address");
+    same(await press(`<iframe src="${say(THEM, `<iframe sandbox="allow-scripts allow-top-navigation" src="${say(THEM, "<script>top.location = '/gone'</script>")}"></iframe>`)}"></iframe>`), calm, "a right that was not its own to give");
+    same(await press(`<iframe id="f" sandbox srcdoc="${quoted(`<img src="/slow.png" onerror="${steal}">`)}"></iframe>`, `<script>f.onload = () => { f.setAttribute("sandbox", "allow-scripts allow-same-origin"); const i = f.contentDocument?.querySelector("img"); if (i) i.src = "data:,"; }</script>`), calm, "an attribute that changes later");
+  },
+  async "modules of a frame that goes while they load"() {
+    const late = createServer((q, r) => { r.setHeader("access-control-allow-origin", "*"); r.setHeader("content-type", "text/javascript"); if (q.url === "/b.js") r.end("export let b = 1"); else setTimeout(() => r.end("import { b } from './b.js'; top.ran = true"), 250); }).listen(0, "127.0.0.1"); await new Promise((d) => late.on("listening", d)); const at = `http://127.0.0.1:${late.address().port}`;
+    const q = await c.page(say(US, `<iframe id="f" src="${say(US, `<script>parent.x = 1</script><script type="module" src="${at}/b.js"></script><script type="module" async src="${at}/a.js"></script>`)}"></iframe><script>setTimeout(() => f.remove(), 150)</script>`)); await pause(500);
+    same(await q.run("[typeof ran, 1 + 1].join()"), "undefined,2", "the page goes on"); await c.send("Target.closeTarget", { targetId: q.targetId }); late.closeAllConnections(); late.close();
+  },
+  async "who may send another window elsewhere"() {
+    // A frame may not take the page around it away, except where the user has pressed something. In a sandbox not even then.
+    const inner = say(US, `<button style="position: fixed; inset: 0">x</button><script>const go = () => { try { top.location = "/gone"; } catch (e) { parent.postMessage(e.name, "*"); } }; go(); open("/gone", "_top"); document.querySelector("button").onclick = go;</script>`);
+    for (const [cage, end] of [["", `${US}/gone`], [`sandbox="allow-scripts"`, "stays"], [`sandbox="allow-scripts allow-top-navigation-by-user-activation"`, `${US}/gone`]]) {
+      const q = await c.page(say(THEM, `<body style="margin: 0"><script>got = []; onmessage = (e) => got.push(e.data)</script><iframe ${cage} style="width: 200px; height: 200px; border: 0" src="${inner}"></iframe>`)), here = () => q.run("location.origin + location.pathname");
+      await until(() => q.run("got.length > 0"), "the first try"); await pause(150); same([await q.run("got"), await here()], [["SecurityError"], `${THEM}/say`], `${cage} unasked`);
+      for (const type of ["mousePressed", "mouseReleased"]) await q.send("Input.dispatchMouseEvent", { type, x: 50, y: 50, button: "left", clickCount: 1 });
+      if (end === "stays") { await until(() => q.run("got.length > 1"), "the second try"); same([await q.run("got"), await here()], [["SecurityError", "SecurityError"], `${THEM}/say`], `${cage} pressed`); } else await until(async () => await here() === end, `${cage} pressed`);
+      await c.send("Target.closeTarget", { targetId: q.targetId });
+    }
+    const free = await c.page(say(THEM, `<iframe sandbox="allow-scripts allow-top-navigation" src="${inner}"></iframe>`)); await until(() => free.run("location.href").then((u) => u === `${US}/gone`), "what the sandbox allows"); await c.send("Target.closeTarget", { targetId: free.targetId });
+    // A window that somebody has opened may send that page on: so a login comes back.
+    const q = await c.page(`${THEM}/a`), back = say(US, `<script>opener.location = "/back"; close()</script>`); await until(() => q.run("document.title === 'theirs'"), "their page"); await q.send("Runtime.evaluate", { expression: `open("${back}"), 0`, userGesture: true }); await until(() => q.run("location.href").then((u) => u === `${US}/back`), "the way back"); await c.send("Target.closeTarget", { targetId: q.targetId });
   },
   async "beacons, and workers of a page that is a file"() {
     const sent = async (url, type) => { const n = seen.length; await run(`navigator.sendBeacon(${JSON.stringify(url)}, new Blob(["{}"], { type: "${type}" })); await new Promise((d) => setTimeout(d, 100))`); return seen.slice(n).map((x) => `${x.at} ${x.all["content-type"] ?? ""}`).join(); };

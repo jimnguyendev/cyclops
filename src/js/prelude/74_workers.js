@@ -30,7 +30,7 @@ class Worker extends EventTarget {
     host.need(1, arguments.length, "Worker"); super();
     const to = host.resolve(String(url)), link = this.#link = { number: host.newWindow(), queue: [], sent: new Set(), to, name: String(options?.name ?? ""), type: options?.type === "module" ? "module" : "classic" };
     if (host.parseUrl(to) === null) throw fault("SyntaxError", `Failed to construct 'Worker': The URL '${url}' is invalid.`);
-    if (/^https?:/.test(to) && !host.sameOrigin(to, info.url)) throw fault("SecurityError", `Failed to construct 'Worker': Script at '${to}' cannot be accessed from origin '${window.origin}'.`);
+    if (/^https?:/.test(to) && !host.isOwn(to)) throw fault("SecurityError", `Failed to construct 'Worker': Script at '${to}' cannot be accessed from origin '${window.origin}'.`);
     link.take = (m, data, ports) => this.#take(m, data, ports); windows.set(link.number, link);
     this.#load(to, (text, at) => { if (text === null) { this.#end(); this.#fail("", at); } else { link.to = at; this.#start(text); } });
   }
