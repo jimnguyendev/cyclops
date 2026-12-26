@@ -201,6 +201,9 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     if is_folded(doc, node) { outer = .None }
     // An item of a flex or grid box is a block, even a `span`.
     if outer == Outer.Inline && natural.is_none() && space == cyclops.dom.Space.Html && s.is_item(doc, node) { outer = .Block }
+    // The words of a picture that is missing stand on the line like one, as large as they are.
+    let is_words = outer == Outer.Inline && s.shows_alt(doc, node)
+    if is_words { outer = .InlineBlock }
     let position = s.specified(doc, node, P_POSITION)
     let sides = Sides {
         top: s.side(doc, node, P_BORDER_TOP_STYLE, P_BORDER_TOP_WIDTH, size)
@@ -216,19 +219,19 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let breaks: Breaks = if breaking == V_BREAK_ALL { .All } else if breaking != V_NORMAL && s.is_word(breaking, "break-word") || (wrapping != V_NORMAL && (s.is_word(wrapping, "break-word") || s.is_word(wrapping, "anywhere"))) { .Long } else { .Words }
     let given_ratio = s.specified(doc, node, P_ASPECT_RATIO)
     let ratio = if given_ratio == V_AUTO { UNKNOWN } else { read_ratio(s.words.texts[given_ratio.to_u64()]) }
-    if !is_known(ratio) && natural is .Some(own) && ((space == cyclops.dom.Space.Svg && (doc.has_attr(node, "viewBox") || (s.has_length(doc, node, "width") && s.has_length(doc, node, "height")))) || (tag is "img" | "canvas") || (tag == "video" && doc.has_attr(node, "width") && doc.has_attr(node, "height"))) && own.0 > 0.0 && own.1 > 0.0 { ratio = own.0 / own.1 }
+    if !is_known(ratio) && natural is .Some(own) && ((space == cyclops.dom.Space.Svg && (doc.has_attr(node, "viewBox") || (s.has_length(doc, node, "width") && s.has_length(doc, node, "height")))) || tag == "canvas" || (tag == "img" && (s.images.lookup(node) ?? own).0 >= 0.0) || (tag == "video" && doc.has_attr(node, "width") && doc.has_attr(node, "height"))) && own.0 > 0.0 && own.1 > 0.0 { ratio = own.0 / own.1 }
     let text_align = s.words.text(s.specified(doc, node, P_TEXT_ALIGN))
     let overflow = s.specified(doc, node, P_OVERFLOW_Y)
     Look {
         at: doc.changes + 1, supplies: s.supplies + s.generation, size, type, outer, inner, display, position
         is_out: position == V_ABSOLUTE || position == V_FIXED
         float: s.specified(doc, node, P_FLOAT), clear: s.specified(doc, node, P_CLEAR)
-        width: s.specified(doc, node, P_WIDTH), height: s.specified(doc, node, P_HEIGHT)
+        width: if is_words { V_AUTO } else { s.specified(doc, node, P_WIDTH) }, height: if is_words { V_AUTO } else { s.specified(doc, node, P_HEIGHT) }
         min_width: s.specified(doc, node, P_MIN_WIDTH), max_width: s.specified(doc, node, P_MAX_WIDTH)
         min_height: s.specified(doc, node, P_MIN_HEIGHT), max_height: s.specified(doc, node, P_MAX_HEIGHT)
         top: s.specified(doc, node, P_TOP), right: s.specified(doc, node, P_RIGHT), bottom: s.specified(doc, node, P_BOTTOM), left: s.specified(doc, node, P_LEFT)
         margin: (s.specified(doc, node, P_MARGIN_TOP), s.specified(doc, node, P_MARGIN_RIGHT), s.specified(doc, node, P_MARGIN_BOTTOM), s.specified(doc, node, P_MARGIN_LEFT))
-        padding: (s.specified(doc, node, P_PADDING_TOP), s.specified(doc, node, P_PADDING_RIGHT), s.specified(doc, node, P_PADDING_BOTTOM), s.specified(doc, node, P_PADDING_LEFT))
+        padding: (s.specified(doc, node, P_PADDING_TOP), s.specified(doc, node, P_PADDING_RIGHT), s.specified(doc, node, P_PADDING_BOTTOM), if s.has_broken && tag == "::before" && s.shows_alt(doc, doc.above(node)) { s.words.id("16px") } else { s.specified(doc, node, P_PADDING_LEFT) })
         border: sides, full_border: sides, is_halved: false, collapses: inner == Inner.Table && s.specified(doc, node, P_BORDER_COLLAPSE) == V_COLLAPSE
         is_fixed: inner == Inner.Table && s.is_word(s.specified(doc, node, P_TABLE_LAYOUT), "fixed"), is_border_box: s.specified(doc, node, P_BOX_SIZING) == V_BORDER_BOX, clips: overflow != V_VISIBLE && overflow != V_CLIP
         is_moved: s.specified(doc, node, P_TRANSFORM) != V_NONE || s.says(doc, node, P_TRANSLATE) || s.says(doc, node, P_ROTATE) || s.says(doc, node, P_SCALE)
@@ -297,7 +300,10 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
         },
         "img" => {
             // Before it is loaded, the attributes tell how high it is for its width.
-            s.images.lookup(node) ?? (s.attr_number(doc, node, "width", 0.0), s.attr_number(doc, node, "height", 0.0))
+            if s.shows_alt(doc, node) { return .None }
+            let own = s.images.lookup(node) ?? (s.attr_number(doc, node, "width", 0.0), s.attr_number(doc, node, "height", 0.0))
+            // Without a picture there is room for the sign that says so.
+            if own.0 >= 0.0 { own } else if doc.has_attr(node, "alt") || !doc.has_attr(node, "src") { (0.0, 0.0) } else { (BROKEN, BROKEN) }
         },
         "canvas" => (s.attr_number(doc, node, "width", 300.0), s.attr_number(doc, node, "height", 150.0)),
         "iframe" | "video" | "object" => (300.0, 150.0),
@@ -317,6 +323,15 @@ fn is_folded(doc: cyclops.dom.Document, node: u64) -> bool {
     if doc.nodes[node].name != "summary" { return true }
     for child in doc.children(above) { if doc.nodes[child].name == "summary" && doc.is_element(child) { return child != node } }
     true
+}
+
+/// How large the sign for a broken picture is.
+const BROKEN: f64 = 16.0
+
+/// Whether the words of `alt` stand where a picture should be. They are its `::before`, and as large as they are.
+fn Styles.shows_alt(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
+    if !s.has_broken || doc.nodes[node].name != "img" || (s.images.lookup(node) ?? return false).0 >= 0.0 { return false }
+    (doc.attr(node, "alt") ?? "") != "" && !(doc.is_quirky && s.specified(doc, node, P_WIDTH) != V_AUTO && s.specified(doc, node, P_HEIGHT) != V_AUTO)
 }
 
 // Text

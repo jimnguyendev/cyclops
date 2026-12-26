@@ -12,19 +12,22 @@ const own = (values) => { for (const k of Object.keys(values)) defineProperty(wi
 const getter = host.windowGetters = (names) => { for (const k of Object.keys(names)) { const own = (self) => { if (self !== window && self !== undefined && self !== null && !host.isWorld(self)) throw new TypeError("Illegal invocation"); }, d = Object.getOwnPropertyDescriptor({ get v() { own(this); return names[k](); }, set v(v) { own(this); defineProperty(this ?? window, k, { value: v, writable: true, enumerable: true, configurable: true }); } }, "v"); for (const how of ["get", "set"]) defineProperty(d[how], "name", { value: `${how} ${k}`, configurable: true }); defineProperty(window, k, { ...d, enumerable: true, configurable: true }); } };
 
 class Window extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(Window, { TEMPORARY: 0, PERSISTENT: 1 });
-/** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window. */
 /** Names that no element has which could be asked for by its `name`, as of the change `unnamedAt`: to find that out takes a walk through the page, and a script may ask in a loop. */
 let unnamed = { __proto__: null }, unnamedAt = -1;
-const isNamed = (k) => {
+const isNamed = (d, k) => {
   if (!host.mayName(k, true) || /["\\\n]/.test(k)) return false;
+  const find = () => host.query(d, `:is(iframe,embed,form,img,object)[name="${k}"]`, false) !== null; if (d !== document) return find();
   const now = host.changes(); if (now !== unnamedAt) { unnamed = { __proto__: null }; unnamedAt = now; }
-  return !unnamed[k] && (document.querySelector(`:is(iframe,a,embed,form,img,object)[name="${k}"]`) !== null || !(unnamed[k] = true));
+  return !unnamed[k] && (find() || !(unnamed[k] = true));
 };
-const named = (k) => {
-  if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined;
+/** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window, and several elements for a list. */
+const named = host.namedIn = (k, d = document) => {
+  if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(d, "iframe", true)[k]?.contentWindow ?? undefined;
   if (!host.mayName(k)) return undefined;
-  const may = isNamed(k), frame = may ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined;
-  return document.getElementById(k) ?? (may ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined;
+  const may = isNamed(d, k); if (!may && !host.mayRepeat(k)) return host.byId(d, k) ?? undefined;
+  const frame = may ? host.query(d, `iframe[name="${k}"]`, false) : null; if (frame !== null) return frame.contentWindow ?? undefined;
+  const find = () => host.query(d, may ? ":is(embed,form,img,object)[name],[id]" : "[id]", true).filter((e) => attr(e, "id") === k || may && attr(e, "name") === k && isHtml(e, "embed", "form", "img", "object")), all = find();
+  return all.length > 1 ? host.freshList(find) : all[0];
 };
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
@@ -221,19 +224,19 @@ const wayOf = (e) => { const cors = attr(e, "crossorigin"), policy = (attr(e, "r
 for (const name of ["crossorigin", "referrerpolicy"]) host.attrHooks.set(name, (e) => { if (isHtml(e, "img") && FETCHED.has(e) && host.images.has(e) && FETCHED.get(e) !== wayOf(e)) host.changeImage(e, true); });
 const loadImage = (e, isAsked = false) => {
   const from = host.pickSource(e), url = from?.url ?? "", density = from === null || from.density === Infinity ? 1 : from.density || 1, known = from === null ? null : host.localAnswer(url), old = host.images.get(e), token = {}, d = host.ownerOf(e), times = OPENED.get(d), isOver = () => host.images.get(e)?.token !== token || OPENED.get(d) !== times;
-  // Who asks after the page has loaded has missed the event.
+  // After the page has loaded, the event only comes for who has been told (`isTold`) that the picture is not there yet.
   const isLate = isAsked && isLoaded && !!old?.isGuess;
-  const end = (now, name) => { const waits = host.images.get(e)?.waits; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); if (!isLate) host.fire(e, name, {}); };
-  const done = ({ width, height, ...own }) => { width /= density; height /= density; host.setImage(e, width, height); end({ width, height, ...own }, "load"); }, broken = () => { end({ width: 0, height: 0 }, "error"); };
+  const end = (now, name) => { const { waits, isTold } = host.images.get(e) ?? {}; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); if (!isLate || isTold) host.fire(e, name, {}); };
+  const done = ({ width, height, ...own }) => { width /= density; height /= density; host.setImage(e, width, height); end({ width, height, ...own }, "load"); }, broken = () => { host.setImage(e, -1, -1); end({ width: 0, height: 0 }, "error"); };
   const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || (from?.width || 1)) * density, height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) * density });
-  if (from === null && !has(e, "src")) { old?.waits?.forEach((f) => f(false)); host.images.drop(e); return; }
+  if (from === null && !has(e, "src")) { old?.waits?.forEach((f) => f(false)); host.images.drop(e); if (attr(e, "alt")) host.setImage(e, -1, -1); return; }
   FETCHED.set(e, wayOf(e));
   host.images.set(e, { done: false, token, url, waits: old?.done ? undefined : old?.waits });
   if (from === null) { later(() => { if (!isOver()) broken(); }); return; }
   if (known !== null || !/^(https?|file):/.test(url)) { later(() => { if (isOver()) return; const size = known?.bytes ? host.pictureSize(known.bytes) ?? null : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
   const get = () => {
     // After the page has loaded, the old size counts until the true one is known.
-    if (isLate) host.images.set(e, { ...old, isGuess: false, token });
+    if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, token });
     const cors = attr(e, "crossorigin"); let head;
     pendingLoad(1);
     host.send({ url, method: "GET", headers: [["Accept", "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
@@ -248,10 +251,16 @@ const loadImage = (e, isAsked = false) => {
     });
   };
   if (isAsked || isNoticed(e)) { get(); return; }
-  later(() => { if (isOver()) return; if (isNoticed(e) || host.images.get(e).waits) get(); else done({ ...guess(null), isGuess: true }); });
+  later(() => { if (isOver()) return; if (isNoticed(e) || host.images.get(e).waits) get(); else { done({ ...guess(null), isGuess: true }); if (!(has(e, "width") && has(e, "height"))) unsized.push(host.refOf(e)); } });
 };
 /** Somebody wants to know about a picture that has not been fetched. */
 host.askImage = (e, isWaiting = false) => { const now = host.isNode(e) ? host.images.get(e) : undefined; if (now?.isGuess && (isWaiting || isHtml(e, "img"))) loadImage(e, true); };
+/** Pictures whose size was made up. Boxes depend on it, so they are fetched once somebody asks for a box in a page that has loaded. */
+let unsized = [];
+host.sizeImages = () => {
+  if (unsized.length === 0 || !isLoaded) return; const all = unsized; unsized = [];
+  for (const ref of all) { const e = ref.deref(); if (e !== undefined && host.isConnected(e) && attr(e, "loading") !== "lazy" && host.dependsOnPicture(e)) host.askImage(e); }
+};
 host.hearImage = (e) => { if (!isLoaded) host.askImage(e); };
 const changing = new Set();
 /** The page is not done with an `<img>` while its script still runs. `isAnew` loads the same picture once more. */
@@ -269,7 +278,7 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || has(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (closed === doc && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
   if (doc !== document) { writeFrame(doc, text); return; }

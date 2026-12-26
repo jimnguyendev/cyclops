@@ -153,8 +153,8 @@ const worldOf = (f) => {
   const { web } = host, g = f.world = host.frameWindow(f.past), e = f.element, d = f.document, life = f.life = {}, timers = f.timers = new Set(); f.past = undefined; f.Function = g.Function; worlds.add(f); host.whenRemoved(dropFrames);
   WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k]; delete g.console; // V8 has one of its own
   // Names that nobody has made may be those of elements.
-  const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(f.document, "iframe", true)[k]?.contentWindow ?? undefined; return host.mayName(k) ? f.document.getElementById(k) ?? undefined : undefined; };
-  Object.setPrototypeOf(g, new Proxy(web, { get: (t, k, it) => k in t ? Reflect.get(t, k, it) : named(k), has: (t, k) => k in t || named(k) !== undefined, getPrototypeOf: () => window.Window.prototype }));
+  const named = (k) => host.namedIn(k, f.document);
+  Object.setPrototypeOf(g, new Proxy(web, { get: (t, k, it) => k === Symbol.toStringTag ? "Window" : k in t ? Reflect.get(t, k, it) : named(k), has: (t, k) => k in t || named(k) !== undefined, getPrototypeOf: () => window.Window.prototype }));
   const guarded = (task) => (...a) => { if (f.life !== life) return; const run = typeof task === "function" ? () => host.call(task, g, ...a) : () => host.load(String(task), f.url, g); try { run(); } catch (x) { host.reportIn(g, x); } };
   // A frame that is gone lets go of all that waits for a time, and with it of its window.
   const timer = (run, ms, again) => { const id = host.setTimer(again ? run : (...a) => { timers.delete(id); run(...a); }, ms, again); timers.add(id); return id; }, stop = (id) => { timers.delete(id); host.clearTimer(id); };

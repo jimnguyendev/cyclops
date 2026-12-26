@@ -262,15 +262,15 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, NameCount, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
+    Create, Insert, PutPlain, SetForeign, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, MayRepeat, NameCount, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
     [
         ("document", .Document), ("kind", .Kind), ("name", .Name), ("space", .Space), ("parent", .Parent), ("rootOf", .Root), ("first", .First), ("last", .Last), ("next", .Next)
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
-        ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
-        ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("nameCount", .NameCount), ("hasBase", .HasBase)
+        ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("putPlain", .PutPlain), ("setForeign", .SetForeign), ("detach", .Detach), ("inner", .Inner)
+        ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("mayRepeat", .MayRepeat), ("nameCount", .NameCount), ("hasBase", .HasBase)
         ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("openReader", .OpenReader), ("writeLater", .WriteLater), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
@@ -303,9 +303,20 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
     let b = vm.arg(args, 1)
     match f {
         .Document => return vm.node(cyclops.dom.ROOT),
+        // parent, child, before, whether it may move: 0 if that is not simple, 1 if it is done, 2 if the
+        // child is in the page now, 3 if something in it acts there by itself.
+        .PutPlain => {
+            let parent = vm.node_of(a) ?? return .Number(0.0)
+            let child = vm.node_of(b) ?? return .Number(0.0)
+            let next = vm.arg(args, 2)
+            let before = if next is .Null { cyclops.dom.NIL } else { vm.node_of(next) ?? return .Number(0.0) }
+            return .Number(match vm.document.put_plain(parent, child, before, vm.truthy(vm.arg(args, 3))) { .No => 0.0, .Loose => 1.0, .Shown => if vm.has_special(child) { 3.0 } else { 2.0 } })
+        },
         .Changes => return .Number(vm.document.changes.to_f64()),
         // name, whether only a `name` counts and no id
         .MayName => return .Bool(vm.document.may_name(vm.to_utf8(a)?, vm.truthy(b))),
+        // Whether two elements may have this id.
+        .MayRepeat => return .Bool(vm.document.may_repeat(vm.to_utf8(a)?)),
         .NameCount => return .Number(vm.document.names.len().to_f64()),
         .HasBase => return .Bool(vm.document.may_have("base")),
         // name, nodes: from now on these are the ones
@@ -518,13 +529,17 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
             }
             vm.node_list(found)
         },
+        .SetForeign => {
+            vm.document.foreign.insert(node)
+            .Undefined
+        },
         .Special => {
             // The elements in here, itself included, that do something once they are in a page.
             let found: Vec<u64> = []
             let at = node
             while at != cyclops.dom.NIL {
-                if vm.document.nodes[at].kind == cyclops.dom.Kind.Element && (acts_alone(vm.document.nodes[at].name) || vm.document.has_attr(at, "is")) { found.push(at) }
-                at = vm.document.after(at, node)
+                if vm.is_special(at) { found.push(at) }
+                at = vm.document.after_all(at, node)
             }
             vm.node_list(found)
         },
@@ -566,6 +581,17 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
 }
 
 /// Scripts run, images load, and names with a hyphen may be custom elements.
+fn Vm.is_special(vm: Vm, node: u64) -> bool { vm.document.nodes[node].kind == cyclops.dom.Kind.Element && (acts_alone(vm.document.nodes[node].name) || vm.document.has_attr(node, "is")) }
+
+fn Vm.has_special(vm: Vm, node: u64) -> bool {
+    let at = node
+    while at != cyclops.dom.NIL {
+        if vm.is_special(at) { return true }
+        at = vm.document.after_all(at, node)
+    }
+    false
+}
+
 fn acts_alone(name: str) -> bool {
     match name {
         "script" | "style" | "link" | "img" | "iframe" | "base" | "input" | "button" | "select" | "textarea" | "option" | "details" | "dialog" => true,

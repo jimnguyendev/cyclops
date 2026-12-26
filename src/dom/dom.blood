@@ -68,10 +68,14 @@ pub struct Document {
     ghosts: Map<u64, (u64, u64)>
     /// What the reader or a script has put into a control: see `set_state`.
     states: Map<u64, str>
+    /// Nodes that a script made for another document than the page, or moved there.
+    pub foreign: Set<u64>
     /// The fragments with the content of `<template>` elements.
     contents: Map<u64, u64>
     /// Where an id was seen last. Only a hint: `by_id` checks it.
     ids: Map<str, u64>
+    /// Ids that two elements had at the same time, where the hint may not be the first of them.
+    twice: Set<str>
     /// Every value that a `name` has had, and which of the tags in `is_rare` there ever were. What is not
     /// there is asked for all the time, and that must not take a walk through the whole tree.
     names: Set<str>
@@ -88,7 +92,7 @@ const PLACES: u64 = 8
 const NEAR: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [] }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [], foreign: std.Set.new(), twice: std.Set.new() }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -166,6 +170,32 @@ pub fn Document.insert_before(mut doc: Document, parent: u64, child: u64, before
     if before == NIL { doc.nodes[parent].last = child } else { doc.nodes[before].prev = child }
     if !doc.places.is_empty() { doc.shift(parent, child, prev, before, true) }
     true
+}
+
+/// How a simple insert went, see `Document.put_plain`.
+@derive(Copy, Eq)
+pub enum Joined { No, Loose, Shown }
+
+/// Puts `child` in front of `before`, if that is as plain as it nearly always is: an element, text or
+/// comment comes into an element or fragment of the page. For everything else the answer is `No` and
+/// nothing has changed: then the prelude goes through the rules one by one. `moves` says whether
+/// the child may be taken away from where it is.
+pub fn Document.put_plain(mut doc: Document, parent: u64, child: u64, before: u64, moves: bool) -> Joined {
+    if !(doc.nodes[parent].kind is .Element | .Fragment) || !(doc.nodes[child].kind is .Element | .Text | .Comment) { return .No }
+    if child == parent || child == before || (before != NIL && doc.nodes[before].parent != parent) || (!moves && doc.nodes[child].parent != NIL) { return .No }
+    let top = parent
+    while doc.nodes[top].parent != NIL {
+        top = doc.nodes[top].parent
+        if top == child { return .No }
+    }
+    if doc.nodes[top].kind == Kind.Document { if top != ROOT { return .No } } else if doc.nodes[top].kind == Kind.Fragment {
+        // The tree of an element, or the content of a template: the child may be around that.
+        if doc.hosts.len() > 0 && doc.hosts.lookup(top).is_some() { return .No }
+        if doc.contents.len() > 0 && (doc.nodes[child].first != NIL || doc.content(child) != NIL || doc.shadow_of(child) != NIL) { return .No }
+    }
+    if doc.foreign.len() > 0 { for node in [parent, child, top] { if doc.foreign.contains(node) { return .No } } }
+    if !doc.insert_before(parent, child, before) { return .No }
+    if top == ROOT { .Shown } else { .Loose }
 }
 
 pub fn Document.children(doc: Document, id: u64) -> Vec<u64> {
@@ -384,6 +414,7 @@ pub fn Document.forget(mut doc: Document, id: u64) {
     doc.nodes[id].next = NIL
     doc.nodes[id].prev = NIL
     let _ = doc.contents.remove(id)
+    if doc.foreign.len() > 0 { let _ = doc.foreign.remove(id) }
     if doc.shadows.remove(id) is .Some(root) { let _ = doc.hosts.remove(root) }
     let _ = doc.ghosts.remove(id)
 }
@@ -522,7 +553,7 @@ pub fn Document.holder_of(doc: Document, root: u64) -> u64 { if doc.hosts.len() 
 
 pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view str) {
     doc.touch(id, name)
-    if name == "id" { doc.ids.insert(value.to_owned(), id) } else if name == "name" { doc.names.insert(value.to_owned()) }
+    if name == "id" { doc.remember(value, id) } else if name == "name" { doc.names.insert(value.to_owned()) }
     for i in 0..doc.nodes[id].attrs.len() {
         if doc.nodes[id].attrs[i].name == name {
             doc.nodes[id].attrs[i].value = value.to_owned()
@@ -551,7 +582,7 @@ pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
     // Most of them never get another one, so they take only the room that they need.
     let all: Vec<Attr> = Vec.with_capacity(attrs.len())
     for a in move attrs {
-        if a.name == "id" { doc.ids.insert(a.value.clone(), id) } else if a.name == "name" { doc.names.insert(a.value.clone()) }
+        if a.name == "id" { doc.remember(a.value, id) } else if a.name == "name" { doc.names.insert(a.value.clone()) }
         all.push(move a)
     }
     doc.nodes[id].attrs = move all
@@ -569,6 +600,22 @@ pub fn Document.after(doc: Document, id: u64, root: u64) -> u64 {
     while at != root && at != NIL {
         if doc.nodes[at].next != NIL { return doc.nodes[at].next }
         at = doc.nodes[at].parent
+    }
+    NIL
+}
+
+/// The same through shadow trees too: that of an element comes before its children.
+pub fn Document.after_all(doc: Document, id: u64, root: u64) -> u64 {
+    if doc.shadows.len() == 0 { return doc.after(id, root) }
+    if doc.shadow_of(id) != NIL { return doc.shadow_of(id) }
+    if doc.nodes[id].first != NIL { return doc.nodes[id].first }
+    let at = id
+    while at != root {
+        if doc.nodes[at].next != NIL { return doc.nodes[at].next }
+        if doc.nodes[at].parent != NIL { at = doc.nodes[at].parent } else {
+            at = doc.hosts.lookup(at) ?? return NIL
+            if doc.nodes[at].first != NIL { return doc.nodes[at].first }
+        }
     }
     NIL
 }
@@ -597,16 +644,25 @@ pub fn Document.first_by_tag(doc: Document, name: str) -> Option<u64> {
 /// Whether anything may have this name, or this id. If not, there is no need to look.
 pub fn Document.may_name(doc: Document, name: str, is_no_id: bool) -> bool { doc.names.contains(name) || (!is_no_id && doc.ids.contains(name)) }
 
+/// Whether more than one element may have this id.
+pub fn Document.may_repeat(doc: Document, id: str) -> bool { doc.twice.contains(id) }
+
+fn Document.remember(mut doc: Document, value: view str, node: u64) {
+    if doc.ids.lookup(value) is .Some(old) && old != node && (doc.attr(old, "id") ?? "") == value { doc.twice.insert(value.to_owned()) }
+    doc.ids.insert(value.to_owned(), node)
+}
+
 /// The first element below `root` with this id, or `NIL`.
 pub fn Document.by_id(mut doc: Document, root: u64, id: str) -> u64 {
     if id.is_empty() { return NIL }
     // Every id that there ever was is in the list, if maybe with a node that has lost it.
     let node = doc.ids.lookup(id) ?? return NIL
-    if doc.is_inside(node, root) && doc.attr(node, "id") is .Some(found) && found == id { return node }
+    let is_sure = !doc.twice.contains(id)
+    if is_sure && doc.is_inside(node, root) && doc.attr(node, "id") is .Some(found) && found == id { return node }
     let at = doc.after(root, root)
     while at != NIL {
         if doc.nodes[at].kind == Kind.Element && doc.attr(at, "id") is .Some(found) && found == id {
-            doc.ids.insert(id.clone(), at)
+            if is_sure { doc.ids.insert(id.clone(), at) }
             return at
         }
         at = doc.after(at, root)

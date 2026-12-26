@@ -47,13 +47,28 @@ fn Layout.hit_part(mut l: Layout, doc: cyclops.dom.Document, root: u64, node: u6
     l.hit_content(doc, node, at, mut found, depth)
 }
 
-/// Everything in a box that has no depth of its own.
+/// Everything in a box that has no depth of its own, in the rounds of `paint_content`.
 fn Layout.hit_content(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
-    if depth > DEEPEST || (l.cuts(doc, node) && !l.is_within(doc, node, at)) { return }
+    if l.cuts(doc, node) && !l.is_within(doc, node, at) { return }
+    for round in [Round.Blocks, Round.Floats, Round.Lines] { l.hit_round(doc, node, round, at, mut found, depth) }
+}
+
+fn Layout.hit_round(mut l: Layout, doc: cyclops.dom.Document, node: u64, round: Round, at: (f64, f64), mut found: Vec<u64>, depth: u64) {
+    if depth > DEEPEST { return }
     for child in doc.shown(node) {
-        if !doc.is_element(child) || child >= l.placed.len() || l.look(doc, child).outer == Outer.None || l.depth_of(doc, child).is_some() { continue }
-        l.hit_box(doc, child, at, mut found)
-        l.hit_content(doc, child, at, mut found, depth + 1)
+        if !doc.is_element(child) || child >= l.placed.len() { continue }
+        let look = l.look(doc, child)
+        if look.outer == Outer.None || l.depth_of(doc, child).is_some() { continue }
+        let is_float = look.float == V_LEFT || look.float == V_RIGHT
+        if look.outer != Outer.Contents && (is_float || look.outer == Outer.InlineBlock || look.natural.is_some()) {
+            if round == (if is_float { Round.Floats } else { Round.Lines }) {
+                l.hit_box(doc, child, at, mut found)
+                l.hit_content(doc, child, at, mut found, depth + 1)
+            }
+            continue
+        }
+        if round == (if look.outer is .Inline | .Contents { Round.Lines } else { Round.Blocks }) { l.hit_box(doc, child, at, mut found) }
+        if look.outer is .Inline | .Contents || !l.cuts(doc, child) || l.is_within(doc, child, at) { l.hit_round(doc, child, round, at, mut found, depth + 1) }
     }
 }
 

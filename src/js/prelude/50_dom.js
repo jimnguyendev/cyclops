@@ -16,6 +16,8 @@ const illegal = () => { throw new TypeError("Illegal constructor"); };
 const field = host.field = () => { const key = weakKey(); return { get: (o) => host.weakGet(o, key), set: (o, v) => { host.weakSet(o, key, v); return v; }, has: (o) => host.weakHas(o, key), drop: (o) => { host.weakDelete(o, key); } }; };
 host.forget = (o, fields) => { for (const f of fields) f.drop(o); };
 const OWNER = field(), SHADOW = field(), HOST = field(), STARTED = host.started = field(), CUSTOM = field(), LIVE = field();
+/** `n` belongs to `doc`, which need not be the page. */
+const disown = (n, doc) => { OWNER.set(n, doc); if (isNode(n)) host.setForeign(n); };
 const rootOf = host.rootOf;
 /** The root, going on through shadow roots. */
 const deepRootOf = (n) => { for (;;) { n = rootOf(n); const h = HOST.get(n); if (h === undefined) return n; n = h; } };
@@ -162,7 +164,7 @@ const check = host.checkInsert = (parent, child, before, method, old = null) => 
   const say = (name, why) => { throw fault(name, `Failed to execute '${method}' on 'Node': ${why}`); };
   if (isAttr(parent) || !canHold(parent)) say("HierarchyRequestError", "This node type does not support this method.");
   const k = kindOf(child), next = old ?? before;
-  if (child === parent || (k === ELEMENT || k === FRAGMENT) && (host.first(child) !== null || SHADOW.has(child))) for (let p = parent; p !== undefined; p = HOST.get(rootOf(p)) ?? CONTENT.get(rootOf(p))) if (holds(child, p)) say("HierarchyRequestError", "The new child element contains the parent.");
+  if (child === parent || (k === ELEMENT || k === FRAGMENT) && (host.first(child) !== null || SHADOW.has(child) || host.name(child) === "template")) for (let p = parent; p !== undefined; p = HOST.get(rootOf(p)) ?? CONTENT.get(rootOf(p))) if (holds(child, p)) say("HierarchyRequestError", "The new child element contains the parent.");
   if (next !== null && parentOf(next) !== parent) say("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.");
   if (k === DOCUMENT || k === 2) say("HierarchyRequestError", `Nodes of type '${child.nodeName}' may not be inserted inside nodes of type '${parent.nodeName}'.`);
   if (host.kind(parent) !== DOCUMENT) { if (k === DOCTYPE) say("HierarchyRequestError", "Nodes of type 'html' may not be inserted here."); return; }
@@ -173,7 +175,8 @@ const check = host.checkInsert = (parent, child, before, method, old = null) => 
   if (count > 0 && kids.slice(at).some((n) => n !== old && isDoctype(n))) say("HierarchyRequestError", "The element would stand before the doctype.");
   if (k === DOCTYPE && (others.some(isDoctype) || kids.slice(0, at).some(isElement))) say("HierarchyRequestError", "There is a doctype already, or an element before it.");
 };
-const CONTENT = field(); // the content of a template knows it
+const CONTENT = field(); // the content of a template knows it, from when a script first sees it
+host.contentOf = (t) => { const c = host.content(t); if (c !== null && !CONTENT.has(c)) CONTENT.set(c, t); return c; };
 const isAttr = host.isAttr = (n) => ATTR.has(n), kindOf = host.kindOf = (n) => isAttr(n) ? 2 : host.kind(n), parentOf = host.parentOf = (n) => isAttr(n) ? null : host.parent(n);
 const isText = host.isText = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA; }, isData = host.isData = (n) => { const k = kindOf(n); return k === TEXT || k === CDATA || k === COMMENT || k === INSTRUCTION; };
 host.firstOf = (n) => isAttr(n) ? null : host.first(n); host.lastOf = (n) => isAttr(n) ? null : host.last(n); host.needNode = needNode; host.deepRootOf = (n) => isAttr(n) ? n : deepRootOf(n);
@@ -205,7 +208,7 @@ const splitText = host.splitText = (node, at) => {
   if (p !== null) { insert(p, rest, host.next(node)); if (ranges.size > 0) { const i = indexOf(node); each(ranges, (s) => { if (s.a === node && s.i > at) { s.a = rest; s.i -= at; } if (s.b === node && s.j > at) { s.b = rest; s.j -= at; } if (s.a === p && s.i === i + 1) s.i++; if (s.b === p && s.j === i + 1) s.j++; }); } }
   replaceData(node, at, d.length - at, ""); return rest;
 };
-const cdata = (doc, data) => { const n = host.createNode(TEXT, data, "#cdata-section"); if (doc !== document) OWNER.set(n, doc); return n; };
+const cdata = (doc, data) => { const n = host.createNode(TEXT, data, "#cdata-section"); if (doc !== document) disown(n, doc); return n; };
 
 const remove = host.remove = (child, isQuiet = false) => {
   const parent = host.parent(child);
@@ -216,7 +219,15 @@ const remove = host.remove = (child, isQuiet = false) => {
   host.detach(child);
   if (wasConnected) removed(child);
 };
+/** Most nodes go where they may, with nobody watching. That is one step in Blood, or `false` and nothing happened. */
+const putPlain = (parent, child, before) => {
+  if (ranges.size > 0 || iterators.size > 0 || watchers.size > 0) return false;
+  const how = host.putPlain(parent, child, before, !isCustom && !host.onRemove); if (!(how > 0)) return false;
+  if (how === 3) inserted(child);
+  host.onChildren?.(parent); return true;
+};
 const insert = host.put = (parent, child, before, method = "insertBefore") => {
+  if (putPlain(parent, child, before)) return child;
   check(parent, child, before, method);
   return place(parent, child, before === child ? host.next(child) : before);
 };
@@ -239,7 +250,7 @@ const swap = (parent, child, old) => {
   const previousSibling = host.prev(old), isThere = child !== old; if (isThere) remove(old, true); const added = host.kind(child) === FRAGMENT ? childrenOf(child) : [child];
   place(parent, child, next, true); if (watchers.size) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(isThere ? [old] : []), previousSibling, nextSibling: next })); return old;
 };
-const own = (n, doc) => { OWNER.set(n, doc); if (host.first(n)) for (const c of childrenOf(n)) own(c, doc); };
+const own = (n, doc) => { disown(n, doc); if (host.first(n)) for (const c of childrenOf(n)) own(c, doc); };
 const ownerOf = (n) => { if (host.kind(n) === DOCUMENT) return n; const o = OWNER.get(n); if (o !== undefined) return o; const r = deepRootOf(n); return host.kind(r) === DOCUMENT ? r : OWNER.get(r) ?? document; };
 /** Strings become text nodes, several nodes a fragment: `append("a", b)`. */
 const gather = (items, doc) => { const nodes = items.map((v) => isNode(v) ? v : doc.createTextNode(String(v))); if (nodes.length === 1) return nodes[0]; const f = doc.createDocumentFragment(); for (const n of nodes) insert(f, n, null); return f; };
@@ -283,7 +294,7 @@ class Node extends EventTarget {
   get isConnected() { return isConnected(this); }
   get baseURI() { return ownerOf(this).baseURI; }
   hasChildNodes() { return host.first(this) !== null; }
-  appendChild(child) { return insert(this, needNode(child, "appendChild"), null, "appendChild"); }
+  appendChild(child) { return putPlain(this, child, null) ? child : insert(this, needNode(child, "appendChild"), null, "appendChild"); }
   insertBefore(child, before) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only ${arguments.length} present.`); needNode(child, "insertBefore"); if (before !== null && before !== undefined && !isNode(before)) throw new TypeError("Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'."); return insert(this, child, before ?? null); }
   removeChild(child) { needNode(child, "removeChild"); if (parentOf(child) !== this) throw fault("NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."); remove(child); return child; }
   replaceChild(child, old) { needNode(child, "replaceChild"); return swap(this, child, needNode(old, "replaceChild")); }
@@ -471,7 +482,7 @@ class DOMTokenList {
   item(i) { return tokens(this)[i] ?? null; } contains(t) { return tokens(this).includes(String(t)); }
   add(...names) { const l = tokens(this); for (const n of names.map(token)) if (!l.includes(n)) l.push(n); store(this, l); }
   remove(...names) { names = names.map(token); const l = tokens(this).filter((t) => !names.includes(t)); store(this, l, true); }
-  toggle(name, force = undefined) { name = token(name); const has = tokens(this).includes(name); if (has) { if (force === undefined || !force) { this.remove(name); return false; } return true; } if (force === undefined || force) { this.add(name); return true; } return false; }
+  toggle(name, force = undefined) { name = token(name); const l = tokens(this), has = l.includes(name), wanted = force === undefined ? !has : !!force; if (has !== wanted) store(this, wanted ? [...l, name] : l.filter((t) => t !== name), true); return wanted; }
   replace(a, b) { a = token(a); b = token(b); const l = tokens(this), i = l.indexOf(a); if (i < 0) return false; l[i] = b; store(this, [...new Set(l)]); return true; }
   supports() { return true; } toString() { return this.value; }
 }
@@ -542,7 +553,7 @@ class Element extends Node {
   get shadowRoot() { const r = SHADOW.get(this); return r !== undefined && r.mode === "open" ? r : null; }
   get assignedSlot() { return null; }
   // Sizes come from the rough layout in `55_layout.js`.
-  getBoundingClientRect() { return host.rectOf(this); } getClientRects() { const r = host.rectOf(this); return r.width || r.height ? [r] : []; } checkVisibility() { return host.isVisible(this); }
+  getBoundingClientRect() { host.sizeImages(); return host.rectOf(this); } getClientRects() { host.sizeImages(); const r = host.rectOf(this); return r.width || r.height ? [r] : []; } checkVisibility() { return host.isVisible(this); }
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
   get scrollTop() { return SCROLL.get(this)?.[1] ?? 0; } set scrollTop(v) { host.scrollElement(this, undefined, +v || 0); } get scrollLeft() { return SCROLL.get(this)?.[0] ?? 0; } set scrollLeft(v) { host.scrollElement(this, +v || 0, undefined); }
   scroll(...a) { this.scrollTo(...a); } scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollElement(this, x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); } scrollBy(x, y) { if (isObject(x)) { y = x.top ?? 0; x = x.left ?? 0; } this.scrollTo(this.scrollLeft + x, this.scrollTop + y); }
@@ -610,9 +621,11 @@ host.expose({ customElements: host.create(CustomElementRegistry.prototype) });
 const INFO = host.docInfo = field(); // what a document has besides its tree
 const infoOf = (d) => INFO.get(d) ?? INFO.set(d, { url: "about:blank", ready: "complete", type: "text/html", isHtml: true });
 host.isHtmlDocument = (d) => infoOf(d).isHtml;
+/** Names that were asked for before, as they are written in the tree. None of a custom element. */
+const TAGS = new Map();
 const make = (doc, name, space, options) => {
   const e = host.createNode(ELEMENT, name, space);
-  if (doc !== document) OWNER.set(e, doc);
+  if (doc !== document) disown(e, doc);
   const is = isObject(options) ? options.is : undefined;
   if (is !== undefined) host.setAttr(e, "is", String(is));
   if (isCustom && space === 0 && (name.includes("-") || is !== undefined)) {
@@ -621,7 +634,7 @@ const make = (doc, name, space, options) => {
   }
   return e;
 };
-const instruction = (doc, target, data) => { const n = host.createNode(COMMENT, data, target); if (doc !== document) OWNER.set(n, doc); return n; };
+const instruction = (doc, target, data) => { const n = host.createNode(COMMENT, data, target); if (doc !== document) disown(n, doc); return n; };
 const tagged = (name) => (d) => host.query(d, name, true);
 const [formsOf, imagesOf, linksOf, scriptsOf, embedsOf, anchorsOf] = ["form", "img", "a[href], area[href]", "script", "embed", "a[name]"].map((s) => cachedLive(field(), tagged(s), HTMLCollection));
 const EVENTS = { event: "Event", events: "Event", htmlevents: "Event", customevent: "CustomEvent", mouseevent: "MouseEvent", mouseevents: "MouseEvent", uievent: "UIEvent", uievents: "UIEvent", keyboardevent: "KeyboardEvent", messageevent: "MessageEvent", focusevent: "FocusEvent", hashchangeevent: "HashChangeEvent", storageevent: "StorageEvent", touchevent: "TouchEvent", compositionevent: "CompositionEvent", dragevent: "DragEvent", beforeunloadevent: "BeforeUnloadEvent" };
@@ -635,13 +648,16 @@ class Document extends Node {
   get doctype() { return childrenOf(this).find((c) => host.kind(c) === DOCTYPE) ?? null; }
   get title() { const t = host.query(this, "title", false); return t === null ? "" : host.text(t).replace(/[\t\n\f\r ]+/g, " ").trim(); }
   set title(v) { let t = host.query(this, "title", false); if (t === null) { if (!this.head) return; t = this.createElement("title"); this.head.appendChild(t); } t.textContent = v; }
-  createElement(name, options = undefined) { enough(arguments, 1, "createElement' on 'Document'"); name = String(name); if (!isTagName(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); const { isHtml, type } = infoOf(this), e = make(this, isHtml ? lower(name) : name, 0, options); if (!isHtml && type !== "application/xhtml+xml") { host.foreign = true; NAMESPACE.set(e, null); setPrototypeOf(e, Element.prototype); } return e; }
+  createElement(name, options = undefined) {
+    if (this === document && options === undefined && TAGS.has(name)) return host.createNode(ELEMENT, TAGS.get(name), 0);
+    enough(arguments, 1, "createElement' on 'Document'"); name = String(name); if (!isTagName(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); const { isHtml, type } = infoOf(this), e = make(this, isHtml ? lower(name) : name, 0, options); if (!isHtml && type !== "application/xhtml+xml") { host.foreign = true; NAMESPACE.set(e, null); setPrototypeOf(e, Element.prototype); } else if (isHtml && this === document && !name.includes("-") && TAGS.size < 300) TAGS.set(name, lower(name)); return e;
+  }
   createElementNS(ns, name, options = undefined) { enough(arguments, 2, "createElementNS' on 'Document'"); name = String(name); const [space, prefix] = extract(ns, name, isTagName), e = make(this, name, space === SVG ? 1 : space === MATH ? 2 : 0, options); if (prefix !== null) { host.prefixes = true; PREFIXED.set(e, true); } if (space !== HTML && space !== SVG && space !== MATH) { host.foreign = true; NAMESPACE.set(e, space); setPrototypeOf(e, Element.prototype); } return e; }
-  createTextNode(data) { const n = host.createNode(TEXT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
-  createComment(data) { const n = host.createNode(COMMENT, String(data)); if (this !== document) OWNER.set(n, this); return n; }
+  createTextNode(data) { const n = host.createNode(TEXT, String(data)); if (this !== document) disown(n, this); return n; }
+  createComment(data) { const n = host.createNode(COMMENT, String(data)); if (this !== document) disown(n, this); return n; }
   createCDATASection(data) { enough(arguments, 1, "createCDATASection' on 'Document'"); data = String(data); if (infoOf(this).isHtml) throw fault("NotSupportedError", "This operation is not supported for HTML documents."); if (data.includes("]]>")) throw fault("InvalidCharacterError", "String cannot contain ']]>' since that is the end delimiter of a CData section."); return cdata(this, data); }
   createProcessingInstruction(target, data) { enough(arguments, 2, "createProcessingInstruction' on 'Document'"); target = String(target); data = String(data); if (!/^[:A-Z_a-z\u00c0-\u{effff}][-.:\w\u00b7\u00c0-\u{effff}]*$/u.test(target) || /[\u00d7\u00f7]/.test(target)) throw fault("InvalidCharacterError", `The target provided ('${target}') is not a valid name.`); if (data.includes("?>")) throw fault("InvalidCharacterError", "The data provided contains '?>'."); return instruction(this, target, data); }
-  createDocumentFragment() { const n = host.createNode(FRAGMENT, ""); if (this !== document) OWNER.set(n, this); return n; }
+  createDocumentFragment() { const n = host.createNode(FRAGMENT, ""); if (this !== document) disown(n, this); return n; }
   createAttribute(name) { name = String(name); checkName(name); return newAttr(infoOf(this).isHtml ? name.toLowerCase() : name, null, "", null, this); } createAttributeNS(ns, name) { enough(arguments, 2, "createAttributeNS' on 'Document'"); name = String(name); return newAttr(name, null, "", extract(ns, name, isAttrName)[0], this); }
   createEvent(type) { const name = EVENTS[String(type).toLowerCase()]; if (name === undefined) throw fault("NotSupportedError", `The provided event type ('${type}') is invalid.`); const e = new window[name](""); e[STATE].isBlank = true; return e; }
   importNode(n, deep = false) { const k = kindOf(needNode(n, "importNode")); if (k === DOCUMENT || k === FRAGMENT && HOST.has(n)) throw fault("NotSupportedError", "The node provided is a document or a shadow root, which may not be imported."); if (isObject(deep)) deep = !deep.selfOnly; const c = n.cloneNode(deep); if (k === 2) ATTR.get(c).doc = this; else own(c, this); return c; }
@@ -657,7 +673,7 @@ class Document extends Node {
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   get cookie() { noCookies("read", "from"); return host.mayRun(this) ? host.getCookies() : ""; } set cookie(v) { noCookies("set", "on"); if (host.mayRun(this)) host.setCookie(String(v)); }
   get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.compatMode === "BackCompat" ? this.body : this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
-  get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
+  get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); disown(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
   write(...parts) { host.write(this, parts.map(String).join("")); } writeln(...parts) { host.write(this, parts.map(String).join("") + "\n"); }
@@ -677,7 +693,7 @@ class DOMImplementation {
   constructor() { illegal(); }
   createHTMLDocument(title = undefined) { const d = newDocument(`<!DOCTYPE html><html><head>${title === undefined ? "" : "<title></title>"}</head><body></body></html>`); if (title !== undefined) d.title = title; return d; }
   createDocument(ns, name, doctype = null) { enough(arguments, 2, "createDocument' on 'DOMImplementation'"); if (doctype !== null && doctype !== undefined && !host.isClass(doctype, "DocumentType")) { if (!isNode(doctype) || kindOf(doctype) !== DOCTYPE) throw new TypeError("Failed to execute 'createDocument' on 'DOMImplementation': parameter 3 is not of type 'DocumentType'."); } const d = new Document(); setPrototypeOf(d, XMLDocument.prototype); infoOf(d).type = ns === HTML ? "application/xhtml+xml" : ns === SVG ? "image/svg+xml" : "application/xml"; name = name === null ? "" : String(name); const e = name === "" ? null : d.createElementNS(ns, name); if (doctype) d.appendChild(doctype); if (e !== null) d.appendChild(e); return d; }
-  createDocumentType(name, pub, sys) { enough(arguments, 3, "createDocumentType' on 'DOMImplementation'"); name = String(name); pub = String(pub); sys = String(sys); if (/[\0\t\n\f\r >]/.test(name)) throw fault("InvalidCharacterError", `The qualified name provided ('${name}') contains an invalid character.`); const t = host.createNode(DOCTYPE, name), doc = OWNER.get(this); if (doc !== undefined && doc !== document) OWNER.set(t, doc); setPrototypeOf(t, DocumentType.prototype); if (pub) host.setAttr(t, "public", String(pub)); if (sys) host.setAttr(t, "system", String(sys)); return t; }
+  createDocumentType(name, pub, sys) { enough(arguments, 3, "createDocumentType' on 'DOMImplementation'"); name = String(name); pub = String(pub); sys = String(sys); if (/[\0\t\n\f\r >]/.test(name)) throw fault("InvalidCharacterError", `The qualified name provided ('${name}') contains an invalid character.`); const t = host.createNode(DOCTYPE, name), doc = OWNER.get(this); if (doc !== undefined && doc !== document) disown(t, doc); setPrototypeOf(t, DocumentType.prototype); if (pub) host.setAttr(t, "public", String(pub)); if (sys) host.setAttr(t, "system", String(sys)); return t; }
   hasFeature() { return true; }
 }
 platform(DOMImplementation);

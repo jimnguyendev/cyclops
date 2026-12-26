@@ -97,6 +97,8 @@ pub struct Styles {
     root_size_at: u64
     /// The sizes of images that were loaded.
     images: Map<u64, (f64, f64)>
+    /// Whether a picture could not be loaded. Its size is below zero then.
+    has_broken: bool
     /// What of `:hover` and its like the sheets ask for.
     pub watched: u32
     motions: Motions
@@ -108,7 +110,7 @@ pub struct Styles {
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new()
+        known: [], ghosts: Map.new(), has_broken: false, needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new()
     }
 }
 
@@ -326,7 +328,10 @@ fn Styles.own_id(mut s: Styles, text: str) -> u32 {
 pub fn Styles.take_needs(mut s: Styles) -> Vec<Need> { std.mem.take(mut s.needs) }
 
 /// The size of a loaded image, for boxes without a size of their own.
-pub fn Styles.set_image(mut s: Styles, node: u64, width: f64, height: f64) { s.images.insert(node, (width, height)) }
+pub fn Styles.set_image(mut s: Styles, node: u64, width: f64, height: f64) {
+    if width < 0.0 { s.has_broken = true }
+    s.images.insert(node, (width, height))
+}
 
 /// Animations write a new `style` for every frame. Now and then everything is thrown away.
 pub fn Styles.tidy(mut s: Styles) {

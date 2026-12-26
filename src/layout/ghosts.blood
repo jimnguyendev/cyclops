@@ -6,6 +6,10 @@ namespace cyclops.layout
 
 /// Brings `::before` and `::after` of `node` up to date.
 fn Layout.raise_ghosts(mut l: Layout, mut doc: cyclops.dom.Document, node: u64) {
+    if doc.nodes[node].name == "img" {
+        doc.set_ghost(node, false, if l.styles.shows_alt(doc, node) { doc.attr(node, "alt") } else { .None })
+        return
+    }
     let is_quote = doc.nodes[node].name == "q"
     for is_after in [false, true] {
         let key = node * 2 + (if is_after { 1 } else { 0 })

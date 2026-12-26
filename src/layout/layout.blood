@@ -243,7 +243,7 @@ pub fn Layout.run(mut l: Layout, mut doc: cyclops.dom.Document, view: (f64, f64)
 
 /// Finds the rules of everything first, so that all missing declarations are asked for at once.
 fn Layout.prepare(mut l: Layout, mut doc: cyclops.dom.Document, root: u64) {
-    let has_ghosts = l.styles.has_pseudo() || doc.has_ghosts() || doc.first_by_tag("q").is_some()
+    let has_ghosts = l.styles.has_pseudo() || l.styles.has_broken || doc.has_ghosts() || doc.first_by_tag("q").is_some()
     let at = root
     while at != NIL {
         if doc.nodes[at].kind == cyclops.dom.Kind.Element {
@@ -1153,6 +1153,11 @@ fn Layout.spread(l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: Ends
             }
         }
         let is_box = doc.is_element(child) && l.placed[child].run == l.runs
+        // What floats or stands somewhere else is not on the line.
+        if is_box && child < l.styles.slots.len() && l.styles.slots[child] != NONE {
+            let its = l.styles.looks[l.styles.slots[child].to_u64()]
+            if its.is_out || its.float == V_LEFT || its.float == V_RIGHT { continue }
+        }
         if is_box {
             let r = l.placed[child].rect
             ends.left = std.f64.min(ends.left, r.x)
