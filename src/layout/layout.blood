@@ -701,6 +701,43 @@ fn Layout.reach_in(l: Layout, x: f64, room: f64, top: f64) -> (f64, f64) {
     (left, right)
 }
 
+/// The end of the next float below `top`, infinite if there is none.
+fn Layout.next_end(l: Layout, top: f64) -> f64 {
+    let next = std.f64.INFINITY
+    for f in l.floats { if f.rect.y + f.rect.height > top + 0.01 { next = std.f64.min(next, f.rect.y + f.rect.height) } }
+    next
+}
+
+/// Lets a line that has no other place to break begin further down, where so much more fits beside
+/// the floats. What is on it already comes along.
+fn Layout.go_below(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, more: f64) {
+    if f.left <= 0.0 && f.right <= 0.0 { return }
+    let (left, right, top) = (f.left, f.right, f.top)
+    let size = more + (if f.has_line { f.used - f.left } else { f.indent })
+    while size > std.f64.max(f.room - f.left - f.right, 0.0) + 0.02 && (f.left > 0.0 || f.right > 0.0) {
+        let next = l.next_end(f.top)
+        if next == std.f64.INFINITY {
+            f.left = left
+            f.right = right
+            f.top = top
+            return
+        }
+        f.top = next
+        l.fit(mut f)
+    }
+    if f.top == top || !f.has_line { return }
+    f.used += f.left - left
+    for p in f.moves {
+        match p.what {
+            .Spot(i, j) => {
+                l.spots[i][j].x += f.left - left
+                l.spots[i][j].y += f.top - top
+            },
+            .Node(node) => l.move_by(doc, node, f.left - left, f.top - top, 0),
+        }
+    }
+}
+
 /// Whether the floats in a box are its own matter: it is as high as they are, and stands beside
 /// those of others instead of letting its lines flow around them.
 fn Layout.keeps_floats(mut l: Layout, doc: cyclops.dom.Document, e: u64, shrinks: bool) -> bool {
@@ -818,8 +855,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
             // If it does not fit beside those before it, it goes below them.
             for _ in l.floats.clone() {
                 if left + right == 0.0 || left + right + r.width <= f.room + 0.02 { break }
-                let next = std.f64.INFINITY
-                for other in l.floats { if other.rect.y + other.rect.height > top + 0.01 { next = std.f64.min(next, other.rect.y + other.rect.height) } }
+                let next = l.next_end(top)
                 if next == std.f64.INFINITY { break }
                 top = next
                 let now = l.reach_in(f.x, f.room, top)
@@ -877,6 +913,7 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
         } else if its.outer != Outer.Block || (has_size && its.display != V_BLOCK) {
             let r = l.aside(doc, c, 0.0, f)
             if f.has_line && f.used + r.width > f.room - f.right + 0.5 && f.used > f.left && !f.never_wraps { l.close(doc, mut f) }
+            if !f.has_line || f.moves.is_empty() { l.go_below(doc, mut f, r.width) }
             l.stand(doc, c, its, look, r, mut f)
         } else {
             l.close(doc, mut f)
@@ -894,15 +931,23 @@ fn Layout.inline(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Lo
                 f.left = 0.0
                 f.right = 0.0
             }
+            // Its margins may lie under a float, they count from the edge of the box around both.
+            let (near, far): (f64, f64) = (0.0, 0.0)
             if f.left + f.right > 0.0 {
+                let margin = l.edges(doc, its.margin, f.room, its.size)
+                near = if its.margin.3 == V_AUTO { 0.0 } else { std.f64.max(margin.left, 0.0) }
+                far = if its.margin.1 == V_AUTO { 0.0 } else { std.f64.max(margin.right, 0.0) }
                 let wants = l.outer_wants(doc, c, its, 0)
-                if wants.least > f.room - f.left - f.right + 0.02 {
-                    f.top = std.f64.max(f.top, l.past(l.styles.words.id("both"), f.top))
+                // It goes down until it fits.
+                while (f.left > 0.0 || f.right > 0.0) && wants.least > f.room - f.left - f.right + std.f64.min(near, f.left) + std.f64.min(far, f.right) + 0.02 {
+                    f.top = l.next_end(f.top)
                     l.fit(mut f)
                 }
             }
-            let room = f.room - f.left - f.right
-            let r = l.block(doc, c, f.x + f.left, f.top - shared, room, f.holder, false, (UNKNOWN, UNKNOWN))
+            near = std.f64.min(near, f.left)
+            far = std.f64.min(far, f.right)
+            let room = f.room - f.left - f.right + near + far
+            let r = l.block(doc, c, f.x + f.left - near, f.top - shared, room, f.holder, false, (UNKNOWN, UNKNOWN))
             if look.centers is .Some(way) && r.width < room && its.margin.1 != V_AUTO && its.margin.3 != V_AUTO { l.move_by(doc, c, if way == Align.Center { (room - r.width) / 2.0 } else { room - r.width }, 0.0, 0) }
             if !is_apart && r.height - r.margin.top - r.margin.bottom <= 0.0 && r.margin.top + r.margin.bottom >= 0.0 && l.placed[c].rect.height == 0.0 {
                 // The margins of an empty block fall into one.
@@ -1064,6 +1109,7 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
             continue
         }
         if is_loose && look.breaks == Breaks.Long && i < src.len && src[i] == ' ' { is_loose = false }
+        if !can_break && !hides && !f.seam.is_there || f.moves.is_empty() && !is_only_space { if f.moves.all({ p => p.what is .Spot(_, _) }) { l.go_below(doc, mut f, width) } }
         f.open(up, down)
         if is_high {
             let (over, under) = cyclops.paint.emoji_reach(look.size)

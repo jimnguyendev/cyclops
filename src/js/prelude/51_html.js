@@ -169,8 +169,8 @@ class HTMLImageElement extends HTMLElement {
   get naturalWidth() { return knownImage(this)?.width ?? 0; } get naturalHeight() { return knownImage(this)?.height ?? 0; } get complete() { host.askImage(this); return !has(this, "srcset") && (attr(this, "src") ?? "") === "" || !!knownImage(this)?.done; } get currentSrc() { return IMAGE.get(this)?.url ?? ""; } get x() { return this.offsetLeft; } get y() { return this.offsetTop; }
   decode() { host.askImage(this, true); const now = IMAGE.get(this), isDone = now?.done && !now.isOnWay, bad = () => fault("EncodingError", "The source image cannot be decoded."); return now === undefined || isDone && now.width === 0 ? Promise.reject(bad()) : isDone ? Promise.resolve() : new Promise((yes, no) => { (now.waits ??= []).push((isGood) => { if (isGood) yes(); else no(bad()); }); }); }
 }
-/** What is known of a picture. While it is on its way, only what its attributes say. */
-const knownImage = (e) => { host.askImage(e); const now = IMAGE.get(e); if (!now?.isOnWay) return now; now.isTold = true; const isSaid = has(e, "width") && has(e, "height"); return { done: false, width: isSaid ? now.width : 0, height: isSaid ? now.height : 0 }; };
+/** What is known of a picture. While it is on its way, only what its attributes say, and what was made up if it should have been there long ago. */
+const knownImage = (e) => { host.askImage(e); const now = IMAGE.get(e); if (!now?.isOnWay || now.isNear) return now; now.isTold = true; const isSaid = has(e, "width") && has(e, "height"); return { done: false, width: isSaid ? now.width : 0, height: isSaid ? now.height : 0 }; };
 const IMAGE = host.images = field();
 kind(HTMLImageElement, "img", { url: "src lowsrc longDesc", text: "alt srcset sizes useMap name align border referrerPolicy fetchPriority", bool: "isMap", maybe: "crossOrigin", one: [["loading", ["eager", "lazy"], "eager"], ["decoding", ["sync", "async", "auto"], "auto"]], int: "hspace vspace" });
 host.attrHooks.set("src", (e, value) => { if (isHtml(e, "img")) host.changeImage?.(e, value !== null); else if (value !== null && host.space(e) === 0) host.onSource?.(e, nameOf(e), value); });

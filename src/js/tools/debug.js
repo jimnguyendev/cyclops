@@ -462,12 +462,20 @@ const passOn = (method, p) => {
 const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessibility);
 // For agent.js, which adds its own.
 host.commands = COMMANDS; host.Refused = Refused;
+/** Scripts that look at pictures once wait for those that nobody has fetched yet: the page has loaded, so in Chrome they are all there. */
+const ABOUT_PICTURES = /\bnatural(Width|Height)\b|\.complete\b/;
+const looksAtPictures = (method, json) => (method === "Runtime.evaluate" || method === "Runtime.callFunctionOn") && json.length < 50000 && ABOUT_PICTURES.test(json);
 host.setHook("command", (method, json, ticket) => {
+  const own = world;
+  if (looksAtPictures(method, json) && host.awaitImages(() => { world = own; const text = carryOut(method, json, ticket); if (text) host.request("reply", JSON.stringify({ ticket, text })); })) { world = undefined; return ""; }
+  return carryOut(method, json, ticket);
+});
+const carryOut = (method, json, ticket) => {
   const run = COMMANDS[method]; if (run === undefined) { world = undefined; return null; }
   try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
   catch (e) { if (e instanceof Refused) return JSON.stringify({ error: { code: e.code, message: e.message } }); return JSON.stringify({ error: { code: -32000, message: String(e?.message ?? e) } }); }
   finally { world = undefined; }
-});
+};
 /** The next command is for a frame. */
 host.setHook("inFrame", (n) => { const f = host.shownFrame(n); world = f === undefined ? undefined : host.worldIn(f.document); });
 host.setHook("goFrame", (n, url) => { const f = host.shownFrame(n); if (f !== undefined) host.goFrame(f, url); });

@@ -55,13 +55,13 @@ host.scroll = { x: 0, y: 0 };
 const boxOf = (e) => { if (!host.isConnected(e)) return undefined; const d = docOf(e); if (d !== document && windowAt(d) === undefined) return undefined; layout(d); return boxAt(e); };
 host.hasBox = (e) => boxOf(e) !== undefined;
 /** The box as it was laid out, before any `transform`. */
-host.flatOf = (e) => { const b = boxOf(e), s = scrollOf(e); return b === undefined ? new DOMRect() : new DOMRect(b.x - s.x, b.y - s.y, b.width, b.height); };
+host.flatOf = (e) => { host.sizeImages(); const b = boxOf(e), s = scrollOf(e); return b === undefined ? new DOMRect() : new DOMRect(b.x - s.x, b.y - s.y, b.width, b.height); };
 /** What of `n` lies in this box, as it is seen in the window. */
 const seenAt = (n, x, y, width, height) => { const s = host.seenAt(n, x, y, width, height), by = scrollOf(n); return new DOMRect(s[0] - by.x, s[1] - by.y, s[2], s[3]); };
 /** Whether a side of an `<img>` comes from its picture. */
 host.dependsOnPicture = (e) => boxOf(e) !== undefined && (specified(e, "width") === "auto" || specified(e, "height") === "auto");
 host.rectOf = (e) => { const b = boxOf(e); return b === undefined ? new DOMRect() : seenAt(e, b.x, b.y, b.width, b.height); };
-host.contentSize = (e) => { if (boxOf(e) === undefined) return { width: 0, height: 0 }; const [width, height] = host.contentAt(e); return { width, height }; };
+host.contentSize = (e) => { host.sizeImages(); if (boxOf(e) === undefined) return { width: 0, height: 0 }; const [width, height] = host.contentAt(e); return { width, height }; };
 host.offsetParent = (e) => { if (boxOf(e) === undefined || specified(e, "position") === "fixed") return null; for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (host.name(p) === "body" || specified(p, "position") !== "static" || (/^(td|th|table)$/.test(host.name(p)) && specified(e, "position") === "static")) return p; return null; };
 /** Whether any box of the page was ever scrolled. */
 let hasScrolled = false;

@@ -215,17 +215,19 @@ const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ??
 /**
  * A picture is only fetched if somebody would notice: who listens for `load` or `error`, asks for its
  * size, or paints with it. The others say they are there, and as wide as the page says they will be.
- * For whoever asks later, such a picture is still on its way.
+ * Whoever asks a moment later hears that it is still on its way, and after that, that it is there.
  */
 const isNoticed = (e) => host.hears(e, "load") || host.hears(e, "error") || has(e, "onload") || has(e, "onerror") || host.mayDraw() && (host.draws || !host.isConnected(e));
 const FETCHED = field(), POLICIES = /^(no-referrer(-when-downgrade)?|same-origin|(strict-)?origin(-when-cross-origin)?|unsafe-url)$/;
 /** How a picture is asked for. It is loaded once more if that changes. */
 const wayOf = (e) => { const cors = attr(e, "crossorigin"), policy = (attr(e, "referrerpolicy") ?? "").toLowerCase(); return `${cors === null ? "" : cors.toLowerCase() === "use-credentials" ? "all" : "some"} ${POLICIES.test(policy) ? policy : ""}`; };
 for (const name of ["crossorigin", "referrerpolicy"]) host.attrHooks.set(name, (e) => { if (isHtml(e, "img") && FETCHED.has(e) && host.images.has(e) && FETCHED.get(e) !== wayOf(e)) host.changeImage(e, true); });
+/** Whether a picture that nobody has fetched could still be on its way: scripts that look once, much later, take that for a broken one. */
+const isFresh = (now) => now.since !== undefined && host.now() - now.since < 300;
 const loadImage = (e, isAsked = false) => {
   const from = host.pickSource(e), url = from?.url ?? "", density = from === null || from.density === Infinity ? 1 : from.density || 1, known = from === null ? null : host.localAnswer(url), old = host.images.get(e), token = {}, d = host.ownerOf(e), times = OPENED.get(d), isOver = () => host.images.get(e)?.token !== token || OPENED.get(d) !== times;
   // After the page has loaded, the event only comes for who has been told (`isTold`) that the picture is not there yet.
-  const isLate = isAsked && isLoaded && !!old?.isGuess;
+  const isLate = isAsked && isLoaded && !!old?.isGuess && old.url === url;
   const end = (now, name) => { const { waits, isTold } = host.images.get(e) ?? {}; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); if (!isLate || isTold) host.fire(e, name, {}); };
   const done = ({ width, height, ...own }) => { width /= density; height /= density; host.setImage(e, width, height); end({ width, height, ...own }, "load"); }, broken = () => { host.setImage(e, -1, -1); end({ width: 0, height: 0 }, "error"); };
   const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || (from?.width || 1)) * density, height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) * density });
@@ -236,7 +238,7 @@ const loadImage = (e, isAsked = false) => {
   if (known !== null || !/^(https?|file):/.test(url)) { later(() => { if (isOver()) return; const size = known?.bytes ? host.pictureSize(known.bytes) ?? null : null; if (known !== null && size === null) broken(); else done({ ...guess(size), bytes: known?.bytes }); }); return; }
   const get = () => {
     // After the page has loaded, the old size counts until the true one is known.
-    if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, token });
+    if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, isNear: !isFresh(old) && attr(e, "loading") !== "lazy", token });
     const cors = attr(e, "crossorigin"); let head;
     pendingLoad(1);
     host.send({ url, method: "GET", headers: [["Accept", "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
@@ -251,25 +253,33 @@ const loadImage = (e, isAsked = false) => {
     });
   };
   if (isAsked || isNoticed(e)) { get(); return; }
-  later(() => { if (isOver()) return; if (isNoticed(e) || host.images.get(e).waits) get(); else { done({ ...guess(null), isGuess: true }); if (!(has(e, "width") && has(e, "height"))) unsized.push(host.refOf(e)); } });
+  later(() => { if (isOver()) return; const now = host.images.get(e); if (isNoticed(e) || now.waits || now.isWanted) get(); else { done({ ...guess(null), isGuess: true, since: isLoaded ? host.now() : undefined }); if (!(has(e, "width") && has(e, "height"))) unsized.push(host.refOf(e)); } });
 };
 /** Somebody wants to know about a picture that has not been fetched. */
-host.askImage = (e, isWaiting = false) => { const now = host.isNode(e) ? host.images.get(e) : undefined; if (now?.isGuess && (isWaiting || isHtml(e, "img"))) loadImage(e, true); };
+host.askImage = (e, isWaiting = false) => { const now = host.isNode(e) ? host.images.get(e) : undefined; if (now === undefined) return; if (changing.has(e) || !now.done) now.isWanted = true; else if (now.isGuess && (isWaiting || isHtml(e, "img"))) loadImage(e, true); };
 /** Pictures whose size was made up. Boxes depend on it, so they are fetched once somebody asks for a box in a page that has loaded. */
 let unsized = [];
 host.sizeImages = () => {
   if (unsized.length === 0 || !isLoaded) return; const all = unsized; unsized = [];
   for (const ref of all) { const e = ref.deref(); if (e !== undefined && host.isConnected(e) && attr(e, "loading") !== "lazy" && host.dependsOnPicture(e)) host.askImage(e); }
 };
-host.hearImage = (e) => { if (!isLoaded) host.askImage(e); };
+/** Fetches what is still made up and calls `then`, for a script from outside that is about to ask. Answers whether there is anything to wait for. */
+host.awaitImages = (then) => {
+  if (!isLoaded) return false;
+  let left = 0, timer; const finish = () => { if (timer === undefined) return; host.clearTimer(timer); timer = undefined; then(); };
+  for (const e of [...host.byTag(document, "img")]) { if (attr(e, "loading") !== "lazy") host.askImage(e); const now = host.images.get(e); if (now?.isOnWay && now.isNear) { left++; (now.waits ??= []).push(() => { if (--left === 0) finish(); }); } }
+  if (left > 0) timer = host.setTimer(finish, 3000, false);
+  return left > 0;
+};
+host.hearImage = (e) => { if (!isLoaded) { host.askImage(e); return; } const now = host.isNode(e) ? host.images.get(e) : undefined; if (now?.isGuess && isFresh(now) && isHtml(e, "img")) { loadImage(e, true); host.images.get(e).isTold = true; } };
 const changing = new Set();
 /** The page is not done with an `<img>` while its script still runs. `isAnew` loads the same picture once more. */
 host.changeImage = (e, isAnew) => {
   if (changing.has(e)) return;
   if (!isAnew && (host.pickSource(e)?.url ?? "") === (host.images.get(e)?.url ?? "")) return;
-  const old = host.images.get(e); if (isAnew || old === undefined) { old?.waits?.forEach((f) => f(false)); host.images.set(e, { ...old, done: false, token: undefined, waits: undefined }); }
+  const old = host.images.get(e); if (isAnew || old === undefined) { old?.waits?.forEach((f) => f(false)); host.images.set(e, { ...old, done: false, isGuess: false, isWanted: false, token: undefined, waits: undefined }); }
   const d = host.ownerOf(e), times = OPENED.get(d);
-  changing.add(e); host.defer(() => { changing.delete(e); if (OPENED.get(d) === times) loadImage(e); });
+  changing.add(e); host.defer(() => { changing.delete(e); if (OPENED.get(d) === times) loadImage(e, !!host.images.get(e)?.isWanted); });
 };
 host.changeSource = (e) => {
   if (isHtml(e, "img")) { host.changeImage(e, true); return; }
@@ -278,7 +288,7 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || has(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+host.onInsert = (e) => { const d = host.ownerOf(e); if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || attr(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
 host.write = (doc, text) => {
   if (closed === doc && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
   if (doc !== document) { writeFrame(doc, text); return; }
