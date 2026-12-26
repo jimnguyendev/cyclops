@@ -52,10 +52,7 @@ cyclops fetch https://example.com --text --console        # console and script e
 
 ### Give it to an agent
 
-> [!NOTE]
-> New, and not in 0.7.2: it comes with the next release. Until then [build it yourself](CONTRIBUTING.md#building).
-
-`cyclops mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input and output. It comes with 0.7.3; until that is out, build it [from source](CONTRIBUTING.md). For Claude Code:
+`cyclops mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input and output. It needs version 0.7.3 or newer. For Claude Code:
 
 ```sh
 claude mcp add cyclops -- cyclops mcp
@@ -117,12 +114,12 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 | `--block-private-networks` | Pages reach the open internet only. For agents that open addresses from strangers |
 | `--with-key` | Only who knows the address of the port can connect |
 | `--files ./uploads` | Files for pages come only from `./uploads` |
-| `--proxy http://name:password@host:3128` | Reaches the web through a proxy, `socks5://` works too. `--no-proxy .company.com,10.0.0.5` names what is reached without. In 0.7.3 and later |
+| `--proxy http://name:password@host:3128` | Reaches the web through a proxy, `socks5://` works too. `--no-proxy .company.com,10.0.0.5` names what is reached without |
 | `--ca-file company.pem` | Also trusts the certificates in this file |
 
 ## Benchmarks
 
-The fastest of 21 runs on an Apple M1 Max, on pages of our own from a local server; memory is the median of 7. Cyclops is a build of `main`; the release 0.7.2 takes 141 ms for the app and 760 ms for the text of the large page. The best of each row is bold, and so is what comes within a millisecond or so.
+The fastest of 21 runs on an Apple M1 Max, on pages of our own from a local server; memory is the median of 7. Cyclops is the build of 0.7.3 without its last changes to layout; 0.7.2 took 141 ms for the app and 760 ms for the text of the large page. The best of each row is bold, and so is what comes within a millisecond or so.
 
 | | Cyclops | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

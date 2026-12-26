@@ -61,7 +61,7 @@ So the outputs are not identical: moli has no text dump, and Chrome's command li
 
 Apple M1 Max, 10 cores, 32 GB, macOS 27.2.1 (arm64), Node 26.15.1.
 
-Cyclops 49cdb9b (newer than 0.7.2), Blood Browser 0.1.1, Lightpanda 1.0.11, obscura 0.2.9, moli 1.1.36, Chrome headless shell 159.0.8154.112, Google Chrome 159.0.8154.113. All were the newest releases on that day.
+Cyclops 49cdb9b (shortly before 0.7.3), Blood Browser 0.1.1, Lightpanda 1.0.11, obscura 0.2.9, moli 1.1.36, Chrome headless shell 159.0.8154.112, Google Chrome 159.0.8154.113. All were the newest releases on that day.
 
 ## Results
 
