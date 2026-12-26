@@ -25,31 +25,37 @@ const sourceOf = (e) => {
   const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
-/** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
-const gather = (area, scale, patience, then) => {
+/** Brings the fonts, every image of a document that is in or near `area` and what frames show, then goes on. */
+const gather = (area, scale, patience, then, d = document) => {
   for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
-  for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
-  for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
+  for (const url of (host.askStyle(host.wantedImages, d) ?? []).map((x) => x.url)) want(url);
+  for (const e of host.query(d, "img, input[type=image], video[poster]", true)) {
     const b = host.boxAt(e); if (b === undefined) continue;
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
-  const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
+  for (const e of host.query(d, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
+  const show = (url, elements) => { const size = host.photoSize(url, d); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
   const timer = host.setTimer(finish, patience, false);
   // The page in a frame paints itself, a little faster than this one waits.
   for (const [e, number] of frames) {
-    const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
-    if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    const { width, height } = host.contentSize(e), inner = host.documentIn(e), url = `canvas:frame ${number ?? host.number(e)}`;
+    if (!(width >= 1 && height >= 1) || inner !== null && inner.documentElement === null) { left--; continue; }
+    const shown = (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes, d)) host.showPhoto(e, url); if (--left === 0) finish(); };
+    if (inner !== null) {
+      host.pageSize(inner); const { x, y } = host.scrollOf(inner), part = { x, y, width: Math.round(width), height: Math.round(height) };
+      gather(part, scale, patience * 0.8, () => { if (isOver) return; host.pageSize(inner); host.askStyle(host.wantedImages, inner); ask("paint", { ...part, scale, format: "png", ground: "transparent", tree: host.openLayout(inner) }, undefined, shown); }, inner);
+      continue;
+    }
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, shown);
   }
   for (const [url, elements] of wanted) {
-    if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    if (host.photoSize(url, d) !== undefined) { show(url, elements); left--; continue; }
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes, d)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });

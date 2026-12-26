@@ -81,7 +81,7 @@ const UIEvent = carrier("UIEvent", Event, { view: null, detail: 0 }, { get which
 const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, hasModifier = { getModifierState(k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; } };
 const MouseEvent = carrier("MouseEvent", UIEvent, { ...keys, screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 }, { ...hasModifier, get x() { return this.clientX; }, get y() { return this.clientY; }, get pageX() { return this.clientX; }, get pageY() { return this.clientY; }, get offsetX() { return this.clientX; }, get offsetY() { return this.clientY; } });
 /** Where the mouse is on the page, and on the element it is over: from inside its border. */
-const onPage = (e, i) => (i ? e.clientY : e.clientX) + (host.scroll ? i ? host.scroll.y : host.scroll.x : 0);
+const onPage = (e, i) => { const s = host.isNode?.(e.target) ? host.scrollOf(e.target) : host.scroll; return (i ? e.clientY : e.clientX) + (s === undefined ? 0 : i ? s.y : s.x); };
 const onTarget = (e, i) => { const t = e.target, b = host.isNode?.(t) && host.kind(t) === 1 && host.isConnected(t) ? host.boxAt(t) : undefined; return b === undefined || b === null ? onPage(e, i) : Math.round((onPage(e, i) - b[i] - (i ? t.clientTop : t.clientLeft)) * 100) / 100; };
 Object.defineProperties(MouseEvent.prototype, Object.fromEntries([["x", (e) => e.clientX], ["y", (e) => e.clientY], ["pageX", (e) => onPage(e, 0)], ["pageY", (e) => onPage(e, 1)], ["offsetX", (e) => onTarget(e, 0)], ["offsetY", (e) => onTarget(e, 1)]].map(([a, f]) => [a, { get() { return f(this); }, enumerable: true, configurable: true }])));
 Object.defineProperty(UIEvent.prototype, "which", { get() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; }, enumerable: true, configurable: true });
@@ -517,6 +517,8 @@ platform(BroadcastChannel);
 
 // The debugger's `Runtime.addBinding`
 
-host.setHook("addBinding", (name) => { defineProperty(window, name, { value: { [name](text) { host.binding(name, String(text)); } }[name], writable: true, enumerable: false, configurable: true }); });
+/** `frame` is the number of the frame that `g` is the window of. */
+host.bind = (name, g, frame = 0) => { defineProperty(g, name, { value: { [name](text) { host.binding(name, String(text), frame); } }[name], writable: true, enumerable: false, configurable: true }); };
+host.setHook("addBinding", (name) => { host.bind(name, window); host.onBinding?.(name); });
 host.STATE = STATE;
 })

@@ -105,6 +105,8 @@ pub fn Vm.memory_parts(vm: Vm) -> Vec<(str, u64, u64)> needs { Engine } {
         for a in n.attrs { bytes += a.name.len() + a.value.len() }
     }
     parts.push(("nodes", vm.document.nodes.len(), bytes))
-    parts.push(("layout", 0, vm.layout.weight()))
+    bytes = vm.layout.weight()
+    for l in vm.framed { bytes += l.weight() }
+    parts.push(("layout", vm.framed.len(), bytes))
     parts
 }

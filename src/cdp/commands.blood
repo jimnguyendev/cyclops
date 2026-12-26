@@ -270,10 +270,16 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Page.enable" => b.sessions[s].has_page = true,
         "Page.disable" => b.sessions[s].has_page = false,
         "Page.setLifecycleEventsEnabled" => b.sessions[s].has_life = cyclops.page.flag(params, "enabled"),
-        "Page.getFrameTree" => return .Yes("{\"frameTree\":{\"frame\":${b.frame(i)}}}"),
+        "Page.getFrameTree" => return .Yes("{\"frameTree\":{\"frame\":${b.frame(i)}${b.near_tree(i, 0)}}}"),
         "Page.getResourceTree" => return .Yes("{\"frameTree\":{\"frame\":${b.frame(i)},\"resources\":[]}}"),
         "Page.navigate" => {
             let url = address_of(need(params, "url")?)
+            let frame = cyclops.page.text(params, "frameId")
+            if b.near_by_name(i, frame) is .Some(window) {
+                let told = b.targets[i].tab.vm.str_(url)
+                b.targets[i].tab.vm.run_hook("goFrame", [.Number(window.to_f64()), told])
+                return .Yes("{\"frameId\":${q(frame)},\"loaderId\":\"LOADER${b.fresh()}\"}")
+            }
             let here = b.targets[i].tab.url.clone()
             let hash = url.find("#") ?? url.len()
             if hash < url.len() && url != here && url[0..hash] == here[0..here.find("#") ?? here.len()] {
@@ -317,6 +323,7 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             let world = cyclops.page.text(params, "worldName")
             let number = b.fresh()
             b.targets[i].tab.first_scripts.push((number, source.clone()))
+            b.targets[i].tab.tell_firsts()
             if !world.is_empty() && !b.targets[i].world_names.contains(world) {
                 b.targets[i].world_names.push(world.clone())
                 b.add_world(i, world)
@@ -327,9 +334,11 @@ priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Page.removeScriptToEvaluateOnNewDocument" => {
             let number = std.num.parse_u64(cyclops.page.text(params, "identifier")) ?? 0
             b.targets[i].tab.first_scripts.retain { x => x.0 != number }
+            b.targets[i].tab.tell_firsts()
         },
         "Page.createIsolatedWorld" => {
             let name = cyclops.page.text(params, "worldName")
+            if b.near_by_name(i, cyclops.page.text(params, "frameId")) is .Some(window) { return .Yes("{\"executionContextId\":${b.add_near_world(i, window, name)}}") }
             for w in 1..b.targets[i].worlds.len() { if b.targets[i].worlds[w].1 == name { return .Yes("{\"executionContextId\":${b.targets[i].worlds[w].0}}") } }
             return .Yes("{\"executionContextId\":${b.add_world(i, name)}}")
         },
@@ -381,6 +390,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
             if b.sessions[s].has_runtime { return .Yes(DONE) }
             b.sessions[s].has_runtime = true
             for at in 0..b.targets[i].worlds.len() { b.event(s, "Runtime.executionContextCreated", b.world(i, at)) }
+            for at in 0..b.targets[i].near.len() { for w in 0..b.targets[i].near[at].worlds.len() { b.event(s, "Runtime.executionContextCreated", b.near_world(i, at, w)) } }
         },
         "Runtime.disable" => b.sessions[s].has_runtime = false,
         "IO.read" => return .Yes(read_file(b.targets[i].tab.files, params)?),
@@ -422,7 +432,7 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Runtime.discardConsoleEntries" => b.targets[i].tab.vm.console.clear(),
         "Runtime.evaluate" | "Runtime.callFunctionOn" => {
             let world = cyclops.page.number(params, if method == "Runtime.evaluate" { "contextId" } else { "executionContextId" })
-            if world != 0 && !b.targets[i].worlds.any({ w => w.0 == world }) { fail Refused { code: SERVER, message: "Cannot find context with specified id" } }
+            if world != 0 && b.near_by_world(i, world) is .Some(window) { b.targets[i].tab.vm.run_hook("inFrame", [.Number(window.to_f64())]) } else if world != 0 && !b.targets[i].worlds.any({ w => w.0 == world }) { fail Refused { code: SERVER, message: "Cannot find context with specified id" } }
             return .Unknown
         },
         "DOM.enable" => b.sessions[s].has_dom = true,

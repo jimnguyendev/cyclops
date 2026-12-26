@@ -220,7 +220,7 @@ const UIEvent = carrier("UIEvent", Event, { view: null, detail: 0 }, { get which
 const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, hasModifier = { getModifierState(k) { return !!{ Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k]; } };
 const MouseEvent = carrier("MouseEvent", UIEvent, { ...keys, screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 }, { ...hasModifier, get x() { return this.clientX; }, get y() { return this.clientY; }, get pageX() { return this.clientX; }, get pageY() { return this.clientY; }, get offsetX() { return this.clientX; }, get offsetY() { return this.clientY; } });
 /** Where the mouse is on the page, and on the element it is over: from inside its border. */
-const onPage = (e, i) => (i ? e.clientY : e.clientX) + (host.scroll ? i ? host.scroll.y : host.scroll.x : 0);
+const onPage = (e, i) => { const s = host.isNode?.(e.target) ? host.scrollOf(e.target) : host.scroll; return (i ? e.clientY : e.clientX) + (s === undefined ? 0 : i ? s.y : s.x); };
 const onTarget = (e, i) => { const t = e.target, b = host.isNode?.(t) && host.kind(t) === 1 && host.isConnected(t) ? host.boxAt(t) : undefined; return b === undefined || b === null ? onPage(e, i) : Math.round((onPage(e, i) - b[i] - (i ? t.clientTop : t.clientLeft)) * 100) / 100; };
 Object.defineProperties(MouseEvent.prototype, Object.fromEntries([["x", (e) => e.clientX], ["y", (e) => e.clientY], ["pageX", (e) => onPage(e, 0)], ["pageY", (e) => onPage(e, 1)], ["offsetX", (e) => onTarget(e, 0)], ["offsetY", (e) => onTarget(e, 1)]].map(([a, f]) => [a, { get() { return f(this); }, enumerable: true, configurable: true }])));
 Object.defineProperty(UIEvent.prototype, "which", { get() { return this.button === undefined ? this.keyCode ?? 0 : this.button + 1; }, enumerable: true, configurable: true });
@@ -656,7 +656,9 @@ platform(BroadcastChannel);
 
 // The debugger's `Runtime.addBinding`
 
-host.setHook("addBinding", (name) => { defineProperty(window, name, { value: { [name](text) { host.binding(name, String(text)); } }[name], writable: true, enumerable: false, configurable: true }); });
+/** `frame` is the number of the frame that `g` is the window of. */
+host.bind = (name, g, frame = 0) => { defineProperty(g, name, { value: { [name](text) { host.binding(name, String(text), frame); } }[name], writable: true, enumerable: false, configurable: true }); };
+host.setHook("addBinding", (name) => { host.bind(name, window); host.onBinding?.(name); });
 host.STATE = STATE;
 })
 "#),
@@ -1754,7 +1756,7 @@ class Document extends Node {
   get defaultView() { return infoOf(this).window ?? null; } get location() { return infoOf(this).window?.location ?? null; } set location(v) { if (this.location) this.location.href = v; }
   get domain() { return this.location?.hostname ?? ""; } set domain(v) {} get referrer() { return infoOf(this).referrer ?? ""; } get lastModified() { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   get cookie() { return host.mayRun(this) ? host.getCookies() : ""; } set cookie(v) { if (host.mayRun(this)) host.setCookie(String(v)); }
-  get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
+  get hidden() { return false; } get visibilityState() { return "visible"; } get activeElement() { return host.focused(this); } hasFocus() { return true; } get currentScript() { const s = host.currentScript ?? null; return s !== null && ownerOf(s) === this ? s : null; } get scrollingElement() { return this.compatMode === "BackCompat" ? this.body : this.documentElement; } get fullscreenElement() { return null; } get fullscreenEnabled() { return false; } get pointerLockElement() { return null; } exitFullscreen() { return Promise.resolve(); }
   get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
@@ -1928,8 +1930,9 @@ const BEFORE = field(), TYPED = host.typed = field();
 const USED = field(); host.wasUsed = (e) => USED.has(e);
 const commit = host.commit = (e) => { if (TYPED.get(e)) { TYPED.set(e, false); USED.set(e, true); if (valueOf(e) !== BEFORE.get(e)) host.fire(e, "change", { bubbles: true }); } };
 const valueOf = (e) => isHtml(e, "input", "textarea", "select") ? e.value : undefined;
-host.focused = (doc) => { const e = focused.element; if (e !== null && host.isConnected(e) && host.ownerOf(e) === doc) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
-host.focusedElement = () => focused.element !== null && host.isConnected(focused.element) ? focused.element : null;
+/** What has the focus in a document. For the page around a frame that is the frame. */
+host.focused = (doc) => { let e = host.focusedElement(); while (e !== null && host.ownerOf(e) !== doc) e = host.infoOf(host.ownerOf(e)).frame?.element ?? null; if (e !== null) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
+host.focusedElement = () => focused.element !== null && host.isInPage(focused.element) ? focused.element : null;
 /** Something inside a frame has the focus; the frame itself hears nothing of it. */
 host.setFocused = (e) => { if (focused.element !== e) { moveFocus(null); focused.element = e; host.onFocusMoved(e); host.onFocus?.(); } };
 host.moveFocus = moveFocus; host.canFocus = canFocus;
@@ -2283,7 +2286,7 @@ class SVGGraphicsElement extends SVGElement {
     const r = host.boxAt(near) ?? [0, 0], room = (side) => lengthIn(near, `border-${side}-width`) + lengthIn(near, `padding-${side}`);
     m.e -= r[0] + room("left"); m.f -= r[1] + room("top"); return m;
   }
-  getScreenCTM() { const m = toPage(this); if (m !== null) { m.e -= host.scroll.x; m.f -= host.scroll.y; } return m; }
+  getScreenCTM() { const m = toPage(this); if (m !== null) { const s = host.scrollOf(this); m.e -= s.x; m.f -= s.y; } return m; }
 } platform(SVGGraphicsElement);
 const lengthIn = (e, name) => parseFloat(window.getComputedStyle(e).getPropertyValue(name)) || 0;
 class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new window.DOMPoint(); } createSVGRect() { return new window.DOMRect(); } createSVGMatrix() { return new window.DOMMatrix(); } getElementById(id) { return host.byId(this, id); } } platform(SVGSVGElement);
@@ -2719,7 +2722,7 @@ const measured = new Set(), ruleIndex = (root) => {
   if (measured.has(root)) return;
   // In a frame the conditions are about its own size, and to know that, the page around it is laid out.
   const { frame } = root === document ? {} : host.infoOf(host.ownerOf(host.HOST.get(root) ?? root)); let size;
-  if (frame !== undefined) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } }
+  if (frame !== undefined && frame.document === host.ownerOf(host.HOST.get(root) ?? root)) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } host.openLayout(frame.document); }
   let index = INDEX.get(root); const now = host.changes(), key = size === undefined ? sheetChanges : `${sheetChanges} ${size.width} ${size.height}`;
   if (index !== undefined && index.key === key && index.at === now) return;
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
@@ -2784,7 +2787,7 @@ const around = (e, position) => {
   else if (position === "fixed") while (p !== null && specified(p, "transform") === "none") p = host.parentElement(p);
   else if (position === "sticky") while (p !== null && specified(p, "overflow-y") === "visible") p = host.parentElement(p);
   else while (p !== null && /^(inline|contents)$/.test(specified(p, "display"))) p = host.parentElement(p);
-  const b = p === null ? undefined : host.boxAt(p); if (b === undefined) return { x: 0, y: 0, width: view.width, height: view.height };
+  const b = p === null ? undefined : host.boxAt(p); if (b === undefined) { const { width, height } = host.windowAt(host.ownerOf(e)) ?? view; return { x: 0, y: 0, width, height }; }
   // Out of the flow, the padding counts as room.
   const size = fontSize(p), edge = (name) => lengthOf(computedValue(p, name, ""), b[2], size) ?? 0, of = (side) => edge(`border-${side}-width`) + (position === "absolute" || position === "fixed" ? 0 : edge("padding-" + side));
   return { x: b[0] + of("left"), y: b[1] + of("top"), width: b[2] - of("left") - of("right"), height: b[3] - of("top") - of("bottom") };
@@ -3088,7 +3091,22 @@ const childrenOf = host.shown = (n) => { if (host.kind(n) === ELEMENT) { const s
 
 // Everything is worked out in `src/layout`. Boxes hold until the page or the window changes.
 
-const layout = () => { host.motionsAt?.(null); host.indexStyles(); const r = host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); return r; };
+// The page in a frame is laid out by itself, in a window of its own.
+
+const SCROLLED = field(), START = { x: 0, y: 0 };
+/** The document that something is in. */
+const docOf = (n) => host.hasFrames ? host.ownerOf(n) : document;
+/** How far the window is scrolled that a node is in. */
+const scrollOf = host.scrollOf = (n) => { const d = docOf(n); return d === document ? host.scroll : SCROLLED.get(d) ?? START; };
+/** The size of the window that a document is in. Nothing if it is not shown. */
+const windowAt = host.windowAt = (d) => {
+  if (d === document) return view; const { frame } = host.infoOf(d);
+  return frame === undefined || frame.document !== d || boxOf(frame.element) === undefined ? undefined : host.contentSize(frame.element);
+};
+const layout = (d = document) => {
+  if (d === document) { host.motionsAt?.(null); host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); }
+  const w = windowAt(d), s = scrollOf(d); host.indexStyles(d); return host.askStyle(host.runLayout, w.width, w.height, s.x, s.y, d);
+};
 /** Where an element is on the page, or `undefined` if it is not shown. */
 const boxAt = (e) => { const b = host.boxAt(e); return b === undefined ? undefined : { x: b[0], y: b[1], width: b[2], height: b[3], scroll: b[4] }; };
 /** The pieces of a text, one for each line. `at` and `length` count characters. */
@@ -3102,12 +3120,12 @@ class DOMRectReadOnly { constructor(x = 0, y = 0, width = 0, height = 0) { RECT.
 const RECT = field(); platform(DOMRectReadOnly);
 class DOMRect extends DOMRectReadOnly { get x() { return RECT.get(this).x; } set x(v) { RECT.get(this).x = +v; } get y() { return RECT.get(this).y; } set y(v) { RECT.get(this).y = +v; } get width() { return RECT.get(this).width; } set width(v) { RECT.get(this).width = +v; } get height() { return RECT.get(this).height; } set height(v) { RECT.get(this).height = +v; } } platform(DOMRect);
 host.scroll = { x: 0, y: 0 };
-const boxOf = (e) => { if (!host.isConnected(e)) return undefined; layout(); return boxAt(e); };
+const boxOf = (e) => { if (!host.isConnected(e)) return undefined; const d = docOf(e); if (d !== document && windowAt(d) === undefined) return undefined; layout(d); return boxAt(e); };
 host.hasBox = (e) => boxOf(e) !== undefined;
 /** The box as it was laid out, before any `transform`. */
-host.flatOf = (e) => { const b = boxOf(e); return b === undefined ? new DOMRect() : new DOMRect(b.x - host.scroll.x, b.y - host.scroll.y, b.width, b.height); };
+host.flatOf = (e) => { const b = boxOf(e), s = scrollOf(e); return b === undefined ? new DOMRect() : new DOMRect(b.x - s.x, b.y - s.y, b.width, b.height); };
 /** What of `n` lies in this box, as it is seen in the window. */
-const seenAt = (n, x, y, width, height) => { const s = host.seenAt(n, x, y, width, height); return new DOMRect(s[0] - host.scroll.x, s[1] - host.scroll.y, s[2], s[3]); };
+const seenAt = (n, x, y, width, height) => { const s = host.seenAt(n, x, y, width, height), by = scrollOf(n); return new DOMRect(s[0] - by.x, s[1] - by.y, s[2], s[3]); };
 host.rectOf = (e) => { const b = boxOf(e); return b === undefined ? new DOMRect() : seenAt(e, b.x, b.y, b.width, b.height); };
 host.contentSize = (e) => { if (boxOf(e) === undefined) return { width: 0, height: 0 }; const [width, height] = host.contentAt(e); return { width, height }; };
 host.offsetParent = (e) => { if (boxOf(e) === undefined || specified(e, "position") === "fixed") return null; for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (host.name(p) === "body" || specified(p, "position") !== "static" || (/^(td|th|table)$/.test(host.name(p)) && specified(e, "position") === "static")) return p; return null; };
@@ -3128,36 +3146,52 @@ host.offsetOf = (e) => {
 };
 host.isVisible = (e) => boxOf(e) !== undefined && specified(e, "visibility") === "visible";
 /** The elements at a point of the window, the topmost first. */
-host.elementsAt = (doc, x, y) => { if (doc !== document || !(x >= 0 && y >= 0 && x <= view.width && y <= view.height)) return []; layout(); const found = host.hitAt(x + host.scroll.x, y + host.scroll.y); return found.length ? found : [document.documentElement].filter(Boolean); };
-host.pageSize = () => { if (document.documentElement === null || boxOf(document.documentElement) === undefined) return { width: view.width, height: view.height }; const [width, height] = host.pageExtent(); return { width: Math.max(view.width, Math.round(width)), height: Math.max(view.height, Math.round(height)) }; };
+host.elementsAt = (doc, x, y) => { const w = windowAt(doc), s = scrollOf(doc); if (w === undefined || !(x >= 0 && y >= 0 && x <= w.width && y <= w.height)) return []; layout(doc); const found = host.hitAt(x + s.x, y + s.y, doc); return found.length ? found : [doc.documentElement].filter(Boolean); };
+/** Where the page in a frame begins, in the window that the frame is in. */
+const innerOf = (e) => { const r = host.rectOf(e), side = (name) => borderOf(e, name) + (lengthOf(specified(e, "padding-" + name), r.width, fontSize(e)) ?? 0); return { x: r.x + side("left"), y: r.y + side("top") }; };
+/** The topmost element at a point, in the page or in a frame that is a part of it, and where the point is in there. */
+host.deepAt = (x, y, d = document) => {
+  const e = host.elementsAt(d, x, y)[0] ?? d.documentElement, inner = e !== null && host.isHtml(e, "iframe") ? host.documentIn(e) : null;
+  if (inner === null || inner.documentElement === null || windowAt(inner) === undefined) return { e, x, y };
+  const by = innerOf(e); return host.deepAt(x - by.x, y - by.y, inner);
+};
+/** Where the window that a node is in begins, in the window of the page. */
+host.outerOf = (n) => { let x = 0, y = 0; for (let d = docOf(n); d !== document;) { const { frame } = host.infoOf(d); if (frame === undefined) break; const by = innerOf(frame.element); x += by.x; y += by.y; d = host.ownerOf(frame.element); } return { x, y }; };
+host.pageSize = (d = document) => { const w = windowAt(d) ?? { width: 0, height: 0 }, top = d.documentElement; if (top === null || boxOf(top) === undefined) return { width: w.width, height: w.height }; const [width, height] = host.pageExtent(d); return { width: Math.max(w.width, Math.round(width)), height: Math.max(w.height, Math.round(height)) }; };
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
 /** What has been scrolled says so once, however often it moved. */
 const moving = new Set();
-const moved = (target) => { if (moving.has(target)) return; moving.add(target); host.setTimer(() => { moving.delete(target); const bubbles = target === document; host.fire(target, "scroll", { bubbles }); checkWatchers(); host.fire(target, "scrollend", { bubbles }); }, 0, false); };
-host.scrollPage = (x, y) => { const s = host.pageSize(), nx = limit(x ?? host.scroll.x, s.width - view.width), ny = limit(y ?? host.scroll.y, s.height - view.height); if (nx === host.scroll.x && ny === host.scroll.y) return; host.scroll.x = nx; host.scroll.y = ny; moved(document); };
-const isPage = (e) => e === document.documentElement || e === document.body;
+const moved = (target) => { if (moving.has(target)) return; moving.add(target); host.setTimer(() => { moving.delete(target); const bubbles = host.kind(target) === 9; host.fire(target, "scroll", { bubbles }); checkWatchers(); host.fire(target, "scrollend", { bubbles }); }, 0, false); };
+host.scrollPage = (x, y, d = document) => { const s = host.pageSize(d), w = windowAt(d) ?? s, was = scrollOf(d), nx = limit(x ?? was.x, s.width - w.width), ny = limit(y ?? was.y, s.height - w.height); if (nx === was.x && ny === was.y) return; if (d === document) Object.assign(host.scroll, { x: nx, y: ny }); else SCROLLED.set(d, { x: nx, y: ny }); moved(d); };
+/** `scrollTo` and, with `isBy`, `scrollBy` of a window. */
+host.scrollWindow = (d, x, y, isBy = false) => { if (isObject(x)) { y = x.top; x = x.left; } const s = scrollOf(d), to = (v, now) => v === undefined ? undefined : (+v || 0) + (isBy ? now : 0); host.scrollPage(to(x, s.x), to(y, s.y), d); };
+/** `isTop`: scrolling it scrolls the window. The other one of `html` and `body` scrolls only if it has a box for that. */
+const isTop = (e) => e === docOf(e).scrollingElement, isPage = (e) => e === docOf(e).documentElement || e === docOf(e).body;
+const isBox = (e) => isScroller(e) && !(isPage(e) && (isTop(e) || e === docOf(e).documentElement || /^(visible|clip)$/.test(specified(docOf(e).documentElement, "overflow-y"))));
 /** How large the content of an element is, and how much of it can be seen at once. */
 const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
 const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
-host.scrollElement = (e, x, y) => { if (isPage(e)) { host.scrollPage(x, y); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isScroller(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+host.scrollElement = (e, x, y) => { if (isTop(e)) { host.scrollPage(x, y, docOf(e)); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isBox(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
 /**
  * Scrolls everything around `e` so that it can be seen. `block` and `inline` say where it is to stand.
+ * In the windows around that of `e`, `inner` tells the place of what is to be seen.
  * With `isLoose`, what is sticky counts as being where it would be without that.
  */
-host.reveal = (e, block, inline, isLoose = false) => {
-  const placeOf = (p) => { const r = host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
+host.reveal = (e, block, inline, isLoose = false, inner = undefined) => {
+  const placeOf = (p) => { const r = inner?.() ?? host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
   if (boxOf(e) === undefined) return;
-  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (!isPage(p) && isScroller(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
-  const c = placeOf(null); if (specified(e, "position") !== "fixed") host.scrollPage(host.scroll.x + goBy(inline, c.left, c.right, view.width), host.scroll.y + goBy(block, c.top, c.bottom, view.height));
+  for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (isBox(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
+  const c = placeOf(null), d = docOf(e), w = windowAt(d), s = scrollOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(s.x + goBy(inline, c.left, c.right, w.width), s.y + goBy(block, c.top, c.bottom, w.height), d);
+  if (d !== document) { const { element } = host.infoOf(d).frame; host.reveal(element, block, inline, false, () => { const r = placeOf(null), by = innerOf(element); return new DOMRect(r.x + by.x, r.y + by.y, r.width, r.height); }); }
 };
 /** Brings something into view that is not, into the middle. */
-host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > view.height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
-defineScroll("scrollWidth", (e) => isPage(e) ? host.pageSize().width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) ? host.pageSize().height : reachOf(e)?.height ?? 0);
+host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > (windowAt(docOf(e)) ?? view).height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
+defineScroll("scrollWidth", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
 defineScroll("clientTop", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "top")); defineScroll("clientLeft", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "left"));
-defineScroll("scrollTop", (e) => e === document.documentElement ? host.scroll.y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => e === document.documentElement ? host.scroll.x : host.scrolled.get(e)?.[0] ?? 0, 1);
-defineScroll("clientWidth", (e) => e === document.documentElement ? view.width : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => e === document.documentElement ? view.height : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
+defineScroll("scrollTop", (e) => isTop(e) ? scrollOf(e).y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => isTop(e) ? scrollOf(e).x : host.scrolled.get(e)?.[0] ?? 0, 1);
+defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => isTop(e) ? windowAt(docOf(e))?.height ?? 0 : displayOf(e) === "inline" ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
 function defineScroll(name, read) { const old = Object.getOwnPropertyDescriptor(window.Element.prototype, name); Object.defineProperty(window.Element.prototype, name, { ...old, get: Object.getOwnPropertyDescriptor({ get [name]() { return Math.round(read(this)); } }, name).get }); }
 /** The words on the page as a person would read them: `innerText`. */
 host.visibleText = (root) => {
@@ -3174,7 +3208,7 @@ host.visibleText = (root) => {
   return out.replace(/\t+(?=\n|$)/g, "").replace(/^\n+|\n+$/g, "");
 };
 
-window.DOMRect ??= DOMRect; Object.assign(host, { layOut: layout, spotsOf: spotsAt, seenRect: seenAt });
+window.DOMRect ??= DOMRect; Object.assign(host, { layOut: (n) => layout(n === undefined ? document : docOf(n)), spotsOf: spotsAt, seenRect: seenAt });
 
 // Observers of size and place
 
@@ -3202,10 +3236,19 @@ class ResizeObserver {
 }
 platform(ResizeObserver);
 class IntersectionObserverEntry { constructor(i) { Object.assign(this, i); } } platform(IntersectionObserverEntry);
+/** What the frames around an element let be seen of it, in the window of the page. `x` and `y` lead there from its own. */
+const partInPage = (e, r) => {
+  let { left, top, right, bottom } = r, x = 0, y = 0;
+  for (let d = docOf(e); d !== document;) {
+    const w = windowAt(d), { frame } = host.infoOf(d); if (w === undefined || frame === undefined) break; const by = innerOf(frame.element);
+    left = Math.max(left, 0) + by.x; top = Math.max(top, 0) + by.y; right = Math.min(right, w.width) + by.x; bottom = Math.min(bottom, w.height) + by.y; x += by.x; y += by.y; d = host.ownerOf(frame.element);
+  }
+  return { left, top, right, bottom, x, y };
+};
 class IntersectionObserver {
   #f; #on = new Sights(watchersOf.place, this); #queue = []; #margin;
   constructor(f, o = {}) { if (typeof f !== "function") throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'."); this.#f = f; this.root = o.root ?? null; this.rootMargin = o.rootMargin || "0px 0px 0px 0px"; this.thresholds = [].concat(o.threshold ?? 0).sort((a, b) => a - b); const m = this.rootMargin.split(/\s+/); this.#margin = [m[0], m[1] ?? m[0], m[2] ?? m[0], m[3] ?? m[1] ?? m[0]];
-    RUNS.set(this, () => { const box = this.root === null || this.root === document ? new DOMRect(0, 0, view.width, view.height) : host.rectOf(this.root), by = this.#margin.map((x, i) => lengthOf(x, i % 2 ? box.width : box.height, 16) ?? 0), t = box.top - by[0], r = box.right + by[1], b = box.bottom + by[2], l = box.left - by[3]; for (const [e, old] of this.#on) { const a = host.rectOf(e), has = host.hasBox(e), x = Math.max(a.left, l), y = Math.max(a.top, t), w = Math.min(a.right, r) - x, h = Math.min(a.bottom, b) - y, isIn = has && w >= 0 && h >= 0, area = a.width * a.height, ratio = !isIn ? 0 : area > 0 ? w * h / area : 1, level = isIn ? this.thresholds.filter((v) => ratio >= v).length + (ratio === 0 ? 0.5 : 0) : -1; if (level === old) continue; this.#on.set(e, level); if (old === undefined || (old >= 0) !== isIn || Math.floor(level) !== Math.floor(old)) this.#queue.push(new IntersectionObserverEntry({ target: e, isIntersecting: isIn && ratio >= Math.min(...this.thresholds, 1) - 1e-9, intersectionRatio: ratio, boundingClientRect: a, intersectionRect: isIn ? new DOMRect(x, y, w, h) : new DOMRect(), rootBounds: new DOMRect(l, t, r - l, b - t), time: host.now() })); } if (this.#queue.length) try { call(this.#f, this, this.takeRecords(), this); } catch (x) { host.report(x); } }); }
+    RUNS.set(this, () => { const root = this.root, size = root === null ? view : host.kind(root) === 9 ? windowAt(root) ?? view : undefined, box = size !== undefined ? new DOMRect(0, 0, size.width, size.height) : host.rectOf(root), by = this.#margin.map((x, i) => lengthOf(x, i % 2 ? box.width : box.height, 16) ?? 0), t = box.top - by[0], r = box.right + by[1], b = box.bottom + by[2], l = box.left - by[3]; for (const [e, old] of this.#on) { const a = host.rectOf(e), has = host.hasBox(e), p = root === null ? partInPage(e, a) : { left: a.left, top: a.top, right: a.right, bottom: a.bottom, x: 0, y: 0 }, x = Math.max(p.left, l), y = Math.max(p.top, t), w = Math.min(p.right, r) - x, h = Math.min(p.bottom, b) - y, isIn = has && w >= 0 && h >= 0, area = a.width * a.height, ratio = !isIn ? 0 : area > 0 ? w * h / area : 1, level = isIn ? this.thresholds.filter((v) => ratio >= v).length + (ratio === 0 ? 0.5 : 0) : -1; if (level === old) continue; this.#on.set(e, level); if (old === undefined || (old >= 0) !== isIn || Math.floor(level) !== Math.floor(old)) this.#queue.push(new IntersectionObserverEntry({ target: e, isIntersecting: isIn && ratio >= Math.min(...this.thresholds, 1) - 1e-9, intersectionRatio: ratio, boundingClientRect: a, intersectionRect: isIn ? new DOMRect(x - p.x, y - p.y, w, h) : new DOMRect(), rootBounds: new DOMRect(l, t, r - l, b - t), time: host.now() })); } if (this.#queue.length) try { call(this.#f, this, this.takeRecords(), this); } catch (x) { host.report(x); } }); }
   observe(e) { if (!host.isNode(e)) throw new TypeError("parameter 1 is not of type 'Element'."); if (!this.#on.has(e)) this.#on.add(e, undefined); wantCheck(); } unobserve(e) { this.#on.drop(e); } disconnect() { this.#on.clear(); } takeRecords() { const q = this.#queue; this.#queue = []; return q; }
 }
 platform(IntersectionObserver);
@@ -3325,7 +3368,7 @@ class Range extends AbstractRange {
   createContextualFragment(html) { wants(1, arguments, "createContextualFragment' on 'Range"); const { a } = stateOf(this), e = host.kindOf(a) === ELEMENT ? a : host.parentElement(a); const f = host.fragmentOf(String(html), e === null || e === undefined || host.name(e) === "html" && host.space(e) === 0 ? host.ownerOf(a).createElement("body") : e); for (const s of host.query(f, "script", true)) host.started.drop(s); return f; }
   toString() { return textOf(stateOf(this)); }
   getClientRects() {
-    host.layOut(); const out = [], s = stateOf(this), common = commonOf(s), isEmpty = this.collapsed;
+    const s = stateOf(this), common = commonOf(s); host.layOut(common); const out = [], isEmpty = this.collapsed;
     const walk = (n) => {
       if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity, box = host.parentElement(n);
         // Text of a drawing has no lines, only the box of the element that it is in.
@@ -3348,7 +3391,7 @@ platform(StaticRange);
 
 const caretKey = {}; class CaretPosition { constructor(key, n, i) { if (key !== caretKey) throw new TypeError("Illegal constructor"); this.offsetNode = n; this.offset = i; } getClientRect() { const r = new Range(); r.setStart(this.offsetNode, this.offset); r.collapse(true); return r.getClientRects()[0] ?? null; } } platform(CaretPosition);
 const textsIn = (e, out = []) => { for (const c of host.shown(e)) if (host.kind(c) === TEXT) out.push(c); else textsIn(c, out); return out; };
-const caretAt = (x, y) => { const e = host.elementsAt(document, x, y)[0]; if (e === undefined) return null; const [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); let best = null; for (const n of textsIn(e)) for (const t of host.spotsOf(n)) { const dy = py < t.y ? t.y - py : py > t.y + t.height ? py - t.y - t.height : 0, dx = px < t.x ? t.x - px : px > t.x + t.width ? px - t.x - t.width : 0, d = dy * 1000 + dx; if (best === null || d < best[0]) best = [d, n, t.at + Math.min(t.length, Math.max(0, Math.round((px - t.x) / Math.max(t.width / Math.max(1, t.length), 0.01))))]; } return best === null ? [e, 0] : [best[1], Math.min(best[2], sizeOf(best[1]))]; };
+const caretAt = (x, y, d = document) => { const e = host.elementsAt(d, x, y)[0]; if (e === undefined) return null; const s = host.scrollOf(e), [px, py] = host.unmovedAt(e, x + s.x, y + s.y); let best = null; for (const n of textsIn(e)) for (const t of host.spotsOf(n)) { const dy = py < t.y ? t.y - py : py > t.y + t.height ? py - t.y - t.height : 0, dx = px < t.x ? t.x - px : px > t.x + t.width ? px - t.x - t.width : 0, d = dy * 1000 + dx; if (best === null || d < best[0]) best = [d, n, t.at + Math.min(t.length, Math.max(0, Math.round((px - t.x) / Math.max(t.width / Math.max(1, t.length), 0.01))))]; } return best === null ? [e, 0] : [best[1], Math.min(best[2], sizeOf(best[1]))]; };
 host.caretAt = caretAt;
 def(window.Document.prototype, { caretPositionFromPoint(x, y) { const c = caretAt(+x, +y); return c === null ? null : new CaretPosition(caretKey, c[0], c[1]); }, caretRangeFromPoint(x = 0, y = 0) { const c = caretAt(+x, +y); if (c === null) return null; const r = new Range(); r.setStart(c[0], c[1]); r.collapse(true); return r; } });
 
@@ -6374,7 +6417,7 @@ host.submitForm = (form, { method, action, target, encoding, data }) => {
 def(window, {
   open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : host.resolve(String(url)); if (/^_(self|top|parent)$/i.test(target)) { if (!host.leaveTo(target, to)) navigate(to); return window; } if (/\bno(opener|referrer)\b/i.test(features)) { ask("open", { url: to, opener: false }); return null; } return host.openWindow(to, !/^https?:/.test(to) || host.sameOrigin(to, info.url)); }, close() { ask("close", {}); }, stop() {}, focus() {}, blur() {}, print() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
   alert(m = "") { host.dialog("alert", String(m)); }, confirm(m = "") { return host.dialog("confirm", String(m)); }, prompt(m = "", d = "") { return host.dialog("prompt", String(m), String(d)); },
-  scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(x === undefined ? undefined : +x || 0, y === undefined ? undefined : +y || 0); }, scrollBy(x, y) { if (isObject(x)) { y = x.top; x = x.left; } host.scrollPage(host.scroll.x + (+x || 0), host.scroll.y + (+y || 0)); },
+  scroll(...a) { window.scrollTo(...a); }, scrollTo(x, y) { host.scrollWindow(document, x, y); }, scrollBy(x, y) { host.scrollWindow(document, x, y, true); },
   requestIdleCallback(f, o = {}) { return host.setTimer(() => { const from = host.now(); f({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (host.now() - from)) }); }, 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); }, captureEvents() {}, releaseEvents() {}, find() { return false; },
   reportError(e) { host.report(e); },
 });
@@ -6827,7 +6870,8 @@ host.setHook("message", (sender, json, buffer) => {
   if (m.line !== undefined) { lines.get(`${addressOf(from.at)} ${m.isMine ? "theirs" : "mine"} ${m.line}`)?.(data, ports); return; }
   if (m.isWorker && from.at.window !== undefined) { windows.get(from.at.window)?.take?.(m, data, ports); return; }
   if (host.onLetter !== undefined) { host.onLetter(m, data, ports); return; }
-  host.fire(window, "message", { data, origin: from.origin, source: windowAt(from.at), ports }, window.MessageEvent);
+  const around = m.isInner && from.at.window !== undefined ? aroundOf(windows.get(from.at.window)) : undefined;
+  host.fire(around === undefined ? window : worldOf(around), "message", { data, origin: from.origin, source: m.isInner && around === undefined ? outside.parent : windowAt(from.at), ports }, window.MessageEvent);
 });
 const post = (to, data, target = "/", transfer = undefined) => {
   if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
@@ -6869,7 +6913,7 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isAwaited: false, isSealed: isSealed(e) };
+  host.hasFrames = true; const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, isSealed: isSealed(e) };
   const part = (name) => new window.URL(f.url)[name];
   f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
@@ -6877,16 +6921,21 @@ host.frameOf = (e) => {
     getOwnPropertyDescriptor(_, k) { const d = Object.getOwnPropertyDescriptor(worldOf(f), k); return d && { ...d, configurable: true }; }, ownKeys: () => Reflect.ownKeys(worldOf(f)), defineProperty: (_, k, d) => Reflect.defineProperty(worldOf(f), k, d), getPrototypeOf: () => window.Window.prototype, setPrototypeOf: () => false,
   };
   // One window for as long as the frame is there, whatever page is in it.
-  const far = farTraps({ window: f.number }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
+  // `isInner`: the page around it is itself in a frame here, and the browser knows only the outermost one.
+  const far = farTraps({ window: f.number, isInner: host.ownerOf(e) !== document }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
   for (const k of Object.keys(near)) traps[k] = (...a) => { const isPlace = k === "set" && a[1] === "location"; if (!isPlace && !(k === "get" && isOpen(a[1]))) reach(f); return (f.isFar || f.isSealed || isPlace ? far : near)[k](...a); };
   const isOpen = (k) => typeof k === "symbol" || /^(postMessage|closed?|focus|blur|window|self|frames|parent|top|opener|length|then)$/.test(k);
   f.window = new Proxy({}, traps); BEHIND.set(f.window, f); host.windowBehind = (it) => { const f = BEHIND.get(it); return f === undefined || f.isFar ? undefined : worldOf(f); };
   Object.assign(host.infoOf(doc), { url: f.url, window: f.window, frame: f }); FRAME.set(e, f); return f;
 };
+/** The near frame that a frame is in. */
+const aroundOf = (f) => f?.element && isThere(f) ? host.infoOf(host.ownerOf(f.element)).frame : undefined;
 /** The window around a frame, which may be in a frame itself. A frame that is gone has none. */
 const around = (f) => isThere(f) ? host.infoOf(host.ownerOf(f.element)).window ?? window : null;
 /** Whether a frame is still in the page, and the frames around it are too. */
-const isThere = (f) => { if (!host.isConnected(f.element)) return false; const d = host.ownerOf(f.element); if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
+const isThere = (f) => host.isInPage(f.element);
+/** Whether a node is in the page, or in a frame that is. */
+host.isInPage = (n) => { if (!host.isConnected(n)) return false; const d = host.ownerOf(n); if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
 /** A script of this page wants to see what is in the frame. So its page has to be here, now or once it has come. */
 const reach = (f) => { f.isNear = true; if (f.isFar && f.page) comeNear(f); };
 /** Shows another page in the frame, for a script that stands in `from`. */
@@ -6922,11 +6971,11 @@ const BEHIND = field(), { WORLD } = host; // the window that scripts outside see
 host.worldIn = (d) => { const { frame } = host.infoOf(d); return frame === undefined || frame.document !== d ? undefined : worldOf(frame); };
 host.functionIn = (d) => { const w = host.worldIn(d); return w === undefined ? Function : WORLD.get(w).Function; };
 /** How others see the window that a script has. */
-host.windowSeen = (w) => WORLD.get(w)?.window;
+host.windowSeen = (w) => WORLD.get(w)?.window; host.frameBehind = (w) => WORLD.get(w);
 const worldOf = (f) => {
   if (f.world !== undefined) return f.world;
   const { web } = host, g = f.world = host.frameWindow(f.past), e = f.element, d = f.document, life = f.life = {}, timers = f.timers = new Set(); f.past = undefined; f.Function = g.Function; worlds.add(f); host.whenRemoved(dropFrames);
-  WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k];
+  WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k]; delete g.console; // V8 has one of its own
   // Names that nobody has made may be those of elements.
   const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(f.document, "iframe", true)[k]?.contentWindow ?? undefined; return host.mayName(k) ? f.document.getElementById(k) ?? undefined : undefined; };
   Object.setPrototypeOf(g, new Proxy(web, { get: (t, k, it) => k in t ? Reflect.get(t, k, it) : named(k), has: (t, k) => k in t || named(k) !== undefined, getPrototypeOf: () => window.Window.prototype }));
@@ -6938,7 +6987,8 @@ const worldOf = (f) => {
   define(g, {
     window: g, self: g, frames: g, get document() { return f.document; }, get location() { return f.location; }, set location(v) { goTo(f, v); }, get parent() { return around(f); }, get top() { return isThere(f) ? window.top : null; }, get frameElement() { return isThere(f) ? e : null; }, opener: null, get closed() { return !isThere(f); },
     name: attr(e, "name") ?? "", get length() { return host.query(f.document, "iframe", true).length; }, get event() { return window.event; },
-    get innerWidth() { return size().width; }, get innerHeight() { return size().height; }, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, scroll() {}, scrollTo() {}, scrollBy() {}, focus() {}, blur() {}, close() {}, stop() {},
+    get innerWidth() { return size().width; }, get innerHeight() { return size().height; }, get scrollX() { return host.scrollOf(f.document).x; }, get scrollY() { return host.scrollOf(f.document).y; }, get pageXOffset() { return g.scrollX; }, get pageYOffset() { return g.scrollY; },
+    scroll(...a) { g.scrollTo(...a); }, scrollTo(x, y) { host.scrollWindow(f.document, x, y); }, scrollBy(x, y) { host.scrollWindow(f.document, x, y, true); }, focus() {}, blur() {}, close() {}, stop() {},
     addEventListener(...a) { host.call(listen.addEventListener, this ?? g, ...a); }, removeEventListener(...a) { host.call(listen.removeEventListener, this ?? g, ...a); }, dispatchEvent(event) { return host.call(listen.dispatchEvent, this ?? g, event); }, postMessage: host.deliverTo(g),
     setTimeout(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, false); }, setInterval(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, true); }, requestAnimationFrame(task) { const run = guarded(task); return timer(() => run(host.now()), 16, false); },
     clearTimeout(id = undefined) { stop(id); }, clearInterval(id = undefined) { stop(id); }, cancelAnimationFrame(id) { stop(id); }, matchMedia(q) { return host.queryList(q, size); },
@@ -6946,20 +6996,36 @@ const worldOf = (f) => {
     history: define(host.create(web.History.prototype), { get length() { return 1; }, get state() { return state; }, scrollRestoration: "auto", pushState(s, _, url) { move(s, url); }, replaceState(s, _, url) { move(s, url); }, back() {}, forward() {}, go() {} }),
     customElements: f.registry = host.newRegistry(d, f.registry),
   });
+  host.onWorld?.(g);
   return g;
 };
 /** Another page is in the frame now. Its first one was blank, and hands its window on. */
 const enter = (f, d, url, charset) => {
-  const isFirst = f.isFirst !== false, { url: before } = host.infoOf(host.ownerOf(f.element)), from = /^https?:/.test(before) ? before.split("#")[0] : ""; f.document = d; dropFrames(); f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f, referrer: from }); f.isSealed = isSealed(f.element);
-  if (f.world === undefined) return;
-  if (isFirst) { host.infoOf(d).world = f.world; f.registry = host.newRegistry(d, f.registry); return; }
-  leaveWorld(f);
+  const isFirst = f.isFirst !== false, { url: before } = host.infoOf(host.ownerOf(f.element)), from = /^https?:/.test(before) ? before.split("#")[0] : ""; host.dropLayout(f.document); f.document = d; dropFrames(); f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f, referrer: from }); f.isSealed = isSealed(f.element);
+  if (f.world !== undefined) { if (isFirst) { host.infoOf(d).world = f.world; f.registry = host.newRegistry(d, f.registry); host.onWorld?.(f.world); } else leaveWorld(f); }
+  show(f);
 };
+// What a debugger hears of these frames: "here" with every page, "loaded" and "gone".
+const shown = new Map(); // number -> frame
+const show = (f) => { if (host.onFrame === undefined) return; shown.set(f.number, f); host.whenRemoved(dropFrames); host.onFrame(f, "here"); };
+const hide = (f) => { if (shown.delete(f.number)) host.onFrame(f, "gone"); }, isLoaded = (f) => { if (shown.has(f.number)) host.onFrame(f, "loaded"); };
+/** A debugger has just come: these are the frames there are. */
+host.showFrames = (d = document) => { for (const e of host.query(d, "iframe", true)) { const f = FRAME.get(e); if (f === undefined || f.isFar) continue; show(f); host.showFrames(f.document); if (host.infoOf(f.document).ready !== "loading") isLoaded(f); } };
+host.shownFrame = (n) => shown.get(n);
+/** The frame a document is in, if a debugger knows it. */
+host.shownAround = (d) => { const { frame } = host.infoOf(d); return frame !== undefined && shown.get(frame.number) === frame ? frame : undefined; };
+host.goFrame = (f, url) => goTo(f, url, f.element);
 const worlds = new Set(); // the frames that have one
 const stopWorld = (f) => { f.life = undefined; worlds.delete(f); for (const id of f.timers) host.clearTimer(id); f.timers.clear(); };
 const leaveWorld = (f) => { if (f.world === undefined) return; stopWorld(f); host.hush(f.world); f.past = f.world; f.world = f.registry = undefined; };
 
-const LINE = field();
+const LINE = field(), COMING = field();
+/** The page around a frame is not loaded before the frame is. Answers with what ends the waiting. */
+const hold = (e) => {
+  const d = host.ownerOf(e), line = COMING.get(d) ?? COMING.set(d, { count: 0, then: undefined }); line.count++; host.holdLoad(1); let isOver = false;
+  return () => { if (isOver) return; isOver = true; if (--line.count === 0) { const { then } = line; line.then = undefined; then?.(); } host.holdLoad(-1); };
+};
+const whenFramed = (d) => (next) => { const line = COMING.get(d); if (line === undefined || line.count === 0) next(); else line.then = next; };
 /** Runs `jobs` of a document one after the other. Each says when it is done. A script that writes others has them run at once. */
 const inLine = (d, jobs) => {
   const line = LINE.get(d) ?? LINE.set(d, { jobs: [], isWaiting: false }); if (line.isWaiting) { line.jobs.push(...jobs); return; }
@@ -6992,11 +7058,12 @@ host.runInFrame = (d, scripts) => { inLine(d, scripts.filter(runs).map((s) => jo
 const runPage = (f, isNow, tell, done) => {
   const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
   for (const s of host.byTag(d, "script")) if (host.scripts.kindOf(s) === "module") host.log("warning", "Module scripts do not run in a frame that the page around it can reach into.");
-  if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); return; }
+  if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); isLoaded(f); return; }
   const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d && f.left !== d) what(); next(); };
   about.ready = "loading"; for (const e of inner) loadFrame(e);
   inLine(d, [...scripts.filter((s) => !isLast(s)).map((s) => jobFor(d, s, isNow)), step(() => say("interactive")), ...scripts.filter(isLast).map((s) => jobFor(d, s, isNow)),
-    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); say("complete"); if (f.world !== undefined || onLoad) host.fire(worldOf(f), "load", {}); }), step(tell), (next) => { done(); next(); }]);
+    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); }), whenFramed(d),
+    step(() => { say("complete"); if (f.world !== undefined || onLoad) host.fire(worldOf(f), "load", {}); }), step(tell), (next) => { done(); if (f.document === d) isLoaded(f); next(); }]);
 };
 /** `document.close()` of a frame that was written into. */
 host.frameClosed = (d) => { inLine(d, [(next) => { const { world, frame } = host.infoOf(d); if (world !== undefined) { host.fire(d, "DOMContentLoaded", { bubbles: true }); host.fire(world, "load", {}); } if (frame !== undefined) later(() => loaded(frame.element)); next(); }]); };
@@ -7010,28 +7077,30 @@ const documentOf = (text, type = "text/html") => {
 const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);
 /** The page wants to see what is in the frame. */
 const comeNear = (f) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; leaveFar(f); enter(f, d, url, charset); host.startImages(d); runPage(f, true, () => { if (wasAwaited) later(() => loaded(f.element)); }, () => {}); };
-const await_ = (f, yes) => { if (f.isAwaited !== yes) { f.isAwaited = yes; host.holdLoad(yes ? 1 : -1); } };
+const await_ = (f, yes) => { if (f.isAwaited === yes) return; f.isAwaited = yes; if (yes) f.release = hold(f.element); else f.release(); };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body } = {}) => {
   f.page = undefined; f.loads = 0;
   if (!f.isFar && windows.size >= MAX_WINDOWS) { later(() => loaded(f.element)); return; }
-  const box = host.contentSize(f.element); f.isFar = true; leaveWorld(f); f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
-  ask("frame", { window: f.number, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
+  const box = host.contentSize(f.element); f.isFar = true; hide(f); leaveWorld(f); f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
+  let levels = 0; for (let g = aroundOf(f); g !== undefined; g = aroundOf(g)) levels++;
+  ask("frame", { window: f.number, around: aroundOf(f)?.number ?? 0, levels, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
 };
 const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
 const dropFrames = () => {
   if (host.isMoving) return;
   for (const f of [...windows.values()]) if (f.element && !isThere(f)) { leaveFar(f); FRAME.drop(f.element); }
-  for (const f of [...worlds]) if (!isThere(f)) { stopWorld(f); if (FRAME.get(f.element) === f) FRAME.drop(f.element); }
+  for (const f of [...shown.values()]) if (!isThere(f)) hide(f);
+  for (const f of [...worlds]) if (!isThere(f)) { stopWorld(f); host.dropLayout(f.document); if (FRAME.get(f.element) === f) FRAME.drop(f.element); }
 };
 const loaded = (e) => { if (host.isConnected(e)) host.fire(e, "load", {}); };
-const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); host.holdLoad(1); runPage(f, false, () => loaded(e), () => host.holdLoad(-1)); };
+const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); runPage(f, false, () => loaded(e), hold(e)); };
 const loadFrame = host.loadFrame = (e) => {
   if (host.isMoving) return;
   const f = host.frameOf(e), visit = f.visit = {};
-  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"); later(() => { if (f.visit === visit) showNear(e, t, "about:srcdoc"); }); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank"); else loaded(e); return; } // a blank page is there at once
+  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"), release = hold(e); later(() => { if (f.visit === visit) showNear(e, t, "about:srcdoc"); release(); }); return; }
+  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank"); else { show(f); loaded(e); isLoaded(f); } return; } // a blank page is there at once
   visitFrame(e, e.src);
 };
 /** What a page is in if nothing else says it: the same as the page around it. XML is UTF-8. */
@@ -7041,10 +7110,10 @@ const isOther = (url) => /^https?:/.test(url) && !host.sameOrigin(url, info.url)
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
   const f = host.frameOf(e), known = host.localAnswer(url), visit = f.visit = {}, isOver = () => f.visit !== visit || !isThere(f);
   if (known === null && isOther(url)) { visitFar(f, url, options); return; }
-  leaveFar(f); host.holdLoad(1);
-  if (known !== null) { later(() => { if (isOver()) { host.holdLoad(-1); return; } const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); host.holdLoad(-1); }); return; }
+  leaveFar(f); const release = hold(e);
+  if (known !== null) { later(() => { if (isOver()) { release(); return; } const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); release(); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
-    if (isOver()) { host.holdLoad(-1); return; }
+    if (isOver()) { release(); return; }
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isShown = error === null && isText(type);
     // The page of another origin is sealed, and only the browser knows where it has come from.
     if (head?.opaque && error === null) { visitFar(f, url, { body: bytes }); }
@@ -7054,7 +7123,7 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
       const [html, charset] = host.readPage(bytes, type, charsetAround(type));
       if (f.isNear || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset); else { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
     }
-    host.holdLoad(-1);
+    release();
   }, options);
 };
 host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; if (f.loads++ > 0) f.page = undefined; await_(f, false); host.fire(f.element, "load", {}); });
@@ -7083,10 +7152,11 @@ const outside = { parent: window, top: window, ancestors: [], isFrame: false };
 defineProperty(window, "top", { get: () => outside.top, set: undefined, enumerable: true, configurable: true });
 host.windowGetters({ parent: () => outside.parent });
 defineProperty(window.Location.prototype, "ancestorOrigins", { get() { const list = outside.ancestors; return Object.assign(Object.create({ item: (i) => list[i] ?? null, contains: (o) => list.includes(o) }), { ...list, length: list.length }); }, enumerable: true, configurable: true });
+const innerWindow = (to) => { const w = new Proxy({}, farTraps(to, () => {}, { window: () => w, self: () => w, frames: () => w, parent: () => outside.top, top: () => outside.top })); return w; };
 host.join = (c) => {
   if (c.opener) window.opener = tabWindow(c.opener);
   if (!c.parent) return;
-  outside.isFrame = true; outside.ancestors = c.ancestors; outside.top = tabWindow(c.top); outside.parent = c.parent === c.top ? outside.top : tabWindow(c.parent, { top: () => outside.top });
+  outside.isFrame = true; outside.ancestors = c.ancestors; outside.top = tabWindow(c.top); outside.parent = c.isInner ? innerWindow({ tab: c.parent, isInner: true }) : c.parent === c.top ? outside.top : tabWindow(c.parent, { top: () => outside.top });
   if (c.width) view.width = c.width; if (c.height) view.height = c.height;
   host.onFocus = () => ask("focused", {});
 };
@@ -7239,7 +7309,7 @@ const squash = (t) => t.replace(/\s+/g, " ").trim();
 const textIn = (e, seen) => { let out = ""; for (const c of host.shown(e)) { if (host.kind(c) === 3) out += host.data(c); else if (host.kind(c) === 1 && !isHidden(c)) { const inner = nameOf(c, seen, true); out += /^(inline|contents)/.test(window.getComputedStyle(c).display) ? inner : ` ${inner} `; } } return out; };
 const nameOf = (e, seen = new Set(), inside = false) => {
   if (seen.has(e)) return ""; seen.add(e);
-  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(document, id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
+  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(host.ownerOf(e), id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
   const label = squash(attr(e, "aria-label") ?? ""); if (label) return label;
   if (isHtml(e, "img", "area")) { const alt = attr(e, "alt"); if (alt) return squash(alt); }
   if (isHtml(e, "input") && /^(button|submit|reset)$/.test(e.type)) return attr(e, "value") ?? { submit: "Submit", reset: "Reset" }[e.type] ?? "";
@@ -7270,6 +7340,7 @@ const markdown = host.markdown = (root, mark) => {
     if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
+      case "iframe": flush(true); walkAll(host.documentIn(n).body); flush(true); return;
       case "br": flush(false); return;
       case "hr": flush(true); out.push("---", ""); return;
       case "a": { const t = inline(n), href = n.href; if (t) line += href && !/^javascript:/i.test(href) ? `[${t}](${href})` : t; return; }
@@ -7332,31 +7403,37 @@ const sourceOf = (e) => {
   const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
-/** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
-const gather = (area, scale, patience, then) => {
+/** Brings the fonts, every image of a document that is in or near `area` and what frames show, then goes on. */
+const gather = (area, scale, patience, then, d = document) => {
   for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
-  for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
-  for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
+  for (const url of (host.askStyle(host.wantedImages, d) ?? []).map((x) => x.url)) want(url);
+  for (const e of host.query(d, "img, input[type=image], video[poster]", true)) {
     const b = host.boxAt(e); if (b === undefined) continue;
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
-  const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
+  for (const e of host.query(d, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
+  const show = (url, elements) => { const size = host.photoSize(url, d); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
   const timer = host.setTimer(finish, patience, false);
   // The page in a frame paints itself, a little faster than this one waits.
   for (const [e, number] of frames) {
-    const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
-    if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    const { width, height } = host.contentSize(e), inner = host.documentIn(e), url = `canvas:frame ${number ?? host.number(e)}`;
+    if (!(width >= 1 && height >= 1) || inner !== null && inner.documentElement === null) { left--; continue; }
+    const shown = (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes, d)) host.showPhoto(e, url); if (--left === 0) finish(); };
+    if (inner !== null) {
+      host.pageSize(inner); const { x, y } = host.scrollOf(inner), part = { x, y, width: Math.round(width), height: Math.round(height) };
+      gather(part, scale, patience * 0.8, () => { if (isOver) return; host.pageSize(inner); host.askStyle(host.wantedImages, inner); ask("paint", { ...part, scale, format: "png", ground: "transparent", tree: host.openLayout(inner) }, undefined, shown); }, inner);
+      continue;
+    }
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, shown);
   }
   for (const [url, elements] of wanted) {
-    if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    if (host.photoSize(url, d) !== undefined) { show(url, elements); left--; continue; }
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes, d)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });
@@ -7440,7 +7517,7 @@ const squash = (t) => t.replace(/\s+/g, " ").trim();
 const textIn = (e, seen) => { let out = ""; for (const c of host.shown(e)) { if (host.kind(c) === 3) out += host.data(c); else if (host.kind(c) === 1 && !isHidden(c)) { const inner = nameOf(c, seen, true); out += /^(inline|contents)/.test(window.getComputedStyle(c).display) ? inner : ` ${inner} `; } } return out; };
 const nameOf = (e, seen = new Set(), inside = false) => {
   if (seen.has(e)) return ""; seen.add(e);
-  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(document, id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
+  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(host.ownerOf(e), id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
   const label = squash(attr(e, "aria-label") ?? ""); if (label) return label;
   if (isHtml(e, "img", "area")) { const alt = attr(e, "alt"); if (alt) return squash(alt); }
   if (isHtml(e, "input") && /^(button|submit|reset)$/.test(e.type)) return attr(e, "value") ?? { submit: "Submit", reset: "Reset" }[e.type] ?? "";
@@ -7471,6 +7548,7 @@ const markdown = host.markdown = (root, mark) => {
     if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
+      case "iframe": flush(true); walkAll(host.documentIn(n).body); flush(true); return;
       case "br": flush(false); return;
       case "hr": flush(true); out.push("---", ""); return;
       case "a": { const t = inline(n), href = n.href; if (t) line += href && !/^javascript:/i.test(href) ? `[${t}](${href})` : t; return; }
@@ -7529,31 +7607,37 @@ const sourceOf = (e) => {
   const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
-/** Brings the fonts, every image that is in or near `area` and what frames show, then goes on. */
-const gather = (area, scale, patience, then) => {
+/** Brings the fonts, every image of a document that is in or near `area` and what frames show, then goes on. */
+const gather = (area, scale, patience, then, d = document) => {
   for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
   const wanted = new Map(), want = (url, e) => { if (url === "" || failed.has(url)) return; if (!wanted.has(url)) wanted.set(url, []); if (e) wanted.get(url).push(e); };
-  for (const url of (host.askStyle(host.wantedImages) ?? []).map((x) => x.url)) want(url);
-  for (const e of host.query(document, "img, input[type=image], video[poster]", true)) {
+  for (const url of (host.askStyle(host.wantedImages, d) ?? []).map((x) => x.url)) want(url);
+  for (const e of host.query(d, "img, input[type=image], video[poster]", true)) {
     const b = host.boxAt(e); if (b === undefined) continue;
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(document, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
-  const frames = host.query(document, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, n, b]) => n !== undefined && b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
+  for (const e of host.query(d, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
-  const show = (url, elements) => { const size = host.photoSize(url); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
+  const show = (url, elements) => { const size = host.photoSize(url, d); if (size === undefined) return; for (const e of elements) { host.showPhoto(e, url); const known = host.images.get(e), by = known?.density ?? 1, width = size[0] / by, height = size[1] / by; if (isHtml(e, "img") && (known?.width !== width || known?.height !== height)) { host.images.set(e, { ...known, isGuess: false, done: true, width, height }); host.setImage(e, width, height); } } };
   const timer = host.setTimer(finish, patience, false);
   // The page in a frame paints itself, a little faster than this one waits.
   for (const [e, number] of frames) {
-    const { width, height } = host.contentSize(e), url = `canvas:frame ${number}`;
-    if (!(width >= 1 && height >= 1)) { left--; continue; }
-    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes)) host.showPhoto(e, url); if (--left === 0) finish(); });
+    const { width, height } = host.contentSize(e), inner = host.documentIn(e), url = `canvas:frame ${number ?? host.number(e)}`;
+    if (!(width >= 1 && height >= 1) || inner !== null && inner.documentElement === null) { left--; continue; }
+    const shown = (what, about, bytes) => { if (isOver) return; if (bytes !== undefined && host.addPhoto(url, bytes, d)) host.showPhoto(e, url); if (--left === 0) finish(); };
+    if (inner !== null) {
+      host.pageSize(inner); const { x, y } = host.scrollOf(inner), part = { x, y, width: Math.round(width), height: Math.round(height) };
+      gather(part, scale, patience * 0.8, () => { if (isOver) return; host.pageSize(inner); host.askStyle(host.wantedImages, inner); ask("paint", { ...part, scale, format: "png", ground: "transparent", tree: host.openLayout(inner) }, undefined, shown); }, inner);
+      continue;
+    }
+    ask("look", { window: number, size: { width: Math.round(width), height: Math.round(height) }, scale, patience: patience * 0.8, ground: "transparent" }, undefined, shown);
   }
   for (const [url, elements] of wanted) {
-    if (host.photoSize(url) !== undefined) { show(url, elements); left--; continue; }
-    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
+    if (host.photoSize(url, d) !== undefined) { show(url, elements); left--; continue; }
+    let id; id = load(url, (bytes) => { if (id !== undefined) running.delete(id); if (isOver) return; if (bytes === undefined || !host.addPhoto(url, bytes, d)) failed.add(url); else show(url, elements); if (--left === 0) finish(); });
     if (id !== undefined) running.add(id);
   }
   host.loadFonts(() => { if (--left === 0) finish(); });
@@ -7626,6 +7710,8 @@ const { document, Error, Map, Object, Promise, Reflect, String, Array } = window
 const { getPrototypeOf, getOwnPropertyDescriptor } = Object;
 const then = Promise.prototype.then, call = Reflect.apply;
 const setup = { generation: "0" };
+/** The window of the frame that the command is for. `undefined`: the page itself. */
+let world;
 
 class Refused { constructor(message, code = -32000) { this.message = message; this.code = code; } }
 const refuse = (message, code) => { throw new Refused(message, code); };
@@ -7635,11 +7721,11 @@ const refuse = (message, code) => { throw new Refused(message, code); };
 const held = new Map(), groups = new Map(); let nextHandle = 1;
 const hold = (value, group = "") => {
   const id = `${setup.generation}.${nextHandle++}`;
-  held.set(id, value);
+  held.set(id, { value, world });
   if (group !== "") { if (!groups.has(group)) groups.set(group, []); groups.get(group).push(id); }
   return id;
 };
-const heldValue = (id) => { if (!held.has(id)) refuse(String(id).startsWith(setup.generation + ".") ? "Could not find object with given id" : "Cannot find context with specified id"); return held.get(id); };
+const heldValue = (id) => { if (!held.has(id)) refuse(String(id).startsWith(setup.generation + ".") ? "Could not find object with given id" : "Cannot find context with specified id"); return held.get(id).value; };
 
 const nodeIds = host.weakKey(), nodes = new Map(); let nextNode = 1;
 const idOf = (node) => { let id = host.weakGet(node, nodeIds); if (id === undefined) { id = +setup.generation * 1000000 + nextNode++; host.weakSet(node, nodeIds, id); nodes.set(id, node); } return id; };
@@ -7710,7 +7796,7 @@ const previewOf = (v, subtype, description) => {
 };
 let exceptions = 0;
 const placeOf = (e) => { const m = /(?:\(|at )([^()\s]*):(\d+):(\d+)\)?/.exec(typeof e?.stack === "string" ? e.stack : ""); return m ? { url: m[1], lineNumber: Math.max(0, m[2] - 1), columnNumber: Math.max(0, m[3] - 1) } : { lineNumber: 0, columnNumber: 0 }; };
-const traceOf = (e) => { const callFrames = []; for (const m of (typeof e?.stack === "string" ? e.stack : "").matchAll(/^\s*at (?:(.*?) \()?([^()\n]*?):(\d+):(\d+)\)?$/gm)) callFrames.push({ functionName: m[1] ?? "", scriptId: "0", url: m[2], lineNumber: Math.max(0, m[3] - 1), columnNumber: Math.max(0, m[4] - 1) }); return { callFrames }; };
+const traceOf = (e) => { const callFrames = []; for (const m of (typeof e?.stack === "string" ? e.stack : "").matchAll(/^\s*at (?:(.*?) \()?(.*?):(\d+):(\d+)\)?$/gm)) callFrames.push({ functionName: m[1] ?? "", scriptId: "0", url: m[2], lineNumber: Math.max(0, m[3] - 1), columnNumber: Math.max(0, m[4] - 1) }); return { callFrames }; };
 const failure = (e, options, text = "Uncaught") => { let place = {}, trace; try { place = placeOf(e); trace = traceOf(e); } catch {} return { exceptionId: ++exceptions, text, lineNumber: 0, columnNumber: 0, ...place, ...(trace?.callFrames.length ? { stackTrace: trace } : {}), exception: remote(e, { ...options, byValue: false }) }; };
 const thrown = (e, options, text) => { const exceptionDetails = failure(e, options, text); return { result: exceptionDetails.exception, exceptionDetails }; };
 
@@ -7719,28 +7805,29 @@ const thrown = (e, options, text) => { const exceptionDetails = failure(e, optio
 /** Answers with a value, or once a promise has one. */
 const deliver = (value, p, ticket, options) => {
   if (!p.awaitPromise || !host.isClass(value, "Promise") && typeof value?.then !== "function") return { result: remote(value, options) };
-  const answer = (make) => { let text; try { text = JSON.stringify({ result: make() }); } catch (e) { text = JSON.stringify({ error: { code: e instanceof Refused ? e.code : -32000, message: e.message ?? String(e) } }); } host.request("reply", JSON.stringify({ ticket, text })); };
+  const own = world, answer = (make) => { let text; world = own; try { text = JSON.stringify({ result: make() }); } catch (e) { text = JSON.stringify({ error: { code: e instanceof Refused ? e.code : -32000, message: e.message ?? String(e) } }); } finally { world = undefined; } host.request("reply", JSON.stringify({ ticket, text })); };
   const promise = host.isClass(value, "Promise") ? value : new Promise((yes) => yes(value));
   call(then, promise, [(v) => answer(() => ({ result: remote(v, options) })), (e) => answer(() => thrown(e, options, "Uncaught (in promise)"))]);
   return undefined;
 };
 const optionsOf = (p) => ({ byValue: !!p.returnByValue, group: p.objectGroup ?? "", preview: !!p.generatePreview });
-const compiled = new Map();
-const compile = (text) => { let f = compiled.get(text); if (f === undefined) { f = host.load("(" + text + "\n)", ""); if (compiled.size > 300) compiled.clear(); compiled.set(text, f); } return f; };
+const COMPILED = host.field();
+const compile = (text) => { const g = world ?? window, compiled = COMPILED.get(g) ?? COMPILED.set(g, new Map()); let f = compiled.get(text); if (f === undefined) { f = host.load("(" + text + "\n)", "", world); if (compiled.size > 300) compiled.clear(); compiled.set(text, f); } return f; };
 const argument = (a) => { if (a.objectId !== undefined) return heldValue(a.objectId); if (a.unserializableValue !== undefined) { const t = a.unserializableValue; return t === "-0" ? -0 : t.endsWith("n") ? window.BigInt(t.slice(0, -1)) : Number(t); } return a.value; };
 const runtime = {
   "Runtime.evaluate"(p, ticket) {
     const options = optionsOf(p); let value, text = String(p.expression);
     // The console lets one write `await` at the top.
     if (p.replMode && /\bawait\b/.test(text)) text = `(async () => (${text}\n))()`;
-    try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "")) : host.load(text, ""); } catch (e) { return thrown(e, options); }
+    try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "", world)) : host.load(text, "", world); } catch (e) { return thrown(e, options); }
     return deliver(value, p.replMode ? { awaitPromise: true } : p, ticket, options);
   },
   "Runtime.callFunctionOn"(p, ticket) {
+    if (p.objectId !== undefined && held.has(p.objectId)) world = held.get(p.objectId).world;
     const options = optionsOf(p), self = p.objectId === undefined ? undefined : heldValue(p.objectId), args = (p.arguments ?? []).map(argument); let f, value;
     try { f = compile(p.functionDeclaration); } catch (e) { return thrown(e, options); }
     if (typeof f !== "function") refuse("Given expression does not evaluate to a function");
-    try { value = call(f, self === undefined && p.objectId === undefined ? window : self, args); } catch (e) { return thrown(e, options); }
+    try { value = call(f, self === undefined && p.objectId === undefined ? world ?? window : self, args); } catch (e) { return thrown(e, options); }
     return deliver(value, p, ticket, options);
   },
   "Runtime.awaitPromise"(p, ticket) { return deliver(heldValue(p.promiseObjectId), { awaitPromise: true }, ticket, optionsOf(p)); },
@@ -7779,6 +7866,11 @@ host.log = (kind, text, args) => {
 // DOM
 
 const childrenOf = (n) => host.childrenOf(n);
+/** The debugger's name for a frame that is a part of the page, as `near_name` in `page/tab.blood` has it. */
+const frameName = (f) => f === undefined ? setup.frame : setup.near.slice(0, 8) + String(f.number).padStart(6, "0") + setup.near.slice(14);
+const frameNamed = (id) => typeof id === "string" && setup.near !== undefined && id.startsWith(setup.near.slice(0, 8)) && id.endsWith(setup.near.slice(14)) ? host.shownFrame(+id.slice(8, 14)) : undefined;
+/** Where an element is in the window of the page. */
+const rectIn = host.rectIn = (e) => { const r = host.rectOf(e), by = host.outerOf(e); return { x: r.x + by.x, y: r.y + by.y, width: r.width, height: r.height }; };
 const describeNode = (n, depth, pierce) => {
   const kind = host.kind(n), id = idOf(n), kids = childrenOf(n);
   const out = { nodeId: id, backendNodeId: id, nodeType: kind, nodeName: n.nodeName, localName: kind === 1 ? n.localName : "", nodeValue: kind === 3 || kind === 8 ? host.data(n) : "" };
@@ -7786,8 +7878,8 @@ const describeNode = (n, depth, pierce) => {
   if (kind === 1 || kind === 9 || kind === 11) out.childNodeCount = kids.length;
   if (kind === 1) {
     out.attributes = host.attrNames(n).flatMap((k) => [k, attr(n, k)]);
-    if (n === document.documentElement) out.frameId = setup.frame;
-    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = host.documentIn(n); if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
+    const d = host.ownerOf(n); if (n === d.documentElement) { const f = d === document ? undefined : host.shownAround(d); if (d === document || f !== undefined) out.frameId = frameName(f); }
+    if (isHtml(n, "iframe")) { const d = host.documentIn(n), f = d && host.shownAround(d), id = f ? frameName(f) : host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
     const shadow = host.SHADOW.get(n); if (shadow) out.shadowRoots = [{ ...describeNode(shadow, pierce ? depth : 0, pierce), shadowRootType: shadow.mode }];
     if (isHtml(n, "template")) out.templateContent = describeNode(host.content(n), 0, false);
   } else if (kind === 9) Object.assign(out, { documentURL: n.URL, baseURL: n.baseURI, xmlVersion: "", compatibilityMode: n.compatMode === "BackCompat" ? "QuirksMode" : "NoQuirksMode" });
@@ -7798,7 +7890,7 @@ const describeNode = (n, depth, pierce) => {
 const quad = (x, y, w, h) => [x, y, x + w, y, x + w, y + h, x, y + h];
 const pixels = (s, name) => parseFloat(s[name]) || 0;
 const boxModel = (e) => {
-  const r = host.rectOf(host.kind(e) === 1 ? e : above(e) ?? refuse("Could not compute box model.")); if (r.width === 0 && r.height === 0) refuse("Could not compute box model.");
+  const r = rectIn(host.kind(e) === 1 ? e : above(e) ?? refuse("Could not compute box model.")); if (r.width === 0 && r.height === 0) refuse("Could not compute box model.");
   const s = window.getComputedStyle(host.kind(e) === 1 ? e : above(e)), edge = (n, x) => ["Top", "Right", "Bottom", "Left"].map((k) => pixels(s, n + k + x)), b = edge("border", "Width"), p = edge("padding", ""), m = edge("margin", "");
   const inner = (x, y, w, h, [t, rr, bb, l]) => [x + l, y + t, Math.max(0, w - l - rr), Math.max(0, h - t - bb)], border = [r.x, r.y, r.width, r.height], padding = inner(...border, b), content = inner(...padding, p);
   return { model: { content: quad(...content), padding: quad(...padding), border: quad(...border), margin: quad(r.x - m[3], r.y - m[0], r.width + m[1] + m[3], r.height + m[0] + m[2]), width: Math.round(r.width), height: Math.round(r.height) } };
@@ -7827,9 +7919,9 @@ const dom = {
   "DOM.focus"(p) { const n = nodeOf(p); if (!host.canFocus(n) && !host.hasAttr(n, "tabindex")) refuse("Element is not focusable"); n.focus(); return {}; },
   "DOM.scrollIntoViewIfNeeded"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n); if (e === null || !host.isConnected(e)) refuse("Node is detached from document"); const r = host.rectOf(e); if (r.width === 0 && r.height === 0) refuse("Node does not have a layout object"); host.scrollTo(e); return {}; },
   "DOM.getBoxModel"(p) { return boxModel(nodeOf(p)); },
-  "DOM.getContentQuads"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n), r = host.rectOf(e); if (r.width === 0 && r.height === 0) refuse("Could not compute content quads."); return { quads: [quad(r.x, r.y, r.width, r.height)] }; },
-  "DOM.getNodeForLocation"(p) { const e = host.elementsAt(document, p.x, p.y)[0] ?? refuse("No node found at given location"); return { backendNodeId: idOf(e), nodeId: idOf(e), frameId: setup.frame }; },
-  "DOM.getFrameOwner"(p) { const e = host.farFrameById(p.frameId) ?? refuse("Frame with the given id was not found."); return { backendNodeId: idOf(e), nodeId: idOf(e) }; },
+  "DOM.getContentQuads"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n), r = rectIn(e); if (r.width === 0 && r.height === 0) refuse("Could not compute content quads."); return { quads: [quad(r.x, r.y, r.width, r.height)] }; },
+  "DOM.getNodeForLocation"(p) { const { e } = host.deepAt(p.x, p.y); if (e === null) refuse("No node found at given location"); const d = host.ownerOf(e); return { backendNodeId: idOf(e), nodeId: idOf(e), frameId: frameName(d === document ? undefined : host.shownAround(d)) }; },
+  "DOM.getFrameOwner"(p) { const e = frameNamed(p.frameId)?.element ?? host.farFrameById(p.frameId) ?? refuse("Frame with the given id was not found."); return { backendNodeId: idOf(e), nodeId: idOf(e) }; },
   "DOM.performSearch"(p) { const q = p.query, low = q.toLowerCase(), found = []; let bySelector = []; try { bySelector = [...document.querySelectorAll(q)]; } catch {} const walk = (n) => { const kind = host.kind(n); if (kind === 3 ? host.data(n).toLowerCase().includes(low) : kind === 1 && (host.name(n).includes(low) || host.attrNames(n).some((k) => attr(n, k).toLowerCase().includes(low)) || bySelector.includes(n))) found.push(n); for (const c of childrenOf(n)) walk(c); }; walk(document); const searchId = `search-${++searches}`; searchResults.set(searchId, found); return { searchId, resultCount: found.length }; },
   "DOM.getSearchResults"(p) { return { nodeIds: (searchResults.get(p.searchId) ?? refuse("No search session with given id found")).slice(p.fromIndex, p.toIndex).map(idOf) }; },
   "DOM.discardSearchResults"(p) { searchResults.delete(p.searchId); return {}; },
@@ -7860,35 +7952,48 @@ const loose = (e) => e === null ? null : host.refOf(e), firm = (r) => r?.deref()
 const pointer = { overRef: null, downRef: null, get over() { return firm(this.overRef); }, set over(e) { this.overRef = loose(e); }, get down() { return firm(this.downRef); }, set down(e) { this.downRef = loose(e); }, x: 0, y: 0, clicks: 0, drag: null };
 const flags = (p) => { const m = p.modifiers ?? 0; return { altKey: !!(m & 1), ctrlKey: !!(m & 2), metaKey: !!(m & 4), shiftKey: !!(m & 8) }; };
 const path = (e) => { const out = []; for (; e !== null && e !== undefined; e = above(e)) out.push(e); return out; };
+/** The window that an element is in. */
+const windowOf = (e) => host.worldIn(host.ownerOf(e)) ?? window;
+/** `p` counts from the corner of the page, and an event from that of the window it is in. */
 const mouse = (target, type, p, more = {}) => {
-  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: window, detail: p.clickCount ?? 0, clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
+  const by = host.outerOf(target);
+  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), detail: p.clickCount ?? 0, clientX: p.x - by.x, clientY: p.y - by.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
   const C = type.startsWith("pointer") || type === "click" || type === "contextmenu" || type === "auxclick" ? window.PointerEvent : type === "wheel" ? window.WheelEvent : window.MouseEvent;
   if (C === window.PointerEvent) Object.assign(init, { pointerId: 1, pointerType: p.pointerType ?? "mouse", isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 });
   return host.dispatch(target, host.trust(new C(type, init)));
 };
 const moveTo = (p) => {
-  const target = host.elementsAt(document, p.x, p.y)[0] ?? document.documentElement, old = pointer.over;
-  if (target !== old) {
-    host.setHovered(target);
-    const now = path(target), was = old !== null && host.isConnected(old) ? path(old) : [];
-    if (was.length) { for (const t of ["pointerout", "mouseout"]) mouse(old, t, p, { relatedTarget: target }); for (const e of was) if (!now.includes(e)) for (const t of ["pointerleave", "mouseleave"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: target }); }
-    pointer.over = target;
-    for (const t of ["pointerover", "mouseover"]) mouse(target, t, p, { relatedTarget: old });
-    for (const e of now.reverse()) if (!was.includes(e)) for (const t of ["pointerenter", "mouseenter"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: old });
+  const target = host.deepAt(p.x, p.y).e ?? document.documentElement, over = pointer.over;
+  if (target !== over) {
+    host.setHovered(target); pointer.over = target;
+    const now = under(target), was = over !== null && host.isInPage(over) ? under(over) : new Map();
+    for (const d of was.keys()) if (!now.has(d)) cross(was.get(d), null, p);
+    for (const [d, e] of [...now].reverse()) cross(was.get(d) ?? null, e, p);
   }
   pointer.x = p.x; pointer.y = p.y; return target;
 };
+/** What the mouse is over in the window of an element, and in those around it: there it is the frame. */
+const under = (e) => { const out = new Map(); for (;;) { const d = host.ownerOf(e); out.set(d, e); if (d === document) return out; e = host.infoOf(d).frame.element; } };
+/** The mouse goes from one element of a document to another. `null` is outside of its window. */
+const cross = (old, target, p) => {
+  if (old === target) return; const now = target === null ? [] : path(target), was = old === null ? [] : path(old);
+  if (was.length) { for (const t of ["pointerout", "mouseout"]) mouse(old, t, p, { relatedTarget: target }); for (const e of was) if (!now.includes(e)) for (const t of ["pointerleave", "mouseleave"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: target }); }
+  if (target === null) return;
+  for (const t of ["pointerover", "mouseover"]) mouse(target, t, p, { relatedTarget: old });
+  for (const e of now.reverse()) if (!was.includes(e)) for (const t of ["pointerenter", "mouseenter"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: old });
+};
 const focusFrom = (target) => { for (let e = target; e !== null; e = above(e)) if (host.canFocus(e) || host.hasAttr(e, "tabindex")) { if (host.focusedElement() !== e) e.focus(); return e; } if (host.focusedElement() !== null) host.moveFocus(null); return null; };
 const isEditable = (e) => { for (; e !== null; e = above(e)) { const v = attr(e, "contenteditable"); if (v !== null) return v !== "false" ? e : null; } return null; };
-const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } window.scrollBy(dx, dy); };
+const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { const d = host.ownerOf(e); if (e === d.scrollingElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } const w = windowOf(target), { scrollX, scrollY } = w; w.scrollBy(dx, dy); if (w.scrollX === scrollX && w.scrollY === scrollY && w !== window) scrollBy(host.infoOf(host.ownerOf(target)).frame.element, dx, dy); };
 const nearestCommon = (a, b) => { const p = path(a); return path(b).find((e) => p.includes(e)) ?? null; };
 
 // Where a press puts the caret, and what is selected by moving on
 
 /** The place under the mouse: a letter in a field, or a node and a place in it. */
 const spotAt = (e, x, y) => {
-  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); host.layOut(); return host.letterIn(e, text, px, py); }
-  let at = host.caretAt(x, y); if (at === null) return null;
+  const by = host.outerOf(e), s = host.scrollOf(e); x -= by.x; y -= by.y;
+  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + s.x, y + s.y); host.layOut(e); return host.letterIn(e, text, px, py); }
+  let at = host.caretAt(x, y, host.ownerOf(e)); if (at === null) return null;
   // Where there is no text yet, an editor wants the caret in its innermost block.
   while (host.kind(at[0]) === 1 && at[1] === 0) { const c = host.children(at[0])[0]; if (c === undefined || host.kind(c) !== 1 || /^(br|img|input|canvas|svg|video|button|textarea|select)$/.test(host.name(c))) break; at = [c, 0]; }
   return at;
@@ -7917,36 +8022,37 @@ const pressAt = (target, field, p) => {
 };
 const dragTo = (p) => {
   const { field, from } = pointer.drag, e = firm(field);
-  if (field !== null) { if (e === null || !host.isConnected(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
-  const n = firm(from[0]), at = host.caretAt(p.x, p.y); if (n !== null && at !== null && host.isConnected(n)) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
+  if (field !== null) { if (e === null || !host.isInPage(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
+  const n = firm(from[0]); if (n === null || !host.isInPage(n)) return;
+  const by = host.outerOf(n), at = host.caretAt(p.x - by.x, p.y - by.y, host.ownerOf(n)); if (at !== null) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
 };
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
     if (p.type === "mouseMoved") { mouse(target, "pointermove", p); const go = mouse(target, "mousemove", p); if (pointer.drag !== null && go) { if (p.buttons === undefined ? p.button === "left" : p.buttons & 1) dragTo(p); else pointer.drag = null; } }
     else if (p.type === "mousePressed") {
-      pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); host.dismiss(target, p.x, p.y);
+      pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); const by = host.outerOf(target); host.dismiss(target, p.x - by.x, p.y - by.y);
       pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
       host.setActive(null); pointer.drag = null;
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
-      const down = pointer.down; pointer.down = null; const at = down === null || !host.isConnected(down) || !host.isConnected(target) ? null : nearestCommon(down, target);
+      const down = pointer.down; pointer.down = null; const at = down === null || !host.isInPage(down) || !host.isInPage(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }
     } else if (p.type === "mouseWheel") { if (mouse(target, "wheel", p, { deltaX: p.deltaX ?? 0, deltaY: p.deltaY ?? 0, deltaMode: 0 })) scrollBy(target, p.deltaX ?? 0, p.deltaY ?? 0); }
     return {};
   },
   "Input.dispatchTouchEvent"(p) {
-    const points = p.touchPoints.map((t, i) => { const target = host.elementsAt(document, t.x, t.y)[0] ?? document.documentElement; return new window.Touch({ identifier: t.id ?? i, target, clientX: t.x, clientY: t.y, pageX: t.x + host.scroll.x, pageY: t.y + host.scroll.y }); });
-    const type = { touchStart: "touchstart", touchMove: "touchmove", touchEnd: "touchend", touchCancel: "touchcancel" }[p.type] ?? refuse("Invalid touch event type"); if (type === "touchstart" && points.length) { pointer.touch = points[0].target; pointer.at = points[0]; }
+    const points = p.touchPoints.map((t, i) => { const { e, x, y } = host.deepAt(t.x, t.y), target = e ?? document.documentElement, s = host.scrollOf(target); return new window.Touch({ identifier: t.id ?? i, target, clientX: x, clientY: y, pageX: x + s.x, pageY: y + s.y }); });
+    const type = { touchStart: "touchstart", touchMove: "touchmove", touchEnd: "touchend", touchCancel: "touchcancel" }[p.type] ?? refuse("Invalid touch event type"); if (type === "touchstart" && points.length) { pointer.touch = points[0].target; pointer.at = points[0]; pointer.from = p.touchPoints[0]; }
     const target = pointer.touch ?? document.documentElement, go = host.dispatch(target, host.trust(new window.TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: points, targetTouches: points, changedTouches: points.length ? points : pointer.at ? [pointer.at] : [], ...flags(p) })));
-    if (type === "touchend" && go && pointer.at) { const q = { x: pointer.at.clientX, y: pointer.at.clientY, button: "left", clickCount: 1, pointerType: "touch" }; for (const t of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ ...q, type: t }); }
+    if (type === "touchend" && go && pointer.at) { const q = { x: pointer.from.x, y: pointer.from.y, button: "left", clickCount: 1, pointerType: "touch" }; for (const t of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ ...q, type: t }); }
     return {};
   },
   "Input.emulateTouchFromMouseEvent"(p) { return input["Input.dispatchMouseEvent"](p); },
   "Input.dispatchKeyEvent"(p) {
     host.onPress(true);
-    const target = host.focusedElement() ?? document.body ?? document.documentElement, key = p.key ?? p.text ?? "", init = { bubbles: true, cancelable: true, composed: true, view: window, key, code: p.code ?? "", location: p.location ?? 0, repeat: !!p.autoRepeat, keyCode: p.windowsVirtualKeyCode ?? 0, which: p.windowsVirtualKeyCode ?? 0, ...flags(p) };
+    const target = host.focusedElement() ?? document.body ?? document.documentElement, key = p.key ?? p.text ?? "", init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), key, code: p.code ?? "", location: p.location ?? 0, repeat: !!p.autoRepeat, keyCode: p.windowsVirtualKeyCode ?? 0, which: p.windowsVirtualKeyCode ?? 0, ...flags(p) };
     const send = (type, more) => host.dispatch(target, host.trust(new window.KeyboardEvent(type, { ...init, ...more })));
     if (p.type === "keyUp") { send("keyup"); if (key === " " && isHtml(target, "button", "input") && /^(button|submit|reset|checkbox|radio)$/.test(target.type)) target.click(); return {}; }
     if (p.type !== "char" && !send("keydown")) return {};
@@ -8007,14 +8113,14 @@ const arrows = (e, by) => { if (isHtml(e, "select")) { const next = e.selectedIn
 const EDITS = Object.assign(Object.create(null), {
   Backspace: (e) => erase(e, -1), Delete: (e) => erase(e, 1), ArrowLeft: (e, i) => walkCaret(e, -1, i), ArrowRight: (e, i) => walkCaret(e, 1, i), Home: (e, i) => walkCaret(e, -Infinity, i), End: (e, i) => walkCaret(e, Infinity, i), ArrowUp: (e) => arrows(e, -1), ArrowDown: (e) => arrows(e, 1),
   Escape: () => { host.escape(); },
-  Tab: (e, init) => { const all = host.query(document, "a[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]", true).filter((x) => host.canFocus(x) || host.hasAttr(x, "tabindex") && !(parseInt(attr(x, "tabindex")) < 0)).filter((x) => { const r = host.rectOf(x); return r.width > 0 || r.height > 0; }); const at = all.indexOf(e), next = all[init.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length]; if (next) { next.focus(); if (isField(next)) next.select(); } },
+  Tab: (e, init) => { const all = host.query(host.ownerOf(e), "a[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]", true).filter((x) => host.canFocus(x) || host.hasAttr(x, "tabindex") && !(parseInt(attr(x, "tabindex")) < 0)).filter((x) => { const r = host.rectOf(x); return r.width > 0 || r.height > 0; }); const at = all.indexOf(e), next = all[init.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length]; if (next) { next.focus(); if (isField(next)) next.select(); } },
 });
 
 // Accessibility
 
 const { roleOf, nameOf, isHidden } = host.a11y;
 const axNode = (e, kids, parent) => {
-  const role = roleOf(e) ?? "generic", properties = [], add = (name, type, value) => properties.push({ name, value: { type, value } });
+  const role = roleOf(e) ?? (isHtml(e, "iframe") ? "Iframe" : "generic"), properties = [], add = (name, type, value) => properties.push({ name, value: { type, value } });
   if (host.canFocus(e) || host.hasAttr(e, "tabindex")) add("focusable", "booleanOrUndefined", true); if (host.focusedElement() === e) add("focused", "booleanOrUndefined", true);
   if (/^h[1-6]$/.test(host.name(e)) || attr(e, "aria-level")) add("level", "integer", +(attr(e, "aria-level") ?? host.name(e)[1]));
   if (e.disabled === true || attr(e, "aria-disabled") === "true") add("disabled", "boolean", true); if (e.required === true || attr(e, "aria-required") === "true") add("required", "boolean", true); if (e.readOnly === true) add("readonly", "boolean", true);
@@ -8031,14 +8137,14 @@ const axTree = (root, deep = Infinity) => {
     if (host.kind(n) !== 1 || isHidden(n)) return null; const at = out.length; out.push(null); const kids = []; if (depth < deep) for (const c of host.shown(n)) { const k = walk(c, n, depth + 1); if (k) kids.push(k); }
     return out[at] = axNode(n, kids, parent);
   };
-  const top = document.documentElement;
-  if (root === document) { const kids = []; out.push(null); for (const c of host.childrenOf(top)) { const k = walk(c, document, 1); if (k) kids.push(k); } out[0] = { nodeId: String(idOf(document)), ignored: false, role: { type: "internalRole", value: "RootWebArea" }, name: { type: "computedString", value: document.title }, properties: [{ name: "focusable", value: { type: "booleanOrUndefined", value: true } }], childIds: kids.map((k) => k.nodeId), backendDOMNodeId: idOf(document), frameId: setup.frame }; } else walk(root, above(root), 0);
+  if (host.kind(root) === 9) {
+    const top = root.documentElement, kids = []; out.push(null); if (top !== null) for (const c of host.childrenOf(top)) { const k = walk(c, root, 1); if (k) kids.push(k); } out[0] = { nodeId: String(idOf(root)), ignored: false, role: { type: "internalRole", value: "RootWebArea" }, name: { type: "computedString", value: root.title }, properties: [{ name: "focusable", value: { type: "booleanOrUndefined", value: true } }], childIds: kids.map((k) => k.nodeId), backendDOMNodeId: idOf(root), frameId: frameName(root === document ? undefined : host.shownAround(root)) }; } else walk(root, above(root), 0);
   return out;
 };
 const accessibility = {
-  "Accessibility.getFullAXTree"(p) { return { nodes: axTree(document, p.depth ?? Infinity) }; },
+  "Accessibility.getFullAXTree"(p) { return { nodes: axTree(frameNamed(p.frameId)?.document ?? document, p.depth ?? Infinity) }; },
   "Accessibility.getPartialAXTree"(p) { return { nodes: axTree(nodeOf(p), p.fetchRelatives === false ? 0 : 1) }; },
-  "Accessibility.getRootAXNode"() { return { node: axTree(document, 0)[0] }; },
+  "Accessibility.getRootAXNode"(p) { return { node: axTree(frameNamed(p.frameId)?.document ?? document, 0)[0] }; },
   "Accessibility.queryAXTree"(p) { const n = p.nodeId === undefined && p.backendNodeId === undefined && p.objectId === undefined ? document : nodeOf(p); return { nodes: axTree(n).filter((x) => !x.ignored && (p.role === undefined || x.role.value === p.role) && (p.accessibleName === undefined || x.name.value === p.accessibleName)) }; },
 };
 
@@ -8047,8 +8153,8 @@ let touched;
 const passOn = (method, p) => {
   const isTouch = method === "Input.dispatchTouchEvent", at = isTouch ? p.touchPoints[0] : p, isPointer = isTouch || p.x !== undefined;
   if (at === undefined) { const f = touched; touched = undefined; if (f !== undefined) ask("input", { window: f.number, method, params: p }); return f !== undefined; }
-  const e = isPointer ? host.elementsAt(document, at.x, at.y)[0] ?? null : host.focusedElement(), f = host.farFrame(e); if (isTouch) touched = f; if (f === undefined) return false;
-  if (isPointer) { const r = host.rectOf(e), move = (q) => ({ ...q, x: q.x - r.x - e.clientLeft, y: q.y - r.y - e.clientTop }); p = isTouch ? { ...p, touchPoints: p.touchPoints.map(move) } : move(p); }
+  const e = isPointer ? host.deepAt(at.x, at.y).e : host.focusedElement(), f = host.farFrame(e); if (isTouch) touched = f; if (f === undefined) return false;
+  if (isPointer) { const r = rectIn(e), move = (q) => ({ ...q, x: q.x - r.x - e.clientLeft, y: q.y - r.y - e.clientTop }); p = isTouch ? { ...p, touchPoints: p.touchPoints.map(move) } : move(p); }
   ask("input", { window: f.number, method, params: p }); return true;
 };
 
@@ -8056,11 +8162,29 @@ const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessi
 // For agent.js, which adds its own.
 host.commands = COMMANDS; host.Refused = Refused;
 host.setHook("command", (method, json, ticket) => {
-  const run = COMMANDS[method]; if (run === undefined) return null;
+  const run = COMMANDS[method]; if (run === undefined) { world = undefined; return null; }
   try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
   catch (e) { if (e instanceof Refused) return JSON.stringify({ error: { code: e.code, message: e.message } }); return JSON.stringify({ error: { code: -32000, message: String(e?.message ?? e) } }); }
+  finally { world = undefined; }
 });
-host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); });
+/** The next command is for a frame. */
+host.setHook("inFrame", (n) => { const f = host.shownFrame(n); world = f === undefined ? undefined : host.worldIn(f.document); });
+host.setHook("goFrame", (n, url) => { const f = host.shownFrame(n); if (f !== undefined) host.goFrame(f, url); });
+
+// Frames that are a part of the page. A debugger may have scripts and functions of its own in each of them.
+let firsts = []; const bound = new Set();
+host.setHook("firsts", (json) => { firsts = JSON.parse(json); });
+host.onBinding = (name) => { bound.add(name); };
+host.onWorld = (g) => {
+  const f = host.frameBehind(g); for (const name of bound) host.bind(name, g, f.number);
+  for (const text of firsts) try { host.load(text, "", g); } catch (e) { host.reportIn(g, e); }
+};
+host.onFrame = (f, what) => {
+  const { frame } = host.infoOf(host.ownerOf(f.element));
+  ask("frameSeen", { what, window: f.number, parent: frame?.number ?? 0, url: f.url, name: attr(f.element, "name") || (attr(f.element, "id") ?? "") });
+  if (what === "here" && (firsts.length > 0 || bound.size > 0)) host.worldIn(f.document);
+};
+host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); host.showFrames(); });
 /** Finds the file input a debugger names, so that Blood can hand files to it. */
 host.setHook("fileInput", (json) => { try { const n = nodeOf(JSON.parse(json)); return isHtml(n, "input") && n.type === "file" ? n : null; } catch { return null; } });
 host.onUncaught = (error) => { ask("exception", failure(error, { preview: true })); };
@@ -8091,7 +8215,7 @@ const NUMBER = host.weakKey(), byNumber = new Map(); let last = 0;
 const markOf = (e) => { let n = host.weakGet(e, NUMBER); if (n === undefined) { n = ++last; host.weakSet(e, NUMBER, n); } byNumber.set(n, e); return `e${n}`; };
 const find = (target) => {
   const m = /^\s*\{?e(\d+)\}?\s*$/.exec(target);
-  if (m !== null) { const e = byNumber.get(+m[1]); return e !== undefined && host.isConnected(e) ? e : refuse(e === undefined ? `There is no e${m[1]} on this page. Read it to see what there is.` : `e${m[1]} is gone from the page. Read it again.`); }
+  if (m !== null) { const e = byNumber.get(+m[1]); return e !== undefined && host.isInPage(e) ? e : refuse(e === undefined ? `There is no e${m[1]} on this page. Read it to see what there is.` : `e${m[1]} is gone from the page. Read it again.`); }
   let all; try { all = host.query(document, target, true); } catch { refuse(`"${target}" is neither a mark such as e12 nor a CSS selector.`); }
   return all.find((e) => !isHidden(e)) ?? all[0] ?? refuse(`Nothing on the page matches ${target}.`);
 };
@@ -8121,7 +8245,8 @@ const mark = (e, style, inline) => {
     return ` [${short(label, 80)}: ${short(v, 200)}]${isOff(e) ? "(off)" : note(e, name === "select" ? "choice" : "field", `${label}: ${v}`)} `;
   }
   if (name === "img") { const alt = squash(attr(e, "alt") ?? ""); return alt ? `(image: ${short(alt, 200)}) ` : ""; }
-  if (name === "iframe") { const src = attr(e, "src"); return src && !isHidden(e) && host.rectOf(e).width > 1 ? ` [frame](${near(e.src)}) ` : ""; }
+  // What stands in a frame of the same origin is read like the rest, and can be pressed.
+  if (name === "iframe") { if (!isHidden(e) && host.documentIn(e)?.body?.firstElementChild) return undefined; const src = attr(e, "src"); return src && !isHidden(e) && host.rectOf(e).width > 1 ? ` [frame](${near(e.src)}) ` : ""; }
   if (attr(e, "contenteditable") !== null && attr(e, "contenteditable") !== "false") { const t = inline(e); return ` [${squash(nameOf(e)) || "text"}: ${t}]${note(e, "field", t)} `; }
   const role = roleOf(e), parent = above(e), looks = ACTIVE.test(role ?? "") || isHtml(e, "button", "summary") || style.cursor === "pointer" && parent !== null && window.getComputedStyle(parent).cursor !== "pointer" && !isHtml(e, "label");
   if (!looks || host.query(e, INSIDE, true).length > 0) return undefined;
@@ -8129,7 +8254,7 @@ const mark = (e, style, inline) => {
   const state = ["checked", "selected", "expanded", "pressed"].filter((k) => attr(e, `aria-${k}`) === "true").join(", ");
   return ` [${t || nameNode(e)}${state ? ` (${state})` : ""}]${isOff(e) ? "(off)" : note(e, role && ACTIVE.test(role) ? role : "button", squash(t) + (state ? ` (${state})` : ""))} `;
 };
-const forget = () => { for (const [n, e] of byNumber) if (!host.isConnected(e)) byNumber.delete(n); };
+const forget = () => { for (const [n, e] of byNumber) if (!host.isInPage(e)) byNumber.delete(n); };
 const markdown = () => { const body = document.body ?? document.documentElement; return body === null ? "" : host.markdown(body, mark); };
 const readAs = (what) => {
   forget();
@@ -8149,10 +8274,10 @@ host.dialog = (type, message, preset) => {
 const holds = (e, inner) => { for (let p = inner; p !== null && p !== undefined; p = above(p)) if (p === e) return true; return false; };
 /** A place on the element where a mouse would meet it. */
 const placeOn = (e) => {
-  host.scrollTo(e); const r = host.rectOf(e); if (r.width === 0 || r.height === 0) return undefined;
-  const { width, height } = host.view, left = Math.max(0, r.left), right = Math.min(width, r.right), top = Math.max(0, r.top), bottom = Math.min(height, r.bottom); let first;
+  host.scrollTo(e); const r = host.rectIn(e); if (r.width === 0 || r.height === 0) return undefined;
+  const { width, height } = host.view, left = Math.max(0, r.x), right = Math.min(width, r.x + r.width), top = Math.max(0, r.y), bottom = Math.min(height, r.y + r.height); let first;
   for (const [a, b] of [[0.5, 0.5], [0.1, 0.5], [0.9, 0.5], [0.5, 0.15], [0.5, 0.85], [0.1, 0.15], [0.9, 0.85]]) {
-    const x = left + (right - left) * a, y = top + (bottom - top) * b, hit = host.elementsAt(document, x, y)[0]; if (hit === undefined) continue;
+    const x = left + (right - left) * a, y = top + (bottom - top) * b, hit = host.deepAt(x, y).e; if (hit === null) continue;
     first ??= hit; if (holds(e, hit) || (e.labels && [...e.labels].some((l) => holds(l, hit)))) return { x, y };
   }
   if (first !== undefined) refuse(`${called(e)} is covered by ${nameNode(first)}${squash(nameOf(first)) ? ` (${called(first)})` : ""}. Close that first.`);
@@ -8221,7 +8346,7 @@ commands["Cyclops.end"] = (p) => {
   if (doing !== null && !doing.isDone && !p.isLast) return { isBusy: true };
   const act = doing, most = p.most ?? 20000, told = said.splice(0); doing = null; accepts = false; const out = { said: told };
   if (p.do === "run" && act !== null) { out.text = act.isDone ? cut(act.value, 0, most) : "The script is not done yet, and its promise is still open."; out.isBad = act.isBad === true; }
-  else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectOf(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
+  else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectIn(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
   else if (act !== null && act.before !== undefined) {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();

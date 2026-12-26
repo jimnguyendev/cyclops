@@ -407,7 +407,7 @@ const measured = new Set(), ruleIndex = (root) => {
   if (measured.has(root)) return;
   // In a frame the conditions are about its own size, and to know that, the page around it is laid out.
   const { frame } = root === document ? {} : host.infoOf(host.ownerOf(host.HOST.get(root) ?? root)); let size;
-  if (frame !== undefined) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } }
+  if (frame !== undefined && frame.document === host.ownerOf(host.HOST.get(root) ?? root)) { measured.add(root); try { size = host.contentSize(frame.element); } finally { measured.delete(root); } host.openLayout(frame.document); }
   let index = INDEX.get(root); const now = host.changes(), key = size === undefined ? sheetChanges : `${sheetChanges} ${size.width} ${size.height}`;
   if (index !== undefined && index.key === key && index.at === now) return;
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
@@ -472,7 +472,7 @@ const around = (e, position) => {
   else if (position === "fixed") while (p !== null && specified(p, "transform") === "none") p = host.parentElement(p);
   else if (position === "sticky") while (p !== null && specified(p, "overflow-y") === "visible") p = host.parentElement(p);
   else while (p !== null && /^(inline|contents)$/.test(specified(p, "display"))) p = host.parentElement(p);
-  const b = p === null ? undefined : host.boxAt(p); if (b === undefined) return { x: 0, y: 0, width: view.width, height: view.height };
+  const b = p === null ? undefined : host.boxAt(p); if (b === undefined) { const { width, height } = host.windowAt(host.ownerOf(e)) ?? view; return { x: 0, y: 0, width, height }; }
   // Out of the flow, the padding counts as room.
   const size = fontSize(p), edge = (name) => lengthOf(computedValue(p, name, ""), b[2], size) ?? 0, of = (side) => edge(`border-${side}-width`) + (position === "absolute" || position === "fixed" ? 0 : edge("padding-" + side));
   return { x: b[0] + of("left"), y: b[1] + of("top"), width: b[2] - of("left") - of("right"), height: b[3] - of("top") - of("bottom") };

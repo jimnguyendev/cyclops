@@ -8,7 +8,7 @@ struct Cutter { path: cyclops.paint.Path, even_odd: bool }
 /// One that is not there holds nothing back, and an empty one everything.
 fn Layout.hold_to(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, url: str, box: Option<Rect>, em: f64) {
     let hash = url.find("#") ?? return
-    let next = find_id(doc, url[hash + 1..url.len()].clone())
+    let next = find_id(doc, l.styles.tree, url[hash + 1..url.len()].clone())
     // A clip may be cut itself.
     for _ in 0..5 {
         if next == NIL || doc.nodes[next].name != "clipPath" { return }
@@ -30,7 +30,7 @@ fn Layout.hold_to(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: 
         s.canvas.clip_to_any(covers)
         let own = url_of(l.trait_of(doc, next, "clip-path")) ?? return
         let at = own.find("#") ?? return
-        next = find_id(doc, own[at + 1..own.len()].clone())
+        next = find_id(doc, l.styles.tree, own[at + 1..own.len()].clone())
     }
 }
 
@@ -45,7 +45,7 @@ fn Layout.gather(mut l: Layout, doc: cyclops.dom.Document, node: u64, around: cy
         "g" | "a" | "switch" | "svg" => for child in doc.children(node) { if doc.is_element(child) { l.gather(doc, child, m, em, mut out, depth + 1) } },
         "use" => {
             let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
-            let found = if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
+            let found = if target.starts_with("#") { find_id(doc, l.styles.tree, target[1..target.len()].clone()) } else { NIL }
             if found != NIL { l.gather(doc, found, m.after(cyclops.paint.moved(l.number_of(doc, node, "x", em), l.number_of(doc, node, "y", em))), em, mut out, depth + 1) }
         },
         _ => {

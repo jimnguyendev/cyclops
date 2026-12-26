@@ -17,7 +17,7 @@ const DEV = process.env.CYCLOPS_DEV ?? join(homedir(), "Library/Caches/cyclops-d
 const tools = fileURLToPath(new URL(".", import.meta.url));
 /** name, arguments, seconds it takes alone, and for the suites the number of tests that pass. */
 const QUICK = [
-  ["pages", ["pages.mjs"], 1], ["boxes", ["boxes.mjs"], 3], ["hits", ["hits.mjs"], 3], ["mouse", ["mouse.mjs"], 2], ["pictures", ["pictures.mjs"], 5], ["hostile", ["hostile.mjs"], 15], ["houses", ["houses.mjs"], 12], ["shots", ["shots.mjs"], 5],
+  ["pages", ["pages.mjs"], 1], ["boxes", ["boxes.mjs"], 3], ["hits", ["hits.mjs"], 3], ["mouse", ["mouse.mjs"], 2], ["frames", ["frames.mjs"], 2], ["pictures", ["pictures.mjs"], 5], ["hostile", ["hostile.mjs"], 15], ["houses", ["houses.mjs"], 12], ["shots", ["shots.mjs"], 5],
   ["images", ["images.mjs"], 10], ["fonts", ["fonts.mjs"], 10], ["profiles", ["profiles.mjs"], 5], ["files", ["files.mjs"], 5], ["code", ["code.mjs"], 6], ["tls", ["tls.mjs"], 10], ["http2", ["http2.mjs"], 5], ["sandbox", ["sandbox.mjs"], 5], ["origins", ["origins.mjs"], 8], ["proxies", ["proxies.mjs"], 4], ["mcp", ["mcp.mjs"], 17], ["leaks", ["leaks.mjs"], 25], ["like node", ["compare_js.mjs"], 10], ["fuzz", ["fuzz_js.mjs", "1", "300"], 15], ["webcrypto", ["webcrypto.mjs"], 3],
 ];
 const FULL = [
@@ -28,7 +28,7 @@ const FULL = [
 /** What to run after a change, by where the change was. */
 const NEAR = {
   "src/url": ["pages", "origins"], "src/net/tls": ["tls", "http2"], "src/net/proxy": ["proxies"], "src/net/http2": ["http2"], "src/net/hpack": ["http2"], "src/net": ["origins", "profiles", "proxies", "tls", "http2"], "src/packing": ["images", "fonts", "pages"], "src/html": ["html spec", "pages"], "src/dom": ["pages", "origins"], "src/css": ["pages", "boxes", "origins"],
-  "src/layout": ["boxes", "hits", "shots", "pages"], "src/paint": ["pictures", "images", "fonts", "shots"], "src/js/tools": ["mouse", "mcp", "shots", "boxes", "pages"], "src/js": ["pages", "origins", "like node", "webcrypto", "shots"], "src/v8": ["pages", "origins", "sandbox", "like node", "profiles", "code"],
+  "src/layout": ["boxes", "hits", "shots", "pages"], "src/paint": ["pictures", "images", "fonts", "shots"], "src/js/tools": ["mouse", "frames", "mcp", "shots", "boxes", "pages"], "src/js": ["pages", "origins", "like node", "webcrypto", "shots"], "src/v8": ["pages", "origins", "sandbox", "like node", "profiles", "code"],
   "src/page": ["pages", "origins", "profiles", "shots"], "src/cdp": ["houses", "origins", "shots", "mcp"], "src/mcp": ["mcp"], "src/main.blood": ["pages", "sandbox", "shots"], "src/load.blood": ["pages", "shots"], "src/fence.blood": ["sandbox"],
 };
 const near = () => {

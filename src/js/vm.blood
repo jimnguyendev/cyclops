@@ -24,6 +24,11 @@ pub struct Vm {
 
     pub document: cyclops.dom.Document
     layout: cyclops.layout.Layout
+    /// Those of the pages in frames, once somebody has asked where things are in one.
+    framed: Vec<cyclops.layout.Layout> = []
+    /// The documents whose style sheets are read, and that wanted declarations last.
+    indexed: u64 = 0
+    needy: u64 = 0
     pub url: str
     pub timers: Vec<Timer> = []
     pub next_timer: u64 = 1
@@ -35,8 +40,8 @@ pub struct Vm {
     /// How often scripts looked at the clock in this task, see `Vm.clock`.
     looks: u64 = 0
     pub console: Vec<ConsoleLine> = []
-    /// Calls to functions the debugger added with `Runtime.addBinding`: name and argument.
-    pub binding_calls: Vec<(str, str)> = []
+    /// Calls to functions the debugger added with `Runtime.addBinding`: name, argument and the frame.
+    pub binding_calls: Vec<(str, str, u64)> = []
     /// What the page asked the browser for and has not got yet.
     pub requests: Vec<Request> = []
     pub next_request: u64 = 1

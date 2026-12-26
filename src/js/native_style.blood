@@ -5,11 +5,11 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
+enum StyleFn { OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
-        ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
+        ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
@@ -20,12 +20,62 @@ fn style_table() -> Vec<(str, StyleFn)> {
 fn Vm.needs(mut vm: Vm) -> Option<Value> needs { Engine } {
     let needs = vm.layout.styles.take_needs()
     if needs.is_empty() { return .None }
+    vm.needy = vm.layout.styles.tree
     let out: Vec<Value> = []
     for need in needs { out.push(match need { .Rule(n) => .Number(n.to_f64()), .Own(text) => vm.str_(text) }) }
     .Some(vm.array(out))
 }
 
+/// Whether there is a layout for this document of a frame, and with `makes` that there is one.
+fn Vm.layout_for(mut vm: Vm, tree: u64, makes: bool) -> Option<u64> {
+    for i in 0..vm.framed.len() { if vm.framed[i].styles.tree == tree { return .Some(i) } }
+    if !makes { return .None }
+    let fresh = cyclops.layout.Layout.new()
+    fresh.styles.tree = tree
+    vm.framed.push(move fresh)
+    .Some(vm.framed.len() - 1)
+}
+
+/// Puts the layout of a frame in the place of the page's, and the second time back again.
+pub fn Vm.trade_layout(mut vm: Vm, i: u64) {
+    let there = std.mem.replace(mut vm.framed[i], cyclops.layout.Layout.new())
+    vm.framed[i] = std.mem.replace(mut vm.layout, move there)
+}
+
+/// The document that a function is about. The page in a frame is laid out by itself.
+fn Vm.tree_of(mut vm: Vm, f: StyleFn, args: Args) -> u64 needs { Engine } {
+    let named: Option<u64> = match f {
+        .SetBlock => return vm.needy,
+        .AddRule | .AddFrames => return vm.indexed,
+        .Run | .HitAt | .WantedImages | .PageExtent | .AddPhoto | .PhotoSize => {
+            let last = vm.arg(args, if f == .Run { 4u64 } else if f is .HitAt | .AddPhoto { 2 } else if f == .PhotoSize { 1 } else { 0 })
+            vm.node_of(last)
+        },
+        .AddFont | .RenameFont | .DropFont | .GiveFont | .MissingFonts | .FontsFor | .LengthIn | .Inherits | .Initial => .None,
+        _ => vm.node_of(vm.arg(args, 0)),
+    }
+    if named is .Some(node) { vm.document.document_of(node) } else { cyclops.dom.ROOT }
+}
+
 fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fails { Throw } {
+    if f is .OpenLayout | .DropLayout {
+        let node = vm.need_node(vm.arg(args, 0))?
+        if f == .DropLayout { vm.framed.retain { l => l.styles.tree != node } } else { let _ = vm.layout_for(node, true) }
+        return .Number(node.to_f64())
+    }
+    let tree = if vm.framed.is_empty() { cyclops.dom.ROOT } else { vm.tree_of(f, args) }
+    if f == .StartIndex { vm.indexed = tree }
+    let place: Option<u64> = if tree == cyclops.dom.ROOT { .None } else { vm.layout_for(tree, false) }
+    let answer: Result<Value, Throw> = .Ok(.Undefined)
+    if place is .Some(i) {
+        vm.trade_layout(i)
+        answer = try vm.do_style(f, args)
+        vm.trade_layout(i)
+    } else { answer = try vm.do_style(f, args) }
+    answer?
+}
+
+fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fails { Throw } {
     let a = vm.arg(args, 0)
     let b = vm.arg(args, 1)
     let c = vm.arg(args, 2)
@@ -37,7 +87,7 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
             let selectors = vm.to_utf8(d)?
             if vm.layout.styles.add_rule(index, rule, layer, selectors) { vm.document.style_is_matched = true }
-            vm.document.watched = vm.layout.styles.watched
+            vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
             return .Undefined
         },
         // name, numbers of the first and the last frame

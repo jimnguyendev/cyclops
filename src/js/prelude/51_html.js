@@ -121,8 +121,9 @@ const BEFORE = field(), TYPED = host.typed = field();
 const USED = field(); host.wasUsed = (e) => USED.has(e);
 const commit = host.commit = (e) => { if (TYPED.get(e)) { TYPED.set(e, false); USED.set(e, true); if (valueOf(e) !== BEFORE.get(e)) host.fire(e, "change", { bubbles: true }); } };
 const valueOf = (e) => isHtml(e, "input", "textarea", "select") ? e.value : undefined;
-host.focused = (doc) => { const e = focused.element; if (e !== null && host.isConnected(e) && host.ownerOf(e) === doc) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
-host.focusedElement = () => focused.element !== null && host.isConnected(focused.element) ? focused.element : null;
+/** What has the focus in a document. For the page around a frame that is the frame. */
+host.focused = (doc) => { let e = host.focusedElement(); while (e !== null && host.ownerOf(e) !== doc) e = host.infoOf(host.ownerOf(e)).frame?.element ?? null; if (e !== null) { const root = host.rootOf(e); return host.kind(root) === 9 ? e : host.HOST.get(root); } return doc.body; };
+host.focusedElement = () => focused.element !== null && host.isInPage(focused.element) ? focused.element : null;
 /** Something inside a frame has the focus; the frame itself hears nothing of it. */
 host.setFocused = (e) => { if (focused.element !== e) { moveFocus(null); focused.element = e; host.onFocusMoved(e); host.onFocus?.(); } };
 host.moveFocus = moveFocus; host.canFocus = canFocus;
@@ -476,7 +477,7 @@ class SVGGraphicsElement extends SVGElement {
     const r = host.boxAt(near) ?? [0, 0], room = (side) => lengthIn(near, `border-${side}-width`) + lengthIn(near, `padding-${side}`);
     m.e -= r[0] + room("left"); m.f -= r[1] + room("top"); return m;
   }
-  getScreenCTM() { const m = toPage(this); if (m !== null) { m.e -= host.scroll.x; m.f -= host.scroll.y; } return m; }
+  getScreenCTM() { const m = toPage(this); if (m !== null) { const s = host.scrollOf(this); m.e -= s.x; m.f -= s.y; } return m; }
 } platform(SVGGraphicsElement);
 const lengthIn = (e, name) => parseFloat(window.getComputedStyle(e).getPropertyValue(name)) || 0;
 class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new window.DOMPoint(); } createSVGRect() { return new window.DOMRect(); } createSVGMatrix() { return new window.DOMMatrix(); } getElementById(id) { return host.byId(this, id); } } platform(SVGSVGElement);

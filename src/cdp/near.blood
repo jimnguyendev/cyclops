@@ -1,0 +1,119 @@
+/// Frames that are a part of the page around them, as a debugger sees them.
+///
+/// The page in such a frame lives in the machine of the page around it (see `prelude/72_frames.js`),
+/// so it has no tab and no session of its own. As in Chrome, its events come over the session of the
+/// page, with the frame's name, and it has worlds of its own to run scripts in.
+namespace cyclops.cdp
+
+pub struct Near {
+    /// Its number in the page, and that of the frame around it. 0 is the page itself.
+    pub window: u64
+    pub parent: u64
+    pub name: str
+    pub url: str
+    /// Counts the documents it has shown.
+    pub number: u64 = 0
+    pub is_loaded: bool = false
+    pub worlds: Vec<(u64, str)> = []
+}
+
+/// The debugger's name for a frame of tab `i`.
+fn Browser.near_name(b: Browser, i: u64, window: u64) -> str {
+    if window == 0 { page_name(b.targets[i].tab.id) } else { cyclops.page.near_name(b.targets[i].tab.id, b.targets[i].tab.number, window) }
+}
+
+/// The frame of tab `i` with that name, by its number.
+pub fn Browser.near_by_name(b: Browser, i: u64, name: str) -> Option<u64> {
+    for n in b.targets[i].near { if b.near_name(i, n.window) == name { return .Some(n.window) } }
+    .None
+}
+
+/// The frame whose world has that number.
+pub fn Browser.near_by_world(b: Browser, i: u64, world: u64) -> Option<u64> {
+    for n in b.targets[i].near { if n.worlds.any({ w => w.0 == world }) { return .Some(n.window) } }
+    .None
+}
+
+priv fn Browser.near_at(b: Browser, i: u64, window: u64) -> Option<u64> {
+    for at in 0..b.targets[i].near.len() { if b.targets[i].near[at].window == window { return .Some(at) } }
+    .None
+}
+
+priv fn Browser.near_loader(b: Browser, i: u64, at: u64) -> str { "${b.targets[i].tab.loader(b.targets[i].tab.number)}.${b.targets[i].near[at].window}.${b.targets[i].near[at].number}" }
+
+/// `Page.Frame` of a frame.
+priv fn Browser.near_frame(b: Browser, i: u64, at: u64) -> str {
+    let n: view Near = b.targets[i].near[at]
+    let origin = b.targets[i].tab.origin()
+    let hash = n.url.find("#") ?? n.url.len()
+    let fragment = if hash < n.url.len() { ",\"urlFragment\":${q(n.url[hash..n.url.len()].clone())}" } else { "" }
+    "{\"id\":${q(b.near_name(i, n.window))},\"parentId\":${q(b.near_name(i, n.parent))},\"name\":${q(n.name)},\"loaderId\":${q(b.near_loader(i, at))},\"url\":${q(n.url[0..hash].clone())}${fragment},\"domainAndRegistry\":\"\",\"securityOrigin\":${q(if origin == "null" { "://" } else { origin })},\"mimeType\":\"text/html\",\"secureContextType\":\"Secure\",\"crossOriginIsolatedContextType\":\"NotIsolated\",\"gatedAPIFeatures\":[]}"
+}
+
+/// The frames in a frame, for the tree of them all. Empty if there are none.
+pub fn Browser.near_tree(b: Browser, i: u64, parent: u64) -> str {
+    let inner: Vec<str> = []
+    for at in 0..b.targets[i].near.len() {
+        let window = b.targets[i].near[at].window
+        if b.targets[i].near[at].parent == parent && window != parent { inner.push("{\"frame\":${b.near_frame(i, at)}${b.near_tree(i, window)}}") }
+    }
+    if inner.is_empty() { "" } else { ",\"childFrames\":[${std.text.join(inner, ",")}]" }
+}
+
+pub fn Browser.near_world(b: Browser, i: u64, at: u64, w: u64) -> str {
+    let n: view Near = b.targets[i].near[at]
+    b.world_json(i, n.worlds[w].0, n.worlds[w].1, w == 0, b.near_name(i, n.window))
+}
+
+/// Gives a frame another world. A script in it sees the same as the page's own scripts.
+pub fn Browser.add_near_world(mut b: Browser, i: u64, window: u64, name: str) -> u64 {
+    let at = b.near_at(i, window) ?? return 0
+    for w in 1..b.targets[i].near[at].worlds.len() { if b.targets[i].near[at].worlds[w].1 == name { return b.targets[i].near[at].worlds[w].0 } }
+    let id = b.fresh() % cyclops.page.HOUSE_SIZE
+    b.targets[i].near[at].worlds.push((id, name.clone()))
+    b.emit(b.targets[i].tab.id, .Runtime, "Runtime.executionContextCreated", b.near_world(i, at, b.targets[i].near[at].worlds.len() - 1))
+    id
+}
+
+/// The page says what becomes of a frame: another document is there, it has loaded, or it is gone.
+pub fn Browser.see_frame(mut b: Browser, i: u64, what: str, move seen: Near) needs { std.sys.Clock } {
+    let tab = b.targets[i].tab.id
+    let frame = q(b.near_name(i, seen.window))
+    let known = b.near_at(i, seen.window)
+    if what == "here" {
+        let at = known ?? b.targets[i].near.len()
+        if known is .None {
+            b.emit(tab, .Page, "Page.frameAttached", "{\"frameId\":${frame},\"parentFrameId\":${q(b.near_name(i, seen.parent))}}")
+            b.targets[i].near.push(move seen)
+        } else {
+            for w in b.targets[i].near[at].worlds.clone() { b.emit(tab, .Runtime, "Runtime.executionContextDestroyed", "{\"executionContextId\":${w.0},\"executionContextUniqueId\":\"${w.0}.${tab}\"}") }
+            seen.number = b.targets[i].near[at].number + 1
+            b.targets[i].near[at] = move seen
+        }
+        let worlds: Vec<(u64, str)> = []
+        for w in b.targets[i].worlds { if !worlds.any({ x => x.1 == w.1 }) { worlds.push((0, w.1.clone())) } }
+        for k in 0..worlds.len() { worlds[k].0 = b.fresh() % cyclops.page.HOUSE_SIZE }
+        b.targets[i].near[at].worlds = move worlds
+        b.emit(tab, .Page, "Page.frameStartedLoading", "{\"frameId\":${frame}}")
+        b.near_life(i, at, ["init"])
+        b.emit(tab, .Page, "Page.frameNavigated", "{\"frame\":${b.near_frame(i, at)},\"type\":\"Navigation\"}")
+        for w in 0..b.targets[i].near[at].worlds.len() { b.emit(tab, .Runtime, "Runtime.executionContextCreated", b.near_world(i, at, w)) }
+        return
+    }
+    let at = known ?? return
+    if what == "loaded" {
+        if b.targets[i].near[at].is_loaded { return }
+        b.targets[i].near[at].is_loaded = true
+        b.near_life(i, at, ["DOMContentLoaded", "load", "networkAlmostIdle", "networkIdle"])
+        return b.emit(tab, .Page, "Page.frameStoppedLoading", "{\"frameId\":${frame}}")
+    }
+    for w in b.targets[i].near[at].worlds.clone() { b.emit(tab, .Runtime, "Runtime.executionContextDestroyed", "{\"executionContextId\":${w.0},\"executionContextUniqueId\":\"${w.0}.${tab}\"}") }
+    b.targets[i].near.retain { n => n.window != seen.window }
+    b.emit(tab, .Page, "Page.frameDetached", "{\"frameId\":${frame},\"reason\":\"remove\"}")
+}
+
+priv fn Browser.near_life(mut b: Browser, i: u64, at: u64, names: Vec<str>) needs { std.sys.Clock } {
+    let tab = b.targets[i].tab.id
+    let (frame, loader) = (b.near_name(i, b.targets[i].near[at].window), b.near_loader(i, at))
+    for name in names { b.emit(tab, .Life, "Page.lifecycleEvent", "{\"frameId\":${q(frame)},\"loaderId\":${q(loader)},\"name\":${q(name)},\"timestamp\":${seconds()}}") }
+}

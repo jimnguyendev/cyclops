@@ -15,6 +15,8 @@ pub struct Target {
     pub worlds: Vec<(u64, str)> = []
     /// Worlds that every new document gets.
     pub world_names: Vec<str> = []
+    /// The frames that are a part of the current document.
+    pub near: Vec<Near> = []
     /// A frame whose page is on its way, for the page around it; and the last document that one heard of.
     pub awaits_load: bool = true
     pub told_load: u64 = 0
@@ -179,6 +181,7 @@ pub fn Browser.new_worlds(mut b: Browser, i: u64) {
     let worlds: Vec<(u64, str)> = [(b.fresh() % cyclops.page.HOUSE_SIZE, "")]
     for name in b.targets[i].world_names { worlds.push((b.fresh() % cyclops.page.HOUSE_SIZE, name.clone())) }
     b.targets[i].worlds = worlds
+    b.targets[i].near = []
 }
 
 pub fn Browser.target(b: Browser, tab: u64) -> Option<u64> {
@@ -422,7 +425,7 @@ pub fn Browser.info(b: Browser, i: u64, kind: Kind) -> str {
     let is_attached = b.sessions.any { s => s.tab == id && s.kind == kind }
     let name = if kind == Kind.Tab { tab_name(id) } else { page_name(id) }
     let opener: u64 = if t.tab.maker is .Some(m) && !m.is_frame { m.tab } else { 0 }
-    let link = if t.tab.maker is .Some(m) && m.is_frame { ",\"parentFrameId\":${q(page_name(m.tab))}" } else if opener == 0 { "" } else { ",\"openerId\":${q(if kind == Kind.Tab { tab_name(opener) } else { page_name(opener) })}" }
+    let link = if t.tab.maker is .Some(m) && m.is_frame { ",\"parentFrameId\":${q(b.around(m))}" } else if opener == 0 { "" } else { ",\"openerId\":${q(if kind == Kind.Tab { tab_name(opener) } else { page_name(opener) })}" }
     let title = t.tab.title()
     "{\"targetId\":${q(name)},\"type\":${q(b.type_of(i, kind))},\"title\":${q(if title.is_empty() { t.tab.url.clone() } else { title })},\"url\":${q(t.tab.url)},\"attached\":${is_attached},\"canAccessOpener\":${opener != 0},\"browserContextId\":${q(context_name(t.tab.context))}${link}}"
 }

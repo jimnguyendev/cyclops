@@ -51,6 +51,8 @@ pub struct Maker {
     /// Which document of that tab, and what it calls the new window.
     pub document: u64
     pub window: u64
+    /// The frame that it stands in, if that is a part of the document. 0 is the page itself.
+    pub around: u64 = 0
     pub is_frame: bool
     /// It is not a page at all but a worker of that page, see `cdp/workers.blood`.
     pub is_worker: bool
@@ -179,7 +181,10 @@ pub struct Tab {
 pub enum Notice {
     Console(str), Exception(str), Event(str), Dialog(str)
     Reply { ticket: u64, text: str }
-    Binding { name: str, payload: str }
+    /// `window` is the frame it comes from, or 0.
+    Binding { name: str, payload: str, window: u64 }
+    /// Something has become of a frame that is a part of the page.
+    FrameSeen { what: str, window: u64, parent: u64, name: str, url: str }
     Sent { id: str, number: u64, url: str, method: str, headers: Vec<(str, str)>, body: Vec<u8>, kind: str, before: Option<Before> }
     Got { id: str, number: u64, url: str, status: u64, reason: str, headers: Vec<(str, str)>, kind: str, is_kept: bool, protocol: str }
     Chunk { id: str, size: u64 }
@@ -199,7 +204,8 @@ pub enum Notice {
     Quiet
     Open { url: str, window: u64, has_opener: bool }
     /// The page wants another page in one of its windows, a frame for the most part.
-    Frame { window: u64, name: str, size: (u64, u64), visit: Visit }
+    /// `levels` says how many frames there are around it in the document, and `around` is the innermost.
+    Frame { window: u64, around: u64, levels: u64, name: str, size: (u64, u64), visit: Visit }
     /// The page wants a worker to run what the visit brings.
     Worker { window: u64, visit: Visit }
     WindowGone(u64)
@@ -453,6 +459,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     if is_xml { tab.hook("xml", [source]) }
     tab.show_cookies(shared)
     for name in tab.bindings { tab.vm.add_binding(name) }
+    tab.tell_firsts()
     for script in tab.first_scripts.clone() { tab.run(script.1, "") }
     tab.vm.run_hook("run", [.Bool(arrival.is_done)])
 }
@@ -542,7 +549,7 @@ priv fn Tab.surroundings(tab: Tab) -> str {
     if m.is_worker { return "\"worker\":${m.tab}" }
     if !m.is_frame { return "\"opener\":${m.tab}" }
     let origins: Vec<str> = [cyclops.js.quote(o) for o in tab.ancestors]
-    "\"parent\":${m.tab},\"top\":${m.top},\"name\":${cyclops.js.quote(tab.name)},\"ancestors\":[${std.text.join(origins, ",")}],\"width\":${tab.width},\"height\":${tab.height}"
+    "\"parent\":${m.tab},\"isInner\":${m.around != 0},\"top\":${m.top},\"name\":${cyclops.js.quote(tab.name)},\"ancestors\":[${std.text.join(origins, ",")}],\"width\":${tab.width},\"height\":${tab.height}"
 }
 
 pub fn Tab.is_frame(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_frame } else { false } }
@@ -555,7 +562,23 @@ pub const HOUSE_SIZE: u64 = 10_000_000_000
 pub fn Tab.introduce(mut tab: Tab) needs { cyclops.js.Engine } {
     // Nodes are numbered from here, and JavaScript counts exactly only up to 2^53: the house must stay out.
     let generation = tab.id % HOUSE_SIZE * 1000 + tab.number
-    tab.hook("debug", ["{\"generation\":\"${generation}\",\"frame\":${cyclops.js.quote(frame_name(tab.id))}}"])
+    tab.hook("debug", ["{\"generation\":\"${generation}\",\"frame\":${cyclops.js.quote(frame_name(tab.id))},\"near\":${cyclops.js.quote(near_name(tab.id, tab.number, 0))}}"])
+}
+
+/// The scripts that a debugger wants to run before all others, for the frames that are a part of the page.
+pub fn Tab.tell_firsts(mut tab: Tab) needs { cyclops.js.Engine } {
+    if !tab.is_bare { tab.hook("firsts", ["[${std.text.join([cyclops.js.quote(s.1) for s in tab.first_scripts], ",")}]"]) }
+}
+
+/// The debugger's name for a frame that is a part of the page in a tab.
+pub fn near_name(id: u64, document: u64, window: u64) -> str { "7AB5${padded(document % 10_000, 4)}${padded(window % 1_000_000, 6)}${padded(id, 18)}" }
+
+fn padded(n: u64, size: u64) -> str {
+    let digits = "${n}"
+    let out = ""
+    while out.len() + digits.len() < size { out.push("0") }
+    out.push(digits)
+    out
 }
 
 /// The debugger's name for a tab and for its frame.
@@ -626,9 +649,15 @@ pub fn Tab.want_picture(mut tab: Tab, how: str) needs { cyclops.js.Engine } {
 }
 
 /// Paints a part of the page and hands the file to whoever wanted it.
-priv fn Tab.paint(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.Cursor) needs { std.sys.Fs } {
+priv fn Tab.paint(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.Cursor, key: u64) needs { std.sys.Fs, cyclops.js.Engine } {
     let area = cyclops.layout.Rect { x: real(about, "x"), y: real(about, "y"), width: real(about, "width"), height: real(about, "height") }
-    let canvas = tab.vm.paint(mut fonts, area, real(about, "scale"), cyclops.css.color(text(about, "ground")) ?? cyclops.css.WHITE)
+    let (scale, ground, tree) = (real(about, "scale"), cyclops.css.color(text(about, "ground")) ?? cyclops.css.WHITE, number(about, "tree"))
+    // What is in a frame of the page comes back to it, for the picture of the whole.
+    if tree != 0 {
+        let part = tab.vm.paint_frame(tree, mut fonts, area, scale, ground)
+        return tab.answer(key, "end", "{}", .Some(cyclops.paint.write_png(part)))
+    }
+    let canvas = tab.vm.paint(mut fonts, area, scale, ground)
     let file = if text(about, "format") == "jpeg" { cyclops.paint.write_jpeg(canvas, number(about, "quality")) } else { cyclops.paint.write_png(canvas) }
     if number(about, "asker") != 0 { return tab.notices.push(.Painted { tab: number(about, "asker"), key: number(about, "key"), file }) }
     let ticket = number(about, "ticket")
@@ -745,7 +774,7 @@ pub fn Tab.pump(mut tab: Tab, mut shared: Shared)
     needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.vm.fonts.load_wanted()
     if tab.is_watched {
-        for call in move std.mem.take(mut tab.vm.binding_calls) { tab.notices.push(.Binding { name: call.0, payload: call.1 }) }
+        for call in move std.mem.take(mut tab.vm.binding_calls) { tab.notices.push(.Binding { name: call.0, payload: call.1, window: call.2 }) }
     }
     for _ in 0..100 {
         if tab.vm.requests.is_empty() { return }
@@ -830,12 +859,13 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             if to >= 0 { let _ = tab.go(mut shared, to.to_u64()) }
         },
         "open" => if tab.may_go(text(about, "url")) { tab.notices.push(.Open { url: text(about, "url"), window: number(about, "window"), has_opener: flag(about, "opener") }) },
-        "frame" => tab.notices.push(.Frame { window: number(about, "window"), name: text(about, "name"), size: (std.num.min(number(about, "width"), WIDEST), std.num.min(number(about, "height"), WIDEST)), visit: tab.visit_of(about, r) }),
+        "frame" => tab.notices.push(.Frame { window: number(about, "window"), around: number(about, "around"), levels: number(about, "levels"), name: text(about, "name"), size: (std.num.min(number(about, "width"), WIDEST), std.num.min(number(about, "height"), WIDEST)), visit: tab.visit_of(about, r) }),
         "worker" => {
             let url = text(about, "url")
             if tab.speaks_for(url) || url.starts_with("data:") { tab.notices.push(.Worker { window: number(about, "window"), visit: Visit { url, is_given: true, body: r.body.clone(), content_type: "text/javascript" } }) }
         },
         "broadcast" => tab.notices.push(.Broadcast { json: r.text.clone(), body: r.body.clone() }),
+        "frameSeen" => tab.notices.push(.FrameSeen { what: text(about, "what"), window: number(about, "window"), parent: number(about, "parent"), name: text(about, "name"), url: text(about, "url") }),
         "frameGone" => tab.notices.push(.WindowGone(number(about, "window"))),
         "visitAround" => if tab.may_go(text(about, "url")) { tab.notices.push(.Around { is_top: flag(about, "isTop"), visit: tab.visit_of(about, r) }) },
         "post" => {
@@ -866,7 +896,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
         "exception" => tab.tell(.Exception(r.text.clone())),
         "event" => tab.tell(.Event(r.text.clone())),
         "reply" => tab.tell(.Reply { ticket: number(about, "ticket"), text: text(about, "text") }),
-        "paint" => tab.paint(mut shared.fonts, about),
+        "paint" => tab.paint(mut shared.fonts, about, key),
         "print" => {
             tab.print(mut shared.fonts, about)
             tab.answer(key, "end", "{}", .None)

@@ -18,7 +18,7 @@ const squash = (t) => t.replace(/\s+/g, " ").trim();
 const textIn = (e, seen) => { let out = ""; for (const c of host.shown(e)) { if (host.kind(c) === 3) out += host.data(c); else if (host.kind(c) === 1 && !isHidden(c)) { const inner = nameOf(c, seen, true); out += /^(inline|contents)/.test(window.getComputedStyle(c).display) ? inner : ` ${inner} `; } } return out; };
 const nameOf = (e, seen = new Set(), inside = false) => {
   if (seen.has(e)) return ""; seen.add(e);
-  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(document, id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
+  const by = attr(e, "aria-labelledby"); if (by && !inside) { const t = squash(by.split(/\s+/).map((id) => host.byId(host.ownerOf(e), id)).filter((x) => x !== null).map((x) => nameOf(x, seen, true)).join(" ")); if (t) return t; }
   const label = squash(attr(e, "aria-label") ?? ""); if (label) return label;
   if (isHtml(e, "img", "area")) { const alt = attr(e, "alt"); if (alt) return squash(alt); }
   if (isHtml(e, "input") && /^(button|submit|reset)$/.test(e.type)) return attr(e, "value") ?? { submit: "Submit", reset: "Reset" }[e.type] ?? "";
@@ -49,6 +49,7 @@ const markdown = host.markdown = (root, mark) => {
     if (mark !== undefined) { const t = mark(n, style, inline); if (t !== undefined) { if (!/^(inline|contents|none)/.test(style.display) && !isHtml(n, "a", "button", "input", "select", "textarea")) { flush(false); line += t; flush(false); } else line += t; return; } }
     if (/^h[1-6]$/.test(name)) { const t = inline(n); flush(true); if (t) out.push("#".repeat(+name[1]) + " " + t, ""); return; }
     switch (name) {
+      case "iframe": flush(true); walkAll(host.documentIn(n).body); flush(true); return;
       case "br": flush(false); return;
       case "hr": flush(true); out.push("---", ""); return;
       case "a": { const t = inline(n), href = n.href; if (t) line += href && !/^javascript:/i.test(href) ? `[${t}](${href})` : t; return; }

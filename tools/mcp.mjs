@@ -20,6 +20,7 @@ const PAGES = {
     <div contenteditable id=note aria-label=Note>first</div><button>Send</button></form><p id=keys></p><script>document.querySelector("[name=who]").addEventListener("keydown", (e) => { keys.textContent += e.key; });</script>`,
   "/late": `<title>Late</title><p id=p>waiting</p><script>fetch("/slow").then((r) => r.text()).then((t) => { p.textContent = t; setTimeout(() => { p.textContent += " and later"; }, 900); });</script>`,
   "/ever": `<title>Ever</title><p id=p>there</p><button onclick="p.textContent='pressed'">Go</button><script>fetch("/never")</script>`,
+  "/framed": `<title>Framed</title><h1>Around</h1><div style="height:900px"></div><iframe id=f style="margin:20px;border:4px solid" srcdoc="<body style='height:700px'><p id=said>quiet</p><p style='height:400px'></p><button onclick='said.textContent=\`pressed at \${event.clientX > 0}\`'>Inner</button><label>City <input name=city></label>"></iframe><p>after</p><script>f.contentWindow.document;</script>`,
   "/bad": `<title>Bad</title><p>text</p><script>nothing.at.all</script>`,
   "/long": `<title>Long</title>${Array.from({ length: 3000 }, (_, i) => `<p>line number ${i}</p>`).join("")}`,
   "/numbers": `<title>Numbers</title><form action="/sent"><label>Price <input type=number step=any name=price></label></form><label>Day <input type=date id=day></label><script>
@@ -96,6 +97,11 @@ const cases = {
     has(await s.use("click", { page, target: mark(t, "[A div that acts]") }), "div pressed"); await s.fails("click", { page, target: "#under" }, "covered by <div.veil>"); await s.fails("click", { page, target: "button[disabled]" }, "switched off"); await s.fails("click", { page, target: "e999" }, "no e999"); await s.fails("click", { page, target: "#none" }, "Nothing on the page matches"); await s.fails("click", { page, target: "a[" }, "neither a mark"); await s.fails("click", { page }, '"target"');
     const w = await s.use("click", { page, target: mark(t, "[In a window]") }), name = /another one: (p\d+)/.exec(w)?.[1]; check(name, `no window in ${w}`); has(await s.use("read", { page: name }), "got ?n=2"); await s.use("close", { page: name });
     const next = await s.use("click", { page, target: mark(t, "[A lamp]") }); has(next, `${at}/item?n=1`, "got ?n=1"); lacks(next, "New on the page"); await s.fails("click", { page, target: mark(t, "[Show more]").replace(/\d+/, "77") }, "no e77"); await s.use("close", { page });
+  },
+  async "what stands in a frame"(s) {
+    const t = await s.use("open", { url: `${at}/framed` }), page = t.slice(0, t.indexOf(":")); has(t, "# Around", "quiet", "[Inner]{e", "[City: ]{e", "after"); check(t.indexOf("quiet") < t.indexOf("after"), "its place");
+    const now = await s.use("click", { page, target: mark(t, "[Inner]") }); has(now, "New on the page", "pressed at true"); has(await s.use("type", { page, target: mark(t, "[City:"), text: "Oslo" }), "[City: Oslo]");
+    await s.use("run", { page, script: "f.remove()" }); await s.fails("click", { page, target: mark(t, "[Inner]") }, "gone from the page"); await s.use("close", { page });
   },
   async "fill in a form"(s) {
     const t = await s.use("open", { url: `${at}/form` }), page = t.slice(0, t.indexOf(":")); has(t, "[Name: old]{e", "[Colour: Red]{e", "[ ]{e");

@@ -33,7 +33,8 @@ host.setHook("message", (sender, json, buffer) => {
   if (m.line !== undefined) { lines.get(`${addressOf(from.at)} ${m.isMine ? "theirs" : "mine"} ${m.line}`)?.(data, ports); return; }
   if (m.isWorker && from.at.window !== undefined) { windows.get(from.at.window)?.take?.(m, data, ports); return; }
   if (host.onLetter !== undefined) { host.onLetter(m, data, ports); return; }
-  host.fire(window, "message", { data, origin: from.origin, source: windowAt(from.at), ports }, window.MessageEvent);
+  const around = m.isInner && from.at.window !== undefined ? aroundOf(windows.get(from.at.window)) : undefined;
+  host.fire(around === undefined ? window : worldOf(around), "message", { data, origin: from.origin, source: m.isInner && around === undefined ? outside.parent : windowAt(from.at), ports }, window.MessageEvent);
 });
 const post = (to, data, target = "/", transfer = undefined) => {
   if (isObject(target)) { transfer = target.transfer; target = target.targetOrigin ?? "/"; }
@@ -75,7 +76,7 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isAwaited: false, isSealed: isSealed(e) };
+  host.hasFrames = true; const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, isSealed: isSealed(e) };
   const part = (name) => new window.URL(f.url)[name];
   f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return f.url.startsWith("about:") ? location.origin : host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
@@ -83,16 +84,21 @@ host.frameOf = (e) => {
     getOwnPropertyDescriptor(_, k) { const d = Object.getOwnPropertyDescriptor(worldOf(f), k); return d && { ...d, configurable: true }; }, ownKeys: () => Reflect.ownKeys(worldOf(f)), defineProperty: (_, k, d) => Reflect.defineProperty(worldOf(f), k, d), getPrototypeOf: () => window.Window.prototype, setPrototypeOf: () => false,
   };
   // One window for as long as the frame is there, whatever page is in it.
-  const far = farTraps({ window: f.number }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
+  // `isInner`: the page around it is itself in a frame here, and the browser knows only the outermost one.
+  const far = farTraps({ window: f.number, isInner: host.ownerOf(e) !== document }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
   for (const k of Object.keys(near)) traps[k] = (...a) => { const isPlace = k === "set" && a[1] === "location"; if (!isPlace && !(k === "get" && isOpen(a[1]))) reach(f); return (f.isFar || f.isSealed || isPlace ? far : near)[k](...a); };
   const isOpen = (k) => typeof k === "symbol" || /^(postMessage|closed?|focus|blur|window|self|frames|parent|top|opener|length|then)$/.test(k);
   f.window = new Proxy({}, traps); BEHIND.set(f.window, f); host.windowBehind = (it) => { const f = BEHIND.get(it); return f === undefined || f.isFar ? undefined : worldOf(f); };
   Object.assign(host.infoOf(doc), { url: f.url, window: f.window, frame: f }); FRAME.set(e, f); return f;
 };
+/** The near frame that a frame is in. */
+const aroundOf = (f) => f?.element && isThere(f) ? host.infoOf(host.ownerOf(f.element)).frame : undefined;
 /** The window around a frame, which may be in a frame itself. A frame that is gone has none. */
 const around = (f) => isThere(f) ? host.infoOf(host.ownerOf(f.element)).window ?? window : null;
 /** Whether a frame is still in the page, and the frames around it are too. */
-const isThere = (f) => { if (!host.isConnected(f.element)) return false; const d = host.ownerOf(f.element); if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
+const isThere = (f) => host.isInPage(f.element);
+/** Whether a node is in the page, or in a frame that is. */
+host.isInPage = (n) => { if (!host.isConnected(n)) return false; const d = host.ownerOf(n); if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
 /** A script of this page wants to see what is in the frame. So its page has to be here, now or once it has come. */
 const reach = (f) => { f.isNear = true; if (f.isFar && f.page) comeNear(f); };
 /** Shows another page in the frame, for a script that stands in `from`. */
@@ -128,11 +134,11 @@ const BEHIND = field(), { WORLD } = host; // the window that scripts outside see
 host.worldIn = (d) => { const { frame } = host.infoOf(d); return frame === undefined || frame.document !== d ? undefined : worldOf(frame); };
 host.functionIn = (d) => { const w = host.worldIn(d); return w === undefined ? Function : WORLD.get(w).Function; };
 /** How others see the window that a script has. */
-host.windowSeen = (w) => WORLD.get(w)?.window;
+host.windowSeen = (w) => WORLD.get(w)?.window; host.frameBehind = (w) => WORLD.get(w);
 const worldOf = (f) => {
   if (f.world !== undefined) return f.world;
   const { web } = host, g = f.world = host.frameWindow(f.past), e = f.element, d = f.document, life = f.life = {}, timers = f.timers = new Set(); f.past = undefined; f.Function = g.Function; worlds.add(f); host.whenRemoved(dropFrames);
-  WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k];
+  WORLD.set(g, f); host.infoOf(d).world = g; for (const k of host.gone) delete g[k]; delete g.console; // V8 has one of its own
   // Names that nobody has made may be those of elements.
   const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(f.document, "iframe", true)[k]?.contentWindow ?? undefined; return host.mayName(k) ? f.document.getElementById(k) ?? undefined : undefined; };
   Object.setPrototypeOf(g, new Proxy(web, { get: (t, k, it) => k in t ? Reflect.get(t, k, it) : named(k), has: (t, k) => k in t || named(k) !== undefined, getPrototypeOf: () => window.Window.prototype }));
@@ -144,7 +150,8 @@ const worldOf = (f) => {
   define(g, {
     window: g, self: g, frames: g, get document() { return f.document; }, get location() { return f.location; }, set location(v) { goTo(f, v); }, get parent() { return around(f); }, get top() { return isThere(f) ? window.top : null; }, get frameElement() { return isThere(f) ? e : null; }, opener: null, get closed() { return !isThere(f); },
     name: attr(e, "name") ?? "", get length() { return host.query(f.document, "iframe", true).length; }, get event() { return window.event; },
-    get innerWidth() { return size().width; }, get innerHeight() { return size().height; }, scrollX: 0, scrollY: 0, pageXOffset: 0, pageYOffset: 0, scroll() {}, scrollTo() {}, scrollBy() {}, focus() {}, blur() {}, close() {}, stop() {},
+    get innerWidth() { return size().width; }, get innerHeight() { return size().height; }, get scrollX() { return host.scrollOf(f.document).x; }, get scrollY() { return host.scrollOf(f.document).y; }, get pageXOffset() { return g.scrollX; }, get pageYOffset() { return g.scrollY; },
+    scroll(...a) { g.scrollTo(...a); }, scrollTo(x, y) { host.scrollWindow(f.document, x, y); }, scrollBy(x, y) { host.scrollWindow(f.document, x, y, true); }, focus() {}, blur() {}, close() {}, stop() {},
     addEventListener(...a) { host.call(listen.addEventListener, this ?? g, ...a); }, removeEventListener(...a) { host.call(listen.removeEventListener, this ?? g, ...a); }, dispatchEvent(event) { return host.call(listen.dispatchEvent, this ?? g, event); }, postMessage: host.deliverTo(g),
     setTimeout(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, false); }, setInterval(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, true); }, requestAnimationFrame(task) { const run = guarded(task); return timer(() => run(host.now()), 16, false); },
     clearTimeout(id = undefined) { stop(id); }, clearInterval(id = undefined) { stop(id); }, cancelAnimationFrame(id) { stop(id); }, matchMedia(q) { return host.queryList(q, size); },
@@ -152,20 +159,36 @@ const worldOf = (f) => {
     history: define(host.create(web.History.prototype), { get length() { return 1; }, get state() { return state; }, scrollRestoration: "auto", pushState(s, _, url) { move(s, url); }, replaceState(s, _, url) { move(s, url); }, back() {}, forward() {}, go() {} }),
     customElements: f.registry = host.newRegistry(d, f.registry),
   });
+  host.onWorld?.(g);
   return g;
 };
 /** Another page is in the frame now. Its first one was blank, and hands its window on. */
 const enter = (f, d, url, charset) => {
-  const isFirst = f.isFirst !== false, { url: before } = host.infoOf(host.ownerOf(f.element)), from = /^https?:/.test(before) ? before.split("#")[0] : ""; f.document = d; dropFrames(); f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f, referrer: from }); f.isSealed = isSealed(f.element);
-  if (f.world === undefined) return;
-  if (isFirst) { host.infoOf(d).world = f.world; f.registry = host.newRegistry(d, f.registry); return; }
-  leaveWorld(f);
+  const isFirst = f.isFirst !== false, { url: before } = host.infoOf(host.ownerOf(f.element)), from = /^https?:/.test(before) ? before.split("#")[0] : ""; host.dropLayout(f.document); f.document = d; dropFrames(); f.url = url; f.isFirst = false; Object.assign(host.infoOf(d), { url, charset, window: f.window, frame: f, referrer: from }); f.isSealed = isSealed(f.element);
+  if (f.world !== undefined) { if (isFirst) { host.infoOf(d).world = f.world; f.registry = host.newRegistry(d, f.registry); host.onWorld?.(f.world); } else leaveWorld(f); }
+  show(f);
 };
+// What a debugger hears of these frames: "here" with every page, "loaded" and "gone".
+const shown = new Map(); // number -> frame
+const show = (f) => { if (host.onFrame === undefined) return; shown.set(f.number, f); host.whenRemoved(dropFrames); host.onFrame(f, "here"); };
+const hide = (f) => { if (shown.delete(f.number)) host.onFrame(f, "gone"); }, isLoaded = (f) => { if (shown.has(f.number)) host.onFrame(f, "loaded"); };
+/** A debugger has just come: these are the frames there are. */
+host.showFrames = (d = document) => { for (const e of host.query(d, "iframe", true)) { const f = FRAME.get(e); if (f === undefined || f.isFar) continue; show(f); host.showFrames(f.document); if (host.infoOf(f.document).ready !== "loading") isLoaded(f); } };
+host.shownFrame = (n) => shown.get(n);
+/** The frame a document is in, if a debugger knows it. */
+host.shownAround = (d) => { const { frame } = host.infoOf(d); return frame !== undefined && shown.get(frame.number) === frame ? frame : undefined; };
+host.goFrame = (f, url) => goTo(f, url, f.element);
 const worlds = new Set(); // the frames that have one
 const stopWorld = (f) => { f.life = undefined; worlds.delete(f); for (const id of f.timers) host.clearTimer(id); f.timers.clear(); };
 const leaveWorld = (f) => { if (f.world === undefined) return; stopWorld(f); host.hush(f.world); f.past = f.world; f.world = f.registry = undefined; };
 
-const LINE = field();
+const LINE = field(), COMING = field();
+/** The page around a frame is not loaded before the frame is. Answers with what ends the waiting. */
+const hold = (e) => {
+  const d = host.ownerOf(e), line = COMING.get(d) ?? COMING.set(d, { count: 0, then: undefined }); line.count++; host.holdLoad(1); let isOver = false;
+  return () => { if (isOver) return; isOver = true; if (--line.count === 0) { const { then } = line; line.then = undefined; then?.(); } host.holdLoad(-1); };
+};
+const whenFramed = (d) => (next) => { const line = COMING.get(d); if (line === undefined || line.count === 0) next(); else line.then = next; };
 /** Runs `jobs` of a document one after the other. Each says when it is done. A script that writes others has them run at once. */
 const inLine = (d, jobs) => {
   const line = LINE.get(d) ?? LINE.set(d, { jobs: [], isWaiting: false }); if (line.isWaiting) { line.jobs.push(...jobs); return; }
@@ -198,11 +221,12 @@ host.runInFrame = (d, scripts) => { inLine(d, scripts.filter(runs).map((s) => jo
 const runPage = (f, isNow, tell, done) => {
   const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
   for (const s of host.byTag(d, "script")) if (host.scripts.kindOf(s) === "module") host.log("warning", "Module scripts do not run in a frame that the page around it can reach into.");
-  if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); return; }
+  if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); isLoaded(f); return; }
   const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d && f.left !== d) what(); next(); };
   about.ready = "loading"; for (const e of inner) loadFrame(e);
   inLine(d, [...scripts.filter((s) => !isLast(s)).map((s) => jobFor(d, s, isNow)), step(() => say("interactive")), ...scripts.filter(isLast).map((s) => jobFor(d, s, isNow)),
-    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); say("complete"); if (f.world !== undefined || onLoad) host.fire(worldOf(f), "load", {}); }), step(tell), (next) => { done(); next(); }]);
+    step(() => { host.fire(d, "DOMContentLoaded", { bubbles: true }); }), whenFramed(d),
+    step(() => { say("complete"); if (f.world !== undefined || onLoad) host.fire(worldOf(f), "load", {}); }), step(tell), (next) => { done(); if (f.document === d) isLoaded(f); next(); }]);
 };
 /** `document.close()` of a frame that was written into. */
 host.frameClosed = (d) => { inLine(d, [(next) => { const { world, frame } = host.infoOf(d); if (world !== undefined) { host.fire(d, "DOMContentLoaded", { bubbles: true }); host.fire(world, "load", {}); } if (frame !== undefined) later(() => loaded(frame.element)); next(); }]); };
@@ -216,28 +240,30 @@ const documentOf = (text, type = "text/html") => {
 const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);
 /** The page wants to see what is in the frame. */
 const comeNear = (f) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; leaveFar(f); enter(f, d, url, charset); host.startImages(d); runPage(f, true, () => { if (wasAwaited) later(() => loaded(f.element)); }, () => {}); };
-const await_ = (f, yes) => { if (f.isAwaited !== yes) { f.isAwaited = yes; host.holdLoad(yes ? 1 : -1); } };
+const await_ = (f, yes) => { if (f.isAwaited === yes) return; f.isAwaited = yes; if (yes) f.release = hold(f.element); else f.release(); };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body } = {}) => {
   f.page = undefined; f.loads = 0;
   if (!f.isFar && windows.size >= MAX_WINDOWS) { later(() => loaded(f.element)); return; }
-  const box = host.contentSize(f.element); f.isFar = true; leaveWorld(f); f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
-  ask("frame", { window: f.number, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
+  const box = host.contentSize(f.element); f.isFar = true; hide(f); leaveWorld(f); f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
+  let levels = 0; for (let g = aroundOf(f); g !== undefined; g = aroundOf(g)) levels++;
+  ask("frame", { window: f.number, around: aroundOf(f)?.number ?? 0, levels, url, type, method, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
 };
 const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
 const dropFrames = () => {
   if (host.isMoving) return;
   for (const f of [...windows.values()]) if (f.element && !isThere(f)) { leaveFar(f); FRAME.drop(f.element); }
-  for (const f of [...worlds]) if (!isThere(f)) { stopWorld(f); if (FRAME.get(f.element) === f) FRAME.drop(f.element); }
+  for (const f of [...shown.values()]) if (!isThere(f)) hide(f);
+  for (const f of [...worlds]) if (!isThere(f)) { stopWorld(f); host.dropLayout(f.document); if (FRAME.get(f.element) === f) FRAME.drop(f.element); }
 };
 const loaded = (e) => { if (host.isConnected(e)) host.fire(e, "load", {}); };
-const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); host.holdLoad(1); runPage(f, false, () => loaded(e), () => host.holdLoad(-1)); };
+const showNear = (e, html, url, type, charset) => { const f = host.frameOf(e), d = documentOf(html, type); enter(f, d, url, charset); host.startImages(d); runPage(f, false, () => loaded(e), hold(e)); };
 const loadFrame = host.loadFrame = (e) => {
   if (host.isMoving) return;
   const f = host.frameOf(e), visit = f.visit = {};
-  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"); later(() => { if (f.visit === visit) showNear(e, t, "about:srcdoc"); }); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank"); else loaded(e); return; } // a blank page is there at once
+  if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"), release = hold(e); later(() => { if (f.visit === visit) showNear(e, t, "about:srcdoc"); release(); }); return; }
+  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank"); else { show(f); loaded(e); isLoaded(f); } return; } // a blank page is there at once
   visitFrame(e, e.src);
 };
 /** What a page is in if nothing else says it: the same as the page around it. XML is UTF-8. */
@@ -247,10 +273,10 @@ const isOther = (url) => /^https?:/.test(url) && !host.sameOrigin(url, info.url)
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
   const f = host.frameOf(e), known = host.localAnswer(url), visit = f.visit = {}, isOver = () => f.visit !== visit || !isThere(f);
   if (known === null && isOther(url)) { visitFar(f, url, options); return; }
-  leaveFar(f); host.holdLoad(1);
-  if (known !== null) { later(() => { if (isOver()) { host.holdLoad(-1); return; } const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); host.holdLoad(-1); }); return; }
+  leaveFar(f); const release = hold(e);
+  if (known !== null) { later(() => { if (isOver()) { release(); return; } const [html, charset] = host.readPage(known.bytes ?? new Uint8Array(), known.type ?? "", charsetAround(known.type ?? "")); showNear(e, html, url, isText(known.type ?? "") ? known.type : undefined, charset); release(); }); return; }
   host.loadFile(url, "Document", (error, head, bytes) => {
-    if (isOver()) { host.holdLoad(-1); return; }
+    if (isOver()) { release(); return; }
     const type = head?.headers.find((h) => /^content-type$/i.test(h[0]))?.[1] ?? "", isShown = error === null && isText(type);
     // The page of another origin is sealed, and only the browser knows where it has come from.
     if (head?.opaque && error === null) { visitFar(f, url, { body: bytes }); }
@@ -260,7 +286,7 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
       const [html, charset] = host.readPage(bytes, type, charsetAround(type));
       if (f.isNear || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset); else { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
     }
-    host.holdLoad(-1);
+    release();
   }, options);
 };
 host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; if (f.loads++ > 0) f.page = undefined; await_(f, false); host.fire(f.element, "load", {}); });
@@ -289,10 +315,11 @@ const outside = { parent: window, top: window, ancestors: [], isFrame: false };
 defineProperty(window, "top", { get: () => outside.top, set: undefined, enumerable: true, configurable: true });
 host.windowGetters({ parent: () => outside.parent });
 defineProperty(window.Location.prototype, "ancestorOrigins", { get() { const list = outside.ancestors; return Object.assign(Object.create({ item: (i) => list[i] ?? null, contains: (o) => list.includes(o) }), { ...list, length: list.length }); }, enumerable: true, configurable: true });
+const innerWindow = (to) => { const w = new Proxy({}, farTraps(to, () => {}, { window: () => w, self: () => w, frames: () => w, parent: () => outside.top, top: () => outside.top })); return w; };
 host.join = (c) => {
   if (c.opener) window.opener = tabWindow(c.opener);
   if (!c.parent) return;
-  outside.isFrame = true; outside.ancestors = c.ancestors; outside.top = tabWindow(c.top); outside.parent = c.parent === c.top ? outside.top : tabWindow(c.parent, { top: () => outside.top });
+  outside.isFrame = true; outside.ancestors = c.ancestors; outside.top = tabWindow(c.top); outside.parent = c.isInner ? innerWindow({ tab: c.parent, isInner: true }) : c.parent === c.top ? outside.top : tabWindow(c.parent, { top: () => outside.top });
   if (c.width) view.width = c.width; if (c.height) view.height = c.height;
   host.onFocus = () => ask("focused", {});
 };

@@ -107,7 +107,7 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let count = std.f64.min(vm.to_integer(a)?, 65536.0).to_u64()
             return .Object(vm.new_buffer(vm.secret_bytes(count)))
         },
-        .Binding => vm.binding_calls.push((vm.to_utf8(a)?, vm.to_utf8(b)?)),
+        .Binding => vm.binding_calls.push((vm.to_utf8(a)?, vm.to_utf8(b)?, if vm.arg(args, 2) is .Number(n) { n.to_u64() } else { 0 })),
         .Unpark => vm.unpark(a),
         .BytesHave => {
             let word = vm.to_utf8(b)?

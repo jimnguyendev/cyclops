@@ -80,15 +80,19 @@ pub fn Browser.frame(b: Browser, i: u64) -> str {
     let is_safe = tab.url.starts_with("https:") || tab.url.starts_with("http://localhost") || tab.url.starts_with("http://127.0.0.1")
     let hash = tab.url.find("#") ?? tab.url.len()
     let fragment = if hash < tab.url.len() { ",\"urlFragment\":${q(tab.url[hash..tab.url.len()].clone())}" } else { "" }
-    let outer = if tab.maker is .Some(m) && m.is_frame { "\"parentId\":${q(page_name(m.tab))},\"name\":${q(tab.name)}," } else { "" }
+    let outer = if tab.maker is .Some(m) && m.is_frame { "\"parentId\":${q(b.around(m))},\"name\":${q(tab.name)}," } else { "" }
     "{\"id\":${q(page_name(tab.id))},${outer}\"loaderId\":${q(tab.loader(tab.number))},\"url\":${q(tab.url[0..hash].clone())}${fragment},\"domainAndRegistry\":\"\",\"securityOrigin\":${q(if origin == "null" { "://" } else { origin })},\"mimeType\":${q(tab.mime)},\"secureContextType\":\"${if is_safe { "Secure" } else { "InsecureScheme" }}\",\"crossOriginIsolatedContextType\":\"NotIsolated\",\"gatedAPIFeatures\":[]}"
 }
 
 pub fn Browser.world(b: Browser, i: u64, at: u64) -> str {
-    let (id, name) = b.targets[i].worlds[at]
+    b.world_json(i, b.targets[i].worlds[at].0, b.targets[i].worlds[at].1, at == 0, page_name(b.targets[i].tab.id))
+}
+
+/// What a client hears of a world of the page, or of a frame in it.
+fn Browser.world_json(b: Browser, i: u64, id: u64, name: str, is_own: bool, frame: str) -> str {
     let tab = b.targets[i].tab.id
     let origin = b.targets[i].tab.origin()
-    "{\"context\":{\"id\":${id},\"origin\":${q(if origin == "null" { "://" } else { origin })},\"name\":${q(name)},\"uniqueId\":\"${id}.${tab}\",\"auxData\":{\"isDefault\":${at == 0},\"type\":\"${if at == 0 { "default" } else { "isolated" }}\",\"frameId\":${q(page_name(tab))}}}}"
+    "{\"context\":{\"id\":${id},\"origin\":${q(if origin == "null" { "://" } else { origin })},\"name\":${q(name)},\"uniqueId\":\"${id}.${tab}\",\"auxData\":{\"isDefault\":${is_own},\"type\":\"${if is_own { "default" } else { "isolated" }}\",\"frameId\":${q(frame)}}}}"
 }
 
 /// Tells who watches the list of targets that a tab has another title or address.
@@ -191,7 +195,12 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             b.emit(tab, .Dom, cyclops.page.text(c, "method"), params)
         },
         .Reply { ticket, text } => b.redeem(ticket, text),
-        .Binding { name, payload } => b.emit(tab, .Runtime, "Runtime.bindingCalled", "{\"name\":${q(name)},\"payload\":${q(payload)},\"executionContextId\":${world}}"),
+        .Binding { name, payload, window } => {
+            let from = world
+            for n in b.targets[i].near { if n.window == window && !n.worlds.is_empty() { from = n.worlds[0].0 } }
+            b.emit(tab, .Runtime, "Runtime.bindingCalled", "{\"name\":${q(name)},\"payload\":${q(payload)},\"executionContextId\":${from}}")
+        },
+        .FrameSeen { what, window, parent, name, url } => b.see_frame(i, what, Near { window, parent, name, url }),
         .Dialog(json) => {
             let bytes = std.bytes.of_str(json)
             let c = std.json.Cursor.new(bytes)
@@ -237,7 +246,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             b.open(move made, cyclops.page.Visit { referrer: if has_opener { b.targets[i].tab.referrer_to(url) } else { "" }, from: b.targets[i].tab.url.clone(), url })
         },
         .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
-        .Frame { window, name, size, visit } => b.show_in(i, window, name, size, move visit),
+        .Frame { window, around, levels, name, size, visit } => b.show_in(i, window, name, size, move visit, around, levels),
         .Worker { window, visit } => b.hire(i, window, move visit),
         .Broadcast { json, body } => {
             let origin = b.targets[i].tab.origin()

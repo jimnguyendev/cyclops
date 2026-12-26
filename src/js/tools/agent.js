@@ -19,7 +19,7 @@ const NUMBER = host.weakKey(), byNumber = new Map(); let last = 0;
 const markOf = (e) => { let n = host.weakGet(e, NUMBER); if (n === undefined) { n = ++last; host.weakSet(e, NUMBER, n); } byNumber.set(n, e); return `e${n}`; };
 const find = (target) => {
   const m = /^\s*\{?e(\d+)\}?\s*$/.exec(target);
-  if (m !== null) { const e = byNumber.get(+m[1]); return e !== undefined && host.isConnected(e) ? e : refuse(e === undefined ? `There is no e${m[1]} on this page. Read it to see what there is.` : `e${m[1]} is gone from the page. Read it again.`); }
+  if (m !== null) { const e = byNumber.get(+m[1]); return e !== undefined && host.isInPage(e) ? e : refuse(e === undefined ? `There is no e${m[1]} on this page. Read it to see what there is.` : `e${m[1]} is gone from the page. Read it again.`); }
   let all; try { all = host.query(document, target, true); } catch { refuse(`"${target}" is neither a mark such as e12 nor a CSS selector.`); }
   return all.find((e) => !isHidden(e)) ?? all[0] ?? refuse(`Nothing on the page matches ${target}.`);
 };
@@ -49,7 +49,8 @@ const mark = (e, style, inline) => {
     return ` [${short(label, 80)}: ${short(v, 200)}]${isOff(e) ? "(off)" : note(e, name === "select" ? "choice" : "field", `${label}: ${v}`)} `;
   }
   if (name === "img") { const alt = squash(attr(e, "alt") ?? ""); return alt ? `(image: ${short(alt, 200)}) ` : ""; }
-  if (name === "iframe") { const src = attr(e, "src"); return src && !isHidden(e) && host.rectOf(e).width > 1 ? ` [frame](${near(e.src)}) ` : ""; }
+  // What stands in a frame of the same origin is read like the rest, and can be pressed.
+  if (name === "iframe") { if (!isHidden(e) && host.documentIn(e)?.body?.firstElementChild) return undefined; const src = attr(e, "src"); return src && !isHidden(e) && host.rectOf(e).width > 1 ? ` [frame](${near(e.src)}) ` : ""; }
   if (attr(e, "contenteditable") !== null && attr(e, "contenteditable") !== "false") { const t = inline(e); return ` [${squash(nameOf(e)) || "text"}: ${t}]${note(e, "field", t)} `; }
   const role = roleOf(e), parent = above(e), looks = ACTIVE.test(role ?? "") || isHtml(e, "button", "summary") || style.cursor === "pointer" && parent !== null && window.getComputedStyle(parent).cursor !== "pointer" && !isHtml(e, "label");
   if (!looks || host.query(e, INSIDE, true).length > 0) return undefined;
@@ -57,7 +58,7 @@ const mark = (e, style, inline) => {
   const state = ["checked", "selected", "expanded", "pressed"].filter((k) => attr(e, `aria-${k}`) === "true").join(", ");
   return ` [${t || nameNode(e)}${state ? ` (${state})` : ""}]${isOff(e) ? "(off)" : note(e, role && ACTIVE.test(role) ? role : "button", squash(t) + (state ? ` (${state})` : ""))} `;
 };
-const forget = () => { for (const [n, e] of byNumber) if (!host.isConnected(e)) byNumber.delete(n); };
+const forget = () => { for (const [n, e] of byNumber) if (!host.isInPage(e)) byNumber.delete(n); };
 const markdown = () => { const body = document.body ?? document.documentElement; return body === null ? "" : host.markdown(body, mark); };
 const readAs = (what) => {
   forget();
@@ -77,10 +78,10 @@ host.dialog = (type, message, preset) => {
 const holds = (e, inner) => { for (let p = inner; p !== null && p !== undefined; p = above(p)) if (p === e) return true; return false; };
 /** A place on the element where a mouse would meet it. */
 const placeOn = (e) => {
-  host.scrollTo(e); const r = host.rectOf(e); if (r.width === 0 || r.height === 0) return undefined;
-  const { width, height } = host.view, left = Math.max(0, r.left), right = Math.min(width, r.right), top = Math.max(0, r.top), bottom = Math.min(height, r.bottom); let first;
+  host.scrollTo(e); const r = host.rectIn(e); if (r.width === 0 || r.height === 0) return undefined;
+  const { width, height } = host.view, left = Math.max(0, r.x), right = Math.min(width, r.x + r.width), top = Math.max(0, r.y), bottom = Math.min(height, r.y + r.height); let first;
   for (const [a, b] of [[0.5, 0.5], [0.1, 0.5], [0.9, 0.5], [0.5, 0.15], [0.5, 0.85], [0.1, 0.15], [0.9, 0.85]]) {
-    const x = left + (right - left) * a, y = top + (bottom - top) * b, hit = host.elementsAt(document, x, y)[0]; if (hit === undefined) continue;
+    const x = left + (right - left) * a, y = top + (bottom - top) * b, hit = host.deepAt(x, y).e; if (hit === null) continue;
     first ??= hit; if (holds(e, hit) || (e.labels && [...e.labels].some((l) => holds(l, hit)))) return { x, y };
   }
   if (first !== undefined) refuse(`${called(e)} is covered by ${nameNode(first)}${squash(nameOf(first)) ? ` (${called(first)})` : ""}. Close that first.`);
@@ -149,7 +150,7 @@ commands["Cyclops.end"] = (p) => {
   if (doing !== null && !doing.isDone && !p.isLast) return { isBusy: true };
   const act = doing, most = p.most ?? 20000, told = said.splice(0); doing = null; accepts = false; const out = { said: told };
   if (p.do === "run" && act !== null) { out.text = act.isDone ? cut(act.value, 0, most) : "The script is not done yet, and its promise is still open."; out.isBad = act.isBad === true; }
-  else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectOf(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
+  else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectIn(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
   else if (act !== null && act.before !== undefined) {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();

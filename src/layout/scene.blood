@@ -100,7 +100,7 @@ fn Layout.face_of(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> u64 {
 
 /// How far the page reaches, with what hangs out of its boxes.
 pub fn Layout.extent(mut l: Layout, doc: cyclops.dom.Document) -> (f64, f64) {
-    let root = doc.first_by_tag("html") ?? return l.styles.view
+    let root = doc.page_of(l.styles.tree) ?? return l.styles.view
     if l.placed.len() <= root || l.placed[root].run != l.runs { return l.styles.view }
     let ends = (l.placed[root].rect.width, l.placed[root].rect.y + l.placed[root].rect.height)
     l.reach_out(doc, root, mut ends, true, 0)
@@ -158,7 +158,7 @@ pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops
         canvas: cyclops.paint.Canvas.new(width, height, ground), fonts: std.mem.replace(mut fonts, cyclops.paint.Fonts.new())
         m: cyclops.paint.scaled(scale, scale).after(cyclops.paint.moved(0.0 - area.x, 0.0 - area.y)), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
-    if doc.first_by_tag("html") is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
+    if doc.page_of(l.styles.tree) is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.paint_ground(doc, mut s, root)
         l.paint_whole(doc, mut s, root)
         for node in l.on_top(doc) {
@@ -175,7 +175,7 @@ pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops
 /// Open popovers and modal dialogs that can be seen, the lowest first.
 fn Layout.on_top(mut l: Layout, doc: cyclops.dom.Document) -> Vec<u64> {
     let out: Vec<u64> = []
-    for node in doc.raised { if node < l.placed.len() && l.placed[node].run == l.runs && doc.root_of(node) == cyclops.dom.ROOT && l.look(doc, node).outer != Outer.None { out.push(node) } }
+    for node in doc.raised { if node < l.placed.len() && l.placed[node].run == l.runs && doc.root_of(node) == l.styles.tree && l.look(doc, node).outer != Outer.None { out.push(node) } }
     out
 }
 

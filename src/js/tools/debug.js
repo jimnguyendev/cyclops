@@ -11,6 +11,8 @@ const { document, Error, Map, Object, Promise, Reflect, String, Array } = window
 const { getPrototypeOf, getOwnPropertyDescriptor } = Object;
 const then = Promise.prototype.then, call = Reflect.apply;
 const setup = { generation: "0" };
+/** The window of the frame that the command is for. `undefined`: the page itself. */
+let world;
 
 class Refused { constructor(message, code = -32000) { this.message = message; this.code = code; } }
 const refuse = (message, code) => { throw new Refused(message, code); };
@@ -20,11 +22,11 @@ const refuse = (message, code) => { throw new Refused(message, code); };
 const held = new Map(), groups = new Map(); let nextHandle = 1;
 const hold = (value, group = "") => {
   const id = `${setup.generation}.${nextHandle++}`;
-  held.set(id, value);
+  held.set(id, { value, world });
   if (group !== "") { if (!groups.has(group)) groups.set(group, []); groups.get(group).push(id); }
   return id;
 };
-const heldValue = (id) => { if (!held.has(id)) refuse(String(id).startsWith(setup.generation + ".") ? "Could not find object with given id" : "Cannot find context with specified id"); return held.get(id); };
+const heldValue = (id) => { if (!held.has(id)) refuse(String(id).startsWith(setup.generation + ".") ? "Could not find object with given id" : "Cannot find context with specified id"); return held.get(id).value; };
 
 const nodeIds = host.weakKey(), nodes = new Map(); let nextNode = 1;
 const idOf = (node) => { let id = host.weakGet(node, nodeIds); if (id === undefined) { id = +setup.generation * 1000000 + nextNode++; host.weakSet(node, nodeIds, id); nodes.set(id, node); } return id; };
@@ -95,7 +97,7 @@ const previewOf = (v, subtype, description) => {
 };
 let exceptions = 0;
 const placeOf = (e) => { const m = /(?:\(|at )([^()\s]*):(\d+):(\d+)\)?/.exec(typeof e?.stack === "string" ? e.stack : ""); return m ? { url: m[1], lineNumber: Math.max(0, m[2] - 1), columnNumber: Math.max(0, m[3] - 1) } : { lineNumber: 0, columnNumber: 0 }; };
-const traceOf = (e) => { const callFrames = []; for (const m of (typeof e?.stack === "string" ? e.stack : "").matchAll(/^\s*at (?:(.*?) \()?([^()\n]*?):(\d+):(\d+)\)?$/gm)) callFrames.push({ functionName: m[1] ?? "", scriptId: "0", url: m[2], lineNumber: Math.max(0, m[3] - 1), columnNumber: Math.max(0, m[4] - 1) }); return { callFrames }; };
+const traceOf = (e) => { const callFrames = []; for (const m of (typeof e?.stack === "string" ? e.stack : "").matchAll(/^\s*at (?:(.*?) \()?(.*?):(\d+):(\d+)\)?$/gm)) callFrames.push({ functionName: m[1] ?? "", scriptId: "0", url: m[2], lineNumber: Math.max(0, m[3] - 1), columnNumber: Math.max(0, m[4] - 1) }); return { callFrames }; };
 const failure = (e, options, text = "Uncaught") => { let place = {}, trace; try { place = placeOf(e); trace = traceOf(e); } catch {} return { exceptionId: ++exceptions, text, lineNumber: 0, columnNumber: 0, ...place, ...(trace?.callFrames.length ? { stackTrace: trace } : {}), exception: remote(e, { ...options, byValue: false }) }; };
 const thrown = (e, options, text) => { const exceptionDetails = failure(e, options, text); return { result: exceptionDetails.exception, exceptionDetails }; };
 
@@ -104,28 +106,29 @@ const thrown = (e, options, text) => { const exceptionDetails = failure(e, optio
 /** Answers with a value, or once a promise has one. */
 const deliver = (value, p, ticket, options) => {
   if (!p.awaitPromise || !host.isClass(value, "Promise") && typeof value?.then !== "function") return { result: remote(value, options) };
-  const answer = (make) => { let text; try { text = JSON.stringify({ result: make() }); } catch (e) { text = JSON.stringify({ error: { code: e instanceof Refused ? e.code : -32000, message: e.message ?? String(e) } }); } host.request("reply", JSON.stringify({ ticket, text })); };
+  const own = world, answer = (make) => { let text; world = own; try { text = JSON.stringify({ result: make() }); } catch (e) { text = JSON.stringify({ error: { code: e instanceof Refused ? e.code : -32000, message: e.message ?? String(e) } }); } finally { world = undefined; } host.request("reply", JSON.stringify({ ticket, text })); };
   const promise = host.isClass(value, "Promise") ? value : new Promise((yes) => yes(value));
   call(then, promise, [(v) => answer(() => ({ result: remote(v, options) })), (e) => answer(() => thrown(e, options, "Uncaught (in promise)"))]);
   return undefined;
 };
 const optionsOf = (p) => ({ byValue: !!p.returnByValue, group: p.objectGroup ?? "", preview: !!p.generatePreview });
-const compiled = new Map();
-const compile = (text) => { let f = compiled.get(text); if (f === undefined) { f = host.load("(" + text + "\n)", ""); if (compiled.size > 300) compiled.clear(); compiled.set(text, f); } return f; };
+const COMPILED = host.field();
+const compile = (text) => { const g = world ?? window, compiled = COMPILED.get(g) ?? COMPILED.set(g, new Map()); let f = compiled.get(text); if (f === undefined) { f = host.load("(" + text + "\n)", "", world); if (compiled.size > 300) compiled.clear(); compiled.set(text, f); } return f; };
 const argument = (a) => { if (a.objectId !== undefined) return heldValue(a.objectId); if (a.unserializableValue !== undefined) { const t = a.unserializableValue; return t === "-0" ? -0 : t.endsWith("n") ? window.BigInt(t.slice(0, -1)) : Number(t); } return a.value; };
 const runtime = {
   "Runtime.evaluate"(p, ticket) {
     const options = optionsOf(p); let value, text = String(p.expression);
     // The console lets one write `await` at the top.
     if (p.replMode && /\bawait\b/.test(text)) text = `(async () => (${text}\n))()`;
-    try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "")) : host.load(text, ""); } catch (e) { return thrown(e, options); }
+    try { value = p.includeCommandLineAPI ? withHelpers(() => host.load(text, "", world)) : host.load(text, "", world); } catch (e) { return thrown(e, options); }
     return deliver(value, p.replMode ? { awaitPromise: true } : p, ticket, options);
   },
   "Runtime.callFunctionOn"(p, ticket) {
+    if (p.objectId !== undefined && held.has(p.objectId)) world = held.get(p.objectId).world;
     const options = optionsOf(p), self = p.objectId === undefined ? undefined : heldValue(p.objectId), args = (p.arguments ?? []).map(argument); let f, value;
     try { f = compile(p.functionDeclaration); } catch (e) { return thrown(e, options); }
     if (typeof f !== "function") refuse("Given expression does not evaluate to a function");
-    try { value = call(f, self === undefined && p.objectId === undefined ? window : self, args); } catch (e) { return thrown(e, options); }
+    try { value = call(f, self === undefined && p.objectId === undefined ? world ?? window : self, args); } catch (e) { return thrown(e, options); }
     return deliver(value, p, ticket, options);
   },
   "Runtime.awaitPromise"(p, ticket) { return deliver(heldValue(p.promiseObjectId), { awaitPromise: true }, ticket, optionsOf(p)); },
@@ -164,6 +167,11 @@ host.log = (kind, text, args) => {
 // DOM
 
 const childrenOf = (n) => host.childrenOf(n);
+/** The debugger's name for a frame that is a part of the page, as `near_name` in `page/tab.blood` has it. */
+const frameName = (f) => f === undefined ? setup.frame : setup.near.slice(0, 8) + String(f.number).padStart(6, "0") + setup.near.slice(14);
+const frameNamed = (id) => typeof id === "string" && setup.near !== undefined && id.startsWith(setup.near.slice(0, 8)) && id.endsWith(setup.near.slice(14)) ? host.shownFrame(+id.slice(8, 14)) : undefined;
+/** Where an element is in the window of the page. */
+const rectIn = host.rectIn = (e) => { const r = host.rectOf(e), by = host.outerOf(e); return { x: r.x + by.x, y: r.y + by.y, width: r.width, height: r.height }; };
 const describeNode = (n, depth, pierce) => {
   const kind = host.kind(n), id = idOf(n), kids = childrenOf(n);
   const out = { nodeId: id, backendNodeId: id, nodeType: kind, nodeName: n.nodeName, localName: kind === 1 ? n.localName : "", nodeValue: kind === 3 || kind === 8 ? host.data(n) : "" };
@@ -171,8 +179,8 @@ const describeNode = (n, depth, pierce) => {
   if (kind === 1 || kind === 9 || kind === 11) out.childNodeCount = kids.length;
   if (kind === 1) {
     out.attributes = host.attrNames(n).flatMap((k) => [k, attr(n, k)]);
-    if (n === document.documentElement) out.frameId = setup.frame;
-    if (isHtml(n, "iframe")) { const id = host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; const d = host.documentIn(n); if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
+    const d = host.ownerOf(n); if (n === d.documentElement) { const f = d === document ? undefined : host.shownAround(d); if (d === document || f !== undefined) out.frameId = frameName(f); }
+    if (isHtml(n, "iframe")) { const d = host.documentIn(n), f = d && host.shownAround(d), id = f ? frameName(f) : host.farFrame(n)?.id; if (id !== undefined) out.frameId = id; if (d) out.contentDocument = describeNode(d, pierce ? depth : 0, pierce); }
     const shadow = host.SHADOW.get(n); if (shadow) out.shadowRoots = [{ ...describeNode(shadow, pierce ? depth : 0, pierce), shadowRootType: shadow.mode }];
     if (isHtml(n, "template")) out.templateContent = describeNode(host.content(n), 0, false);
   } else if (kind === 9) Object.assign(out, { documentURL: n.URL, baseURL: n.baseURI, xmlVersion: "", compatibilityMode: n.compatMode === "BackCompat" ? "QuirksMode" : "NoQuirksMode" });
@@ -183,7 +191,7 @@ const describeNode = (n, depth, pierce) => {
 const quad = (x, y, w, h) => [x, y, x + w, y, x + w, y + h, x, y + h];
 const pixels = (s, name) => parseFloat(s[name]) || 0;
 const boxModel = (e) => {
-  const r = host.rectOf(host.kind(e) === 1 ? e : above(e) ?? refuse("Could not compute box model.")); if (r.width === 0 && r.height === 0) refuse("Could not compute box model.");
+  const r = rectIn(host.kind(e) === 1 ? e : above(e) ?? refuse("Could not compute box model.")); if (r.width === 0 && r.height === 0) refuse("Could not compute box model.");
   const s = window.getComputedStyle(host.kind(e) === 1 ? e : above(e)), edge = (n, x) => ["Top", "Right", "Bottom", "Left"].map((k) => pixels(s, n + k + x)), b = edge("border", "Width"), p = edge("padding", ""), m = edge("margin", "");
   const inner = (x, y, w, h, [t, rr, bb, l]) => [x + l, y + t, Math.max(0, w - l - rr), Math.max(0, h - t - bb)], border = [r.x, r.y, r.width, r.height], padding = inner(...border, b), content = inner(...padding, p);
   return { model: { content: quad(...content), padding: quad(...padding), border: quad(...border), margin: quad(r.x - m[3], r.y - m[0], r.width + m[1] + m[3], r.height + m[0] + m[2]), width: Math.round(r.width), height: Math.round(r.height) } };
@@ -212,9 +220,9 @@ const dom = {
   "DOM.focus"(p) { const n = nodeOf(p); if (!host.canFocus(n) && !host.hasAttr(n, "tabindex")) refuse("Element is not focusable"); n.focus(); return {}; },
   "DOM.scrollIntoViewIfNeeded"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n); if (e === null || !host.isConnected(e)) refuse("Node is detached from document"); const r = host.rectOf(e); if (r.width === 0 && r.height === 0) refuse("Node does not have a layout object"); host.scrollTo(e); return {}; },
   "DOM.getBoxModel"(p) { return boxModel(nodeOf(p)); },
-  "DOM.getContentQuads"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n), r = host.rectOf(e); if (r.width === 0 && r.height === 0) refuse("Could not compute content quads."); return { quads: [quad(r.x, r.y, r.width, r.height)] }; },
-  "DOM.getNodeForLocation"(p) { const e = host.elementsAt(document, p.x, p.y)[0] ?? refuse("No node found at given location"); return { backendNodeId: idOf(e), nodeId: idOf(e), frameId: setup.frame }; },
-  "DOM.getFrameOwner"(p) { const e = host.farFrameById(p.frameId) ?? refuse("Frame with the given id was not found."); return { backendNodeId: idOf(e), nodeId: idOf(e) }; },
+  "DOM.getContentQuads"(p) { const n = nodeOf(p), e = host.kind(n) === 1 ? n : above(n), r = rectIn(e); if (r.width === 0 && r.height === 0) refuse("Could not compute content quads."); return { quads: [quad(r.x, r.y, r.width, r.height)] }; },
+  "DOM.getNodeForLocation"(p) { const { e } = host.deepAt(p.x, p.y); if (e === null) refuse("No node found at given location"); const d = host.ownerOf(e); return { backendNodeId: idOf(e), nodeId: idOf(e), frameId: frameName(d === document ? undefined : host.shownAround(d)) }; },
+  "DOM.getFrameOwner"(p) { const e = frameNamed(p.frameId)?.element ?? host.farFrameById(p.frameId) ?? refuse("Frame with the given id was not found."); return { backendNodeId: idOf(e), nodeId: idOf(e) }; },
   "DOM.performSearch"(p) { const q = p.query, low = q.toLowerCase(), found = []; let bySelector = []; try { bySelector = [...document.querySelectorAll(q)]; } catch {} const walk = (n) => { const kind = host.kind(n); if (kind === 3 ? host.data(n).toLowerCase().includes(low) : kind === 1 && (host.name(n).includes(low) || host.attrNames(n).some((k) => attr(n, k).toLowerCase().includes(low)) || bySelector.includes(n))) found.push(n); for (const c of childrenOf(n)) walk(c); }; walk(document); const searchId = `search-${++searches}`; searchResults.set(searchId, found); return { searchId, resultCount: found.length }; },
   "DOM.getSearchResults"(p) { return { nodeIds: (searchResults.get(p.searchId) ?? refuse("No search session with given id found")).slice(p.fromIndex, p.toIndex).map(idOf) }; },
   "DOM.discardSearchResults"(p) { searchResults.delete(p.searchId); return {}; },
@@ -245,35 +253,48 @@ const loose = (e) => e === null ? null : host.refOf(e), firm = (r) => r?.deref()
 const pointer = { overRef: null, downRef: null, get over() { return firm(this.overRef); }, set over(e) { this.overRef = loose(e); }, get down() { return firm(this.downRef); }, set down(e) { this.downRef = loose(e); }, x: 0, y: 0, clicks: 0, drag: null };
 const flags = (p) => { const m = p.modifiers ?? 0; return { altKey: !!(m & 1), ctrlKey: !!(m & 2), metaKey: !!(m & 4), shiftKey: !!(m & 8) }; };
 const path = (e) => { const out = []; for (; e !== null && e !== undefined; e = above(e)) out.push(e); return out; };
+/** The window that an element is in. */
+const windowOf = (e) => host.worldIn(host.ownerOf(e)) ?? window;
+/** `p` counts from the corner of the page, and an event from that of the window it is in. */
 const mouse = (target, type, p, more = {}) => {
-  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: window, detail: p.clickCount ?? 0, clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
+  const by = host.outerOf(target);
+  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), detail: p.clickCount ?? 0, clientX: p.x - by.x, clientY: p.y - by.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
   const C = type.startsWith("pointer") || type === "click" || type === "contextmenu" || type === "auxclick" ? window.PointerEvent : type === "wheel" ? window.WheelEvent : window.MouseEvent;
   if (C === window.PointerEvent) Object.assign(init, { pointerId: 1, pointerType: p.pointerType ?? "mouse", isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 });
   return host.dispatch(target, host.trust(new C(type, init)));
 };
 const moveTo = (p) => {
-  const target = host.elementsAt(document, p.x, p.y)[0] ?? document.documentElement, old = pointer.over;
-  if (target !== old) {
-    host.setHovered(target);
-    const now = path(target), was = old !== null && host.isConnected(old) ? path(old) : [];
-    if (was.length) { for (const t of ["pointerout", "mouseout"]) mouse(old, t, p, { relatedTarget: target }); for (const e of was) if (!now.includes(e)) for (const t of ["pointerleave", "mouseleave"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: target }); }
-    pointer.over = target;
-    for (const t of ["pointerover", "mouseover"]) mouse(target, t, p, { relatedTarget: old });
-    for (const e of now.reverse()) if (!was.includes(e)) for (const t of ["pointerenter", "mouseenter"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: old });
+  const target = host.deepAt(p.x, p.y).e ?? document.documentElement, over = pointer.over;
+  if (target !== over) {
+    host.setHovered(target); pointer.over = target;
+    const now = under(target), was = over !== null && host.isInPage(over) ? under(over) : new Map();
+    for (const d of was.keys()) if (!now.has(d)) cross(was.get(d), null, p);
+    for (const [d, e] of [...now].reverse()) cross(was.get(d) ?? null, e, p);
   }
   pointer.x = p.x; pointer.y = p.y; return target;
 };
+/** What the mouse is over in the window of an element, and in those around it: there it is the frame. */
+const under = (e) => { const out = new Map(); for (;;) { const d = host.ownerOf(e); out.set(d, e); if (d === document) return out; e = host.infoOf(d).frame.element; } };
+/** The mouse goes from one element of a document to another. `null` is outside of its window. */
+const cross = (old, target, p) => {
+  if (old === target) return; const now = target === null ? [] : path(target), was = old === null ? [] : path(old);
+  if (was.length) { for (const t of ["pointerout", "mouseout"]) mouse(old, t, p, { relatedTarget: target }); for (const e of was) if (!now.includes(e)) for (const t of ["pointerleave", "mouseleave"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: target }); }
+  if (target === null) return;
+  for (const t of ["pointerover", "mouseover"]) mouse(target, t, p, { relatedTarget: old });
+  for (const e of now.reverse()) if (!was.includes(e)) for (const t of ["pointerenter", "mouseenter"]) mouse(e, t, p, { bubbles: false, cancelable: false, relatedTarget: old });
+};
 const focusFrom = (target) => { for (let e = target; e !== null; e = above(e)) if (host.canFocus(e) || host.hasAttr(e, "tabindex")) { if (host.focusedElement() !== e) e.focus(); return e; } if (host.focusedElement() !== null) host.moveFocus(null); return null; };
 const isEditable = (e) => { for (; e !== null; e = above(e)) { const v = attr(e, "contenteditable"); if (v !== null) return v !== "false" ? e : null; } return null; };
-const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { if (e === document.body || e === document.documentElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } window.scrollBy(dx, dy); };
+const scrollBy = (target, dx, dy) => { for (let e = target; e !== null; e = above(e)) { const d = host.ownerOf(e); if (e === d.scrollingElement) break; const o = window.getComputedStyle(e).overflowY; if (o === "auto" || o === "scroll") { const { scrollTop, scrollLeft } = e; e.scrollTop += dy; e.scrollLeft += dx; if (e.scrollTop !== scrollTop || e.scrollLeft !== scrollLeft) return; } } const w = windowOf(target), { scrollX, scrollY } = w; w.scrollBy(dx, dy); if (w.scrollX === scrollX && w.scrollY === scrollY && w !== window) scrollBy(host.infoOf(host.ownerOf(target)).frame.element, dx, dy); };
 const nearestCommon = (a, b) => { const p = path(a); return path(b).find((e) => p.includes(e)) ?? null; };
 
 // Where a press puts the caret, and what is selected by moving on
 
 /** The place under the mouse: a letter in a field, or a node and a place in it. */
 const spotAt = (e, x, y) => {
-  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + host.scroll.x, y + host.scroll.y); host.layOut(); return host.letterIn(e, text, px, py); }
-  let at = host.caretAt(x, y); if (at === null) return null;
+  const by = host.outerOf(e), s = host.scrollOf(e); x -= by.x; y -= by.y;
+  if (isField(e)) { const v = textOf(e), text = isHtml(e, "input") && e.type === "password" ? "•".repeat(v.length) : v, [px, py] = host.unmovedAt(e, x + s.x, y + s.y); host.layOut(e); return host.letterIn(e, text, px, py); }
+  let at = host.caretAt(x, y, host.ownerOf(e)); if (at === null) return null;
   // Where there is no text yet, an editor wants the caret in its innermost block.
   while (host.kind(at[0]) === 1 && at[1] === 0) { const c = host.children(at[0])[0]; if (c === undefined || host.kind(c) !== 1 || /^(br|img|input|canvas|svg|video|button|textarea|select)$/.test(host.name(c))) break; at = [c, 0]; }
   return at;
@@ -302,36 +323,37 @@ const pressAt = (target, field, p) => {
 };
 const dragTo = (p) => {
   const { field, from } = pointer.drag, e = firm(field);
-  if (field !== null) { if (e === null || !host.isConnected(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
-  const n = firm(from[0]), at = host.caretAt(p.x, p.y); if (n !== null && at !== null && host.isConnected(n)) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
+  if (field !== null) { if (e === null || !host.isInPage(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
+  const n = firm(from[0]); if (n === null || !host.isInPage(n)) return;
+  const by = host.outerOf(n), at = host.caretAt(p.x - by.x, p.y - by.y, host.ownerOf(n)); if (at !== null) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
 };
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
     if (p.type === "mouseMoved") { mouse(target, "pointermove", p); const go = mouse(target, "mousemove", p); if (pointer.drag !== null && go) { if (p.buttons === undefined ? p.button === "left" : p.buttons & 1) dragTo(p); else pointer.drag = null; } }
     else if (p.type === "mousePressed") {
-      pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); host.dismiss(target, p.x, p.y);
+      pointer.down = target; host.onPress(false); host.setActive(target); const go = mouse(target, "pointerdown", p) & mouse(target, "mousedown", p); const by = host.outerOf(target); host.dismiss(target, p.x - by.x, p.y - by.y);
       pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
       host.setActive(null); pointer.drag = null;
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
-      const down = pointer.down; pointer.down = null; const at = down === null || !host.isConnected(down) || !host.isConnected(target) ? null : nearestCommon(down, target);
+      const down = pointer.down; pointer.down = null; const at = down === null || !host.isInPage(down) || !host.isInPage(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }
     } else if (p.type === "mouseWheel") { if (mouse(target, "wheel", p, { deltaX: p.deltaX ?? 0, deltaY: p.deltaY ?? 0, deltaMode: 0 })) scrollBy(target, p.deltaX ?? 0, p.deltaY ?? 0); }
     return {};
   },
   "Input.dispatchTouchEvent"(p) {
-    const points = p.touchPoints.map((t, i) => { const target = host.elementsAt(document, t.x, t.y)[0] ?? document.documentElement; return new window.Touch({ identifier: t.id ?? i, target, clientX: t.x, clientY: t.y, pageX: t.x + host.scroll.x, pageY: t.y + host.scroll.y }); });
-    const type = { touchStart: "touchstart", touchMove: "touchmove", touchEnd: "touchend", touchCancel: "touchcancel" }[p.type] ?? refuse("Invalid touch event type"); if (type === "touchstart" && points.length) { pointer.touch = points[0].target; pointer.at = points[0]; }
+    const points = p.touchPoints.map((t, i) => { const { e, x, y } = host.deepAt(t.x, t.y), target = e ?? document.documentElement, s = host.scrollOf(target); return new window.Touch({ identifier: t.id ?? i, target, clientX: x, clientY: y, pageX: x + s.x, pageY: y + s.y }); });
+    const type = { touchStart: "touchstart", touchMove: "touchmove", touchEnd: "touchend", touchCancel: "touchcancel" }[p.type] ?? refuse("Invalid touch event type"); if (type === "touchstart" && points.length) { pointer.touch = points[0].target; pointer.at = points[0]; pointer.from = p.touchPoints[0]; }
     const target = pointer.touch ?? document.documentElement, go = host.dispatch(target, host.trust(new window.TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: points, targetTouches: points, changedTouches: points.length ? points : pointer.at ? [pointer.at] : [], ...flags(p) })));
-    if (type === "touchend" && go && pointer.at) { const q = { x: pointer.at.clientX, y: pointer.at.clientY, button: "left", clickCount: 1, pointerType: "touch" }; for (const t of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ ...q, type: t }); }
+    if (type === "touchend" && go && pointer.at) { const q = { x: pointer.from.x, y: pointer.from.y, button: "left", clickCount: 1, pointerType: "touch" }; for (const t of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ ...q, type: t }); }
     return {};
   },
   "Input.emulateTouchFromMouseEvent"(p) { return input["Input.dispatchMouseEvent"](p); },
   "Input.dispatchKeyEvent"(p) {
     host.onPress(true);
-    const target = host.focusedElement() ?? document.body ?? document.documentElement, key = p.key ?? p.text ?? "", init = { bubbles: true, cancelable: true, composed: true, view: window, key, code: p.code ?? "", location: p.location ?? 0, repeat: !!p.autoRepeat, keyCode: p.windowsVirtualKeyCode ?? 0, which: p.windowsVirtualKeyCode ?? 0, ...flags(p) };
+    const target = host.focusedElement() ?? document.body ?? document.documentElement, key = p.key ?? p.text ?? "", init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), key, code: p.code ?? "", location: p.location ?? 0, repeat: !!p.autoRepeat, keyCode: p.windowsVirtualKeyCode ?? 0, which: p.windowsVirtualKeyCode ?? 0, ...flags(p) };
     const send = (type, more) => host.dispatch(target, host.trust(new window.KeyboardEvent(type, { ...init, ...more })));
     if (p.type === "keyUp") { send("keyup"); if (key === " " && isHtml(target, "button", "input") && /^(button|submit|reset|checkbox|radio)$/.test(target.type)) target.click(); return {}; }
     if (p.type !== "char" && !send("keydown")) return {};
@@ -392,14 +414,14 @@ const arrows = (e, by) => { if (isHtml(e, "select")) { const next = e.selectedIn
 const EDITS = Object.assign(Object.create(null), {
   Backspace: (e) => erase(e, -1), Delete: (e) => erase(e, 1), ArrowLeft: (e, i) => walkCaret(e, -1, i), ArrowRight: (e, i) => walkCaret(e, 1, i), Home: (e, i) => walkCaret(e, -Infinity, i), End: (e, i) => walkCaret(e, Infinity, i), ArrowUp: (e) => arrows(e, -1), ArrowDown: (e) => arrows(e, 1),
   Escape: () => { host.escape(); },
-  Tab: (e, init) => { const all = host.query(document, "a[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]", true).filter((x) => host.canFocus(x) || host.hasAttr(x, "tabindex") && !(parseInt(attr(x, "tabindex")) < 0)).filter((x) => { const r = host.rectOf(x); return r.width > 0 || r.height > 0; }); const at = all.indexOf(e), next = all[init.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length]; if (next) { next.focus(); if (isField(next)) next.select(); } },
+  Tab: (e, init) => { const all = host.query(host.ownerOf(e), "a[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable]", true).filter((x) => host.canFocus(x) || host.hasAttr(x, "tabindex") && !(parseInt(attr(x, "tabindex")) < 0)).filter((x) => { const r = host.rectOf(x); return r.width > 0 || r.height > 0; }); const at = all.indexOf(e), next = all[init.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length]; if (next) { next.focus(); if (isField(next)) next.select(); } },
 });
 
 // Accessibility
 
 const { roleOf, nameOf, isHidden } = host.a11y;
 const axNode = (e, kids, parent) => {
-  const role = roleOf(e) ?? "generic", properties = [], add = (name, type, value) => properties.push({ name, value: { type, value } });
+  const role = roleOf(e) ?? (isHtml(e, "iframe") ? "Iframe" : "generic"), properties = [], add = (name, type, value) => properties.push({ name, value: { type, value } });
   if (host.canFocus(e) || host.hasAttr(e, "tabindex")) add("focusable", "booleanOrUndefined", true); if (host.focusedElement() === e) add("focused", "booleanOrUndefined", true);
   if (/^h[1-6]$/.test(host.name(e)) || attr(e, "aria-level")) add("level", "integer", +(attr(e, "aria-level") ?? host.name(e)[1]));
   if (e.disabled === true || attr(e, "aria-disabled") === "true") add("disabled", "boolean", true); if (e.required === true || attr(e, "aria-required") === "true") add("required", "boolean", true); if (e.readOnly === true) add("readonly", "boolean", true);
@@ -416,14 +438,14 @@ const axTree = (root, deep = Infinity) => {
     if (host.kind(n) !== 1 || isHidden(n)) return null; const at = out.length; out.push(null); const kids = []; if (depth < deep) for (const c of host.shown(n)) { const k = walk(c, n, depth + 1); if (k) kids.push(k); }
     return out[at] = axNode(n, kids, parent);
   };
-  const top = document.documentElement;
-  if (root === document) { const kids = []; out.push(null); for (const c of host.childrenOf(top)) { const k = walk(c, document, 1); if (k) kids.push(k); } out[0] = { nodeId: String(idOf(document)), ignored: false, role: { type: "internalRole", value: "RootWebArea" }, name: { type: "computedString", value: document.title }, properties: [{ name: "focusable", value: { type: "booleanOrUndefined", value: true } }], childIds: kids.map((k) => k.nodeId), backendDOMNodeId: idOf(document), frameId: setup.frame }; } else walk(root, above(root), 0);
+  if (host.kind(root) === 9) {
+    const top = root.documentElement, kids = []; out.push(null); if (top !== null) for (const c of host.childrenOf(top)) { const k = walk(c, root, 1); if (k) kids.push(k); } out[0] = { nodeId: String(idOf(root)), ignored: false, role: { type: "internalRole", value: "RootWebArea" }, name: { type: "computedString", value: root.title }, properties: [{ name: "focusable", value: { type: "booleanOrUndefined", value: true } }], childIds: kids.map((k) => k.nodeId), backendDOMNodeId: idOf(root), frameId: frameName(root === document ? undefined : host.shownAround(root)) }; } else walk(root, above(root), 0);
   return out;
 };
 const accessibility = {
-  "Accessibility.getFullAXTree"(p) { return { nodes: axTree(document, p.depth ?? Infinity) }; },
+  "Accessibility.getFullAXTree"(p) { return { nodes: axTree(frameNamed(p.frameId)?.document ?? document, p.depth ?? Infinity) }; },
   "Accessibility.getPartialAXTree"(p) { return { nodes: axTree(nodeOf(p), p.fetchRelatives === false ? 0 : 1) }; },
-  "Accessibility.getRootAXNode"() { return { node: axTree(document, 0)[0] }; },
+  "Accessibility.getRootAXNode"(p) { return { node: axTree(frameNamed(p.frameId)?.document ?? document, 0)[0] }; },
   "Accessibility.queryAXTree"(p) { const n = p.nodeId === undefined && p.backendNodeId === undefined && p.objectId === undefined ? document : nodeOf(p); return { nodes: axTree(n).filter((x) => !x.ignored && (p.role === undefined || x.role.value === p.role) && (p.accessibleName === undefined || x.name.value === p.accessibleName)) }; },
 };
 
@@ -432,8 +454,8 @@ let touched;
 const passOn = (method, p) => {
   const isTouch = method === "Input.dispatchTouchEvent", at = isTouch ? p.touchPoints[0] : p, isPointer = isTouch || p.x !== undefined;
   if (at === undefined) { const f = touched; touched = undefined; if (f !== undefined) ask("input", { window: f.number, method, params: p }); return f !== undefined; }
-  const e = isPointer ? host.elementsAt(document, at.x, at.y)[0] ?? null : host.focusedElement(), f = host.farFrame(e); if (isTouch) touched = f; if (f === undefined) return false;
-  if (isPointer) { const r = host.rectOf(e), move = (q) => ({ ...q, x: q.x - r.x - e.clientLeft, y: q.y - r.y - e.clientTop }); p = isTouch ? { ...p, touchPoints: p.touchPoints.map(move) } : move(p); }
+  const e = isPointer ? host.deepAt(at.x, at.y).e : host.focusedElement(), f = host.farFrame(e); if (isTouch) touched = f; if (f === undefined) return false;
+  if (isPointer) { const r = rectIn(e), move = (q) => ({ ...q, x: q.x - r.x - e.clientLeft, y: q.y - r.y - e.clientTop }); p = isTouch ? { ...p, touchPoints: p.touchPoints.map(move) } : move(p); }
   ask("input", { window: f.number, method, params: p }); return true;
 };
 
@@ -441,11 +463,29 @@ const COMMANDS = Object.assign(Object.create(null), runtime, dom, input, accessi
 // For agent.js, which adds its own.
 host.commands = COMMANDS; host.Refused = Refused;
 host.setHook("command", (method, json, ticket) => {
-  const run = COMMANDS[method]; if (run === undefined) return null;
+  const run = COMMANDS[method]; if (run === undefined) { world = undefined; return null; }
   try { const p = JSON.parse(json); if (method.startsWith("Input.") && passOn(method, p)) return '{"result":{}}'; const r = run(p, ticket); return r === undefined ? "" : JSON.stringify({ result: r }); }
   catch (e) { if (e instanceof Refused) return JSON.stringify({ error: { code: e.code, message: e.message } }); return JSON.stringify({ error: { code: -32000, message: String(e?.message ?? e) } }); }
+  finally { world = undefined; }
 });
-host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); });
+/** The next command is for a frame. */
+host.setHook("inFrame", (n) => { const f = host.shownFrame(n); world = f === undefined ? undefined : host.worldIn(f.document); });
+host.setHook("goFrame", (n, url) => { const f = host.shownFrame(n); if (f !== undefined) host.goFrame(f, url); });
+
+// Frames that are a part of the page. A debugger may have scripts and functions of its own in each of them.
+let firsts = []; const bound = new Set();
+host.setHook("firsts", (json) => { firsts = JSON.parse(json); });
+host.onBinding = (name) => { bound.add(name); };
+host.onWorld = (g) => {
+  const f = host.frameBehind(g); for (const name of bound) host.bind(name, g, f.number);
+  for (const text of firsts) try { host.load(text, "", g); } catch (e) { host.reportIn(g, e); }
+};
+host.onFrame = (f, what) => {
+  const { frame } = host.infoOf(host.ownerOf(f.element));
+  ask("frameSeen", { what, window: f.number, parent: frame?.number ?? 0, url: f.url, name: attr(f.element, "name") || (attr(f.element, "id") ?? "") });
+  if (what === "here" && (firsts.length > 0 || bound.size > 0)) host.worldIn(f.document);
+};
+host.setHook("debug", (json) => { Object.assign(setup, JSON.parse(json)); host.showFrames(); });
 /** Finds the file input a debugger names, so that Blood can hand files to it. */
 host.setHook("fileInput", (json) => { try { const n = nodeOf(JSON.parse(json)); return isHtml(n, "input") && n.type === "file" ? n : null; } catch { return null; } });
 host.onUncaught = (error) => { ask("exception", failure(error, { preview: true })); };

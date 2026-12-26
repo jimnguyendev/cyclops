@@ -1,6 +1,15 @@
 /// The way from a page to its picture.
 namespace cyclops.js
 
+/// Paints a part of the page in a frame.
+pub fn Vm.paint_frame(mut vm: Vm, tree: u64, mut fonts: cyclops.paint.Fonts, area: cyclops.layout.Rect, scale: f64, ground: cyclops.css.Color) -> cyclops.paint.Canvas needs { std.sys.Fs } {
+    let i = vm.layout_for(tree, true) ?? 0
+    vm.trade_layout(i)
+    let canvas = vm.paint(mut fonts, area, scale, ground)
+    vm.trade_layout(i)
+    canvas
+}
+
 /// Paints a part of the page as the last layout has it.
 pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout.Rect, scale: f64, ground: cyclops.css.Color) -> cyclops.paint.Canvas needs { std.sys.Fs } {
     vm.layout.load_fonts(vm.document, mut fonts)

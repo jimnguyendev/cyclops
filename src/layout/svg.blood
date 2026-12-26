@@ -111,7 +111,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
             l.paint_group(doc, mut s, node, pen, depth + 1)
         },
         "use" => {
-            let found = target_of(doc, node)
+            let found = l.target_of(doc, node)
             if found != NIL && depth < 20 {
                 s.m = s.m.after(cyclops.paint.moved(l.number_of(doc, node, "x", pen.em), l.number_of(doc, node, "y", pen.em)))
                 if doc.nodes[found].name is "symbol" | "svg" {
@@ -144,7 +144,7 @@ fn Layout.paint_shape(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
 /// shape itself would cover the page like a dark sheet.
 fn Layout.is_noise(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> bool {
     let url = url_of(l.trait_of(doc, node, "filter")) ?? return false
-    let filter = find_id(doc, url[(url.find("#") ?? return false) + 1..url.len()].clone())
+    let filter = find_id(doc, l.styles.tree, url[(url.find("#") ?? return false) + 1..url.len()].clone())
     if filter == NIL { return false }
     let steps = [c for c in doc.children(filter) if doc.is_element(c)]
     if steps.is_empty() || doc.nodes[steps[0]].name != "feTurbulence" { return false }
@@ -162,9 +162,9 @@ fn Layout.outer_box(l: Layout, doc: cyclops.dom.Document, node: u64) -> str {
 }
 
 /// What a `use` shows.
-fn target_of(doc: cyclops.dom.Document, node: u64) -> u64 {
+fn Layout.target_of(l: Layout, doc: cyclops.dom.Document, node: u64) -> u64 {
     let target = (doc.attr(node, "href") ?? doc.attr(node, "xlink:href") ?? "").clone()
-    if target.starts_with("#") { find_id(doc, target[1..target.len()].clone()) } else { NIL }
+    if target.starts_with("#") { find_id(doc, l.styles.tree, target[1..target.len()].clone()) } else { NIL }
 }
 
 /// The size on the page of the drawing that `node` is in.
@@ -176,8 +176,8 @@ fn Layout.drawing_size(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> (
     l.content_size(doc, at)
 }
 
-fn find_id(doc: cyclops.dom.Document, id: str) -> u64 {
-    for at in doc.descendants(cyclops.dom.ROOT) { if doc.is_element(at) && doc.attr(at, "id") is .Some(own) && own == id { return at } }
+fn find_id(doc: cyclops.dom.Document, tree: u64, id: str) -> u64 {
+    for at in doc.descendants(tree) { if doc.is_element(at) && doc.attr(at, "id") is .Some(own) && own == id { return at } }
     NIL
 }
 
@@ -247,7 +247,7 @@ fn Layout.ink_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, text: s
     if text is "none" | "transparent" { return .None }
     if url_of(cyclops.css.split(text, ' ')[0]) is .Some(url) {
         let hash = url.find("#") ?? return .None
-        let node = find_id(doc, url[hash + 1..url.len()].clone())
+        let node = find_id(doc, l.styles.tree, url[hash + 1..url.len()].clone())
         if node == NIL { return .None }
         return l.shade_of(doc, mut s, node, p, strength, pen)
     }
@@ -267,7 +267,7 @@ fn Layout.shade_of(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node:
         if has_stops { break }
         let next = doc.attr(holder, "href") ?? doc.attr(holder, "xlink:href") ?? break
         if !next.starts_with("#") { break }
-        let found = find_id(doc, next[1..next.len()].clone())
+        let found = find_id(doc, l.styles.tree, next[1..next.len()].clone())
         if found == NIL { break }
         holder = found
     }

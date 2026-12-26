@@ -415,7 +415,7 @@ fn Styles.root_em(mut s: Styles, doc: cyclops.dom.Document) -> f64 {
     if s.root_size_at == now { return s.root_size }
     s.root_size_at = now
     s.root_size = 16.0
-    let root = doc.first_by_tag("html") ?? return 16.0
+    let root = doc.page_of(s.tree) ?? return 16.0
     let v = s.specified(doc, root, P_FONT_SIZE)
     s.root_size = match s.words.length(v) { .Of(n, unit) => match unit { .Px => n, .Percent => n * 0.16, _ => 16.0 }, _ => 16.0 }
     s.root_size

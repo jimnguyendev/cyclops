@@ -7,7 +7,7 @@ namespace cyclops.layout
 /// The elements at a point of the page, the topmost first.
 pub fn Layout.hit(mut l: Layout, doc: cyclops.dom.Document, x: f64, y: f64) -> Vec<u64> {
     let found: Vec<u64> = []
-    if doc.first_by_tag("html") is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
+    if doc.page_of(l.styles.tree) is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.hit_whole(doc, root, (x, y), mut found, 0)
         for node in l.on_top(doc) {
             // Behind a modal dialog nothing can be reached: a click there is one on the dialog.
