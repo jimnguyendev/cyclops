@@ -262,7 +262,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
+    Create, Insert, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
@@ -271,7 +271,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
         ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("detach", .Detach), ("inner", .Inner)
         ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("hasBase", .HasBase)
-        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
+        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("openReader", .OpenReader), ("writeLater", .WriteLater), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
 
@@ -343,9 +343,26 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
         // Three nodes at a time, see `Reader.hand_over`.
         .ReadOn => {
             let r = vm.reader.take() ?? return vm.node_list([])
-            let parts = r.read_on(mut vm.document)
+            let parts = r.read_on(mut vm.document, mut vm.told)
             vm.reader = .Some(move r)
             return vm.node_list(parts)
+        },
+        // From now on the page is what scripts write.
+        .OpenReader => {
+            vm.reader = .Some(cyclops.html.Reader.of_writing())
+            vm.told = []
+            vm.source = ""
+            return .Undefined
+        },
+        // text, is it for a script that waits?
+        .WriteLater => {
+            let text = vm.to_utf8(a)?
+            if vm.reader.take() is .Some(r) {
+                let reader = move r
+                if vm.truthy(b) { reader.write_later(text) } else { reader.append(text) }
+                vm.reader = .Some(move reader)
+            }
+            return .Undefined
         },
         .ParsePage => {
             let source = vm.to_utf8(a)?

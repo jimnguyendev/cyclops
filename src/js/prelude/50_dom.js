@@ -653,7 +653,7 @@ class Document extends Node {
   get implementation() { return infoOf(this).implementation ??= (() => { const i = host.create(DOMImplementation.prototype); OWNER.set(i, this); return i; })(); }
   get styleSheets() { return host.styleSheets(this); } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
-  write(...parts) { host.write(this, parts.join("")); } writeln(...parts) { host.write(this, parts.join("") + "\n"); }
+  write(...parts) { host.write(this, parts.map(String).join("")); } writeln(...parts) { host.write(this, parts.map(String).join("") + "\n"); }
   open() { host.openDocument(this); return this; } close() { host.closeDocument(this); }
   elementFromPoint(x, y) { return host.elementsAt(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return host.elementsAt(this, x, y); }
   createRange() { return host.rangeIn(this); } getSelection() { return host.selectionOf(this); } createTreeWalker(root, what, filter) { return host.walker(root, what, filter); } createNodeIterator(root, what, filter) { return host.nodeIterator(root, what, filter); }

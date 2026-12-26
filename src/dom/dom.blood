@@ -673,7 +673,7 @@ fn enter(doc: Document, id: u64, mut out: str) {
         },
         .Text => {
             let parent = doc.nodes[id].parent
-            let raw = parent != NIL && (doc.nodes[parent].name is "script" | "style" | "noscript" | "xmp" | "iframe")
+            let raw = parent != NIL && doc.nodes[parent].space == Space.Html && (doc.nodes[parent].name is "script" | "style" | "noscript" | "xmp" | "iframe")
             if raw { out.push(doc.nodes[id].text) } else { escape(doc.nodes[id].text, false, mut out) }
         },
         .Element => {

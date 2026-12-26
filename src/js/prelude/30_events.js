@@ -126,6 +126,8 @@ carrier("CommandEvent", Event, { command: "", source: null });
 
 const LISTENERS = host.weakKey();
 const listenersOf = (target) => { let list = host.weakGet(target, LISTENERS); if (list === undefined) host.weakSet(target, LISTENERS, list = []); return list; };
+/** Nobody listens to `target` any more. */
+host.hush = (target) => { for (const l of host.weakGet(target, LISTENERS) ?? []) l.removed = true; host.weakDelete(target, LISTENERS); host.weakDelete(target, HANDLERS); };
 /** Whether somebody listens to that right at `target`. */
 host.hears = (target, type) => host.weakGet(target, LISTENERS)?.some((l) => l.type === type) ?? false;
 const MOTIONS = /^(transition|animation)(run|start|end|cancel|iteration)$/;

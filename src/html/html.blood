@@ -134,7 +134,7 @@ fn Builder.run_lines(mut b: Builder, source: str, mut doc: cyclops.dom.Document)
         b.z.in_foreign = b.adjusted() is .Some(at) && at.space != cyclops.dom.Space.Html
         let (at, reading) = (b.z.at, b.z.reading)
         let token = b.z.next(source)
-        if b.is_open && (if token.kind is .Start | .End { b.z.breaks_off(source, token) } else { b.z.at >= source.len() && !(b.takes_text && b.ends(token, source[at..source.len()])) }) {
+        if b.is_open && (if token.kind is .Start | .End { b.z.breaks_off(source, token) } else { b.z.at >= source.len() && !(b.takes_text && reading == Reading.Markup && b.ends(token, source[at..source.len()])) }) {
             b.z.at = at
             b.z.reading = reading
             return
@@ -465,7 +465,7 @@ fn same_attrs(doc: cyclops.dom.Document, a: u64, b: u64) -> bool {
 /// Whether `token`, the last of the source, is more than the beginning of something else.
 fn Builder.ends(b: Builder, token: Token, text: str) -> bool {
     match token.kind {
-        .Text => !text.contains("<"),
+        .Text => !text.contains("<") && !is_cut(text),
         .Comment => text.ends_with("-->"),
         _ => false,
     }
