@@ -246,11 +246,17 @@ fn find_word(parts: Vec<str>, one: str, other: str, otherwise: str) -> str {
 }
 
 /// `font: italic bold 12px/1.5 Arial, sans-serif`. The size is the first length.
-fn font_piece(name: str, plain: str, parts: Vec<str>) -> str {
+fn font_piece(name: str, plain: str, given: Vec<str>) -> str {
+    // `12px / 1.5` is one thing, with spaces or without.
+    let parts: Vec<str> = []
+    for p in given {
+        let last = parts.len()
+        if last > 0 && (p.starts_with("/") || parts[last - 1].ends_with("/")) { parts[last - 1] = "${parts[last - 1]}${p}" } else { parts.push(p.clone()) }
+    }
     for i in 0..parts.len() {
         let cut = parts[i].find("/") ?? parts[i].len()
         let first = parts[i][0..cut].clone()
-        let is_size = ((read_length(first) is .Of(_, _)) && (read_number(first) is .None)) || (first is "small" | "medium" | "large" | "x-small" | "x-large" | "xx-small" | "xx-large" | "smaller" | "larger") || first.starts_with("calc(") || first.starts_with("clamp(")
+        let is_size = ((read_length(first) is .Of(_, _)) && (read_number(first) is .None)) || (first is "small" | "medium" | "large" | "x-small" | "x-large" | "xx-small" | "xx-large" | "smaller" | "larger") || first.starts_with("calc(") || first.starts_with("clamp(") || first.starts_with("min(") || first.starts_with("max(")
         if !is_size { continue }
         match name {
             "font-size" => return first,

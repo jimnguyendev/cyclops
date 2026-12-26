@@ -85,6 +85,12 @@ struct Look {
     line_height: f64
     /// The size it has without any content, as images and fields do.
     natural: Option<(f64, f64)>
+    /// A drawing that says nothing but its shape: it is as wide as there is room.
+    is_fluid: bool
+    /// A picture, a frame and the like, which keep their size where a field takes what it gets.
+    is_picture: bool
+    /// Has a size from the start, as if a style sheet had said it.
+    is_stiff: bool
     /// Width by height, or `UNKNOWN`.
     ratio: f64
     /// How high the content is at least. Known only while a box is laid out.
@@ -162,7 +168,16 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let display = s.specified(doc, node, P_DISPLAY)
     if space != cyclops.dom.Space.Html { display = if doc.nodes[node].name == "svg" && display == V_BLOCK { V_BLOCK } else if doc.nodes[node].name == "svg" && display != V_NONE { V_INLINE_BLOCK } else if display == V_NONE { V_NONE } else { V_INLINE } }
     let shown = s.words.text(display)
-    let natural = s.natural(doc, node, type)
+    let tag = doc.nodes[node].name.clone()
+    let line = s.specified(doc, node, P_LINE_HEIGHT)
+    let line_height = if line == V_NORMAL { normal_line(type) } else {
+        match s.words.length(line) {
+            .Of(n, unit) if unit is .Px && number_end(s.words.texts[line.to_u64()], 0) == s.words.texts[line.to_u64()].len() => n * size,
+            _ => either(s.pixels(doc, line, size, size), normal_line(type)),
+        }
+    }
+    let natural = s.natural(doc, node, type, line_height)
+    let is_stiff = tag is "progress" | "meter" || (tag == "input" && field_kind(doc, node, tag) == Field.Color)
     let outer: Outer = match shown {
         "none" => .None,
         "contents" => .Contents,
@@ -196,19 +211,12 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let own_align = s.specified(doc, node, P_ALIGN_SELF)
     let white_space = s.specified(doc, node, P_WHITE_SPACE)
     let white = s.words.text(white_space)
-    let line = s.specified(doc, node, P_LINE_HEIGHT)
-    let line_height = if line == V_NORMAL { normal_line(type) } else {
-        match s.words.length(line) {
-            .Of(n, unit) if unit is .Px && number_end(s.words.texts[line.to_u64()], 0) == s.words.texts[line.to_u64()].len() => n * size,
-            _ => either(s.pixels(doc, line, size, size), normal_line(type)),
-        }
-    }
     let breaking = s.specified(doc, node, P_WORD_BREAK)
     let wrapping = s.specified(doc, node, P_OVERFLOW_WRAP)
     let breaks: Breaks = if breaking == V_BREAK_ALL { .All } else if breaking != V_NORMAL && s.is_word(breaking, "break-word") || (wrapping != V_NORMAL && (s.is_word(wrapping, "break-word") || s.is_word(wrapping, "anywhere"))) { .Long } else { .Words }
     let given_ratio = s.specified(doc, node, P_ASPECT_RATIO)
     let ratio = if given_ratio == V_AUTO { UNKNOWN } else { read_ratio(s.words.texts[given_ratio.to_u64()]) }
-    if !is_known(ratio) && natural is .Some(own) && (space == cyclops.dom.Space.Svg || (doc.nodes[node].name is "img" | "canvas" | "video")) && own.0 > 0.0 && own.1 > 0.0 { ratio = own.0 / own.1 }
+    if !is_known(ratio) && natural is .Some(own) && ((space == cyclops.dom.Space.Svg && (doc.has_attr(node, "viewBox") || (s.has_length(doc, node, "width") && s.has_length(doc, node, "height")))) || (tag is "img" | "canvas") || (tag == "video" && doc.has_attr(node, "width") && doc.has_attr(node, "height"))) && own.0 > 0.0 && own.1 > 0.0 { ratio = own.0 / own.1 }
     let text_align = s.words.text(s.specified(doc, node, P_TEXT_ALIGN))
     let overflow = s.specified(doc, node, P_OVERFLOW_Y)
     Look {
@@ -234,9 +242,12 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         text_align: if text_align.contains("center") { .Center } else if text_align is "right" | "end" | "-webkit-right" { .End } else { .Start }
         centers: match text_align { "-webkit-center" => .Some(.Center), "-webkit-right" => .Some(.End), _ => .None }, indent: s.specified(doc, node, P_TEXT_INDENT), breaks, lines
         white_space, keeps_space: white is "pre" | "pre-wrap" | "pre-line" | "break-spaces", never_wraps: white is "nowrap" | "pre", line_height
-        natural, ratio, floor: UNKNOWN, ceiling: UNKNOWN
+        natural, is_fluid: space == cyclops.dom.Space.Svg && natural.is_some() && is_known(ratio) && doc.has_attr(node, "viewBox") && !s.has_length(doc, node, "width") && !s.has_length(doc, node, "height")
+        is_picture: natural.is_some() && !is_field(tag) && !is_stiff, is_stiff, ratio, floor: UNKNOWN, ceiling: UNKNOWN
     }
 }
+
+fn Styles.has_length(s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> bool { !(doc.attr(node, name) ?? "").ends_with("%") && is_known(s.attr_number(doc, node, name, UNKNOWN)) }
 
 fn Styles.attr_number(s: Styles, doc: cyclops.dom.Document, node: u64, name: str, otherwise: f64) -> f64 {
     let text = doc.attr(node, name) ?? return otherwise
@@ -247,14 +258,13 @@ fn Styles.attr_number(s: Styles, doc: cyclops.dom.Document, node: u64, name: str
 }
 
 /// The sizes that some elements have without any content.
-fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Type) -> Option<(f64, f64)> {
+fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Type, line: f64) -> Option<(f64, f64)> {
     let size = type.size
     let n = doc.nodes[node].name
     if doc.nodes[node].space != cyclops.dom.Space.Html {
         if n != "svg" { return .None }
         return .Some(s.svg_size(doc, node))
     }
-    let line = normal_line(type)
     .Some(match n {
         "input" => {
             let value = doc.state(node, .Value) ?? doc.attr(node, "value") ?? ""
@@ -272,7 +282,7 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
                 _ => (rounded(size * 0.5) * s.attr_number(doc, node, "size", 20.0) + rounded(size * 0.385), line),
             }
         },
-        "textarea" => (s.attr_number(doc, node, "cols", 20.0) * size * 0.6 + 16.0, s.attr_number(doc, node, "rows", 2.0) * line),
+        "textarea" => (std.f64.ceil(s.attr_number(doc, node, "cols", 20.0) * letter_width(mut s.fonts, 120, type)) + 15.0, s.attr_number(doc, node, "rows", 2.0) * line),
         "select" => {
             let most: f64 = 0.0
             for at in doc.descendants(node) {
@@ -281,6 +291,7 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
                 if label.is_empty() { label = collapsed(doc.text_content(at)).trim().clone() }
                 most = std.f64.max(most, s.text_width(label, type))
             }
+            let line = normal_line(type)
             let rows = s.attr_number(doc, node, "size", if doc.has_attr(node, "multiple") { 4.0 } else { 1.0 })
             if rows > 1.0 { (most + 4.0, rows * (line + 2.0)) } else { (std.f64.ceil(most) + 20.0, line + 2.0) }
         },

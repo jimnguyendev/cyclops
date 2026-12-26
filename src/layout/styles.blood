@@ -260,6 +260,53 @@ pub fn Styles.set_own(mut s: Styles, text: str, names: Vec<str>, values: Vec<str
     s.own_blocks[id.to_u64()] = block
 }
 
+/// Reads the style sheets and `style` attributes of an image file, where no script does it.
+fn Styles.read_alone(mut s: Styles, doc: cyclops.dom.Document) {
+    let index = s.start_index(cyclops.dom.ROOT)
+    let bodies: Vec<str> = []
+    let elements = [node for node in doc.descendants(cyclops.dom.ROOT) if doc.is_element(node)]
+    for node in elements {
+        if doc.nodes[node].name != "style" { continue }
+        for rule in cyclops.css.rules(doc.text_content(node)) {
+            if rule.is_statement || rule.head.starts_with("@") { continue }
+            let _ = s.add_rule(index, bodies.len().to_u32(), 0, rule.head)
+            bodies.push(rule.body.clone())
+        }
+    }
+    for node in elements { let _ = s.declared(doc, node, P_COLOR) }
+    for need in s.take_needs() {
+        match need {
+            .Rule(n) => {
+                let (names, values, important) = declarations(bodies[n.to_u64()])
+                s.set_rule(n, names, values, important)
+            },
+            .Own(text) => {
+                let (names, values, important) = declarations(text)
+                s.set_own(text, names, values, important)
+            },
+        }
+    }
+}
+
+/// `fill: red; stroke: blue !important` as names, values and marks. Shorthands stay whole.
+fn declarations(text: str) -> (Vec<str>, Vec<str>, Vec<bool>) {
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    let important: Vec<bool> = []
+    for part in cyclops.css.split(text, ';') {
+        let colon = part.find(":") ?? continue
+        let value = part[colon + 1..part.len()].trim().clone()
+        let mark = value.find("!") ?? value.len()
+        let is_important = mark < value.len() && cyclops.html.lower(value[mark + 1..value.len()].trim()) == "important"
+        if is_important { value = value[0..mark].trim().clone() }
+        if colon == 0 || value.is_empty() { continue }
+        names.push(cyclops.html.lower(part[0..colon].trim()))
+        values.push(value)
+        important.push(is_important)
+    }
+    (names, values, important)
+}
+
 fn Styles.block(mut s: Styles, names: Vec<str>, values: Vec<str>, important: Vec<bool>) -> Block {
     s.supplies += 1
     let out: Vec<Declaration> = []
@@ -497,6 +544,7 @@ fn apply(block: Vec<Declaration>, mut values: Map<u32, u32>, mut important: std.
         if d.important { important.insert(d.name) } else if important.len() > 0 && important.contains(d.name) { continue }
         // The shorthand resets what came before in parts.
         if d.name == P_ANIMATION { for part in ANIMATION_PARTS { let _ = values.remove(part) } }
+        if d.name == V_MASK { for part in MASK_PARTS { let _ = values.remove(part) } }
         values.insert(d.name, d.value)
     }
 }

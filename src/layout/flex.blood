@@ -142,7 +142,9 @@ fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
     let cross = either(l.len(doc, if is_column { look.column_gap } else { look.row_gap }, room, look.size), 0.0)
     let items = l.flex_items(doc, look, nodes)
     if is_column { return l.column(doc, look, items, x, y, room, height, gap, holder) }
-    for i in 0..items.len() { l.start_row(doc, mut items[i], room) }
+    // In a single line as high as the box, a picture that stretches knows its height before its width.
+    let known = if look.wraps { UNKNOWN } else { height }
+    for i in 0..items.len() { l.start_row(doc, mut items[i], room, if items[i].align == Align.Stretch && !items[i].auto_top && !items[i].auto_bottom { known } else { UNKNOWN }) }
     let lines: Vec<(u64, u64)> = []
     let from: u64 = 0
     let used: f64 = 0.0
@@ -198,8 +200,8 @@ fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
     std.f64.max(0.0, top - y - cross - between)
 }
 
-/// Where an item of a row starts from.
-fn Layout.start_row(mut l: Layout, doc: cyclops.dom.Document, mut item: FlexItem, room: f64) {
+/// Where an item of a row starts from. `tall` is the height it stretches to, if that is known.
+fn Layout.start_row(mut l: Layout, doc: cyclops.dom.Document, mut item: FlexItem, room: f64, tall: f64) {
     let w = l.item_wants(doc, item.node, 0)
     item.base = w.most
     item.least = w.least
@@ -213,11 +215,19 @@ fn Layout.start_row(mut l: Layout, doc: cyclops.dom.Document, mut item: FlexItem
     let basis = if its.basis == V_AUTO { width } else { l.outer(doc, its, its.basis, room, extra) }
     let most = l.outer(doc, its, its.max_width, room, extra)
     let least = l.outer(doc, its, its.min_width, room, extra)
-    if is_known(basis) { item.base = basis + item.margins } else if its.natural.is_some() { item.base = l.natural_size(doc, its, UNKNOWN, UNKNOWN).0 + extra + item.margins }
+    let own: f64 = 0.0
+    if its.natural.is_some() {
+        let extra_y = padding.top + padding.bottom + its.border.top + its.border.bottom
+        let side = if its.height != V_AUTO || !is_known(tall) { UNKNOWN } else { std.f64.max(0.0, l.within(doc, its, tall - either(margin.top, 0.0) - either(margin.bottom, 0.0)) - extra_y) }
+        own = l.natural_size(doc, its, UNKNOWN, side).0
+        if its.is_fluid && own == 0.0 { own = room - extra - item.margins }
+        if its.height == V_AUTO && !is_known(side) { own = l.in_shape(doc, its, own, room, UNKNOWN, (extra, extra_y)) }
+    }
+    if is_known(basis) { item.base = basis + item.margins } else if its.natural.is_some() { item.base = own + extra + item.margins }
     if is_known(most) { item.most = most + item.margins }
     if its.min_width != V_AUTO && is_known(least) { item.least = least + item.margins } else if its.clips { item.least = extra + item.margins } else {
         // As narrow as the content allows, or as the item says itself.
-        let content = if its.natural.is_some() { l.natural_size(doc, its, UNKNOWN, UNKNOWN).0 + extra } else { l.wants(doc, item.node, 0).least + extra }
+        let content = if its.natural.is_some() { (if its.is_fluid { 0.0 } else { own }) + extra } else { l.wants(doc, item.node, 0).least + extra }
         if is_known(width) { content = std.f64.min(content, width) }
         if is_known(most) { content = std.f64.min(content, most) }
         item.least = content + item.margins
@@ -316,10 +326,19 @@ fn Layout.across(mut l: Layout, doc: cyclops.dom.Document, item: FlexItem, size:
         .Stretch => {
             if !item.is_element { return (0.0, UNKNOWN) }
             let its = l.look(doc, item.node)
-            if its.height != V_AUTO || its.natural.is_some() { return (0.0, UNKNOWN) }
+            if its.height != V_AUTO || its.is_stiff { return (0.0, UNKNOWN) }
             (0.0, l.within(doc, its, std.f64.max(0.0, tall - size.margin.top - size.margin.bottom)))
         },
     }
+}
+
+/// The width that a field or a picture takes when it stretches. Others do so by themselves.
+fn Layout.stretched(mut l: Layout, doc: cyclops.dom.Document, node: u64, room: f64) -> f64 {
+    if !doc.is_element(node) { return UNKNOWN }
+    let its = l.look(doc, node)
+    if its.natural.is_none() || its.is_stiff || its.width != V_AUTO { return UNKNOWN }
+    let margin = l.edges(doc, its.margin, room, its.size)
+    std.f64.max(0.0, room - margin.left - margin.right)
 }
 
 /// A height within `min-height` and `max-height` in pixels.
@@ -339,7 +358,8 @@ fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, move item
     for i in 0..items.len() {
         let item = items[i]
         let shrinks = item.align != Align.Stretch || item.auto_left || item.auto_right
-        let g = l.gauge(doc, item.node, x, y, room, holder, shrinks, (UNKNOWN, UNKNOWN))
+        let wide = if shrinks { UNKNOWN } else { l.stretched(doc, item.node, room) }
+        let g = l.gauge(doc, item.node, x, y, room, holder, shrinks, (wide, UNKNOWN))
         items[i].base = g.size.height
         items[i].least = g.size.height
         items[i].width = g.size.width
@@ -382,11 +402,12 @@ fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, move item
         let item = items[i]
         if item.auto_top { at += auto }
         let shrinks = item.align != Align.Stretch || item.auto_left || item.auto_right
-        let g = l.gauge(doc, item.node, x, at, room, holder, shrinks, (UNKNOWN, UNKNOWN))
+        let wide = if shrinks { UNKNOWN } else { l.stretched(doc, item.node, room) }
+        let g = l.gauge(doc, item.node, x, at, room, holder, shrinks, (wide, UNKNOWN))
         let left = room - g.size.width
         let dx = if item.auto_left || item.auto_right { if !item.auto_left { 0.0 } else if item.auto_right { left / 2.0 } else { left } } else { match item.align { .Center => left / 2.0, .End => left, _ => 0.0 } }
         let given = if item.is_element && std.f64.abs(sizes[i] - g.size.height) > 0.01 { std.f64.max(0.0, sizes[i] - item.margins) } else { UNKNOWN }
-        let _ = l.place(doc, item.node, x + dx, at, room, holder, shrinks, (UNKNOWN, given))
+        let _ = l.place(doc, item.node, x + dx, at, room, holder, shrinks, (wide, given))
         at += sizes[i] + gap + between
         if item.auto_bottom { at += auto }
     }

@@ -8,7 +8,7 @@ namespace cyclops.layout
 fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     if doc.nodes[node].attrs.is_empty() && !(doc.nodes[node].name is "td" | "th") { return NONE }
     if doc.nodes[node].space == cyclops.dom.Space.Svg {
-        // What a drawing says about its text.
+        // What a drawing says about its text, and the part of the room it takes.
         return match name {
             P_FONT_SIZE => {
                 let text = (doc.attr(node, "font-size") ?? return NONE).trim().clone()
@@ -18,6 +18,8 @@ fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -
             P_FONT_WEIGHT => s.words.id(doc.attr(node, "font-weight") ?? return NONE),
             P_FONT_STYLE => s.words.id(doc.attr(node, "font-style") ?? return NONE),
             P_LETTER_SPACING => s.words.id(doc.attr(node, "letter-spacing") ?? return NONE),
+            P_WIDTH => if is_share(doc, node, "width") { s.size_hint(doc, node, "width") } else { NONE },
+            P_HEIGHT => if is_share(doc, node, "height") { s.size_hint(doc, node, "height") } else { NONE },
             _ => NONE,
         }
     }
@@ -26,8 +28,8 @@ fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -
     let is_cell = n is "td" | "th"
     let is_part = is_cell || (n is "table" | "tr" | "tbody" | "thead" | "tfoot")
     match name {
-        P_WIDTH => if is_cell || (n is "table" | "col" | "colgroup" | "hr" | "img" | "iframe" | "video" | "canvas" | "object" | "embed") { s.size_hint(doc, node, "width") } else { NONE },
-        P_HEIGHT => if is_part || (n is "img" | "iframe" | "video" | "canvas" | "object" | "embed") { s.size_hint(doc, node, "height") } else { NONE },
+        P_WIDTH => if is_cell || (n is "table" | "col" | "colgroup" | "hr" | "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "width") } else { NONE },
+        P_HEIGHT => if is_part || (n is "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "height") } else { NONE },
         P_BACKGROUND_COLOR => if is_part || n == "body" { s.color_hint(doc, node, "bgcolor") } else { NONE },
         P_COLOR => if n == "font" { s.color_hint(doc, node, "color") } else if n == "body" { s.color_hint(doc, node, "text") } else { NONE },
         P_FONT_SIZE => if n == "font" { font_hint(doc.attr(node, "size") ?? "") } else { NONE },
@@ -132,3 +134,6 @@ fn font_hint(text: str) -> u32 {
     let step = if plain.starts_with("+") || plain.starts_with("-") { n + 3.0 } else { n }
     if step <= 1.0 { V_10PX } else if step < 3.0 { V_13PX } else if step < 4.0 { V_16PX } else if step < 5.0 { V_18PX } else if step < 6.0 { V_24PX } else if step < 7.0 { V_32PX } else { V_48PX }
 }
+
+/// Whether a drawing says how much of the box around it it takes.
+fn is_share(doc: cyclops.dom.Document, node: u64, name: str) -> bool { doc.nodes[node].name == "svg" && (doc.attr(node, name) ?? "").ends_with("%") }

@@ -1,8 +1,9 @@
 /// Pictures and gradients as backgrounds, and the pictures of the page.
 namespace cyclops.layout
 
-/// A picture that was loaded, and the size it is meant to have.
-pub struct Photo { pub picture: cyclops.paint.Picture, pub size: (f64, f64) }
+/// A picture that was loaded, and the size it is meant to have. A drawing may have none: then `room` says
+/// how much of the box it takes when it lies behind one.
+pub struct Photo { pub picture: cyclops.paint.Picture, pub size: (f64, f64), pub room: str = "" }
 
 /// How many pixels are kept for the next time.
 const KEPT_PIXELS: u64 = 8_000_000
@@ -74,6 +75,7 @@ fn read_drawing(d: Vec<u8>) -> Option<Photo> {
     let doc = cyclops.html.parse("<!doctype html><body style=\"margin:0\">${text[start..text.len()]}")
     let root = doc.first_by_tag("svg")?
     let l = Layout.new()
+    l.styles.read_alone(doc)
     let (width, height) = l.styles.svg_size(doc, root)
     if width <= 0.0 || height <= 0.0 { return .None }
     l.styles.view = (width, height)
@@ -83,7 +85,7 @@ fn read_drawing(d: Vec<u8>) -> Option<Photo> {
         fonts: cyclops.paint.Fonts.new(), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
     l.paint_drawing(doc, mut s, root, Rect { x: 0.0, y: 0.0, width, height })
-    .Some(Photo { picture: cyclops.paint.Picture { width: s.canvas.width, height: s.canvas.height, pixels: s.canvas.pixels.clone() }, size: (width, height) })
+    .Some(Photo { picture: cyclops.paint.Picture { width: s.canvas.width, height: s.canvas.height, pixels: s.canvas.pixels.clone() }, size: (width, height), room: if l.styles.has_length(doc, root, "width") || l.styles.has_length(doc, root, "height") { "" } else if numbers_in(doc.attr(root, "viewBox") ?? "").len() == 4 { "contain" } else { "100% 100%" } })
 }
 
 /// The layers of `background-image`. The shorthand leaves only spaces between them.
@@ -135,15 +137,14 @@ struct Pictures { all: Vec<str>, rest: str, sizes: str, places: str, repeats: st
 
 fn Layout.masks(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> Option<Pictures> {
     let one = l.styles.specified(doc, node, V_MASK_IMAGE)
-    let text = l.styles.words.text(if one == V_NONE || one == V_INITIAL { l.styles.specified(doc, node, V_MASK) } else { one })
+    let short = l.styles.words.text(l.styles.specified(doc, node, V_MASK))
+    let text = if one == V_NONE || one == V_INITIAL { short.clone() } else { l.styles.words.text(one) }
     if text is "" | "none" | "initial" || !text.contains("(") { return .None }
     let all: Vec<str> = []
+    for layer in cyclops.css.split(text, ',') { for word in cyclops.css.split(layer, ' ') { if is_picture(word) { all.push(word.clone()) } } }
+    // `mask: none 50% / 20px no-repeat` says how a picture lies that `mask-image` names.
     let rest: Vec<str> = []
-    for layer in cyclops.css.split(text, ',') {
-        let words: Vec<str> = []
-        for word in cyclops.css.split(layer, ' ') { if is_picture(word) { all.push(word.clone()) } else { words.push(word.clone()) } }
-        rest.push(std.text.join(words, " "))
-    }
+    for layer in cyclops.css.split(short, ',') { rest.push(std.text.join([word.clone() for word in cyclops.css.split(layer, ' ') if !is_picture(word)], " ")) }
     .Some(Pictures { all, rest: std.text.join(rest, ","), sizes: l.word(doc, node, "mask-size"), places: l.word(doc, node, "mask-position"), repeats: l.word(doc, node, "mask-repeat") })
 }
 
@@ -178,6 +179,7 @@ fn Layout.paint_pictures(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
         if place.is_empty() { place = "0% 0%" }
         let repeat = if !(repeats is "" | "initial") { pick(repeats, i) } else if own.contains("no-repeat") { "no-repeat" } else if own.contains("repeat-x") { "repeat-x" } else if own.contains("repeat-y") { "repeat-y" } else { "repeat" }
         let natural: Option<(f64, f64)> = if url_of(all[i]) is .Some(url) { .Some(l.photo_size(url) ?? continue) } else { .None }
+        if size is "auto" | "auto auto" | "" { if url_of(all[i]) is .Some(url) { if l.photos.get_view(url) is .Some(photo) { if !photo.room.is_empty() { size = photo.room.clone() } } } }
         let (width, height) = l.tile(doc, size, natural, inner, look.size)
         if width < 0.5 || height < 0.5 { continue }
         let (x, y) = l.position(doc, place, inner.width - width, inner.height - height, look.size)

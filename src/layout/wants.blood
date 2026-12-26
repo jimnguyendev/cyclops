@@ -46,6 +46,11 @@ fn Layout.wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, depth: u64) ->
     if depth > DEEPEST { return Wants { least: 0.0, most: 0.0 } }
     if l.widths[e].0 == l.runs { return Wants { least: l.widths[e].1, most: l.widths[e].2 } }
     let look = l.look(doc, e)
+    // What asks how wide it is cannot be as wide as its content.
+    if l.styles.is_container(doc, e) {
+        l.widths[e] = (l.runs, 0.0, 0.0)
+        return Wants { least: 0.0, most: 0.0 }
+    }
     let w = match look.inner {
         .Table | .Row => l.table_wants(doc, e, look, depth),
         .Grid => l.grid_wants(doc, e, look, depth),
@@ -60,6 +65,15 @@ fn Layout.wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, depth: u64) ->
     w = Wants { least: snug(w.least), most: snug(std.f64.max(w.least, w.most)) }
     l.widths[e] = (l.runs, w.least, w.most)
     w
+}
+
+/// `container-type: inline-size` or `size`, also as the end of `container`.
+fn Styles.is_container(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
+    for name in [P_CONTAINER_TYPE, P_CONTAINER] {
+        let v = s.specified(doc, node, name)
+        if v != NONE && s.words.texts[v.to_u64()].contains("size") { return true }
+    }
+    false
 }
 
 fn Layout.rule(mut l: Layout, doc: cyclops.dom.Document, parent: u64, look: Look, mut r: Ruler, depth: u64) {
@@ -151,6 +165,7 @@ fn Layout.outer_wants(mut l: Layout, doc: cyclops.dom.Document, c: u64, its: Loo
     if !is_known(own) || its.inner == Inner.Table || its.display == V_TABLE_CELL {
         if its.natural is .Some(_) {
             let (width, _) = l.natural_size(doc, its, UNKNOWN, UNKNOWN)
+            if its.height == V_AUTO { width = l.in_shape(doc, its, width, UNKNOWN, UNKNOWN, (extra, padding.top + padding.bottom + its.border.top + its.border.bottom)) }
             // A picture that is half as wide as its box does not make the box wide.
             w = Wants { least: if l.is_part(its.width) || l.is_part(its.max_width) { extra } else { width + extra }, most: width + extra }
         } else {
@@ -183,6 +198,21 @@ fn Layout.item_wants(mut l: Layout, doc: cyclops.dom.Document, c: u64, depth: u6
     Wants { least: snug(r.least), most: snug(r.most) }
 }
 
+/// How wide a picture is that would like to be `width` wide, when both of its sides have limits
+/// and it keeps its shape. All without padding and border.
+fn Layout.in_shape(mut l: Layout, doc: cyclops.dom.Document, look: Look, width: f64, room: f64, known: f64, extra: (f64, f64)) -> f64 {
+    if !is_known(look.ratio) { return width }
+    let highest = l.outer(doc, look, look.max_height, known, extra.1) - extra.1
+    let lowest = l.outer(doc, look, look.min_height, known, extra.1) - extra.1
+    if !is_known(highest) && !is_known(lowest) { return width }
+    let most = l.outer(doc, look, look.max_width, room, extra.0) - extra.0
+    let least = l.outer(doc, look, look.min_width, room, extra.0) - extra.0
+    let now = std.f64.max(if is_known(most) { std.f64.min(width, most) } else { width }, either(least, 0.0))
+    if is_known(highest) && now / look.ratio > highest { return std.f64.max(highest * look.ratio, either(least, 0.0)) }
+    if is_known(lowest) && now / look.ratio < lowest { return if is_known(most) { std.f64.min(lowest * look.ratio, most) } else { lowest * look.ratio } }
+    now
+}
+
 /// The size of a picture or field, given one side of it or none. The other side follows.
 fn Layout.natural_size(mut l: Layout, doc: cyclops.dom.Document, look: Look, width: f64, height: f64) -> (f64, f64) {
     let own = look.natural ?? (0.0, 0.0)
@@ -190,7 +220,7 @@ fn Layout.natural_size(mut l: Layout, doc: cyclops.dom.Document, look: Look, wid
     let tall = if is_known(height) { height } else { l.len(doc, look.height, UNKNOWN, look.size) }
     if is_known(width) { return (width, if is_known(ratio) { width / ratio } else { own.1 }) }
     if is_known(tall) && is_known(ratio) { return (tall * ratio, tall) }
-    own
+    if look.is_fluid { (0.0, 0.0) } else { own }
 }
 
 /// Where the piece of text that starts at `from` ends: at the next place where a line may break.
