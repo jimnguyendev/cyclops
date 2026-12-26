@@ -77,7 +77,7 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  host.hasFrames = true; const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, cage: cageFor(e) };
+  host.hasFrames = true; const doc = host.newDocument("", "text/html", false, true); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, cage: cageFor(e) };
   const part = (name) => new window.URL(f.url)[name];
   f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
@@ -237,7 +237,7 @@ const jobFor = (d, s, isNow) => (next) => {
 host.runInFrame = (d, scripts) => { inLine(d, scripts.filter(runs).map((s) => jobFor(d, s, false))); };
 /** Runs the page in a frame from its start to its `load`. One that leaves for another page before has none, and then `tell` is not called. */
 const runPage = (f, isNow, tell, done) => {
-  const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.kindOf(s) === "module" || host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
+  const d = f.document, about = host.infoOf(d), scripts = host.query(d, "script", true, true).filter(runs), isLast = (s) => host.scripts.kindOf(s) === "module" || host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true, true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
   if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); isLoaded(f); return; }
   const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d && f.left !== d) what(); next(); };
   about.ready = "loading"; for (const e of inner) loadFrame(e);
@@ -250,8 +250,8 @@ host.frameClosed = (d) => { inLine(d, [(next) => { const { world, frame } = host
 /** What a file of some type looks like as a page. */
 const documentOf = (text, type = "text/html") => {
   type = type.split(";")[0].trim().toLowerCase(); let isBad = false;
-  if (type === "text/html" || type === "") return host.newDocument(text);
-  if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text) : d; }
+  if (type === "text/html" || type === "") return host.newDocument(text, "text/html", false, true);
+  if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text, "text/html", false, true) : d; }
   const d = host.newDocument("<!DOCTYPE html><pre></pre>"); d.body.firstChild.textContent = text; host.infoOf(d).type = type; return d;
 };
 const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);

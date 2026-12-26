@@ -81,7 +81,10 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
     let c = vm.arg(args, 2)
     let d = vm.arg(args, 3)
     match f {
-        .StartIndex => return .Number(vm.layout.styles.start_index(vm.need_node(a)?, vm.document.is_quirky).to_f64()),
+        .StartIndex => {
+            let root = vm.need_node(a)?
+            return .Number(vm.layout.styles.start_index(root, vm.document.is_quirky_at(root)).to_f64())
+        },
         // index, the condition around it, what stands behind `@container`
         .AddCondition => {
             let (index, outer) = (vm.to_number(a)?.to_u32(), if b is .Number(n) { n.to_u32() } else { cyclops.layout.NONE })
@@ -235,8 +238,10 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
     let node = vm.need_node(a)?
     match f {
         .SetShadow => {
-            let root = vm.need_node(b)?
-            vm.document.set_shadow(node, root)
+            if b is .Null { vm.document.drop_shadow(node) } else {
+                let root = vm.need_node(b)?
+                vm.document.set_shadow(node, root)
+            }
             .Undefined
         },
         // a field, what it shows, and a point on the page

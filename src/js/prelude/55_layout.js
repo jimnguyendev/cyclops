@@ -122,7 +122,7 @@ host.reveal = (e, block, inline, isLoose = false, inner = undefined) => {
 };
 /** Brings something into view that is not, into the middle. */
 host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > (windowAt(docOf(e)) ?? view).height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
-defineScroll("scrollWidth", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
+defineScroll("scrollWidth", (e) => isTop(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isTop(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
 defineScroll("clientTop", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "top")); defineScroll("clientLeft", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "left"));
 defineScroll("scrollTop", (e) => isTop(e) ? scrollOf(e).y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => isTop(e) ? scrollOf(e).x : host.scrolled.get(e)?.[0] ?? 0, 1);
 defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => isTop(e) ? windowAt(docOf(e))?.height ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));

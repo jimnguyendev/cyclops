@@ -40,7 +40,19 @@ pub fn read_start(source: str) -> (cyclops.dom.Document, Reader) {
 
 /// A reader who has not begun. `source` is what the page was made of.
 pub fn Reader.of(source: str, is_all: bool) -> Reader {
-    Reader { b: Builder.new(cyclops.dom.ROOT, .Initial, true), document: cyclops.dom.Document.new(), names: [], parents: [], source: one_line_end(source), is_all, is_written: false, written: [], seams: [], writer: cyclops.dom.NIL, place: 0 }
+    Reader { b: page_builder(), document: cyclops.dom.Document.new(), names: [], parents: [], source: one_line_end(source), is_all, is_written: false, written: [], seams: [], writer: cyclops.dom.NIL, place: 0 }
+}
+
+fn page_builder() -> Builder {
+    let b = Builder.new(cyclops.dom.ROOT, .Initial, true)
+    b.takes_roots = true
+    b
+}
+
+/// An open element that a script has given a shadow tree takes none from the page.
+fn Reader.learn(mut r: Reader, page: cyclops.dom.Document) {
+    if !page.has_shadows() { return }
+    for e in r.b.open { if e.id < r.names.len() && r.names[e.id] != cyclops.dom.NIL && page.shadow_of(r.names[e.id]) != cyclops.dom.NIL && r.document.shadow_of(e.id) == cyclops.dom.NIL { r.document.refuse_shadow(e.id) } }
 }
 
 /// A reader for what scripts will write into an empty page.
@@ -85,6 +97,7 @@ pub fn Reader.append(mut r: Reader, text: str) { r.source.push(one_line_end(text
 /// Reads what is here and adds it to `page`, see `hand_over`. `told` as in `write`.
 pub fn Reader.read_on(mut r: Reader, mut page: cyclops.dom.Document, mut told: Vec<(u64, str)>) -> Vec<u64> {
     let at = r.b.z.at
+    r.learn(page)
     r.read(r.source)
     if !told.is_empty() && r.has_moved() {
         // What is moved may have such a text in it. So this is read once more, with these.
@@ -139,6 +152,7 @@ pub fn Reader.write(mut r: Reader, mut page: cyclops.dom.Document, size: u64, sc
         r.b.grown = []
         r.settle()
     }
+    r.learn(page)
     r.put(text)
     .Some(r.hand_over(mut page))
 }
@@ -185,7 +199,7 @@ fn Reader.go_to(mut r: Reader, script: u64) -> bool {
 
 /// Begins the page once more, with what scripts have written into it.
 fn Reader.replay(mut r: Reader, page: cyclops.dom.Document, told: Vec<(u64, str)>) {
-    r.b = Builder.new(cyclops.dom.ROOT, .Initial, true)
+    r.b = page_builder()
     r.document = cyclops.dom.Document.new()
     r.writer = cyclops.dom.NIL
     for (s, t) in told {
@@ -291,6 +305,7 @@ pub fn is_whole(page: cyclops.dom.Document, script: u64, parent: u64, text: str)
     if page.unsettled.contains(script) { return false }
     // Only the parser knows which form is open, and what a head does not take.
     let small = lower(text)
+    if small.contains("shadowrootmode") { return false }
     if small.contains("<form") || page.nodes[parent].name is "head" && (small.contains("</p") || small.contains("</br")) { return false }
     let around: Vec<u64> = []
     let at = parent
@@ -350,6 +365,7 @@ fn is_formatting(tag: Tag) -> bool { tag is .A | .B | .Big | .Code | .Em | .Font
 /// end. For a text, the fragment has the rest of it.
 priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u64> {
     let out: Vec<u64> = []
+    if page.is_quirky != r.document.is_quirky { page.is_quirky = r.document.is_quirky }
     let known = r.names.len()
     let all = r.document.nodes.len()
     for (id, size) in std.mem.take(mut r.b.grown) {
@@ -363,7 +379,7 @@ priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u
     }
     for id in known..all {
         let n: view cyclops.dom.Node = r.document.nodes[id]
-        if n.parent == cyclops.dom.NIL && n.kind != cyclops.dom.Kind.Fragment {
+        if n.parent == cyclops.dom.NIL && n.kind != cyclops.dom.Kind.Fragment && r.document.content(id) == cyclops.dom.NIL {
             r.names.push(cyclops.dom.NIL)
             continue
         }
@@ -371,6 +387,12 @@ priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u
         page.nodes[made].space = n.space
         if !n.attrs.is_empty() { page.set_attrs(made, n.attrs.clone()) }
         r.names.push(made)
+    }
+    // Of an element that is in the page already, a shadow tree comes like other new parts.
+    for (holder, root, template) in std.mem.take(mut r.document.declared) {
+        let is_new = holder >= known
+        if is_new { page.set_shadow(r.names[holder], r.names[root]) } else if r.names[holder] != cyclops.dom.NIL { out.append_copy([r.names[holder], r.names[root], cyclops.dom.NIL]) }
+        page.declared.push((if is_new { r.names[holder] } else { cyclops.dom.NIL }, r.names[root], r.names[template]))
     }
     let homes: Vec<u64> = []
     let moved: Set<u64> = Set.new()
@@ -384,7 +406,7 @@ priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u
     }
     for id in known..all {
         let content = r.document.content(id)
-        if content != cyclops.dom.NIL { page.set_content(r.names[id], r.names[content]) }
+        if content != cyclops.dom.NIL && r.names[id] != cyclops.dom.NIL { page.set_content(r.names[id], r.names[content]) }
         let parent = r.document.nodes[id].parent
         if parent != cyclops.dom.NIL && parent < known && !homes.contains(parent) { homes.push(parent) }
         r.copy_children(mut page, id, r.names[id], known, moved)
@@ -415,6 +437,7 @@ priv fn Reader.hand_over(mut r: Reader, mut page: cyclops.dom.Document) -> Vec<u
 
 /// All that has been read is in the page now.
 fn Reader.settle(mut r: Reader) {
+    r.document.declared = []
     r.b.mark = r.document.nodes.len()
     r.parents = [n.parent for n in r.document.nodes]
 }

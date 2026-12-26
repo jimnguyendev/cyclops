@@ -140,7 +140,7 @@ A few milliseconds are noise. [Blood Browser](https://github.com/context-dot-dev
 ## What works
 
 - **JavaScript and WebAssembly:** [V8](https://v8.dev/) 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (40,368 of 40,660; 7,335 were skipped, and `tools/test262.mjs` says why).
-- **Pages:** DOM, events, forms, shadow DOM, custom elements, workers, `fetch`, streams, WebSocket, cookies, storage, IndexedDB, `caches`, and iframes with a world of their own.
+- **Pages:** DOM, events, forms, shadow DOM (also the kind written in HTML), custom elements, workers, `fetch`, streams, WebSocket, cookies, storage, IndexedDB, `caches`, and iframes with a world of their own.
 - **HTML:** 1,875 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
 - **CSS:** selectors, the cascade, variables, `calc()`, counters, blocks, text, flexbox, grid, tables, and positioned boxes, also those that stick.
 - **Screenshots:** PNG and JPEG, of the window, the whole page, an element or a clip. Pages of plain shapes differ from Chrome's in less than 0.1% of the pixels. Real sites look alike but not the same.

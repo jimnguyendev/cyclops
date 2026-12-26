@@ -68,14 +68,18 @@ fn Layout.hit_round(mut l: Layout, doc: cyclops.dom.Document, node: u64, round: 
             }
             continue
         }
-        if round == (if look.outer is .Inline | .Contents { Round.Lines } else { Round.Blocks }) { l.hit_box(doc, child, at, mut found) }
+        if look.outer != Outer.Contents && round == (if look.outer == Outer.Inline { Round.Lines } else { Round.Blocks }) { l.hit_box(doc, child, at, mut found) }
         if look.outer is .Inline | .Contents || !l.cuts(doc, child) || l.is_within(doc, child, at) { l.hit_round(doc, child, round, at, mut found, depth + 1) }
     }
 }
 
 fn Layout.hit_box(mut l: Layout, doc: cyclops.dom.Document, node: u64, at: (f64, f64), mut found: Vec<u64>) {
     let .Some((r, _)) = l.box_of(node) else { return }
-    if at.0 < r.x || at.0 >= r.x + r.width || at.1 < r.y || at.1 >= r.y + r.height { return }
+    if at.0 < r.x || at.0 >= r.x + r.width || at.1 < r.y || at.1 >= r.y + r.height {
+        let .Some(more) = l.below.lookup(node) else { return }
+        let (x, y) = (at.0 - r.x - more.x, at.1 - r.y - more.y)
+        if x < 0.0 || x >= more.width || y < 0.0 || y >= more.height { return }
+    }
     if l.styles.specified(doc, node, P_VISIBILITY) != V_VISIBLE || l.styles.specified(doc, node, P_POINTER_EVENTS) == V_NONE { return }
     found.push(if doc.is_ghost(node) { doc.above(node) } else { node })
     if doc.nodes[node].name == "svg" && is_shape(doc, node) { l.hit_drawing(doc, node, at, mut found) }

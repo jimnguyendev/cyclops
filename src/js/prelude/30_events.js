@@ -99,12 +99,14 @@ class Touch {
   static read(t) { return t.#i; }
 }
 const readTouch = Touch.read; delete Touch.read;
-for (const k of ["identifier", "target", ...TOUCH]) defineProperty(Touch.prototype, k, { get() { return readTouch(this)[k]; }, enumerable: true, configurable: true });
+/** Who listens outside of a shadow tree does not hear what in there was touched. */
+defineProperty(Touch.prototype, "target", { get() { const { target, seenBy } = readTouch(this); return seenBy === undefined || !host.HOST.has(host.rootOf(target)) ? target : host.shownTo(target, seenBy); }, enumerable: true, configurable: true });
+for (const k of ["identifier", ...TOUCH]) defineProperty(Touch.prototype, k, { get() { return readTouch(this)[k]; }, enumerable: true, configurable: true });
 class TouchList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } }
 platform(Touch); platform(TouchList); defineProperty(TouchList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 const touchList = (list) => { const l = host.create(TouchList.prototype); list.forEach((t, i) => { l[i] = t; }); defineProperty(l, "length", { value: list.length }); return l; }, noTouches = touchList([]);
 const TouchEvent = carrier("TouchEvent", UIEvent, { ...keys, touches: noTouches, targetTouches: noTouches, changedTouches: noTouches });
-for (const k of ["touches", "targetTouches", "changedTouches"]) { const { get } = getOwnPropertyDescriptor(TouchEvent.prototype, k), made = new WeakMap(); defineProperty(TouchEvent.prototype, k, { get() { const l = call(get, this); if (!Array.isArray(l)) return l; let t = made.get(l); if (t === undefined) made.set(l, t = touchList(l)); return t; }, enumerable: true, configurable: true }); }
+for (const k of ["touches", "targetTouches", "changedTouches"]) { const { get } = getOwnPropertyDescriptor(TouchEvent.prototype, k), made = new WeakMap(); defineProperty(TouchEvent.prototype, k, { get() { const l = call(get, this); if (!Array.isArray(l)) return l; for (const t of l) readTouch(t).seenBy = this.currentTarget === null ? undefined : host.isNode(this.currentTarget) ? this.currentTarget : document; let t = made.get(l); if (t === undefined) made.set(l, t = touchList(l)); return t; }, enumerable: true, configurable: true }); }
 const MessageEvent = carrier("MessageEvent", Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] });
 carrier("ErrorEvent", Event, { message: "", filename: "", lineno: 0, colno: 0, error: undefined });
 carrier("PromiseRejectionEvent", Event, { promise: undefined, reason: undefined });

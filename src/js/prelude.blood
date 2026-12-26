@@ -238,12 +238,14 @@ class Touch {
   static read(t) { return t.#i; }
 }
 const readTouch = Touch.read; delete Touch.read;
-for (const k of ["identifier", "target", ...TOUCH]) defineProperty(Touch.prototype, k, { get() { return readTouch(this)[k]; }, enumerable: true, configurable: true });
+/** Who listens outside of a shadow tree does not hear what in there was touched. */
+defineProperty(Touch.prototype, "target", { get() { const { target, seenBy } = readTouch(this); return seenBy === undefined || !host.HOST.has(host.rootOf(target)) ? target : host.shownTo(target, seenBy); }, enumerable: true, configurable: true });
+for (const k of ["identifier", ...TOUCH]) defineProperty(Touch.prototype, k, { get() { return readTouch(this)[k]; }, enumerable: true, configurable: true });
 class TouchList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } }
 platform(Touch); platform(TouchList); defineProperty(TouchList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 const touchList = (list) => { const l = host.create(TouchList.prototype); list.forEach((t, i) => { l[i] = t; }); defineProperty(l, "length", { value: list.length }); return l; }, noTouches = touchList([]);
 const TouchEvent = carrier("TouchEvent", UIEvent, { ...keys, touches: noTouches, targetTouches: noTouches, changedTouches: noTouches });
-for (const k of ["touches", "targetTouches", "changedTouches"]) { const { get } = getOwnPropertyDescriptor(TouchEvent.prototype, k), made = new WeakMap(); defineProperty(TouchEvent.prototype, k, { get() { const l = call(get, this); if (!Array.isArray(l)) return l; let t = made.get(l); if (t === undefined) made.set(l, t = touchList(l)); return t; }, enumerable: true, configurable: true }); }
+for (const k of ["touches", "targetTouches", "changedTouches"]) { const { get } = getOwnPropertyDescriptor(TouchEvent.prototype, k), made = new WeakMap(); defineProperty(TouchEvent.prototype, k, { get() { const l = call(get, this); if (!Array.isArray(l)) return l; for (const t of l) readTouch(t).seenBy = this.currentTarget === null ? undefined : host.isNode(this.currentTarget) ? this.currentTarget : document; let t = made.get(l); if (t === undefined) made.set(l, t = touchList(l)); return t; }, enumerable: true, configurable: true }); }
 const MessageEvent = carrier("MessageEvent", Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] });
 carrier("ErrorEvent", Event, { message: "", filename: "", lineno: 0, colno: 0, error: undefined });
 carrier("PromiseRejectionEvent", Event, { promise: undefined, reason: undefined });
@@ -1363,12 +1365,12 @@ const replaceAll = (parent, node) => {
   if (watchers.size && (old.length || added.length)) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(old) }));
 };
 /** `context` says what the text is parsed inside of, which for the content of a template is the template. */
-const setInner = (node, html, context = node) => {
+const setInner = (node, html, context = node, roots = false) => {
   const old = watchers.size || isCustom || ranges.size || iterators.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
   if (old.length) { for (const c of old) { if (ranges.size > 0 || iterators.size > 0) left(node, c); host.detach(c); if (connected) removed(c); } }
-  host.setInner(context, html);
+  host.setInner(context, html, roots); if (roots) host.meetRoots();
   // Scripts that came in as text never run, by the standard.
-  if (/<script/i.test(html)) for (const s of host.byTag(node, "script")) STARTED.set(s, true);
+  if (/<script/i.test(html)) for (const s of host.query(node, "script", true, true)) STARTED.set(s, true);
   if (watchers.size) { const added = childrenOf(node); if (old.length || added.length) record("childList", node, () => ({ addedNodes: list(added), removedNodes: list(old) })); }
   if (connected) for (const c of childrenOf(node)) if (host.kind(c) === ELEMENT) inserted(c);
   host.onChildren?.(node);
@@ -1399,7 +1401,7 @@ class Node extends EventTarget {
   insertBefore(child, before) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only ${arguments.length} present.`); needNode(child, "insertBefore"); if (before !== null && before !== undefined && !isNode(before)) throw new TypeError("Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'."); return insert(this, child, before ?? null); }
   removeChild(child) { needNode(child, "removeChild"); if (parentOf(child) !== this) throw fault("NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."); remove(child); return child; }
   replaceChild(child, old) { needNode(child, "replaceChild"); return swap(this, child, needNode(old, "replaceChild")); }
-  cloneNode(deep = false) { const copy = host.copyNode(this, !!deep); const doc = ownerOf(this); if (doc !== document || OWNER.has(this)) own(copy, doc); if (host.kind(this) === ELEMENT) { host.onClone?.(this, copy); if (customs.size) for (const e of host.special(copy)) if (host.name(e).includes("-")) upgrade(e); } else if (host.kind(this) === DOCUMENT) host.onCloneDocument?.(this, copy); return copy; }
+  cloneNode(deep = false) { const copy = host.copyNode(this, !!deep); const doc = ownerOf(this); if (doc !== document || OWNER.has(this)) own(copy, doc); if (hasClonable) cloneRoots(this, copy); if (host.kind(this) === ELEMENT) { host.onClone?.(this, copy); if (customs.size) for (const e of host.special(copy)) if (host.name(e).includes("-")) upgrade(e); } else if (host.kind(this) === DOCUMENT) host.onCloneDocument?.(this, copy); return copy; }
   contains(other) { if (other === null || other === undefined) return false; needNode(other, "contains"); return this === other || !isAttr(this) && !isAttr(other) && holds(this, other); }
   compareDocumentPosition(other) { if (ATTR.has(this) || ATTR.has(other)) return compareAttributes(this, other); needNode(other, "compareDocumentPosition"); if (this === other) return 0; const r = host.compare(this, other); if (r === undefined) return serial(other) < serial(this) ? 35 : 37; if (holds(this, other)) return 20; if (holds(other, this)) return 10; return r < 0 ? 4 : 2; }
   getRootNode(options = undefined) { return options?.composed ? deepRootOf(this) : rootOf(this); }
@@ -1482,7 +1484,7 @@ class Text extends CharacterData {
   constructor(data = "") { return setPrototypeOf(host.createNode(TEXT, String(data)), new.target.prototype); }
   get wholeText() { let a = this, p; while ((p = host.prev(a)) !== null && isText(p)) a = p; let out = ""; for (; a !== null && isText(a); a = host.next(a)) out += host.data(a); return out; }
   splitText(at) { enough(arguments, 1, "splitText' on 'Text'"); at = at >>> 0; if (at > host.data(this).length) throw fault("IndexSizeError", "The offset is larger than the Text node's length."); return splitText(this, at); }
-  get assignedSlot() { return null; }
+  get assignedSlot() { return slotFor(this); }
 }
 platform(Text);
 class CDATASection extends Text { constructor() { illegal(); } } platform(CDATASection);
@@ -1493,12 +1495,18 @@ class DocumentType extends Node { get name() { return host.name(this); } get pub
 mix(DocumentType, Child); platform(DocumentType);
 class DocumentFragment extends Node { constructor() { return setPrototypeOf(host.createNode(FRAGMENT, ""), new.target.prototype); } getElementById(id) { return host.byId(this, String(id)); } }
 mix(DocumentFragment, Parent); platform(DocumentFragment);
+/** What somebody who stands at `from` may know of `n`: itself, or the element in whose shadow tree it is. */
+const shownTo = host.shownTo = (n, from) => {
+  for (let h; (h = HOST.get(rootOf(n))) !== undefined; n = h) { const r = rootOf(n); for (let f = from; f !== undefined; f = HOST.get(rootOf(f))) if (rootOf(f) === r) return n; }
+  return n;
+};
+const seenFrom = (root, x, y) => { const all = host.elementsAt(ownerOf(root), x, y); return host.shadows.length === 0 ? all : [...new Set(all.map((e) => shownTo(e, root)))]; };
 class ShadowRoot extends DocumentFragment {
   constructor() { illegal(); }
-  get host() { return HOST.get(this); } get mode() { return SHADOW.get(this).mode; } get delegatesFocus() { return !!SHADOW.get(this).delegatesFocus; } get slotAssignment() { return SHADOW.get(this).slotAssignment ?? "named"; }
-  get innerHTML() { return host.inner(this); } set innerHTML(v) { setInner(this, v === null ? "" : String(v)); } setHTMLUnsafe(v) { setInner(this, String(v)); } getHTML() { return host.inner(this); }
+  get host() { return HOST.get(this); } get mode() { return SHADOW.get(this).mode; } get delegatesFocus() { return !!SHADOW.get(this).delegatesFocus; } get slotAssignment() { return SHADOW.get(this).slotAssignment ?? "named"; } get clonable() { return !!SHADOW.get(this).clonable; } get serializable() { return !!SHADOW.get(this).serializable; }
+  get innerHTML() { return host.inner(this); } set innerHTML(v) { setInner(this, v === null ? "" : String(v)); } setHTMLUnsafe(v) { setInner(this, String(v), this, true); } getHTML(options = undefined) { return innerWithRoots(this, options); }
   get activeElement() { return null; } get styleSheets() { return []; } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
-  elementFromPoint(x, y) { return document.elementFromPoint(x, y); } elementsFromPoint(x, y) { return document.elementsFromPoint(x, y); }
+  elementFromPoint(x, y) { return seenFrom(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return seenFrom(this, x, y); }
 }
 const ADOPTED = host.adopted = field();
 platform(ShadowRoot);
@@ -1636,7 +1644,7 @@ class Element extends Node {
   set innerHTML(v) { v = v === null ? "" : String(v); if (isXml(this)) replaceAll(host.content(this) ?? this, host.xmlFragment(v, this)); else setInner(host.content(this) ?? this, v, this); }
   get outerHTML() { return isXml(this) ? host.writeXml(this) : serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
-  getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
+  getHTML(options = undefined) { return isXml(this) ? host.innerXml(this) : innerWithRoots(this, options); } setHTMLUnsafe(v) { if (isXml(this)) this.innerHTML = String(v); else setInner(host.content(this) ?? this, String(v), this, true); }
   insertAdjacentHTML(where, html) { call(putBeside, this, where, (p) => fragmentOf(String(html), p)); }
   insertAdjacentElement(where, e) { return call(putBeside, this, where, () => needNode(e, "insertAdjacentElement")); }
   insertAdjacentText(where, text) { call(putBeside, this, where, () => ownerOf(this).createTextNode(String(text))); }
@@ -1646,13 +1654,15 @@ class Element extends Node {
   attachShadow(init) {
     if (!isObject(init) || (init.mode !== "open" && init.mode !== "closed")) throw new TypeError("Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value is not a valid enum value of type ShadowRootMode.");
     if (host.space(this) !== 0 || !(host.name(this).includes("-") || /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(host.name(this)))) throw fault("NotSupportedError", "This element does not support attachShadow");
-    if (SHADOW.has(this)) throw fault("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
-    const root = setPrototypeOf(host.createNode(FRAGMENT, ""), ShadowRoot.prototype);
-    HOST.set(root, this); SHADOW.set(root, { ...init }); SHADOW.set(this, root); host.setShadow(this, root); host.shadows.push(root); own(root, ownerOf(this));
-    return root;
+    if (isShadowless(this)) throw fault("NotSupportedError", "Failed to execute 'attachShadow' on 'Element': attachShadow() is disabled by disabledFeatures static field.");
+    const old = SHADOW.get(this), about = old && SHADOW.get(old);
+    if (old !== undefined && !(about.isDeclared && about.mode === init.mode)) throw fault("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
+    // One that came with the page is taken over, and emptied.
+    if (old !== undefined) { about.isDeclared = false; for (const c of childrenOf(old)) remove(c); return old; }
+    const root = host.createNode(FRAGMENT, ""); putOn(this, root, { ...init }); return root;
   }
   get shadowRoot() { const r = SHADOW.get(this); return r !== undefined && r.mode === "open" ? r : null; }
-  get assignedSlot() { return null; }
+  get assignedSlot() { return slotFor(this); }
   // Sizes come from the rough layout in `55_layout.js`.
   getBoundingClientRect() { host.sizeImages(); return host.rectOf(this); } getClientRects() { host.sizeImages(); const r = host.rectOf(this); return r.width || r.height ? [r] : []; } checkVisibility() { return host.isVisible(this); }
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
@@ -1666,11 +1676,77 @@ const MAPS = field(), NAMESPACE = field(), SCROLL = host.scrolled = field(); hos
 mix(Element, Parent); mix(Element, Child); mix(Element, Sibling); platform(Element);
 for (const name of ["role", "ariaLabel", "ariaHidden", "ariaExpanded", "ariaChecked", "ariaSelected", "ariaDisabled", "ariaPressed", "ariaCurrent", "ariaHasPopup", "ariaLive", "ariaModal", "ariaValueNow", "ariaValueText", "ariaRoleDescription"]) { const attr = name === "role" ? name : "aria-" + name.slice(4).toLowerCase(); defineProperty(Element.prototype, name, { get() { return host.attr(this, attr); }, set(v) { if (v === null) removeAttr(this, attr); else setAttr(this, attr, String(v)); }, enumerable: true, configurable: true }); }
 /** Parses a piece of HTML the way it would be read inside `context`. */
-const fragmentOf = host.fragmentOf = (html, context) => { if (isXml(context)) return host.xmlFragment(html, context); const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html); if (/<script/i.test(html)) for (const s of host.byTag(t, "script")) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
+const fragmentOf = host.fragmentOf = (html, context, roots = false) => { if (isXml(context)) return host.xmlFragment(html, context); const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html, roots); if (roots) host.meetRoots(); if (/<script/i.test(html)) for (const s of host.query(t, "script", true, true)) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
 
 // Custom elements
 
 const building = []; // the elements whose constructors run right now
+/** The slot of an open shadow tree that shows a node. */
+const slotFor = (n) => {
+  const p = host.parent(n), root = p === null || host.kind(p) !== ELEMENT ? undefined : SHADOW.get(p), about = root && SHADOW.get(root); if (about?.mode !== "open" || about.slotAssignment === "manual") return null;
+  const name = host.kind(n) === ELEMENT ? host.attr(n, "slot") ?? "" : ""; return host.query(root, "slot", true).find((s) => (host.attr(s, "name") ?? "") === name) ?? null;
+};
+/** Whether the class of a custom element says that it has no shadow tree. */
+const isShadowless = (e) => isCustom && !!customsIn(ownerOf(e)).get(host.attr(e, "is") ?? host.name(e))?.isShadowless;
+let hasClonable = false, hasShadowless = false;
+/** Makes `root` the shadow tree of `e`. */
+const putOn = (e, root, about) => {
+  setPrototypeOf(root, ShadowRoot.prototype); HOST.set(root, e); SHADOW.set(root, about); SHADOW.set(e, root); host.setShadow(e, root); own(root, ownerOf(e));
+  if (!about.isListed) host.shadows.push(root); about.isListed = true; if (about.clonable) hasClonable = true;
+};
+/*
+ * Shadow trees that came with the page. The parser puts what is in `<template shadowrootmode>` into them
+ * from the start, and keeps the template, which is in no tree.
+ */
+const TEMPLATE = field();
+host.isRoot = (n) => TEMPLATE.has(n); host.isDeclared = (e) => SHADOW.has(e) && !!SHADOW.get(SHADOW.get(e)).isDeclared;
+/** Puts a root on its element. If that cannot have it, the template is one like any other, and is the answer. */
+host.putRoot = (e, root) => {
+  const t = TEMPLATE.get(root); if (SHADOW.has(e) && SHADOW.get(e) !== root || isShadowless(e)) return t;
+  const is = (name) => host.hasAttr(t, `shadowroot${name}`);
+  putOn(e, root, { ...SHADOW.get(root), mode: host.attr(t, "shadowrootmode").toLowerCase(), delegatesFocus: is("delegatesfocus"), clonable: is("clonable"), serializable: is("serializable"), slotAssignment: /^manual$/i.test(host.attr(t, "shadowrootslotassignment") ?? "") ? "manual" : "named", isDeclared: true }); return null;
+};
+/** The page is not read that far yet. */
+host.takeRoot = (root) => { const e = HOST.get(root); if (e === undefined) return; host.setShadow(e, null); SHADOW.drop(e); HOST.drop(root); };
+/** Hears of the roots that the parser has made, and must before a script does. */
+host.meetRoots = () => {
+  const all = host.takeRoots(); if (all === undefined) return;
+  for (let i = 0; i < all.length; i += 3) {
+    const [e, root, t] = [all[i], all[i + 1], all[i + 2]]; TEMPLATE.set(root, t); if (e === null) continue;
+    if (host.putRoot(e, root) !== null) { host.setShadow(e, null); host.insert(e, t, host.first(e)); }
+  }
+};
+/** What the parser has read before a script defined the class of an element that has no shadow tree. */
+host.dropRoots = (node) => {
+  if (!hasShadowless || host.kind(node) !== ELEMENT) return;
+  for (const e of host.special(node)) if (host.isDeclared(e) && isShadowless(e)) { const root = SHADOW.get(e); host.takeRoot(root); host.insert(e, TEMPLATE.get(root), host.first(e)); }
+};
+/** Copies of elements have copies of their shadow trees, if these allow it. */
+const cloneRoots = (from, to) => {
+  const a = host.byTag(from, "*"), b = host.byTag(to, "*"); if (host.kind(from) === ELEMENT) { a.push(from); b.push(to); }
+  for (let i = 0; i < b.length; i++) {
+    if (host.name(a[i]) === "template" && host.content(b[i]) !== null) { cloneRoots(host.content(a[i]), host.content(b[i])); continue; }
+    const root = SHADOW.get(a[i]), about = root && SHADOW.get(root); if (!about?.clonable) continue;
+    const copy = host.copyNode(root, true); putOn(b[i], copy, { ...about, isListed: false }); host.onClone?.(root, copy); cloneRoots(root, copy);
+  }
+};
+/** What `getHTML` answers. For as long as it is written, the shadow trees that are asked for are templates again. */
+const innerWithRoots = (node, options) => {
+  const top = host.content(node) ?? node, isAll = !!options?.serializableShadowRoots, some = new Set(options?.shadowRoots ?? []); for (const r of some) if (!SHADOW.has(r) || !HOST.has(r)) throw new TypeError("Failed to execute 'getHTML': Failed to read the 'shadowRoots' property from 'GetHTMLOptions': Failed to convert value to 'ShadowRoot'.");
+  if (!isAll && some.size === 0) return host.inner(node);
+  const made = [], visit = (n) => {
+    const all = host.byTag(n, "*"); if (n === top && host.kind(n) === ELEMENT) all.push(n);
+    for (const e of all) {
+      const c = host.content(e); if (c !== null) { visit(c); continue; }
+      const root = SHADOW.get(e); if (root === undefined) continue; const { mode, delegatesFocus, serializable, clonable, slotAssignment } = SHADOW.get(root); if (!some.has(root) && !(isAll && serializable)) continue;
+      visit(root); const t = host.createNode(ELEMENT, "template"); host.setAttr(t, "shadowrootmode", mode);
+      for (const [is, name] of [[delegatesFocus, "delegatesfocus"], [serializable, "serializable"], [slotAssignment === "manual", "slotassignment"], [clonable, "clonable"]]) if (is) host.setAttr(t, `shadowroot${name}`, name === "slotassignment" ? "manual" : "");
+      host.setContent(t, root); made.push([e, t]);
+    }
+  };
+  visit(top); for (const [e, t] of made) host.insert(e, t, host.first(e));
+  try { return host.inner(top); } finally { for (const [, t] of made) { host.detach(t); host.setContent(t, host.createNode(FRAGMENT, "")); } }
+};
 const upgrade = (e) => {
   if (CUSTOM.has(e)) return;
   const d = customsIn(ownerOf(e)).get(host.attr(e, "is") ?? host.name(e));
@@ -1702,11 +1778,12 @@ class CustomElementRegistry {
     for (const d of customs.values()) if (d.C === C) throw fault("NotSupportedError", "Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry");
     const p = C.prototype;
     if (!isObject(p)) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
-    const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [] };
+    const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [], isShadowless: false };
     for (const k of ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"]) if (typeof p[k] === "function") d[k] = p[k];
     if (d.attributeChangedCallback && C.observedAttributes) d.observed = [...C.observedAttributes].map(String);
+    if (C.disabledFeatures !== undefined) d.isShadowless = [...C.disabledFeatures].map(String).includes("shadow"); if (d.isShadowless) hasShadowless = true;
     customs.set(name, d); DEFINED.set(C, { name, d }); isCustom = true; host.define(name);
-    for (const e of d.base === undefined ? host.query(document, escapeCss(name), true) : host.query(document, `${d.base}[is="${name}"]`, true)) { upgrade(e); react(e, "connectedCallback"); }
+    for (const e of d.base === undefined ? host.query(document, escapeCss(name), true, true) : host.query(document, `${d.base}[is="${name}"]`, true, true)) { upgrade(e); react(e, "connectedCallback"); }
     promises.get(name)?.resolve(C); promises.delete(name);
   }
   get(name) { return registry(this).customs.get(String(name))?.C; }
@@ -1779,17 +1856,17 @@ class Document extends Node {
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
   write(...parts) { host.write(this, parts.map(String).join("")); } writeln(...parts) { host.write(this, parts.map(String).join("") + "\n"); }
   open() { host.openDocument(this); return this; } close() { host.closeDocument(this); }
-  elementFromPoint(x, y) { return host.elementsAt(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return host.elementsAt(this, x, y); }
+  elementFromPoint(x, y) { return seenFrom(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return seenFrom(this, x, y); }
   createRange() { return host.rangeIn(this); } getSelection() { return host.selectionOf(this); } createTreeWalker(root, what, filter) { return host.walker(root, what, filter); } createNodeIterator(root, what, filter) { return host.nodeIterator(root, what, filter); }
   execCommand() { return false; } queryCommandSupported(c) { String(c); return false; } queryCommandEnabled() { return false; } queryCommandState() { return false; } queryCommandValue() { return ""; }
   get fonts() { return infoOf(this).fonts ??= host.fontSet(); } get timeline() { return { currentTime: host.now() }; } getAnimations() { return []; } startViewTransition(f) { const done = Promise.resolve().then(() => f?.()); return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} }; }
   hasStorageAccess() { return Promise.resolve(true); } requestStorageAccess() { return Promise.resolve(); }
-  static parseHTMLUnsafe(html) { return newDocument(String(html)); }
+  static parseHTMLUnsafe(html) { return newDocument(String(html), "text/html", true, true); }
 }
 mix(Document, Parent); platform(Document);
 class HTMLDocument extends Document { constructor() { illegal(); } } platform(HTMLDocument);
 class XMLDocument extends Document { constructor() { illegal(); } } platform(XMLDocument);
-const newDocument = host.newDocument = (html, type = "text/html", isDead = false) => { const d = setPrototypeOf(host.parsePage(html, isDead), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml" }); for (const s of host.byTag(d, "script")) STARTED.set(s, true); return d; };
+const newDocument = host.newDocument = (html, type = "text/html", isDead = false, roots = false) => { const d = setPrototypeOf(host.parsePage(html, isDead, roots), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml", roots }); if (roots) host.meetRoots(); for (const s of host.query(d, "script", true, true)) STARTED.set(s, true); return d; };
 class DOMImplementation {
   constructor() { illegal(); }
   createHTMLDocument(title = undefined) { const d = newDocument(`<!DOCTYPE html><html><head>${title === undefined ? "" : "<title></title>"}</head><body></body></html>`); if (title !== undefined) d.title = title; return d; }
@@ -1982,7 +2059,7 @@ const urlParts = (C) => { for (const name of ["protocol", "username", "password"
 class HTMLAnchorElement extends HTMLElement { get text() { return host.text(this); } set text(v) { this.textContent = v; } toString() { return this.href; } }
 kind(HTMLAnchorElement, "a", { url: "href", text: "target download ping rel hreflang type name charset coords rev shape", tokens: "relList:rel", one: [["referrerPolicy", ["no-referrer", "origin", "unsafe-url", "same-origin", "strict-origin", "origin-when-cross-origin", "no-referrer-when-downgrade", "strict-origin-when-cross-origin"]]] }); urlParts(HTMLAnchorElement);
 class HTMLAreaElement extends HTMLElement { toString() { return this.href; } } kind(HTMLAreaElement, "area", { url: "href", text: "alt coords shape target download rel", tokens: "relList:rel" }); urlParts(HTMLAreaElement);
-class HTMLTemplateElement extends HTMLElement { get content() { return host.contentOf(this); } } kind(HTMLTemplateElement, "template", { text: "shadowRootMode" });
+class HTMLTemplateElement extends HTMLElement { get content() { return host.contentOf(this); } get shadowRootMode() { const v = (attr(this, "shadowrootmode") ?? "").toLowerCase(); return v === "open" || v === "closed" ? v : ""; } set shadowRootMode(v) { setAttr(this, "shadowrootmode", String(v)); } get shadowRootSlotAssignment() { return /^manual$/i.test(attr(this, "shadowrootslotassignment") ?? "") ? "manual" : "named"; } set shadowRootSlotAssignment(v) { setAttr(this, "shadowrootslotassignment", String(v)); } } kind(HTMLTemplateElement, "template", { bool: "shadowRootDelegatesFocus shadowRootClonable shadowRootSerializable" });
 class HTMLScriptElement extends HTMLElement { get text() { return childrenOf(this).filter((n) => host.kind(n) === 3).map(host.data).join(""); } set text(v) { this.textContent = v; } get async() { return has(this, "async") || FORCED.get(this) === true; } set async(v) { FORCED.set(this, false); if (v) setAttr(this, "async", ""); else removeAttr(this, "async"); } static supports(t) { return t === "classic" || t === "module" || t === "importmap"; } }
 const FORCED = host.forcedAsync = field(); kind(HTMLScriptElement, "script", { url: "src", text: "type charset integrity event htmlFor:for referrerPolicy fetchPriority", bool: "defer noModule", maybe: "crossOrigin" });
 class HTMLStyleElement extends HTMLElement { get sheet() { return host.sheetOf(this); } get disabled() { return this.sheet?.disabled ?? false; } set disabled(v) { if (this.sheet) this.sheet.disabled = !!v; } } kind(HTMLStyleElement, "style", { text: "media type" });
@@ -2329,7 +2406,7 @@ host.setHook("adopt", (node) => {
   else setPrototypeOf(node, space === 1 ? SVG_PROTOS[name] ?? SVGElement.prototype : MathMLElement.prototype);
 });
 // The state of controls goes along with a copy.
-host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, ready: "complete" }); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea, script", true)], b = [to, ...host.query(to, "input, textarea, script", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED, host.started]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
+host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, roots: i.roots, ready: "complete" }); host.setQuirky(to, host.isQuirky(from)); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea, script", true)], b = [to, ...host.query(to, "input, textarea, script", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED, host.started]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
 Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optionsOf, focusOn, HTMLElement });
 })
 "##),
@@ -2444,7 +2521,7 @@ const parts = (name, value) => {
   if (name === "text-decoration") { const lines = v.filter((x) => /^(none|underline|overline|line-through|blink)$/i.test(x)), style = v.find((x) => /^(solid|double|dotted|dashed|wavy)$/i.test(x)), color = v.find((x) => /^currentcolor$/i.test(x) || colorOf(x) !== null); return [["text-decoration-line", lines.join(" ") || "none"], ["text-decoration-style", style ?? "solid"], ["text-decoration-color", color ?? "currentcolor"], ["text-decoration-thickness", v.find((x) => /^(auto|from-font|[-+.\d].*|(calc|min|max|clamp)\(.*)$/i.test(x)) ?? "auto"]]; }
   if (BOXES[name]) { if (name === "border-radius") { const r = split(value, "/")[0]; return parts4(BOXES[name], split(r)); } return v.length > 4 || v.length === 0 ? null : parts4(BOXES[name], v); }
   if (PAIRS[name]) return v.length > 2 || v.length === 0 ? null : [[PAIRS[name][0], v[0]], [PAIRS[name][1], v[1] ?? v[0]]];
-  if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
+  if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) && !/^[-+]?(\d*[1-9]\d*\.?\d*|\d*\.\d*[1-9]\d*)$/.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
   if (name === "background") { const color = v.find((x) => colorOf(x) !== null), image = v.filter((x) => /^(url|.*gradient|image-set)\(/.test(x)).join(" "); return [["background-color", color === undefined ? "initial" : accept("color", color)], ["background-image", image || "initial"], ["background-rest", v.filter((x) => x !== color && !/^(url|.*gradient|image-set)\(/.test(x) && x !== "none").join(" ") || "initial"]]; }
   if (name === "flex") { if (/^none$/i.test(value)) return [["flex-grow", "0"], ["flex-shrink", "0"], ["flex-basis", "auto"]]; if (/^auto$/i.test(value)) return [["flex-grow", "1"], ["flex-shrink", "1"], ["flex-basis", "auto"]]; const n = v.filter((x) => /^[\d.]+$/.test(x)), b = v.find((x) => !/^[\d.]+$/.test(x)); return [["flex-grow", n[0] ?? "1"], ["flex-shrink", n[1] ?? "1"], ["flex-basis", b ?? "0%"]]; }
   if (/^grid-(area|row|column)$/.test(name)) { const p = split(value, "/").map((x) => x.trim()), same = (x) => /^(?!auto$|span\b)[a-z_-][\w-]*$/i.test(x) ? x : "auto", n = LONG[name].length; if (p.length > n || p.length === 0) return null; if (n === 2) return [[LONG[name][0], p[0]], [LONG[name][1], p[1] ?? same(p[0])]]; const c = p[1] ?? same(p[0]); return [[LONG[name][0], p[0]], [LONG[name][1], c], [LONG[name][2], p[2] ?? same(p[0])], [LONG[name][3], p[3] ?? same(c)]]; }
@@ -2465,12 +2542,17 @@ const gridOf = (name, value) => {
   return [["grid-template-rows", sizes.join(" ")], ["grid-template-columns", columns], ["grid-template-areas", areas.join(" ")], ...rest("row")];
 };
 const parts4 = (names, v) => [[names[0], v[0]], [names[1], v[1] ?? v[0]], [names[2], v[2] ?? v[0]], [names[3], v[3] ?? v[1] ?? v[0]]];
+/** In old pages these take a length without a unit. `isLoose`: what is read now belongs to such a page. */
+const BARE = /^((margin|padding)(-(top|right|bottom|left))?|border(-(top|right|bottom|left))?-width|border-spacing|(min-|max-)?(width|height)|top|right|bottom|left|font-size|letter-spacing|word-spacing|text-indent|vertical-align|background-position)$/;
+let isLoose = false;
+const loosely = (node, f) => { const before = isLoose; isLoose = host.isQuirky(node); try { return f(); } finally { isLoose = before; } };
 /** Reads declarations into a map: name -> { value, important }. */
 const readBlock = (text) => { const out = new Map(); if (text.includes("/*")) text = text.replace(/\/\*[\s\S]*?\*\//g, ""); for (const d of split(text, ";")) { const colon = d.indexOf(":"); if (colon <= 0) continue; let value = d.slice(colon + 1).trim(), important = false; const m = /\s*!\s*important$/i.exec(value); if (m !== null) { important = true; value = value.slice(0, m.index); } put(out, d.slice(0, colon).trim(), value, important); } return out; };
 const put = (map, name, value, important) => {
   if (!name.startsWith("--")) { name = name.toLowerCase(); name = ALIASES[name] ?? name; if (!KNOWN.has(name)) return false; }
   else { map.delete(name); map.set(name, { value, important }); return true; }
   if (value === "") return false;
+  if (isLoose && BARE.test(name) && !value.includes("(")) value = value.replace(/(^|\s)([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(?=\s|$)/gi, (all, a, n) => Number(n) === 0 ? all : `${a}${n}px`);
   const wide = WIDE.test(value) || /\bvar\(/i.test(value), list = wide ? (BOXES[name] ?? PAIRS[name] ?? LONG[name])?.map((n) => [n, value]) : parts(name, value);
   if (list === null) return false;
   if (list === undefined) { const v = accept(name, value); if (v === null) return false; if (map.has(name)) { const old = map.get(name); if (old.value === v && old.important === important) return false; } map.set(name, { value: v, important }); return true; }
@@ -2529,7 +2611,7 @@ const ABOUT = field(); // a declaration -> where its map comes from and what to 
 const namesIn = (map) => { const names = [...map.keys()]; return map.get("background-rest")?.value === "initial" ? names.filter((n) => n !== "background-rest") : names; };
 class CSSStyleDeclaration {
   constructor() { throw new TypeError("Illegal constructor"); }
-  get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(readBlock(String(v))); }
+  get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(loosely(a.element ?? document, () => readBlock(String(v)))); }
   get length() { const a = ABOUT.get(this); return a.computed ? NAMES.length : namesIn(a.read()).length; } item(i) { const a = ABOUT.get(this); return (a.computed ? NAMES : namesIn(a.read()))[i] ?? ""; }
   getPropertyValue(name) { name = String(name); return get(this, name.startsWith("--") ? name : name.toLowerCase()); }
   getPropertyPriority(name) { const a = ABOUT.get(this); return !a.computed && a.read().get(String(name).toLowerCase())?.important ? "important" : ""; }
@@ -2543,7 +2625,7 @@ const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
   if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
-  if (put(map, name, value, important)) a.write(map);
+  if (loosely(a.element ?? document, () => put(map, name, value, important))) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const accessor = (key, name) => { const p = { get() { return get(this, name); }, set(v) { set(this, name, v === null || v === undefined ? "" : String(v).trim(), false); } }; host.pair(CSSStyleDeclaration.prototype, key, p.get, p.set); };
@@ -2556,8 +2638,8 @@ platform(CSSStyleDeclaration);
 const declaration = (about) => { const d = host.create(CSSStyleDeclaration.prototype); ABOUT.set(d, about); return d; };
 const INLINE = field(), PARSED = field();
 /** The inline style, kept parsed as long as the attribute stays the same text. */
-const inlineOf = (e) => { const text = attr(e, "style"); if (text === null) return new Map(); const known = PARSED.get(e); if (known !== undefined && known.text === text) return known.map; const map = readBlock(text); PARSED.set(e, { text, map }); return map; };
-host.styleOf = (e) => INLINE.get(e) ?? INLINE.set(e, declaration({ read: () => inlineOf(e), write: (map) => { const text = writeBlock(map); setAttr(e, "style", text); PARSED.set(e, { text, map }); } }));
+const inlineOf = (e) => { const text = attr(e, "style"); if (text === null) return new Map(); const known = PARSED.get(e); if (known !== undefined && known.text === text) return known.map; const map = loosely(e, () => readBlock(text)); PARSED.set(e, { text, map }); return map; };
+host.styleOf = (e) => INLINE.get(e) ?? INLINE.set(e, declaration({ element: e, read: () => inlineOf(e), write: (map) => { const text = writeBlock(map); setAttr(e, "style", text); PARSED.set(e, { text, map }); } }));
 
 // Style sheets
 
@@ -2579,7 +2661,7 @@ const RULE = field();
 const makeRule = (C, about) => { const r = host.create(C.prototype); RULE.set(r, about); return r; };
 class CSSRule { constructor() { throw new TypeError("Illegal constructor"); } get type() { return 0; } get cssText() { return ""; } set cssText(v) {} get parentStyleSheet() { return RULE.get(this).sheet; } get parentRule() { return RULE.get(this).parent; } }
 platform(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 });
-const mapOf = (r) => { const a = RULE.get(r); return a.map ??= readBlock(a.body); };
+const mapOf = (r) => { const a = RULE.get(r); return a.map ??= loosely(SHEET.get(a.sheet)?.owner ?? document, () => readBlock(a.body)); };
 const styled = (r) => { const a = RULE.get(r); return a.style ??= declaration({ read: () => mapOf(r), write: (m) => { a.map = m; a.number = undefined; sheetChanges++; }, rule: r }); };
 class CSSStyleRule extends CSSRule { get type() { return 1; } get selectorText() { return RULE.get(this).selector; } set selectorText(v) { const s = host.selectorText(String(v)); if (s === null) return; RULE.get(this).selector = s; sheetChanges++; } get style() { return styled(this); } set style(v) { styled(this).cssText = v; } get cssText() { const b = writeBlock(mapOf(this)); return `${this.selectorText} { ${b}${b && " "}}`; } get cssRules() { return ruleList(RULE.get(this).rules ?? []); } } platform(CSSStyleRule);
 class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return /(?:url\()?["']?([^"')]+)/.exec(RULE.get(this).head.slice(7).trim())?.[1] ?? ""; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return null; } } platform(CSSImportRule);
@@ -2790,7 +2872,7 @@ const index = (root) => { host.beforeStyles(); const now = host.changes(); if (i
 /** Asks the layout something. It answers with a list if it needs declarations first. */
 /** Addresses count from the style sheet they stand in. */
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(readBlock(n)))); } };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return settled(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return settled(host.fontSizeAt, e); };
@@ -3229,7 +3311,7 @@ host.reveal = (e, block, inline, isLoose = false, inner = undefined) => {
 };
 /** Brings something into view that is not, into the middle. */
 host.scrollTo = (e) => { const r = host.rectOf(e), isOut = r.top < 0 || r.bottom > (windowAt(docOf(e)) ?? view).height; host.reveal(e, isOut ? "center" : "nearest", "nearest"); };
-defineScroll("scrollWidth", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isPage(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
+defineScroll("scrollWidth", (e) => isTop(e) && !isBox(e) ? host.pageSize(docOf(e)).width : reachOf(e)?.width ?? 0); defineScroll("scrollHeight", (e) => isTop(e) && !isBox(e) ? host.pageSize(docOf(e)).height : reachOf(e)?.height ?? 0);
 defineScroll("clientTop", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "top")); defineScroll("clientLeft", (e) => displayOf(e) === "inline" || boxOf(e) === undefined ? 0 : borderOf(e, "left"));
 defineScroll("scrollTop", (e) => isTop(e) ? scrollOf(e).y : host.scrolled.get(e)?.[1] ?? 0, 1); defineScroll("scrollLeft", (e) => isTop(e) ? scrollOf(e).x : host.scrolled.get(e)?.[0] ?? 0, 1);
 defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).width - borderOf(e, "left") - borderOf(e, "right"))); defineScroll("clientHeight", (e) => isTop(e) ? windowAt(docOf(e))?.height ?? 0 : /^(inline|contents|none)$/.test(displayOf(e)) ? 0 : Math.round(host.flatOf(e).height - borderOf(e, "top") - borderOf(e, "bottom")));
@@ -6660,12 +6742,15 @@ host.sizeImages = () => {
   if (unsized.length === 0 || !isLoaded) return; const all = unsized; unsized = [];
   for (const ref of all) { const e = ref.deref(); if (e !== undefined && host.isConnected(e) && attr(e, "loading") !== "lazy" && host.dependsOnPicture(e)) host.askImage(e); }
 };
-/** Fetches what is still made up and calls `then`, for a script from outside that is about to ask. Answers whether there is anything to wait for. */
+/**
+ * Fetches what is still made up and calls `then`, for a script from outside that is about to ask. What takes longer than
+ * 3 s is on its way for everybody from then on, and not waited for again. Answers whether there is anything to wait for.
+ */
 host.awaitImages = (then) => {
   if (!isLoaded) return false;
-  let left = 0, timer; const finish = () => { if (timer === undefined) return; host.clearTimer(timer); timer = undefined; then(); };
+  let left = 0, timer; const finish = () => { if (timer === undefined) return; host.clearTimer(timer); timer = undefined; then(); }, giveUp = () => { for (const e of host.byTag(document, "img")) { const now = host.images.get(e); if (now?.isOnWay) now.isNear = false; } finish(); };
   for (const e of [...host.byTag(document, "img")]) { if (attr(e, "loading") !== "lazy") host.askImage(e); const now = host.images.get(e); if (now?.isOnWay && now.isNear) { left++; (now.waits ??= []).push(() => { if (--left === 0) finish(); }); } }
-  if (left > 0) timer = host.setTimer(finish, 3000, false);
+  if (left > 0) timer = host.setTimer(giveUp, 3000, false);
   return left > 0;
 };
 host.hearImage = (e) => { if (!isLoaded) { host.askImage(e); return; } const now = host.isNode(e) ? host.images.get(e) : undefined; if (now?.isGuess && isFresh(now) && isHtml(e, "img")) { loadImage(e, true); host.images.get(e).isTold = true; } };
@@ -6701,9 +6786,9 @@ const writeAt = (s, text) => {
   const isHere = s !== undefined && s !== null && host.isConnected(s), parent = isHere ? host.parent(s) : document.body ?? document.documentElement;
   if (isHere && s === runner) {
     if (ahead.scripts > 0 && lost !== undefined) { host.writeLater(text, true); return; }
-    if (lost !== undefined || !host.isWhole(s, parent, text)) { const parts = host.writeOn(s, text); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
+    if (lost !== undefined || !host.isWhole(s, parent, text)) { const parts = host.writeOn(s, text); host.meetRoots(); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
   }
-  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
+  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent, !!host.infoOf(host.ownerOf(parent)).roots || host.ownerOf(parent) === document), isScript = /<script/i.test(text);
   if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
   const last = isHere ? WRITTEN.get(s) : undefined; let before = !isHere ? null : last !== undefined && host.parent(last) === parent ? host.next(last) : host.next(s);
   for (const n of host.childrenOf(f)) { if (joins(parent, n, before)) continue; if (isHere) WRITTEN.set(s, n); host.put(parent, n, before); }
@@ -6721,7 +6806,7 @@ const writeFrame = (doc, text) => {
     host.openDocument(doc);
   }
   const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c);
-  const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); }
+  const d = host.newDocument(all, "text/html", false, !!host.infoOf(doc).roots); host.setQuirky(doc, host.isQuirky(d)); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); }
   const scripts = host.byTag(doc, "script"), first = HAVE_RUN.get(doc) ?? 0; HAVE_RUN.set(doc, scripts.length);
   for (const s of scripts) host.started.set(s, true);
   if (host.infoOf(doc).frame !== undefined) host.runInFrame(doc, scripts.slice(first));
@@ -6750,9 +6835,14 @@ const finishLoad = () => { if (isLoaded || loadBlockers > 0) return; isLoaded = 
  */
 const tape = [], unread = new Set(), untilRead = [], queue = [], texts = new Map(); let read = 0;
 /** What stands for a script in the page itself: the script, or the element in whose shadow it is. */
-const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(s)) s = h; return s; };
+const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(h)) if (!host.isDeclared(h)) s = h; return s; };
+/** What a node is in. A shadow tree that came with the page is read like a child of its element. */
+const around = (n) => { const p = host.parent(n); if (p !== null) return p; const h = host.HOST.get(n); return h !== undefined && host.isDeclared(h) ? h : null; };
 /** Nodes are numbered as they are read. One that stands for another has its turn. */
 const TURN = field(), turn = (c) => TURN.get(c) ?? host.number(c), inTurn = (scripts) => scripts.sort((a, b) => turn(a) - turn(b));
+/** The children, and between them the shadow tree that came with the page, where it was read. */
+const kidsOf = (n) => { const kids = host.childrenOf(n); if (host.kind(n) !== 1 || !host.isDeclared(n)) return kids; const root = host.SHADOW.get(n), i = kids.findIndex((c) => turn(c) > turn(root)); kids.splice(i < 0 ? kids.length : i, 0, root); return kids; };
+const takeOut = (c) => { if (host.isRoot(c)) host.takeRoot(c); else host.detach(c); unread.add(c); };
 /**
  * What a table cannot hold stands before it, but was read after it, and before some of what is in it.
  * Adds all below `parent` to `all`, each by itself, so that they can go by their numbers.
@@ -6762,22 +6852,22 @@ const gather = (all, parent, kids, least, next) => {
   for (const c of kids.toReversed()) {
     const number = Math.max(turn(c), least), below = [];
     while (older.length > 0 && older[older.length - 1][1] > number) older.pop();
-    if (host.name(c) !== "script") gather(below, c, host.childrenOf(c), number, null);
-    items.push([{ parent, c, number, before: older.length > 0 ? older[older.length - 1][0] : next }, ...below]); older.push([c, number]);
+    if (host.name(c) !== "script") gather(below, c, kidsOf(c), number, null);
+    items.push([{ parent, c, number, before: older.length > 0 ? older[older.length - 1][0] : next }, ...below]); if (!host.isRoot(c)) older.push([c, number]);
   }
   for (const list of items.reverse()) for (const item of list) all.push(item);
 };
-const takeAll = (all) => all.sort((a, b) => a.number - b.number).map(({ parent, c, before }) => { host.detach(c); unread.add(c); return [parent, c, before]; });
+const takeAll = (all) => all.sort((a, b) => a.number - b.number).map(({ parent, c, before }) => { takeOut(c); return [parent, c, before]; });
 /** Takes out what comes after the first of `scripts` below `top`, in order: [the node it belongs in, itself]. `isPast` takes all. */
 const cut = (top, scripts, isPast, into = top, before = null) => {
   const ends = new Set(scripts.map(placeOf)), ways = new Set(), out = [];
-  for (const e of ends) for (let n = host.parent(e); n !== null && !ways.has(n); n = host.parent(n)) ways.add(n);
+  for (const e of ends) for (let n = around(e); n !== null && !ways.has(n); n = around(n)) ways.add(n);
   const visit = (parent, c, before) => {
-    if (isPast) { host.detach(c); out.push([parent === top ? into : parent, c, before]); unread.add(c); } else if (ends.has(c)) { isPast = true; return; }
+    if (isPast) { takeOut(c); out.push([parent === top ? into : parent, c, before]); } else if (ends.has(c)) { isPast = true; return; }
     if (ways.has(c) && !ends.has(c)) walk(c);
   };
   const walk = (parent) => {
-    const kids = host.childrenOf(parent), next = parent === top ? before : null; let done = 0;
+    const kids = kidsOf(parent), next = parent === top ? before : null; let done = 0;
     const visitTo = (end) => { while (done < end) visit(parent, kids[done++], next); };
     for (let i = 1; i < kids.length; i++) {
       if (host.name(kids[i]) !== "table") continue;
@@ -6794,7 +6884,11 @@ const cut = (top, scripts, isPast, into = top, before = null) => {
   return out;
 };
 /** Observers hear of each node by itself, as when a page comes in slowly. */
-const bring = (parent, node, before = null, put = host.place) => { if (before !== null && host.parent(before) !== parent) before = null; if (joins(parent, node, before)) return; const kids = host.isWatched() && host.kind(node) === 1 && (host.name(node) !== "script" || put === host.place && host.started.has(node)) ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); put(parent, node, before); for (const c of kids) bring(node, c, null, put); };
+const bring = (parent, node, before = null, put = host.place) => { if (host.isRoot(node)) { bringRoot(parent, node, put); return; } host.dropRoots(node); if (before !== null && host.parent(before) !== parent) before = null; if (joins(parent, node, before)) return; const kids = host.isWatched() && host.kind(node) === 1 && (host.name(node) !== "script" || put === host.place && host.started.has(node)) ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); put(parent, node, before); for (const c of kids) bring(node, c, null, put); };
+const bringRoot = (e, root, put) => {
+  const kids = host.childrenOf(root); for (const c of kids) host.detach(c);
+  const template = host.putRoot(e, root); if (template !== null) { for (const c of kids) host.insert(root, c, null); bring(e, template, null, put); } else for (const c of kids) bring(root, c, null, put);
+};
 /** Reads on until `node` is there, or to the end. */
 const readTo = (node) => {
   if (node !== undefined && !unread.has(node)) return;
@@ -6818,10 +6912,11 @@ const whileReading = (s, f) => { ahead = info.ready === "loading" ? { nodes: 0, 
  */
 let runner, lost, inLine;
 const each = (parts, f) => { for (let i = 0; i < parts.length; i += 3) f(parts[i], parts[i + 1], parts[i + 2]); };
-const takeTape = () => { const out = []; inLine = new Set(queue.splice(ahead.scripts)); for (const [, c] of tape.splice(read + ahead.nodes)) { unread.delete(c); if (host.kind(c) !== 1) continue; const n = host.name(c); if (n === "script" || n === "link") out.push(c); out.push(...host.query(c, "script, link", true)); } return out; };
+const takeTape = () => { const out = []; inLine = new Set(queue.splice(ahead.scripts)); for (const [, c] of tape.splice(read + ahead.nodes)) { unread.delete(c); if (host.kind(c) !== 1 && !host.isRoot(c)) continue; const n = host.name(c); if (n === "script" || n === "link") out.push(c); out.push(...host.query(c, "script, link", true, true)); } return out; };
 const grow = (text, part) => { host.setText(text, host.data(text) + part.textContent); };
 const putWritten = (parent, part, before) => {
   if (host.kind(parent) === 3) { grow(parent, part); return; }
+  if (host.isRoot(part)) { keepBack(part, part); bringRoot(parent, part, host.put); return; }
   keepBack(part, parent); for (const n of host.childrenOf(part)) bring(parent, n, before, host.put);
 };
 /** What a script or link was read as. Its text may lie on the tape by itself, and so be gone the next time. */
@@ -6831,10 +6926,11 @@ const readAgain = () => {
   const old = lost, waiting = inLine; lost = undefined;
   // An end tag may have moved some that are here already. These have lower numbers.
   const parts = [], all = [], first = host.number(document.createComment(""));
-  each(host.readOn(), (parent, part, before) => {
+  const read = host.readOn(); host.meetRoots();
+  each(read, (parent, part, before) => {
     if (host.kind(parent) === 3) { grow(parent, part); return; }
     parts.push([parent, part, before]);
-    for (const e of host.query(part, "script, link", true)) {
+    for (const e of host.query(part, "script, link", true, true)) {
       if (host.number(e) < first) continue;
       const like = likeness(e), i = old.findIndex((o) => likeness(o) === like); if (i < 0) { all.push(e); continue; }
       const o = old[i], p = host.parent(e), next = host.next(e); host.detach(e); for (const c of host.childrenOf(o)) host.detach(c); for (const c of host.childrenOf(e)) { host.detach(c); host.place(o, c, null); }
@@ -6851,7 +6947,8 @@ const forget = (list) => { for (const e of list) { early.delete(e); styled(e); c
 const nested = (parts) => {
   const roots = new Set(parts.map(([, part]) => part));
   return parts.filter(([parent, part, before]) => {
-    if (!roots.has(host.rootOf(parent))) return true;
+    if (!roots.has(host.deepRootOf(parent))) return true;
+    if (host.isRoot(part)) { host.putRoot(parent, part); return false; }
     for (const c of host.childrenOf(part)) { host.detach(c); host.place(parent, c, before); } return false;
   });
 };
@@ -6859,19 +6956,22 @@ const newestIn = (n) => { for (let kids; host.name(n) !== "script" && (kids = ho
 /** Puts `parts` on the tape: of each, the node it belongs in, itself, and what it goes before. `waiting`: scripts in them that are in turn already. */
 const hold = (parts, waiting) => {
   if (parts.some(([parent]) => !host.isConnected(parent))) parts = nested(parts);
-  let last = 0, isMixed = false; const all = parts.flatMap(([, part]) => host.query(part, "script", true)); for (const s of sort(all)) waiting.add(s);
+  let last = 0, isMixed = parts.length > 1 && parts.some(([, part]) => host.isRoot(part)); const all = parts.flatMap(([, part]) => host.query(part, "script", true, true)); for (const s of sort(all)) waiting.add(s);
   const scripts = all.filter((s) => waiting.has(s));
   for (const [, part] of parts) {
-    isStarted = false; for (const e of host.query(part, "link", true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
-    const kids = host.childrenOf(part); if (turn(kids[0]) < last) isMixed = true; last = turn(newestIn(part));
+    isStarted = false; for (const e of host.query(part, "link", true, true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
+    const kids = host.childrenOf(part); if (kids.length > 0 && turn(kids[0]) < last) isMixed = true; last = turn(newestIn(part));
   }
-  if (isMixed) { const nodes = []; for (const [parent, part, before] of parts) gather(nodes, parent, host.childrenOf(part), 0, before); tape.push(...takeAll(nodes)); }
-  else for (const [parent, part, before] of parts) tape.push(...cut(part, scripts.filter((s) => host.rootOf(s) === part), true, parent, before));
+  if (isMixed) { const nodes = []; for (const [parent, part, before] of parts) if (host.isRoot(part) && host.HOST.get(part) === undefined && parent !== part && host.kind(parent) === 1) { nodes.push({ parent, c: part, number: turn(part), before: null }); gather(nodes, part, host.childrenOf(part), 0, null); } else gather(nodes, parent, host.childrenOf(part), 0, before); tape.push(...takeAll(nodes)); }
+  else for (const [parent, part, before] of parts) {
+    const isRoot = host.isRoot(part); if (isRoot) { tape.push([parent, part, null]); unread.add(part); }
+    tape.push(...cut(part, scripts.filter((s) => host.deepRootOf(s) === part), true, isRoot ? part : parent, isRoot ? null : before));
+  }
   queue.push(...scripts);
 };
 /** After a script from elsewhere, what is written waits like the rest of the page. */
 const keepBack = (f, parent) => {
-  const added = host.query(f, "script", true); putOff(added.filter(waitsForEnd));
+  const added = host.query(f, "script", true, true); putOff(added.filter(waitsForEnd));
   const all = added.filter((s) => holds(s) && !host.started.has(s)), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => hasSource(s)); if (from < 0) return;
   const scripts = all.slice(from); scripts.forEach(askFor); const rest = cut(f, scripts, isPast, parent);
   tape.splice(read + ahead.nodes, 0, ...rest); ahead.nodes += rest.length; queue.splice(ahead.scripts, 0, ...scripts); ahead.scripts += scripts.length;
@@ -6880,7 +6980,7 @@ const waitsForEnd = (s) => { const kind = kindOf(s); return !host.started.has(s)
 /** Written scripts that wait for the end of the page go before those that follow what is written. */
 const putOff = (scripts) => {
   if (scripts.length === 0) return; const n = deferred.length; sort(scripts); const added = deferred.splice(n), rest = new Set(tape.slice(read + ahead.nodes).map(([, c]) => c));
-  const i = deferred.findIndex((s) => { for (let e = placeOf(s); e !== null; e = host.parent(e)) if (rest.has(e)) return true; return false; });
+  const i = deferred.findIndex((s) => { for (let e = placeOf(s); e !== null; e = around(e)) if (rest.has(e)) return true; return false; });
   deferred.splice(i < 0 ? n : i, 0, ...added);
 };
 /** Style sheets are asked for before the page is read up to them. */
@@ -6889,11 +6989,11 @@ const early = new Set();
 /** Runs the page: its scripts in their order, then the events that say it is there. */
 const start = (isAll) => {
   host.setTarget(info.url); isOpen = !isAll;
-  for (const e of host.query(document, "link", true)) { loadStyle(e); early.add(e); } isStarted = true;
+  host.meetRoots(); for (const e of host.query(document, "link", true, true)) { loadStyle(e); early.add(e); } isStarted = true;
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
-  const blocking = sort(host.query(document, "script", true));
+  const blocking = sort(host.query(document, "script", true, true));
   tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
-  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
+  for (const e of host.query(document, "iframe, img", true, true)) host.onInsert(e);
   queue.push(...blocking); step();
 };
 /** Starts those of the scripts that do not hold up the reading, and answers with the others, all in the order of the page. */
@@ -6936,7 +7036,7 @@ const step = () => {
 host.setHook("read", (isAll) => { if (!isOpen || OPENED.has(document)) return; isOpen = !isAll; takeMore(); });
 const takeMore = () => {
   if (lost !== undefined) return; // it is read after that
-  const parts = []; each(host.readOn(), (parent, part, before) => { if (host.kind(parent) === 3) grow(parent, part); else parts.push([parent, part, before]); }); hold(parts, new Set());
+  const parts = [], read = host.readOn(); host.meetRoots(); each(read, (parent, part, before) => { if (host.kind(parent) === 3) grow(parent, part); else parts.push([parent, part, before]); }); hold(parts, new Set());
   if (isIdle) { isIdle = false; step(); }
 };
 /** Who the browser is, and who a client wants it to be. */
@@ -7028,7 +7128,7 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  host.hasFrames = true; const doc = host.newDocument(""); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, cage: cageFor(e) };
+  host.hasFrames = true; const doc = host.newDocument("", "text/html", false, true); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, cage: cageFor(e) };
   const part = (name) => new window.URL(f.url)[name];
   f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
@@ -7188,7 +7288,7 @@ const jobFor = (d, s, isNow) => (next) => {
 host.runInFrame = (d, scripts) => { inLine(d, scripts.filter(runs).map((s) => jobFor(d, s, false))); };
 /** Runs the page in a frame from its start to its `load`. One that leaves for another page before has none, and then `tell` is not called. */
 const runPage = (f, isNow, tell, done) => {
-  const d = f.document, about = host.infoOf(d), scripts = host.byTag(d, "script").filter(runs), isLast = (s) => host.scripts.kindOf(s) === "module" || host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
+  const d = f.document, about = host.infoOf(d), scripts = host.query(d, "script", true, true).filter(runs), isLast = (s) => host.scripts.kindOf(s) === "module" || host.scripts.hasSource(s) && (has(s, "defer") || has(s, "async")), inner = host.query(d, "iframe", true, true), onLoad = !!d.body && has(d.body, "onload") && host.mayRun(d);
   if (scripts.length === 0 && inner.length === 0 && f.world === undefined && !onLoad) { tell(); done(); isLoaded(f); return; }
   const say = (state) => { about.ready = state; host.fire(d, "readystatechange", {}); }, step = (what) => (next) => { if (f.document === d && f.left !== d) what(); next(); };
   about.ready = "loading"; for (const e of inner) loadFrame(e);
@@ -7201,8 +7301,8 @@ host.frameClosed = (d) => { inLine(d, [(next) => { const { world, frame } = host
 /** What a file of some type looks like as a page. */
 const documentOf = (text, type = "text/html") => {
   type = type.split(";")[0].trim().toLowerCase(); let isBad = false;
-  if (type === "text/html" || type === "") return host.newDocument(text);
-  if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text) : d; }
+  if (type === "text/html" || type === "") return host.newDocument(text, "text/html", false, true);
+  if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text, "text/html", false, true) : d; }
   const d = host.newDocument("<!DOCTYPE html><pre></pre>"); d.body.firstChild.textContent = text; host.infoOf(d).type = type; return d;
 };
 const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);

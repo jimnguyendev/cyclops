@@ -11,7 +11,7 @@ import { connect, start, until } from "./client.mjs";
 
 const folder = new URL("images/", import.meta.url), list = new URL("list.json", folder), writes = process.argv[2] === "--write";
 const seconds = +(process.argv[2] ?? 8) || 0, first = +(process.argv[3] ?? 1), files = readdirSync(folder).filter((f) => f !== "list.json").sort();
-const server = createServer((q, r) => { if (q.url === "/") { r.setHeader("content-type", "text/html"); r.end("<p>x"); } else r.end(readFileSync(new URL(q.url.slice(1), folder))); }).listen(0, "127.0.0.1");
+const server = createServer((q, r) => { if (q.url === "/") { r.setHeader("content-type", "text/html"); r.end("<p>x"); } else if (q.url === "/slow") { r.setHeader("content-type", "text/html"); r.end("<img id=a src=/never>"); } else if (q.url === "/never") return; else r.end(readFileSync(new URL(q.url.slice(1), folder))); }).listen(0, "127.0.0.1");
 await new Promise((d) => server.on("listening", d));
 const b = await start(), c = await connect(b.url), p = await c.page(`http://127.0.0.1:${server.address().port}/`);
 let last = "", dead; b.child.stderr.on("data", (x) => (last = (last + x).slice(0, 2000))); b.ended.then((x) => (dead = x));
@@ -36,5 +36,12 @@ while (!writes && Date.now() < end && dead === undefined) {
   made += n; total += 20; seed++;
 }
 if (!writes) console.log(`${total} damaged files, ${made} of them still a picture`);
+
+// A picture that never answers is waited for once, and is not there.
+if (!writes && dead === undefined) {
+  const slow = await c.page(`http://127.0.0.1:${server.address().port}/slow`); await until(() => slow.run("document.readyState === 'complete' && window.a !== undefined"), "the other page");
+  const ask = async () => { const from = Date.now(), said = await slow.run("JSON.stringify([a.complete, a.naturalWidth])"); return `${said} ${Date.now() - from < 1000 ? "at once" : "later"}`; }, said = [await ask(), await ask()].join(", ");
+  const isGood = said === "[false,0] later, [false,0] at once"; if (!isGood) bad++; console.log(`${isGood ? "ok  " : "FAILED"} a picture that never answers${isGood ? "" : `: ${said}`}`);
+}
 if (dead === undefined) { c.raw("Browser.close"); await b.ended; }
 server.close(); process.exit(bad ? 1 : 0);

@@ -42,6 +42,8 @@ struct Builder {
     fosters: bool
     /// Whether scripts run in the page. If so, `<noscript>` is text.
     runs_scripts: bool
+    /// Whether `<template shadowrootmode>` is a shadow tree.
+    takes_roots: bool
     /// A page without a proper doctype lets a table be in a paragraph.
     is_quirky: bool
     /// The line break after `<pre>` does not count.
@@ -71,21 +73,23 @@ pub fn parse(source: str) -> cyclops.dom.Document {
     let tags: u64 = 64
     for i in 0..bytes.len { if bytes[i] == '<' { tags += 1 } }
     doc.nodes.reserve(tags + tags / 8)
-    parse_page(mut doc, cyclops.dom.ROOT, source, true)
+    parse_page(mut doc, cyclops.dom.ROOT, source, true, true)
     doc
 }
 
 /// Fills an empty document node with a whole page.
-pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str, runs_scripts: bool) {
+pub fn parse_page(mut doc: cyclops.dom.Document, root: u64, source: str, runs_scripts: bool, takes_roots: bool) {
     let b = Builder.new(root, .Initial, runs_scripts)
+    b.takes_roots = takes_roots
     b.run(source, mut doc)
 }
 
 /// Replaces the children of `parent` with the parsed `source`.
-pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str) {
+pub fn parse_into(mut doc: cyclops.dom.Document, parent: u64, source: str, takes_roots: bool) {
     let into = if doc.content(parent) != cyclops.dom.NIL { doc.content(parent) } else { parent }
     doc.clear_children(into)
     let b = Builder.inside(doc, parent, into)
+    b.takes_roots = takes_roots
     b.run(source, mut doc)
 }
 
@@ -117,7 +121,7 @@ fn Builder.inside(doc: cyclops.dom.Document, parent: u64, into: u64) -> Builder 
 fn Builder.new(root: u64, mode: Mode, runs_scripts: bool) -> Builder {
     Builder {
         z: Tokenizer {}, root, open: [], formatting: [], mode, back_to: mode, templates: [], context: .None, head: cyclops.dom.NIL, form: cyclops.dom.NIL
-        frames_fit: true, fosters: false, runs_scripts, is_quirky: false, skips_break: false, is_open: false, takes_text: false, mark: 0, grown: [], apart: cyclops.dom.NIL, until: cyclops.dom.NIL
+        frames_fit: true, fosters: false, runs_scripts, takes_roots: false, is_quirky: false, skips_break: false, is_open: false, takes_text: false, mark: 0, grown: [], apart: cyclops.dom.NIL, until: cyclops.dom.NIL
     }
 }
 
@@ -347,6 +351,21 @@ fn Builder.insert_in(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token
     if b.open.len() >= MOST_OPEN { b.pop() }
     b.open.push(Open { id, tag: t.tag, space })
     id
+}
+
+/// Opens a `<template>`. With `shadowrootmode` it does not come into the tree: what is in it goes into
+/// a shadow tree of the element around it, from the start.
+fn Builder.insert_template(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) {
+    let holder = if b.open.is_empty() { cyclops.dom.NIL } else { b.open[b.open.len() - 1].id }
+    let is_root = b.takes_roots && b.open.len() > 1 && b.open.len() < DEEPEST && t.attrs.any({ a => a.name == "shadowrootmode" && lower(a.value) is "open" | "closed" })
+    if !is_root || doc.nodes[holder].space != cyclops.dom.Space.Html || !cyclops.dom.may_hold(doc.nodes[holder].name) || doc.shadow_of(holder) != cyclops.dom.NIL {
+        let _ = b.insert(mut doc, mut t)
+        return
+    }
+    let id = make(mut doc, t.name, .Html, std.mem.take(mut t.attrs))
+    b.open.push(Open { id, tag: t.tag, space: .Html })
+    doc.set_shadow(holder, doc.content(id))
+    doc.declared.push((holder, doc.content(id), id))
 }
 
 /// An element that is over as soon as it begins.

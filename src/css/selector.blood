@@ -687,8 +687,8 @@ fn Selector.matches_simple(sel: Selector, simple: Simple, doc: cyclops.dom.Docum
     match simple {
         .Any => true,
         .Tag(name, low) => doc.nodes[id].name == name || (doc.nodes[id].space == cyclops.dom.Space.Html && doc.nodes[id].name == low),
-        .Id(want) => if doc.is_quirky { is_named_loosely(doc, id, "id", want) } else { matches_attr(doc, id, "id", .Equals, want, .Plain) },
-        .Class(want) => if doc.is_quirky { is_named_loosely(doc, id, "class", want) } else { matches_attr(doc, id, "class", .Word, want, .Plain) },
+        .Id(want) => if doc.is_quirky_at(id) { is_named_loosely(doc, id, "id", want) } else { matches_attr(doc, id, "id", .Equals, want, .Plain) },
+        .Class(want) => if doc.is_quirky_at(id) { is_named_loosely(doc, id, "class", want) } else { matches_attr(doc, id, "class", .Word, want, .Plain) },
         .Attr { name, low, op, value, case, has_any_space } => {
             if has_any_space {
                 for attr in doc.nodes[id].attrs { if attr.name == name || attr.name == low || attr.name.ends_with(":${name}") { return fits(attr.value, op, value, case) } }
@@ -951,15 +951,18 @@ fn test_value(value: str, op: AttrTest, want: str) -> bool {
 }
 
 /// Every match below `root`, in document order; only the first one if `first`.
-pub fn Selector.select(sel: Selector, doc: cyclops.dom.Document, root: u64, first: bool) -> Vec<u64> {
+pub fn Selector.select(sel: Selector, doc: cyclops.dom.Document, root: u64, first: bool) -> Vec<u64> { sel.select_in(doc, root, first, false) }
+
+/// The same, `is_deep` through shadow trees too.
+pub fn Selector.select_in(sel: Selector, doc: cyclops.dom.Document, root: u64, first: bool, is_deep: bool) -> Vec<u64> {
     let found: Vec<u64> = []
-    let at = doc.after(root, root)
+    let at = if is_deep { doc.after_all(root, root) } else { doc.after(root, root) }
     while at != cyclops.dom.NIL {
         if doc.nodes[at].kind == cyclops.dom.Kind.Element && sel.matches_in(doc, at, root) {
             found.push(at)
             if first { break }
         }
-        at = doc.after(at, root)
+        at = if is_deep { doc.after_all(at, root) } else { doc.after(at, root) }
     }
     found
 }

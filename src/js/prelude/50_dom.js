@@ -262,12 +262,12 @@ const replaceAll = (parent, node) => {
   if (watchers.size && (old.length || added.length)) record("childList", parent, () => ({ addedNodes: list(added), removedNodes: list(old) }));
 };
 /** `context` says what the text is parsed inside of, which for the content of a template is the template. */
-const setInner = (node, html, context = node) => {
+const setInner = (node, html, context = node, roots = false) => {
   const old = watchers.size || isCustom || ranges.size || iterators.size || host.onRemove ? childrenOf(node) : [], connected = isConnected(node);
   if (old.length) { for (const c of old) { if (ranges.size > 0 || iterators.size > 0) left(node, c); host.detach(c); if (connected) removed(c); } }
-  host.setInner(context, html);
+  host.setInner(context, html, roots); if (roots) host.meetRoots();
   // Scripts that came in as text never run, by the standard.
-  if (/<script/i.test(html)) for (const s of host.byTag(node, "script")) STARTED.set(s, true);
+  if (/<script/i.test(html)) for (const s of host.query(node, "script", true, true)) STARTED.set(s, true);
   if (watchers.size) { const added = childrenOf(node); if (old.length || added.length) record("childList", node, () => ({ addedNodes: list(added), removedNodes: list(old) })); }
   if (connected) for (const c of childrenOf(node)) if (host.kind(c) === ELEMENT) inserted(c);
   host.onChildren?.(node);
@@ -298,7 +298,7 @@ class Node extends EventTarget {
   insertBefore(child, before) { if (arguments.length < 2) throw new TypeError(`Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only ${arguments.length} present.`); needNode(child, "insertBefore"); if (before !== null && before !== undefined && !isNode(before)) throw new TypeError("Failed to execute 'insertBefore' on 'Node': parameter 2 is not of type 'Node'."); return insert(this, child, before ?? null); }
   removeChild(child) { needNode(child, "removeChild"); if (parentOf(child) !== this) throw fault("NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."); remove(child); return child; }
   replaceChild(child, old) { needNode(child, "replaceChild"); return swap(this, child, needNode(old, "replaceChild")); }
-  cloneNode(deep = false) { const copy = host.copyNode(this, !!deep); const doc = ownerOf(this); if (doc !== document || OWNER.has(this)) own(copy, doc); if (host.kind(this) === ELEMENT) { host.onClone?.(this, copy); if (customs.size) for (const e of host.special(copy)) if (host.name(e).includes("-")) upgrade(e); } else if (host.kind(this) === DOCUMENT) host.onCloneDocument?.(this, copy); return copy; }
+  cloneNode(deep = false) { const copy = host.copyNode(this, !!deep); const doc = ownerOf(this); if (doc !== document || OWNER.has(this)) own(copy, doc); if (hasClonable) cloneRoots(this, copy); if (host.kind(this) === ELEMENT) { host.onClone?.(this, copy); if (customs.size) for (const e of host.special(copy)) if (host.name(e).includes("-")) upgrade(e); } else if (host.kind(this) === DOCUMENT) host.onCloneDocument?.(this, copy); return copy; }
   contains(other) { if (other === null || other === undefined) return false; needNode(other, "contains"); return this === other || !isAttr(this) && !isAttr(other) && holds(this, other); }
   compareDocumentPosition(other) { if (ATTR.has(this) || ATTR.has(other)) return compareAttributes(this, other); needNode(other, "compareDocumentPosition"); if (this === other) return 0; const r = host.compare(this, other); if (r === undefined) return serial(other) < serial(this) ? 35 : 37; if (holds(this, other)) return 20; if (holds(other, this)) return 10; return r < 0 ? 4 : 2; }
   getRootNode(options = undefined) { return options?.composed ? deepRootOf(this) : rootOf(this); }
@@ -381,7 +381,7 @@ class Text extends CharacterData {
   constructor(data = "") { return setPrototypeOf(host.createNode(TEXT, String(data)), new.target.prototype); }
   get wholeText() { let a = this, p; while ((p = host.prev(a)) !== null && isText(p)) a = p; let out = ""; for (; a !== null && isText(a); a = host.next(a)) out += host.data(a); return out; }
   splitText(at) { enough(arguments, 1, "splitText' on 'Text'"); at = at >>> 0; if (at > host.data(this).length) throw fault("IndexSizeError", "The offset is larger than the Text node's length."); return splitText(this, at); }
-  get assignedSlot() { return null; }
+  get assignedSlot() { return slotFor(this); }
 }
 platform(Text);
 class CDATASection extends Text { constructor() { illegal(); } } platform(CDATASection);
@@ -392,12 +392,18 @@ class DocumentType extends Node { get name() { return host.name(this); } get pub
 mix(DocumentType, Child); platform(DocumentType);
 class DocumentFragment extends Node { constructor() { return setPrototypeOf(host.createNode(FRAGMENT, ""), new.target.prototype); } getElementById(id) { return host.byId(this, String(id)); } }
 mix(DocumentFragment, Parent); platform(DocumentFragment);
+/** What somebody who stands at `from` may know of `n`: itself, or the element in whose shadow tree it is. */
+const shownTo = host.shownTo = (n, from) => {
+  for (let h; (h = HOST.get(rootOf(n))) !== undefined; n = h) { const r = rootOf(n); for (let f = from; f !== undefined; f = HOST.get(rootOf(f))) if (rootOf(f) === r) return n; }
+  return n;
+};
+const seenFrom = (root, x, y) => { const all = host.elementsAt(ownerOf(root), x, y); return host.shadows.length === 0 ? all : [...new Set(all.map((e) => shownTo(e, root)))]; };
 class ShadowRoot extends DocumentFragment {
   constructor() { illegal(); }
-  get host() { return HOST.get(this); } get mode() { return SHADOW.get(this).mode; } get delegatesFocus() { return !!SHADOW.get(this).delegatesFocus; } get slotAssignment() { return SHADOW.get(this).slotAssignment ?? "named"; }
-  get innerHTML() { return host.inner(this); } set innerHTML(v) { setInner(this, v === null ? "" : String(v)); } setHTMLUnsafe(v) { setInner(this, String(v)); } getHTML() { return host.inner(this); }
+  get host() { return HOST.get(this); } get mode() { return SHADOW.get(this).mode; } get delegatesFocus() { return !!SHADOW.get(this).delegatesFocus; } get slotAssignment() { return SHADOW.get(this).slotAssignment ?? "named"; } get clonable() { return !!SHADOW.get(this).clonable; } get serializable() { return !!SHADOW.get(this).serializable; }
+  get innerHTML() { return host.inner(this); } set innerHTML(v) { setInner(this, v === null ? "" : String(v)); } setHTMLUnsafe(v) { setInner(this, String(v), this, true); } getHTML(options = undefined) { return innerWithRoots(this, options); }
   get activeElement() { return null; } get styleSheets() { return []; } get adoptedStyleSheets() { return ADOPTED.get(this) ?? ADOPTED.set(this, []); } set adoptedStyleSheets(v) { ADOPTED.set(this, [...v]); }
-  elementFromPoint(x, y) { return document.elementFromPoint(x, y); } elementsFromPoint(x, y) { return document.elementsFromPoint(x, y); }
+  elementFromPoint(x, y) { return seenFrom(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return seenFrom(this, x, y); }
 }
 const ADOPTED = host.adopted = field();
 platform(ShadowRoot);
@@ -535,7 +541,7 @@ class Element extends Node {
   set innerHTML(v) { v = v === null ? "" : String(v); if (isXml(this)) replaceAll(host.content(this) ?? this, host.xmlFragment(v, this)); else setInner(host.content(this) ?? this, v, this); }
   get outerHTML() { return isXml(this) ? host.writeXml(this) : serialize(this); }
   set outerHTML(v) { const p = host.parent(this); if (p === null) return; const f = fragmentOf(String(v), p); insert(p, f, this); remove(this); }
-  getHTML() { return host.inner(this); } setHTMLUnsafe(v) { this.innerHTML = v; }
+  getHTML(options = undefined) { return isXml(this) ? host.innerXml(this) : innerWithRoots(this, options); } setHTMLUnsafe(v) { if (isXml(this)) this.innerHTML = String(v); else setInner(host.content(this) ?? this, String(v), this, true); }
   insertAdjacentHTML(where, html) { call(putBeside, this, where, (p) => fragmentOf(String(html), p)); }
   insertAdjacentElement(where, e) { return call(putBeside, this, where, () => needNode(e, "insertAdjacentElement")); }
   insertAdjacentText(where, text) { call(putBeside, this, where, () => ownerOf(this).createTextNode(String(text))); }
@@ -545,13 +551,15 @@ class Element extends Node {
   attachShadow(init) {
     if (!isObject(init) || (init.mode !== "open" && init.mode !== "closed")) throw new TypeError("Failed to execute 'attachShadow' on 'Element': Failed to read the 'mode' property from 'ShadowRootInit': The provided value is not a valid enum value of type ShadowRootMode.");
     if (host.space(this) !== 0 || !(host.name(this).includes("-") || /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(host.name(this)))) throw fault("NotSupportedError", "This element does not support attachShadow");
-    if (SHADOW.has(this)) throw fault("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
-    const root = setPrototypeOf(host.createNode(FRAGMENT, ""), ShadowRoot.prototype);
-    HOST.set(root, this); SHADOW.set(root, { ...init }); SHADOW.set(this, root); host.setShadow(this, root); host.shadows.push(root); own(root, ownerOf(this));
-    return root;
+    if (isShadowless(this)) throw fault("NotSupportedError", "Failed to execute 'attachShadow' on 'Element': attachShadow() is disabled by disabledFeatures static field.");
+    const old = SHADOW.get(this), about = old && SHADOW.get(old);
+    if (old !== undefined && !(about.isDeclared && about.mode === init.mode)) throw fault("NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
+    // One that came with the page is taken over, and emptied.
+    if (old !== undefined) { about.isDeclared = false; for (const c of childrenOf(old)) remove(c); return old; }
+    const root = host.createNode(FRAGMENT, ""); putOn(this, root, { ...init }); return root;
   }
   get shadowRoot() { const r = SHADOW.get(this); return r !== undefined && r.mode === "open" ? r : null; }
-  get assignedSlot() { return null; }
+  get assignedSlot() { return slotFor(this); }
   // Sizes come from the rough layout in `55_layout.js`.
   getBoundingClientRect() { host.sizeImages(); return host.rectOf(this); } getClientRects() { host.sizeImages(); const r = host.rectOf(this); return r.width || r.height ? [r] : []; } checkVisibility() { return host.isVisible(this); }
   get clientWidth() { return host.flatOf(this).width; } get clientHeight() { return host.flatOf(this).height; } get clientTop() { return 0; } get clientLeft() { return 0; } get scrollWidth() { return host.flatOf(this).width; } get scrollHeight() { return host.flatOf(this).height; }
@@ -565,11 +573,77 @@ const MAPS = field(), NAMESPACE = field(), SCROLL = host.scrolled = field(); hos
 mix(Element, Parent); mix(Element, Child); mix(Element, Sibling); platform(Element);
 for (const name of ["role", "ariaLabel", "ariaHidden", "ariaExpanded", "ariaChecked", "ariaSelected", "ariaDisabled", "ariaPressed", "ariaCurrent", "ariaHasPopup", "ariaLive", "ariaModal", "ariaValueNow", "ariaValueText", "ariaRoleDescription"]) { const attr = name === "role" ? name : "aria-" + name.slice(4).toLowerCase(); defineProperty(Element.prototype, name, { get() { return host.attr(this, attr); }, set(v) { if (v === null) removeAttr(this, attr); else setAttr(this, attr, String(v)); }, enumerable: true, configurable: true }); }
 /** Parses a piece of HTML the way it would be read inside `context`. */
-const fragmentOf = host.fragmentOf = (html, context) => { if (isXml(context)) return host.xmlFragment(html, context); const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html); if (/<script/i.test(html)) for (const s of host.byTag(t, "script")) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
+const fragmentOf = host.fragmentOf = (html, context, roots = false) => { if (isXml(context)) return host.xmlFragment(html, context); const doc = ownerOf(context), t = host.createNode(ELEMENT, host.kind(context) === ELEMENT ? host.name(context) : "body", host.kind(context) === ELEMENT ? host.space(context) : 0); host.setInner(t, html, roots); if (roots) host.meetRoots(); if (/<script/i.test(html)) for (const s of host.query(t, "script", true, true)) STARTED.set(s, true); const f = doc.createDocumentFragment(); for (const c of childrenOf(host.content(t) ?? t)) host.insert(f, c, null); return f; };
 
 // Custom elements
 
 const building = []; // the elements whose constructors run right now
+/** The slot of an open shadow tree that shows a node. */
+const slotFor = (n) => {
+  const p = host.parent(n), root = p === null || host.kind(p) !== ELEMENT ? undefined : SHADOW.get(p), about = root && SHADOW.get(root); if (about?.mode !== "open" || about.slotAssignment === "manual") return null;
+  const name = host.kind(n) === ELEMENT ? host.attr(n, "slot") ?? "" : ""; return host.query(root, "slot", true).find((s) => (host.attr(s, "name") ?? "") === name) ?? null;
+};
+/** Whether the class of a custom element says that it has no shadow tree. */
+const isShadowless = (e) => isCustom && !!customsIn(ownerOf(e)).get(host.attr(e, "is") ?? host.name(e))?.isShadowless;
+let hasClonable = false, hasShadowless = false;
+/** Makes `root` the shadow tree of `e`. */
+const putOn = (e, root, about) => {
+  setPrototypeOf(root, ShadowRoot.prototype); HOST.set(root, e); SHADOW.set(root, about); SHADOW.set(e, root); host.setShadow(e, root); own(root, ownerOf(e));
+  if (!about.isListed) host.shadows.push(root); about.isListed = true; if (about.clonable) hasClonable = true;
+};
+/*
+ * Shadow trees that came with the page. The parser puts what is in `<template shadowrootmode>` into them
+ * from the start, and keeps the template, which is in no tree.
+ */
+const TEMPLATE = field();
+host.isRoot = (n) => TEMPLATE.has(n); host.isDeclared = (e) => SHADOW.has(e) && !!SHADOW.get(SHADOW.get(e)).isDeclared;
+/** Puts a root on its element. If that cannot have it, the template is one like any other, and is the answer. */
+host.putRoot = (e, root) => {
+  const t = TEMPLATE.get(root); if (SHADOW.has(e) && SHADOW.get(e) !== root || isShadowless(e)) return t;
+  const is = (name) => host.hasAttr(t, `shadowroot${name}`);
+  putOn(e, root, { ...SHADOW.get(root), mode: host.attr(t, "shadowrootmode").toLowerCase(), delegatesFocus: is("delegatesfocus"), clonable: is("clonable"), serializable: is("serializable"), slotAssignment: /^manual$/i.test(host.attr(t, "shadowrootslotassignment") ?? "") ? "manual" : "named", isDeclared: true }); return null;
+};
+/** The page is not read that far yet. */
+host.takeRoot = (root) => { const e = HOST.get(root); if (e === undefined) return; host.setShadow(e, null); SHADOW.drop(e); HOST.drop(root); };
+/** Hears of the roots that the parser has made, and must before a script does. */
+host.meetRoots = () => {
+  const all = host.takeRoots(); if (all === undefined) return;
+  for (let i = 0; i < all.length; i += 3) {
+    const [e, root, t] = [all[i], all[i + 1], all[i + 2]]; TEMPLATE.set(root, t); if (e === null) continue;
+    if (host.putRoot(e, root) !== null) { host.setShadow(e, null); host.insert(e, t, host.first(e)); }
+  }
+};
+/** What the parser has read before a script defined the class of an element that has no shadow tree. */
+host.dropRoots = (node) => {
+  if (!hasShadowless || host.kind(node) !== ELEMENT) return;
+  for (const e of host.special(node)) if (host.isDeclared(e) && isShadowless(e)) { const root = SHADOW.get(e); host.takeRoot(root); host.insert(e, TEMPLATE.get(root), host.first(e)); }
+};
+/** Copies of elements have copies of their shadow trees, if these allow it. */
+const cloneRoots = (from, to) => {
+  const a = host.byTag(from, "*"), b = host.byTag(to, "*"); if (host.kind(from) === ELEMENT) { a.push(from); b.push(to); }
+  for (let i = 0; i < b.length; i++) {
+    if (host.name(a[i]) === "template" && host.content(b[i]) !== null) { cloneRoots(host.content(a[i]), host.content(b[i])); continue; }
+    const root = SHADOW.get(a[i]), about = root && SHADOW.get(root); if (!about?.clonable) continue;
+    const copy = host.copyNode(root, true); putOn(b[i], copy, { ...about, isListed: false }); host.onClone?.(root, copy); cloneRoots(root, copy);
+  }
+};
+/** What `getHTML` answers. For as long as it is written, the shadow trees that are asked for are templates again. */
+const innerWithRoots = (node, options) => {
+  const top = host.content(node) ?? node, isAll = !!options?.serializableShadowRoots, some = new Set(options?.shadowRoots ?? []); for (const r of some) if (!SHADOW.has(r) || !HOST.has(r)) throw new TypeError("Failed to execute 'getHTML': Failed to read the 'shadowRoots' property from 'GetHTMLOptions': Failed to convert value to 'ShadowRoot'.");
+  if (!isAll && some.size === 0) return host.inner(node);
+  const made = [], visit = (n) => {
+    const all = host.byTag(n, "*"); if (n === top && host.kind(n) === ELEMENT) all.push(n);
+    for (const e of all) {
+      const c = host.content(e); if (c !== null) { visit(c); continue; }
+      const root = SHADOW.get(e); if (root === undefined) continue; const { mode, delegatesFocus, serializable, clonable, slotAssignment } = SHADOW.get(root); if (!some.has(root) && !(isAll && serializable)) continue;
+      visit(root); const t = host.createNode(ELEMENT, "template"); host.setAttr(t, "shadowrootmode", mode);
+      for (const [is, name] of [[delegatesFocus, "delegatesfocus"], [serializable, "serializable"], [slotAssignment === "manual", "slotassignment"], [clonable, "clonable"]]) if (is) host.setAttr(t, `shadowroot${name}`, name === "slotassignment" ? "manual" : "");
+      host.setContent(t, root); made.push([e, t]);
+    }
+  };
+  visit(top); for (const [e, t] of made) host.insert(e, t, host.first(e));
+  try { return host.inner(top); } finally { for (const [, t] of made) { host.detach(t); host.setContent(t, host.createNode(FRAGMENT, "")); } }
+};
 const upgrade = (e) => {
   if (CUSTOM.has(e)) return;
   const d = customsIn(ownerOf(e)).get(host.attr(e, "is") ?? host.name(e));
@@ -601,11 +675,12 @@ class CustomElementRegistry {
     for (const d of customs.values()) if (d.C === C) throw fault("NotSupportedError", "Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry");
     const p = C.prototype;
     if (!isObject(p)) throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
-    const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [] };
+    const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [], isShadowless: false };
     for (const k of ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"]) if (typeof p[k] === "function") d[k] = p[k];
     if (d.attributeChangedCallback && C.observedAttributes) d.observed = [...C.observedAttributes].map(String);
+    if (C.disabledFeatures !== undefined) d.isShadowless = [...C.disabledFeatures].map(String).includes("shadow"); if (d.isShadowless) hasShadowless = true;
     customs.set(name, d); DEFINED.set(C, { name, d }); isCustom = true; host.define(name);
-    for (const e of d.base === undefined ? host.query(document, escapeCss(name), true) : host.query(document, `${d.base}[is="${name}"]`, true)) { upgrade(e); react(e, "connectedCallback"); }
+    for (const e of d.base === undefined ? host.query(document, escapeCss(name), true, true) : host.query(document, `${d.base}[is="${name}"]`, true, true)) { upgrade(e); react(e, "connectedCallback"); }
     promises.get(name)?.resolve(C); promises.delete(name);
   }
   get(name) { return registry(this).customs.get(String(name))?.C; }
@@ -678,17 +753,17 @@ class Document extends Node {
   get dir() { return this.documentElement ? host.attr(this.documentElement, "dir") ?? "" : ""; } set dir(v) { if (this.documentElement) setAttr(this.documentElement, "dir", String(v)); } get designMode() { return "off"; } set designMode(v) {}
   write(...parts) { host.write(this, parts.map(String).join("")); } writeln(...parts) { host.write(this, parts.map(String).join("") + "\n"); }
   open() { host.openDocument(this); return this; } close() { host.closeDocument(this); }
-  elementFromPoint(x, y) { return host.elementsAt(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return host.elementsAt(this, x, y); }
+  elementFromPoint(x, y) { return seenFrom(this, x, y)[0] ?? null; } elementsFromPoint(x, y) { return seenFrom(this, x, y); }
   createRange() { return host.rangeIn(this); } getSelection() { return host.selectionOf(this); } createTreeWalker(root, what, filter) { return host.walker(root, what, filter); } createNodeIterator(root, what, filter) { return host.nodeIterator(root, what, filter); }
   execCommand() { return false; } queryCommandSupported(c) { String(c); return false; } queryCommandEnabled() { return false; } queryCommandState() { return false; } queryCommandValue() { return ""; }
   get fonts() { return infoOf(this).fonts ??= host.fontSet(); } get timeline() { return { currentTime: host.now() }; } getAnimations() { return []; } startViewTransition(f) { const done = Promise.resolve().then(() => f?.()); return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} }; }
   hasStorageAccess() { return Promise.resolve(true); } requestStorageAccess() { return Promise.resolve(); }
-  static parseHTMLUnsafe(html) { return newDocument(String(html)); }
+  static parseHTMLUnsafe(html) { return newDocument(String(html), "text/html", true, true); }
 }
 mix(Document, Parent); platform(Document);
 class HTMLDocument extends Document { constructor() { illegal(); } } platform(HTMLDocument);
 class XMLDocument extends Document { constructor() { illegal(); } } platform(XMLDocument);
-const newDocument = host.newDocument = (html, type = "text/html", isDead = false) => { const d = setPrototypeOf(host.parsePage(html, isDead), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml" }); for (const s of host.byTag(d, "script")) STARTED.set(s, true); return d; };
+const newDocument = host.newDocument = (html, type = "text/html", isDead = false, roots = false) => { const d = setPrototypeOf(host.parsePage(html, isDead, roots), type === "text/html" ? HTMLDocument.prototype : XMLDocument.prototype); INFO.set(d, { url: infoOf(document).url, ready: "complete", type, isHtml: type === "text/html" || type === "application/xhtml+xml", roots }); if (roots) host.meetRoots(); for (const s of host.query(d, "script", true, true)) STARTED.set(s, true); return d; };
 class DOMImplementation {
   constructor() { illegal(); }
   createHTMLDocument(title = undefined) { const d = newDocument(`<!DOCTYPE html><html><head>${title === undefined ? "" : "<title></title>"}</head><body></body></html>`); if (title !== undefined) d.title = title; return d; }

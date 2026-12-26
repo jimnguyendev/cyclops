@@ -19,14 +19,14 @@ fn Builder.initial(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) 
             if t.system is .Some(name) { doc.set_attr(id, "system", name) }
             let _ = doc.append(b.root, id)
             b.is_quirky = t.is_broken || t.name != "html" || is_old(t)
-            if b.root == cyclops.dom.ROOT { doc.is_quirky = b.is_quirky }
+            if doc.nodes[b.root].kind == cyclops.dom.Kind.Document { doc.set_quirky(b.root, b.is_quirky) }
             b.mode = .BeforeHtml
             return false
         },
         _ => {},
     }
     b.is_quirky = true
-    if b.root == cyclops.dom.ROOT { doc.is_quirky = true }
+    if doc.nodes[b.root].kind == cyclops.dom.Kind.Document { doc.set_quirky(b.root, true) }
     b.mode = .BeforeHtml
     true
 }
@@ -132,7 +132,7 @@ fn Builder.in_head(mut b: Builder, mut doc: cyclops.dom.Document, mut t: Token) 
                 return false
             },
             .Template => {
-                let _ = b.insert(mut doc, mut t)
+                b.insert_template(mut doc, mut t)
                 b.mark_formatting()
                 b.frames_fit = false
                 b.mode = .InTemplate

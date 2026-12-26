@@ -263,12 +263,15 @@ host.sizeImages = () => {
   if (unsized.length === 0 || !isLoaded) return; const all = unsized; unsized = [];
   for (const ref of all) { const e = ref.deref(); if (e !== undefined && host.isConnected(e) && attr(e, "loading") !== "lazy" && host.dependsOnPicture(e)) host.askImage(e); }
 };
-/** Fetches what is still made up and calls `then`, for a script from outside that is about to ask. Answers whether there is anything to wait for. */
+/**
+ * Fetches what is still made up and calls `then`, for a script from outside that is about to ask. What takes longer than
+ * 3 s is on its way for everybody from then on, and not waited for again. Answers whether there is anything to wait for.
+ */
 host.awaitImages = (then) => {
   if (!isLoaded) return false;
-  let left = 0, timer; const finish = () => { if (timer === undefined) return; host.clearTimer(timer); timer = undefined; then(); };
+  let left = 0, timer; const finish = () => { if (timer === undefined) return; host.clearTimer(timer); timer = undefined; then(); }, giveUp = () => { for (const e of host.byTag(document, "img")) { const now = host.images.get(e); if (now?.isOnWay) now.isNear = false; } finish(); };
   for (const e of [...host.byTag(document, "img")]) { if (attr(e, "loading") !== "lazy") host.askImage(e); const now = host.images.get(e); if (now?.isOnWay && now.isNear) { left++; (now.waits ??= []).push(() => { if (--left === 0) finish(); }); } }
-  if (left > 0) timer = host.setTimer(finish, 3000, false);
+  if (left > 0) timer = host.setTimer(giveUp, 3000, false);
   return left > 0;
 };
 host.hearImage = (e) => { if (!isLoaded) { host.askImage(e); return; } const now = host.isNode(e) ? host.images.get(e) : undefined; if (now?.isGuess && isFresh(now) && isHtml(e, "img")) { loadImage(e, true); host.images.get(e).isTold = true; } };
@@ -304,9 +307,9 @@ const writeAt = (s, text) => {
   const isHere = s !== undefined && s !== null && host.isConnected(s), parent = isHere ? host.parent(s) : document.body ?? document.documentElement;
   if (isHere && s === runner) {
     if (ahead.scripts > 0 && lost !== undefined) { host.writeLater(text, true); return; }
-    if (lost !== undefined || !host.isWhole(s, parent, text)) { const parts = host.writeOn(s, text); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
+    if (lost !== undefined || !host.isWhole(s, parent, text)) { const parts = host.writeOn(s, text); host.meetRoots(); if (parts !== null) { if (lost === undefined) lost = takeTape(); each(parts, putWritten); return; } }
   }
-  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent), isScript = /<script/i.test(text);
+  const f = host.fragmentOf(text, isHtml(parent, "head") ? document.createElement("body") : parent, !!host.infoOf(host.ownerOf(parent)).roots || host.ownerOf(parent) === document), isScript = /<script/i.test(text);
   if (isScript) for (const x of host.query(f, "script", true)) host.started.drop(x); if (ahead !== undefined && (isScript || ahead.scripts > 0)) keepBack(f, parent);
   const last = isHere ? WRITTEN.get(s) : undefined; let before = !isHere ? null : last !== undefined && host.parent(last) === parent ? host.next(last) : host.next(s);
   for (const n of host.childrenOf(f)) { if (joins(parent, n, before)) continue; if (isHere) WRITTEN.set(s, n); host.put(parent, n, before); }
@@ -324,7 +327,7 @@ const writeFrame = (doc, text) => {
     host.openDocument(doc);
   }
   const all = WRITING.get(doc) + text; WRITING.set(doc, all); for (const c of host.childrenOf(doc)) host.remove(c);
-  const d = host.newDocument(all); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); }
+  const d = host.newDocument(all, "text/html", false, !!host.infoOf(doc).roots); host.setQuirky(doc, host.isQuirky(d)); for (const c of host.childrenOf(d)) { host.detach(c); host.insert(doc, c, null); host.OWN?.(c, doc); }
   const scripts = host.byTag(doc, "script"), first = HAVE_RUN.get(doc) ?? 0; HAVE_RUN.set(doc, scripts.length);
   for (const s of scripts) host.started.set(s, true);
   if (host.infoOf(doc).frame !== undefined) host.runInFrame(doc, scripts.slice(first));
@@ -353,9 +356,14 @@ const finishLoad = () => { if (isLoaded || loadBlockers > 0) return; isLoaded = 
  */
 const tape = [], unread = new Set(), untilRead = [], queue = [], texts = new Map(); let read = 0;
 /** What stands for a script in the page itself: the script, or the element in whose shadow it is. */
-const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(s)) s = h; return s; };
+const placeOf = (s) => { for (let r = host.rootOf(s), h; (h = host.HOST.get(r)) !== undefined; r = host.rootOf(h)) if (!host.isDeclared(h)) s = h; return s; };
+/** What a node is in. A shadow tree that came with the page is read like a child of its element. */
+const around = (n) => { const p = host.parent(n); if (p !== null) return p; const h = host.HOST.get(n); return h !== undefined && host.isDeclared(h) ? h : null; };
 /** Nodes are numbered as they are read. One that stands for another has its turn. */
 const TURN = field(), turn = (c) => TURN.get(c) ?? host.number(c), inTurn = (scripts) => scripts.sort((a, b) => turn(a) - turn(b));
+/** The children, and between them the shadow tree that came with the page, where it was read. */
+const kidsOf = (n) => { const kids = host.childrenOf(n); if (host.kind(n) !== 1 || !host.isDeclared(n)) return kids; const root = host.SHADOW.get(n), i = kids.findIndex((c) => turn(c) > turn(root)); kids.splice(i < 0 ? kids.length : i, 0, root); return kids; };
+const takeOut = (c) => { if (host.isRoot(c)) host.takeRoot(c); else host.detach(c); unread.add(c); };
 /**
  * What a table cannot hold stands before it, but was read after it, and before some of what is in it.
  * Adds all below `parent` to `all`, each by itself, so that they can go by their numbers.
@@ -365,22 +373,22 @@ const gather = (all, parent, kids, least, next) => {
   for (const c of kids.toReversed()) {
     const number = Math.max(turn(c), least), below = [];
     while (older.length > 0 && older[older.length - 1][1] > number) older.pop();
-    if (host.name(c) !== "script") gather(below, c, host.childrenOf(c), number, null);
-    items.push([{ parent, c, number, before: older.length > 0 ? older[older.length - 1][0] : next }, ...below]); older.push([c, number]);
+    if (host.name(c) !== "script") gather(below, c, kidsOf(c), number, null);
+    items.push([{ parent, c, number, before: older.length > 0 ? older[older.length - 1][0] : next }, ...below]); if (!host.isRoot(c)) older.push([c, number]);
   }
   for (const list of items.reverse()) for (const item of list) all.push(item);
 };
-const takeAll = (all) => all.sort((a, b) => a.number - b.number).map(({ parent, c, before }) => { host.detach(c); unread.add(c); return [parent, c, before]; });
+const takeAll = (all) => all.sort((a, b) => a.number - b.number).map(({ parent, c, before }) => { takeOut(c); return [parent, c, before]; });
 /** Takes out what comes after the first of `scripts` below `top`, in order: [the node it belongs in, itself]. `isPast` takes all. */
 const cut = (top, scripts, isPast, into = top, before = null) => {
   const ends = new Set(scripts.map(placeOf)), ways = new Set(), out = [];
-  for (const e of ends) for (let n = host.parent(e); n !== null && !ways.has(n); n = host.parent(n)) ways.add(n);
+  for (const e of ends) for (let n = around(e); n !== null && !ways.has(n); n = around(n)) ways.add(n);
   const visit = (parent, c, before) => {
-    if (isPast) { host.detach(c); out.push([parent === top ? into : parent, c, before]); unread.add(c); } else if (ends.has(c)) { isPast = true; return; }
+    if (isPast) { takeOut(c); out.push([parent === top ? into : parent, c, before]); } else if (ends.has(c)) { isPast = true; return; }
     if (ways.has(c) && !ends.has(c)) walk(c);
   };
   const walk = (parent) => {
-    const kids = host.childrenOf(parent), next = parent === top ? before : null; let done = 0;
+    const kids = kidsOf(parent), next = parent === top ? before : null; let done = 0;
     const visitTo = (end) => { while (done < end) visit(parent, kids[done++], next); };
     for (let i = 1; i < kids.length; i++) {
       if (host.name(kids[i]) !== "table") continue;
@@ -397,7 +405,11 @@ const cut = (top, scripts, isPast, into = top, before = null) => {
   return out;
 };
 /** Observers hear of each node by itself, as when a page comes in slowly. */
-const bring = (parent, node, before = null, put = host.place) => { if (before !== null && host.parent(before) !== parent) before = null; if (joins(parent, node, before)) return; const kids = host.isWatched() && host.kind(node) === 1 && (host.name(node) !== "script" || put === host.place && host.started.has(node)) ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); put(parent, node, before); for (const c of kids) bring(node, c, null, put); };
+const bring = (parent, node, before = null, put = host.place) => { if (host.isRoot(node)) { bringRoot(parent, node, put); return; } host.dropRoots(node); if (before !== null && host.parent(before) !== parent) before = null; if (joins(parent, node, before)) return; const kids = host.isWatched() && host.kind(node) === 1 && (host.name(node) !== "script" || put === host.place && host.started.has(node)) ? host.childrenOf(node) : []; for (const c of kids) host.detach(c); put(parent, node, before); for (const c of kids) bring(node, c, null, put); };
+const bringRoot = (e, root, put) => {
+  const kids = host.childrenOf(root); for (const c of kids) host.detach(c);
+  const template = host.putRoot(e, root); if (template !== null) { for (const c of kids) host.insert(root, c, null); bring(e, template, null, put); } else for (const c of kids) bring(root, c, null, put);
+};
 /** Reads on until `node` is there, or to the end. */
 const readTo = (node) => {
   if (node !== undefined && !unread.has(node)) return;
@@ -421,10 +433,11 @@ const whileReading = (s, f) => { ahead = info.ready === "loading" ? { nodes: 0, 
  */
 let runner, lost, inLine;
 const each = (parts, f) => { for (let i = 0; i < parts.length; i += 3) f(parts[i], parts[i + 1], parts[i + 2]); };
-const takeTape = () => { const out = []; inLine = new Set(queue.splice(ahead.scripts)); for (const [, c] of tape.splice(read + ahead.nodes)) { unread.delete(c); if (host.kind(c) !== 1) continue; const n = host.name(c); if (n === "script" || n === "link") out.push(c); out.push(...host.query(c, "script, link", true)); } return out; };
+const takeTape = () => { const out = []; inLine = new Set(queue.splice(ahead.scripts)); for (const [, c] of tape.splice(read + ahead.nodes)) { unread.delete(c); if (host.kind(c) !== 1 && !host.isRoot(c)) continue; const n = host.name(c); if (n === "script" || n === "link") out.push(c); out.push(...host.query(c, "script, link", true, true)); } return out; };
 const grow = (text, part) => { host.setText(text, host.data(text) + part.textContent); };
 const putWritten = (parent, part, before) => {
   if (host.kind(parent) === 3) { grow(parent, part); return; }
+  if (host.isRoot(part)) { keepBack(part, part); bringRoot(parent, part, host.put); return; }
   keepBack(part, parent); for (const n of host.childrenOf(part)) bring(parent, n, before, host.put);
 };
 /** What a script or link was read as. Its text may lie on the tape by itself, and so be gone the next time. */
@@ -434,10 +447,11 @@ const readAgain = () => {
   const old = lost, waiting = inLine; lost = undefined;
   // An end tag may have moved some that are here already. These have lower numbers.
   const parts = [], all = [], first = host.number(document.createComment(""));
-  each(host.readOn(), (parent, part, before) => {
+  const read = host.readOn(); host.meetRoots();
+  each(read, (parent, part, before) => {
     if (host.kind(parent) === 3) { grow(parent, part); return; }
     parts.push([parent, part, before]);
-    for (const e of host.query(part, "script, link", true)) {
+    for (const e of host.query(part, "script, link", true, true)) {
       if (host.number(e) < first) continue;
       const like = likeness(e), i = old.findIndex((o) => likeness(o) === like); if (i < 0) { all.push(e); continue; }
       const o = old[i], p = host.parent(e), next = host.next(e); host.detach(e); for (const c of host.childrenOf(o)) host.detach(c); for (const c of host.childrenOf(e)) { host.detach(c); host.place(o, c, null); }
@@ -454,7 +468,8 @@ const forget = (list) => { for (const e of list) { early.delete(e); styled(e); c
 const nested = (parts) => {
   const roots = new Set(parts.map(([, part]) => part));
   return parts.filter(([parent, part, before]) => {
-    if (!roots.has(host.rootOf(parent))) return true;
+    if (!roots.has(host.deepRootOf(parent))) return true;
+    if (host.isRoot(part)) { host.putRoot(parent, part); return false; }
     for (const c of host.childrenOf(part)) { host.detach(c); host.place(parent, c, before); } return false;
   });
 };
@@ -462,19 +477,22 @@ const newestIn = (n) => { for (let kids; host.name(n) !== "script" && (kids = ho
 /** Puts `parts` on the tape: of each, the node it belongs in, itself, and what it goes before. `waiting`: scripts in them that are in turn already. */
 const hold = (parts, waiting) => {
   if (parts.some(([parent]) => !host.isConnected(parent))) parts = nested(parts);
-  let last = 0, isMixed = false; const all = parts.flatMap(([, part]) => host.query(part, "script", true)); for (const s of sort(all)) waiting.add(s);
+  let last = 0, isMixed = parts.length > 1 && parts.some(([, part]) => host.isRoot(part)); const all = parts.flatMap(([, part]) => host.query(part, "script", true, true)); for (const s of sort(all)) waiting.add(s);
   const scripts = all.filter((s) => waiting.has(s));
   for (const [, part] of parts) {
-    isStarted = false; for (const e of host.query(part, "link", true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
-    const kids = host.childrenOf(part); if (turn(kids[0]) < last) isMixed = true; last = turn(newestIn(part));
+    isStarted = false; for (const e of host.query(part, "link", true, true)) if (!early.has(e)) { loadStyle(e); early.add(e); } isStarted = true;
+    const kids = host.childrenOf(part); if (kids.length > 0 && turn(kids[0]) < last) isMixed = true; last = turn(newestIn(part));
   }
-  if (isMixed) { const nodes = []; for (const [parent, part, before] of parts) gather(nodes, parent, host.childrenOf(part), 0, before); tape.push(...takeAll(nodes)); }
-  else for (const [parent, part, before] of parts) tape.push(...cut(part, scripts.filter((s) => host.rootOf(s) === part), true, parent, before));
+  if (isMixed) { const nodes = []; for (const [parent, part, before] of parts) if (host.isRoot(part) && host.HOST.get(part) === undefined && parent !== part && host.kind(parent) === 1) { nodes.push({ parent, c: part, number: turn(part), before: null }); gather(nodes, part, host.childrenOf(part), 0, null); } else gather(nodes, parent, host.childrenOf(part), 0, before); tape.push(...takeAll(nodes)); }
+  else for (const [parent, part, before] of parts) {
+    const isRoot = host.isRoot(part); if (isRoot) { tape.push([parent, part, null]); unread.add(part); }
+    tape.push(...cut(part, scripts.filter((s) => host.deepRootOf(s) === part), true, isRoot ? part : parent, isRoot ? null : before));
+  }
   queue.push(...scripts);
 };
 /** After a script from elsewhere, what is written waits like the rest of the page. */
 const keepBack = (f, parent) => {
-  const added = host.query(f, "script", true); putOff(added.filter(waitsForEnd));
+  const added = host.query(f, "script", true, true); putOff(added.filter(waitsForEnd));
   const all = added.filter((s) => holds(s) && !host.started.has(s)), isPast = ahead.scripts > 0, from = isPast ? 0 : all.findIndex((s) => hasSource(s)); if (from < 0) return;
   const scripts = all.slice(from); scripts.forEach(askFor); const rest = cut(f, scripts, isPast, parent);
   tape.splice(read + ahead.nodes, 0, ...rest); ahead.nodes += rest.length; queue.splice(ahead.scripts, 0, ...scripts); ahead.scripts += scripts.length;
@@ -483,7 +501,7 @@ const waitsForEnd = (s) => { const kind = kindOf(s); return !host.started.has(s)
 /** Written scripts that wait for the end of the page go before those that follow what is written. */
 const putOff = (scripts) => {
   if (scripts.length === 0) return; const n = deferred.length; sort(scripts); const added = deferred.splice(n), rest = new Set(tape.slice(read + ahead.nodes).map(([, c]) => c));
-  const i = deferred.findIndex((s) => { for (let e = placeOf(s); e !== null; e = host.parent(e)) if (rest.has(e)) return true; return false; });
+  const i = deferred.findIndex((s) => { for (let e = placeOf(s); e !== null; e = around(e)) if (rest.has(e)) return true; return false; });
   deferred.splice(i < 0 ? n : i, 0, ...added);
 };
 /** Style sheets are asked for before the page is read up to them. */
@@ -492,11 +510,11 @@ const early = new Set();
 /** Runs the page: its scripts in their order, then the events that say it is there. */
 const start = (isAll) => {
   host.setTarget(info.url); isOpen = !isAll;
-  for (const e of host.query(document, "link", true)) { loadStyle(e); early.add(e); } isStarted = true;
+  host.meetRoots(); for (const e of host.query(document, "link", true, true)) { loadStyle(e); early.add(e); } isStarted = true;
   for (const e of host.special(document.documentElement ?? document)) if (host.name(e).includes("-")) host.upgrade(e);
-  const blocking = sort(host.query(document, "script", true));
+  const blocking = sort(host.query(document, "script", true, true));
   tape.push(...cut(document, blocking, false)); for (const e of early) if (host.isConnected(e)) early.delete(e);
-  for (const e of host.query(document, "iframe, img", true)) host.onInsert(e);
+  for (const e of host.query(document, "iframe, img", true, true)) host.onInsert(e);
   queue.push(...blocking); step();
 };
 /** Starts those of the scripts that do not hold up the reading, and answers with the others, all in the order of the page. */
@@ -539,7 +557,7 @@ const step = () => {
 host.setHook("read", (isAll) => { if (!isOpen || OPENED.has(document)) return; isOpen = !isAll; takeMore(); });
 const takeMore = () => {
   if (lost !== undefined) return; // it is read after that
-  const parts = []; each(host.readOn(), (parent, part, before) => { if (host.kind(parent) === 3) grow(parent, part); else parts.push([parent, part, before]); }); hold(parts, new Set());
+  const parts = [], read = host.readOn(); host.meetRoots(); each(read, (parent, part, before) => { if (host.kind(parent) === 3) grow(parent, part); else parts.push([parent, part, before]); }); hold(parts, new Set());
   if (isIdle) { isIdle = false; step(); }
 };
 /** Who the browser is, and who a client wants it to be. */

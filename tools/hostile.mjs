@@ -21,6 +21,7 @@ const PAGES = {
   "deep patterns": js(`for (const s of ["(".repeat(${DEEP}) + ")".repeat(${DEEP}), "(?:".repeat(${DEEP}) + ")".repeat(${DEEP}), "a|".repeat(${DEEP}), "(?=".repeat(5000) + "a" + ")".repeat(5000)]) try { new RegExp(s).exec("aaaa"); } catch {} try { /(a*)*b/.exec("a".repeat(40)); } catch {} try { /^(?:a|a)*$/.exec("a".repeat(300000) + "b"); } catch {}`),
   "deep elements": `<!doctype html><title>x</title><body><script></script>${"<div>".repeat(DEEP)}text`,
   "deep elements by script": js(`let e = document.body; for (let i = 0; i < 20000; i++) e = e.appendChild(document.createElement("i")); e.textContent = "x"; for (const f of [() => document.body.outerHTML.length, () => document.body.cloneNode(true), () => document.body.innerText, () => document.body.textContent, () => e.getBoundingClientRect(), () => getComputedStyle(e).color, () => e.closest("p"), () => document.querySelectorAll("i i i").length, () => document.body.normalize(), () => e.click(), () => document.body.remove()]) try { f(); } catch {}`),
+  "shadow trees in shadow trees": `<!doctype html><title>x</title><body>${"<div><template shadowrootmode=open><slot></slot>".repeat(20000)}text<script>document.body.getHTML({ serializableShadowRoots: true }); document.body.cloneNode(true); document.body.innerText; document.elementFromPoint(9, 9)</script>`,
   "deep formatting": `<!doctype html><title>x</title><body>${"<b><a>".repeat(20000)}${"<table>".repeat(5000)}x`,
   "deep styles": `<!doctype html><title>x</title><style>${"a{".repeat(100000)} ${":not(".repeat(20000)} b{color:${"calc(".repeat(50000)}}${"@media all{".repeat(50000)}</style><body><a>x`,
   "too much memory": js(`const l = []; try { while (true) l.push("x".repeat(100) + l.length, {}, []); } catch {}`),
@@ -39,6 +40,9 @@ const PAGES = {
   "a redirect to itself": js(`location.reload();`),
 };
 
+/** These never end by themselves. The limit for one script (15 s) is tried with the two loops, here a shorter one for the whole page does. */
+const ENDLESS = new Set(["WebAssembly that wants all memory", "deep patterns", "endless mutation", "endless promises"]);
+
 const wanted = Object.entries(PAGES).filter(([name]) => name.includes(process.argv[2] ?? ""));
 const server = createServer((request, response) => {
   const n = /^\/(\d+)/.exec(request.url)?.[1] ?? /\/(\d+)/.exec(request.headers.referer ?? "")?.[1] ?? 0;
@@ -50,7 +54,7 @@ let bad = 0, next = 0;
 await Promise.all(Array.from({ length: 2 }, async () => {
   while (next < wanted.length) {
     const n = next++, [name] = wanted[n], from = Date.now();
-    const child = spawn(process.env.CYCLOPS ?? "./cyclops", ["fetch", `http://127.0.0.1:${server.address().port}/${n}`, "--eval", "document.title"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.env.CYCLOPS ?? "./cyclops", ["fetch", `http://127.0.0.1:${server.address().port}/${n}`, "--eval", "document.title", ...ENDLESS.has(name) ? ["--timeout", "5000"] : []], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });

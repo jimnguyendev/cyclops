@@ -33,6 +33,7 @@ fn built_in_display(doc: cyclops.dom.Document, node: u64, n: str) -> u32 {
         "col" => V_TABLE_COLUMN,
         "colgroup" => V_TABLE_COLUMN_GROUP,
         "li" => V_LIST_ITEM,
+        "slot" => V_CONTENTS,
         "input" | "button" | "select" | "textarea" | "meter" | "progress" => V_INLINE_BLOCK,
         _ => V_INLINE,
     }
@@ -85,8 +86,8 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     let is_list = n is "ul" | "ol" | "menu" | "dir"
     match name {
         P_DISPLAY => built_in_display(doc, node, n),
-        P_FONT_WEIGHT => if n is "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" | "optgroup" { V_700 } else if is_field(n) || (n == "table" && doc.is_quirky) { V_400 } else { NONE },
-        P_FONT_STYLE => if n is "i" | "em" | "cite" | "var" | "dfn" | "address" { V_ITALIC } else if is_field(n) || (n == "table" && doc.is_quirky) { V_NORMAL } else { NONE },
+        P_FONT_WEIGHT => if n is "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" | "optgroup" { V_700 } else if is_field(n) || (n == "table" && doc.is_quirky_at(node)) { V_400 } else { NONE },
+        P_FONT_STYLE => if n is "i" | "em" | "cite" | "var" | "dfn" | "address" { V_ITALIC } else if is_field(n) || (n == "table" && doc.is_quirky_at(node)) { V_NORMAL } else { NONE },
         P_FONT_SIZE => match n {
             "h1" => V_2EM,
             "h2" => V_1_5EM,
@@ -96,7 +97,7 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
             "h6" => V_0_67EM,
             "small" | "sub" | "sup" => V_0_833333EM,
             "big" => V_1_2EM,
-            "table" => if doc.is_quirky { V_16PX } else { NONE },
+            "table" => if doc.is_quirky_at(node) { V_16PX } else { NONE },
             _ => if is_field(n) { V_13_3333PX } else if is_code { V_13PX } else { NONE },
         },
         P_MARGIN_TOP | P_MARGIN_BOTTOM => match n {
@@ -163,7 +164,7 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
         P_TEXT_ALIGN => match n {
             "th" => V_CENTER,
             "center" | "caption" => V_WEBKIT_CENTER,
-            "table" => if doc.is_quirky { V_START } else { NONE },
+            "table" => if doc.is_quirky_at(node) { V_START } else { NONE },
             _ => if field == Field.Button { V_CENTER } else if is_field(n) { V_START } else { NONE },
         },
         P_VERTICAL_ALIGN => match n {
@@ -179,11 +180,11 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
             "textarea" => V_PRE_WRAP,
             "pre" | "listing" | "xmp" | "plaintext" => V_PRE,
             "option" => V_NOWRAP,
-            "table" => if doc.is_quirky { V_NORMAL } else { NONE },
+            "table" => if doc.is_quirky_at(node) { V_NORMAL } else { NONE },
             "select" => V_PRE,
             _ => if n == "input" && field is .Button | .File { V_PRE } else if is_field(n) { V_NORMAL } else { NONE },
         },
-        P_LINE_HEIGHT => if is_field(n) || (n == "table" && doc.is_quirky) { V_NORMAL } else { NONE },
+        P_LINE_HEIGHT => if is_field(n) || (n == "table" && doc.is_quirky_at(node)) { V_NORMAL } else { NONE },
         P_FONT_FAMILY => if is_code || n == "textarea" { V_MONOSPACE } else if is_field(n) { V_ARIAL } else { NONE },
         P_LETTER_SPACING => if is_field(n) { V_NORMAL } else { NONE },
         P_TEXT_TRANSFORM => if is_field(n) { V_NONE } else { NONE },

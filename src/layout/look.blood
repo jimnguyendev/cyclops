@@ -230,7 +230,7 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         min_width: s.specified(doc, node, P_MIN_WIDTH), max_width: s.specified(doc, node, P_MAX_WIDTH)
         min_height: s.specified(doc, node, P_MIN_HEIGHT), max_height: s.specified(doc, node, P_MAX_HEIGHT)
         top: s.specified(doc, node, P_TOP), right: s.specified(doc, node, P_RIGHT), bottom: s.specified(doc, node, P_BOTTOM), left: s.specified(doc, node, P_LEFT)
-        margin: (s.specified(doc, node, P_MARGIN_TOP), s.specified(doc, node, P_MARGIN_RIGHT), s.specified(doc, node, P_MARGIN_BOTTOM), s.specified(doc, node, P_MARGIN_LEFT))
+        margin: (s.margin_beside(doc, node, P_MARGIN_TOP), s.specified(doc, node, P_MARGIN_RIGHT), s.margin_beside(doc, node, P_MARGIN_BOTTOM), s.specified(doc, node, P_MARGIN_LEFT))
         padding: (s.specified(doc, node, P_PADDING_TOP), s.specified(doc, node, P_PADDING_RIGHT), s.specified(doc, node, P_PADDING_BOTTOM), if s.has_broken && tag == "::before" && s.shows_alt(doc, doc.above(node)) { s.words.id("16px") } else { s.specified(doc, node, P_PADDING_LEFT) })
         border: sides, full_border: sides, is_halved: false, collapses: inner == Inner.Table && s.specified(doc, node, P_BORDER_COLLAPSE) == V_COLLAPSE
         is_fixed: inner == Inner.Table && s.is_word(s.specified(doc, node, P_TABLE_LAYOUT), "fixed"), is_border_box: s.specified(doc, node, P_BOX_SIZING) == V_BORDER_BOX, clips: overflow != V_VISIBLE && overflow != V_CLIP
@@ -248,6 +248,23 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         natural, is_fluid: space == cyclops.dom.Space.Svg && natural.is_some() && is_known(ratio) && doc.has_attr(node, "viewBox") && !s.has_length(doc, node, "width") && !s.has_length(doc, node, "height")
         is_picture: natural.is_some() && !is_field(tag) && !is_stiff, is_stiff, ratio, floor: UNKNOWN, ceiling: UNKNOWN
     }
+}
+
+/// The margin above or below. In old pages the first block of the page or of a cell goes without the one
+/// that the browser gives it above, and a paragraph at the end of a cell without the one below.
+fn Styles.margin_beside(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let value = s.specified(doc, node, name)
+    if !doc.is_quirky || value == V_0PX || value != built_in(doc, node, name) { return value }
+    let parent = doc.nodes[node].parent
+    if parent == NIL || !(doc.nodes[parent].name is "body" | "td" | "th") || !doc.is_quirky_at(node) { return value }
+    let is_above = name == P_MARGIN_TOP
+    if !is_above && (doc.nodes[parent].name == "body" || doc.nodes[node].name != "p") { return value }
+    let at = if is_above { doc.nodes[node].prev } else { doc.nodes[node].next }
+    while at != NIL {
+        if doc.nodes[at].kind == cyclops.dom.Kind.Element && s.specified(doc, at, P_DISPLAY) != V_NONE || doc.nodes[at].kind == cyclops.dom.Kind.Text && !doc.nodes[at].text.trim().is_empty() { return value }
+        at = if is_above { doc.nodes[at].prev } else { doc.nodes[at].next }
+    }
+    V_0PX
 }
 
 fn Styles.has_length(s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> bool { !(doc.attr(node, name) ?? "").ends_with("%") && is_known(s.attr_number(doc, node, name, UNKNOWN)) }
@@ -331,7 +348,7 @@ const BROKEN: f64 = 16.0
 /// Whether the words of `alt` stand where a picture should be. They are its `::before`, and as large as they are.
 fn Styles.shows_alt(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
     if !s.has_broken || doc.nodes[node].name != "img" || (s.images.lookup(node) ?? return false).0 >= 0.0 { return false }
-    (doc.attr(node, "alt") ?? "") != "" && !(doc.is_quirky && s.specified(doc, node, P_WIDTH) != V_AUTO && s.specified(doc, node, P_HEIGHT) != V_AUTO)
+    (doc.attr(node, "alt") ?? "") != "" && !(doc.is_quirky_at(node) && s.specified(doc, node, P_WIDTH) != V_AUTO && s.specified(doc, node, P_HEIGHT) != V_AUTO)
 }
 
 // Text

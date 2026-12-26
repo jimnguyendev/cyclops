@@ -109,7 +109,7 @@ const parts = (name, value) => {
   if (name === "text-decoration") { const lines = v.filter((x) => /^(none|underline|overline|line-through|blink)$/i.test(x)), style = v.find((x) => /^(solid|double|dotted|dashed|wavy)$/i.test(x)), color = v.find((x) => /^currentcolor$/i.test(x) || colorOf(x) !== null); return [["text-decoration-line", lines.join(" ") || "none"], ["text-decoration-style", style ?? "solid"], ["text-decoration-color", color ?? "currentcolor"], ["text-decoration-thickness", v.find((x) => /^(auto|from-font|[-+.\d].*|(calc|min|max|clamp)\(.*)$/i.test(x)) ?? "auto"]]; }
   if (BOXES[name]) { if (name === "border-radius") { const r = split(value, "/")[0]; return parts4(BOXES[name], split(r)); } return v.length > 4 || v.length === 0 ? null : parts4(BOXES[name], v); }
   if (PAIRS[name]) return v.length > 2 || v.length === 0 ? null : [[PAIRS[name][0], v[0]], [PAIRS[name][1], v[1] ?? v[0]]];
-  if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
+  if (/^border(-(top|right|bottom|left))?$|^outline$/.test(name)) { let width = "medium", style = "none", color = "currentcolor"; for (const x of v) { if (new RegExp(`^(${STYLES})$`, "i").test(x)) style = x; else if (IS_LENGTH.test(x) && !/^[-+]?(\d*[1-9]\d*\.?\d*|\d*\.\d*[1-9]\d*)$/.test(x) || /^(thin|medium|thick)$/.test(x) || FUNCTION.test(x)) width = x; else if (/^currentcolor$/i.test(x) || colorOf(x) !== null) color = x; else if (!WIDE.test(x)) return null; } const sides = name === "border" ? SIDES.map((s) => "border-" + s) : [name]; return sides.flatMap((s) => [[s + "-width", width === "0" ? "0px" : width], [s + "-style", style], [s + "-color", accept("color", color) ?? color]]); }
   if (name === "background") { const color = v.find((x) => colorOf(x) !== null), image = v.filter((x) => /^(url|.*gradient|image-set)\(/.test(x)).join(" "); return [["background-color", color === undefined ? "initial" : accept("color", color)], ["background-image", image || "initial"], ["background-rest", v.filter((x) => x !== color && !/^(url|.*gradient|image-set)\(/.test(x) && x !== "none").join(" ") || "initial"]]; }
   if (name === "flex") { if (/^none$/i.test(value)) return [["flex-grow", "0"], ["flex-shrink", "0"], ["flex-basis", "auto"]]; if (/^auto$/i.test(value)) return [["flex-grow", "1"], ["flex-shrink", "1"], ["flex-basis", "auto"]]; const n = v.filter((x) => /^[\d.]+$/.test(x)), b = v.find((x) => !/^[\d.]+$/.test(x)); return [["flex-grow", n[0] ?? "1"], ["flex-shrink", n[1] ?? "1"], ["flex-basis", b ?? "0%"]]; }
   if (/^grid-(area|row|column)$/.test(name)) { const p = split(value, "/").map((x) => x.trim()), same = (x) => /^(?!auto$|span\b)[a-z_-][\w-]*$/i.test(x) ? x : "auto", n = LONG[name].length; if (p.length > n || p.length === 0) return null; if (n === 2) return [[LONG[name][0], p[0]], [LONG[name][1], p[1] ?? same(p[0])]]; const c = p[1] ?? same(p[0]); return [[LONG[name][0], p[0]], [LONG[name][1], c], [LONG[name][2], p[2] ?? same(p[0])], [LONG[name][3], p[3] ?? same(c)]]; }
@@ -130,12 +130,17 @@ const gridOf = (name, value) => {
   return [["grid-template-rows", sizes.join(" ")], ["grid-template-columns", columns], ["grid-template-areas", areas.join(" ")], ...rest("row")];
 };
 const parts4 = (names, v) => [[names[0], v[0]], [names[1], v[1] ?? v[0]], [names[2], v[2] ?? v[0]], [names[3], v[3] ?? v[1] ?? v[0]]];
+/** In old pages these take a length without a unit. `isLoose`: what is read now belongs to such a page. */
+const BARE = /^((margin|padding)(-(top|right|bottom|left))?|border(-(top|right|bottom|left))?-width|border-spacing|(min-|max-)?(width|height)|top|right|bottom|left|font-size|letter-spacing|word-spacing|text-indent|vertical-align|background-position)$/;
+let isLoose = false;
+const loosely = (node, f) => { const before = isLoose; isLoose = host.isQuirky(node); try { return f(); } finally { isLoose = before; } };
 /** Reads declarations into a map: name -> { value, important }. */
 const readBlock = (text) => { const out = new Map(); if (text.includes("/*")) text = text.replace(/\/\*[\s\S]*?\*\//g, ""); for (const d of split(text, ";")) { const colon = d.indexOf(":"); if (colon <= 0) continue; let value = d.slice(colon + 1).trim(), important = false; const m = /\s*!\s*important$/i.exec(value); if (m !== null) { important = true; value = value.slice(0, m.index); } put(out, d.slice(0, colon).trim(), value, important); } return out; };
 const put = (map, name, value, important) => {
   if (!name.startsWith("--")) { name = name.toLowerCase(); name = ALIASES[name] ?? name; if (!KNOWN.has(name)) return false; }
   else { map.delete(name); map.set(name, { value, important }); return true; }
   if (value === "") return false;
+  if (isLoose && BARE.test(name) && !value.includes("(")) value = value.replace(/(^|\s)([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(?=\s|$)/gi, (all, a, n) => Number(n) === 0 ? all : `${a}${n}px`);
   const wide = WIDE.test(value) || /\bvar\(/i.test(value), list = wide ? (BOXES[name] ?? PAIRS[name] ?? LONG[name])?.map((n) => [n, value]) : parts(name, value);
   if (list === null) return false;
   if (list === undefined) { const v = accept(name, value); if (v === null) return false; if (map.has(name)) { const old = map.get(name); if (old.value === v && old.important === important) return false; } map.set(name, { value: v, important }); return true; }
@@ -194,7 +199,7 @@ const ABOUT = field(); // a declaration -> where its map comes from and what to 
 const namesIn = (map) => { const names = [...map.keys()]; return map.get("background-rest")?.value === "initial" ? names.filter((n) => n !== "background-rest") : names; };
 class CSSStyleDeclaration {
   constructor() { throw new TypeError("Illegal constructor"); }
-  get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(readBlock(String(v))); }
+  get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(loosely(a.element ?? document, () => readBlock(String(v)))); }
   get length() { const a = ABOUT.get(this); return a.computed ? NAMES.length : namesIn(a.read()).length; } item(i) { const a = ABOUT.get(this); return (a.computed ? NAMES : namesIn(a.read()))[i] ?? ""; }
   getPropertyValue(name) { name = String(name); return get(this, name.startsWith("--") ? name : name.toLowerCase()); }
   getPropertyPriority(name) { const a = ABOUT.get(this); return !a.computed && a.read().get(String(name).toLowerCase())?.important ? "important" : ""; }
@@ -208,7 +213,7 @@ const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
   if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
-  if (put(map, name, value, important)) a.write(map);
+  if (loosely(a.element ?? document, () => put(map, name, value, important))) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const accessor = (key, name) => { const p = { get() { return get(this, name); }, set(v) { set(this, name, v === null || v === undefined ? "" : String(v).trim(), false); } }; host.pair(CSSStyleDeclaration.prototype, key, p.get, p.set); };
@@ -221,8 +226,8 @@ platform(CSSStyleDeclaration);
 const declaration = (about) => { const d = host.create(CSSStyleDeclaration.prototype); ABOUT.set(d, about); return d; };
 const INLINE = field(), PARSED = field();
 /** The inline style, kept parsed as long as the attribute stays the same text. */
-const inlineOf = (e) => { const text = attr(e, "style"); if (text === null) return new Map(); const known = PARSED.get(e); if (known !== undefined && known.text === text) return known.map; const map = readBlock(text); PARSED.set(e, { text, map }); return map; };
-host.styleOf = (e) => INLINE.get(e) ?? INLINE.set(e, declaration({ read: () => inlineOf(e), write: (map) => { const text = writeBlock(map); setAttr(e, "style", text); PARSED.set(e, { text, map }); } }));
+const inlineOf = (e) => { const text = attr(e, "style"); if (text === null) return new Map(); const known = PARSED.get(e); if (known !== undefined && known.text === text) return known.map; const map = loosely(e, () => readBlock(text)); PARSED.set(e, { text, map }); return map; };
+host.styleOf = (e) => INLINE.get(e) ?? INLINE.set(e, declaration({ element: e, read: () => inlineOf(e), write: (map) => { const text = writeBlock(map); setAttr(e, "style", text); PARSED.set(e, { text, map }); } }));
 
 // Style sheets
 
@@ -244,7 +249,7 @@ const RULE = field();
 const makeRule = (C, about) => { const r = host.create(C.prototype); RULE.set(r, about); return r; };
 class CSSRule { constructor() { throw new TypeError("Illegal constructor"); } get type() { return 0; } get cssText() { return ""; } set cssText(v) {} get parentStyleSheet() { return RULE.get(this).sheet; } get parentRule() { return RULE.get(this).parent; } }
 platform(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12 });
-const mapOf = (r) => { const a = RULE.get(r); return a.map ??= readBlock(a.body); };
+const mapOf = (r) => { const a = RULE.get(r); return a.map ??= loosely(SHEET.get(a.sheet)?.owner ?? document, () => readBlock(a.body)); };
 const styled = (r) => { const a = RULE.get(r); return a.style ??= declaration({ read: () => mapOf(r), write: (m) => { a.map = m; a.number = undefined; sheetChanges++; }, rule: r }); };
 class CSSStyleRule extends CSSRule { get type() { return 1; } get selectorText() { return RULE.get(this).selector; } set selectorText(v) { const s = host.selectorText(String(v)); if (s === null) return; RULE.get(this).selector = s; sheetChanges++; } get style() { return styled(this); } set style(v) { styled(this).cssText = v; } get cssText() { const b = writeBlock(mapOf(this)); return `${this.selectorText} { ${b}${b && " "}}`; } get cssRules() { return ruleList(RULE.get(this).rules ?? []); } } platform(CSSStyleRule);
 class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return /(?:url\()?["']?([^"')]+)/.exec(RULE.get(this).head.slice(7).trim())?.[1] ?? ""; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return null; } } platform(CSSImportRule);
@@ -455,7 +460,7 @@ const index = (root) => { host.beforeStyles(); const now = host.changes(); if (i
 /** Asks the layout something. It answers with a list if it needs declarations first. */
 /** Addresses count from the style sheet they stand in. */
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(readBlock(n)))); } };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return settled(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return settled(host.fontSizeAt, e); };

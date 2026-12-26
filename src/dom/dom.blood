@@ -48,6 +48,8 @@ pub struct Document {
     pub style_is_matched: bool
     /// Written for the browsers of the nineties, which had rules of their own.
     pub is_quirky: bool
+    /// Documents in which that is the other way round.
+    otherwise: Set<u64>
     /// Which of `:hover`, `:focus` and others hold for a node, as bits, see `cyclops.css.mood`.
     pub moods: Map<u64, u32>
     /// Those that a style sheet asks for. Others may change without a new look.
@@ -63,6 +65,9 @@ pub struct Document {
     /// Shadow trees: from the element to the root of its tree and back.
     shadows: Map<u64, u64>
     hosts: Map<u64, u64>
+    /// Shadow trees that the page itself has brought along and no script has heard of yet: the element, or
+    /// `NIL` if the root is not on it yet, the root, and the `<template>` it was written as.
+    pub declared: Vec<(u64, u64, u64)>
     /// What `::before` and `::after` add to an element. These nodes know their element, but it does
     /// not list them as children, so scripts never meet them.
     ghosts: Map<u64, (u64, u64)>
@@ -92,7 +97,7 @@ const PLACES: u64 = 8
 const NEAR: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, shadows: Map.new(), hosts: Map.new(), ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [], foreign: std.Set.new(), twice: std.Set.new() }
+    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, otherwise: std.Set.new(), shadows: Map.new(), hosts: Map.new(), declared: [], ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [], foreign: std.Set.new(), twice: std.Set.new() }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -383,6 +388,22 @@ pub fn Document.set_shadow(mut doc: Document, id: u64, root: u64) {
     doc.hosts.insert(root, id)
 }
 
+/// The page may not bring along a shadow tree for `id`.
+pub fn Document.refuse_shadow(mut doc: Document, id: u64) { doc.shadows.insert(id, id) }
+
+/// Takes the shadow tree off an element again.
+pub fn Document.drop_shadow(mut doc: Document, id: u64) {
+    let root = doc.shadows.remove(id) ?? return
+    let _ = doc.hosts.remove(root)
+    doc.changes += 1
+    doc.nodes[id].touched = doc.changes
+}
+
+/// Whether an element may have a shadow tree, by its name.
+pub fn may_hold(name: str) -> bool {
+    name.contains("-") || name is "article" | "aside" | "blockquote" | "body" | "div" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "main" | "nav" | "p" | "section" | "span"
+}
+
 /// For each node the top of all it belongs to: the page, or a tree that is not in it. A shadow tree
 /// belongs to its element and the content of a template to the template.
 pub fn Document.tops(doc: Document) -> Vec<u64> {
@@ -433,6 +454,13 @@ pub fn Document.document_of(doc: Document, id: u64) -> u64 {
     let at = doc.root_of(id)
     while doc.hosts.lookup(at) is .Some(holder) { at = doc.root_of(holder) }
     at
+}
+
+/// Whether the document that `id` is in is read like an old page.
+pub fn Document.is_quirky_at(doc: Document, id: u64) -> bool { if doc.otherwise.len() == 0 { doc.is_quirky } else { doc.is_quirky != doc.otherwise.contains(doc.document_of(id)) } }
+
+pub fn Document.set_quirky(mut doc: Document, document: u64, is_quirky: bool) {
+    if document == ROOT { doc.is_quirky = is_quirky } else if is_quirky != doc.is_quirky { let _ = doc.otherwise.insert(document) } else { let _ = doc.otherwise.remove(document) }
 }
 
 /// The `html` element of a document.
