@@ -18,7 +18,7 @@ In this order, what comes first counts most:
 1. **Easy to try.** One line installs it now. `cyclops mcp` lets an agent open, read, click and look at a page without a library in between, and a [skill](../skills/cyclops/SKILL.md) says when to use what. A [Dockerfile](../packaging/Dockerfile) and a script that makes the packages for Homebrew and npm are here, and nothing is published there yet. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
 2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `dom` 96% pass. Conditions such as those of `@supports` are read properly now; of the twelve folders of CSS that were looked at, 42% pass. Next there are keyword sizes such as `stretch`, `subgrid`, the static position in flex boxes, and animating more values.
 3. **The rest of painting.** Screenshots and canvases work. Missing are AVIF images, `::marker`, `all`, the text in SVG files, and in a PDF the letters as shapes, headers and footers.
-4. **Layout of what changed.** Every change lays the whole page out again. The app of the [benchmarks](benchmarks.md) takes nearly twice as long as in Lightpanda, and this is the first suspect.
+4. **Layout of what changed.** Every change lays the whole page out again. It was the first suspect for the slow app of the [benchmarks](benchmarks.md), but measured, most of that was `children[i]` counting from the start after every change, which is mended. So measure first what a page loses here.
 5. **Smaller pages.** Ten large pages take 86 MB, and less than half of that in Lightpanda. Find out what of it is styles and boxes that nobody has asked for yet.
 6. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
 
