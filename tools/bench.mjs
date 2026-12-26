@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Compares Cyclops with other headless browsers and with Chrome on pages served from this process.
 //
-//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--lightpanda PATH] [--blood-browser PATH] [--chrome PATH]
+//   node tools/bench.mjs --ours PATH [--obscura PATH] [--moli PATH] [--lightpanda PATH] [--blood-browser PATH]
+//     [--headless-shell PATH] [--chrome PATH]
 //                        [--full] [--runs N] [--only a,b] [--out DIR]
 //
 // The paths can also come from CYCLOPS_BIN, OBSCURA_BIN, MOLI_BIN,
-// LIGHTPANDA_BIN, BLOOD_BROWSER_BIN and CHROME_BIN.
+// LIGHTPANDA_BIN, BLOOD_BROWSER_BIN, HEADLESS_SHELL_BIN and CHROME_BIN.
 // Needs macOS (/usr/bin/time -l, /usr/bin/top) and Node 22 or newer. No packages.
 // A default run takes two to three minutes.
 
@@ -50,6 +51,7 @@ const paths = {
   moli: option('--moli', process.env.MOLI_BIN ?? findMoli()),
   lightpanda: option('--lightpanda', process.env.LIGHTPANDA_BIN),
   bloodbrowser: option('--blood-browser', process.env.BLOOD_BROWSER_BIN),
+  headlessshell: option('--headless-shell', process.env.HEADLESS_SHELL_BIN),
   chrome: option('--chrome', process.env.CHROME_BIN ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
 }
 
@@ -244,9 +246,15 @@ const BROWSERS = {
   },
   bloodbrowser: {
     text: (url) => ['text', url],
-    // Its eval takes 120 ms and 400 MB more than its other commands, so the answer is read from the text.
-    page: (url, _dir, name) => ['text', url, ...(name === 'app' ? ['--wait-for', '#done:not(:empty)'] : [])],
+    // Its eval takes 120 ms and 400 MB more than its other commands, and text needs a layout, so the answer is read from the HTML.
+    page: (url, _dir, name) => ['html', url, ...(name === 'app' ? ['--wait-for', '#done:not(:empty)'] : [])],
     serve: (port) => ['serve', '--cdp', `--port=${port}`],
+  },
+  headlessshell: {
+    // Chrome without its window, as Puppeteer and Playwright download it.
+    text: (url, dir) => [...chromeFlags(dir, true), '--virtual-time-budget=10000', '--dump-dom', url],
+    page: (url, dir) => [...chromeFlags(dir, true), '--virtual-time-budget=10000', '--dump-dom', url],
+    serve: (port, dir) => [...chromeFlags(dir, true), `--remote-debugging-port=${port}`, 'about:blank'],
   },
   chrome: {
     // Chrome has no text dump on the command line, so both kinds dump the DOM.
@@ -257,8 +265,8 @@ const BROWSERS = {
   },
 }
 
-function chromeFlags(dir) {
-  return ['--headless=new', '--no-first-run', '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic',
+function chromeFlags(dir, isShell = false) {
+  return [...(isShell ? [] : ['--headless=new']), '--no-first-run', '--no-default-browser-check', '--use-mock-keychain', '--password-store=basic',
     '--disable-background-networking', '--disable-component-update', '--disable-crash-reporter', '--disable-breakpad',
     `--user-data-dir=${dir}`]
 }
@@ -587,8 +595,10 @@ const results = {}
 for (const name of names) results[name] = { version: await versionOf(name), sizes: sizes(name), runs: {} }
 const record = (name, workload, run) => (results[name].runs[workload] ??= []).push(run)
 
+const IS_CHROME = (name) => name === 'chrome' || name === 'headlessshell'
 const commandJobs = [
   { id: 'coldText', page: 'small', kind: 'text' },
+  { id: 'largeText', page: 'large', kind: 'text' },
   ...Object.keys(PAGES).map((page) => ({ id: page, page, kind: 'page' })),
 ]
 
@@ -618,7 +628,7 @@ for (let round = 0; round < RUNS; round++) {
     for (const name of rotate(round)) {
       progress(`round ${round + 1}/${RUNS}  ${job.id}  ${name}`)
       record(name, job.id, await commandRun(name, job, false))
-      if (name === 'chrome' && round < TREE_RUNS) record(name, `${job.id}:tree`, await commandRun(name, job, true))
+      if (IS_CHROME(name) && round < TREE_RUNS) record(name, `${job.id}:tree`, await commandRun(name, job, true))
     }
   }
   for (const name of rotate(round)) {
@@ -707,7 +717,7 @@ const table = (title, rows_) => [`### ${title}`, '', `| | ${names.join(' | ')} |
 // A browser that answered wrongly in some runs shows how many it got right.
 const marked = (s, text) => (s.ok === s.of ? text : s.ok === 0 ? 'failed' : `${text} [${s.ok}/${s.of} right]`)
 const workloadRows = (field, format) => commandJobs.map((job) => [
-  job.id === 'coldText' ? 'cold start to text of the small page' : PAGES[job.page].title,
+  job.id === 'coldText' ? 'cold start to text of the small page' : job.id === 'largeText' ? 'text of the large page' : PAGES[job.page].title,
   (r) => marked(r.summary[job.id], cell(r.summary[job.id][field], format)),
 ])
 
@@ -728,9 +738,9 @@ const markdown = [
   table('Wall time (ms)', [...workloadRows('wallMs', ms), ['`serve` to first page evaluated over CDP', (r) => marked(r.summary.serve, cell(r.summary.serve.wallMs, ms))]]),
   table('CPU time, user + system (ms, 10 ms steps)', workloadRows('cpuMs', (v) => v.toFixed(0))),
   table('Peak resident memory of the largest process (MB)', workloadRows('rss', mb)),
-  names.includes('chrome') ? table('Headless Chrome, all processes (sampled)', commandJobs.map((job) => [
-    job.id === 'coldText' ? 'cold start' : PAGES[job.page].title,
-    (r, n) => (n === 'chrome' && r.summary[job.id].treeRss ? `${mb(r.summary[job.id].treeRss.median)} MB resident, ${r.summary[job.id].treeCpuMs.median.toFixed(0)} ms CPU` : '-'),
+  names.some(IS_CHROME) ? table('Headless Chrome, all processes (sampled)', commandJobs.map((job) => [
+    job.id === 'coldText' ? 'cold start' : job.id === 'largeText' ? 'text of the large page' : PAGES[job.page].title,
+    (r, n) => (IS_CHROME(n) && r.summary[job.id].treeRss ? `${mb(r.summary[job.id].treeRss.median)} MB resident, ${r.summary[job.id].treeCpuMs.median.toFixed(0)} ms CPU` : '-'),
   ])) : '',
   table('Memory of `serve` with the large page open (MB, all processes)', [
     memoryRow('footprint')('1 page, physical footprint', 'memory_one'),
