@@ -559,6 +559,84 @@ pub fn Selector.key(sel: Selector) -> Key {
     if !class.is_empty() { .Class(class) } else if !tag.is_empty() { .Tag(tag) } else { .Any }
 }
 
+/// Longer values are not marked: they would take longer to read than they save.
+const LONGEST: u64 = 48
+
+/// A number for something that an element has: `#` and its id, `.` and a class, or the name of an
+/// attribute and its value. Large and small letters are the same here, so a mark may say yes to
+/// more than the selector does, but never no to what it takes.
+fn sign_of(kind: str, value: str) -> u32 {
+    let hash = hashed(hashed(14695981039346656037, kind), value)
+    let short = ((hash >> 32) ^ (hash & 0xffff_ffff)).to_u32()
+    if short == 0 { 1 } else { short }
+}
+
+@overflow(wrap)
+fn hashed(from: u64, text: str) -> u64 {
+    let hash = from
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        hash = (hash ^ (if c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u64()) * 1099511628211
+    }
+    (hash ^ 0xff) * 1099511628211
+}
+
+/// The mark of the rarest thing that something above the element must have, or 0.
+pub fn Selector.gate(sel: Selector) -> u32 {
+    if sel.alternatives.len() != 1 { return 0 }
+    let compounds = sel.alternatives[0]
+    let (best, rank): (u32, u64) = (0, 0)
+    let i = compounds.len() - 1
+    while i > 0 && compounds[i].link is .Child | .Descendant {
+        i -= 1
+        for simple in compounds[i].simples {
+            let (value, worth) = match simple {
+                .Id(name) if name.len() <= LONGEST => (sign_of("#", name), 3u64),
+                .Attr { name: _, low, op, value, case: _, has_any_space } if op == .Equals && !has_any_space && value.len() <= LONGEST => (sign_of(low, value), 2u64),
+                .Class(name) if name.len() <= LONGEST => (sign_of(".", name), 1u64),
+                _ => (0u32, 0u64),
+            }
+            if worth > rank {
+                best = value
+                rank = worth
+            }
+        }
+    }
+    best
+}
+
+/// The marks of all that stands above an element, as bits. There may be more of them than there should be.
+pub struct Above { bits: Vec<u64> }
+
+pub fn Above.new() -> Above { Above { bits: [0u64 for _ in 0..64] } }
+
+/// Reads everything above and including `from`.
+pub fn Above.read(mut a: Above, doc: cyclops.dom.Document, from: u64) {
+    for i in 0..a.bits.len() { a.bits[i] = 0 }
+    let at = from
+    while doc.is_element(at) {
+        for attr in doc.nodes[at].attrs {
+            if attr.name == "class" {
+                let start: u64 = 0
+                while start < attr.value.len() {
+                    let end = start
+                    while end < attr.value.len() && !(attr.value.byte(end) is ' ' | '\n' | '\t' | '\r' | 12) { end += 1 }
+                    if end > start && end - start <= LONGEST { a.put(sign_of(".", attr.value[start..end])) }
+                    start = end + 1
+                }
+            }
+            if attr.value.len() > LONGEST { continue }
+            if attr.name == "id" { a.put(sign_of("#", attr.value)) }
+            a.put(sign_of(attr.name, attr.value))
+        }
+        at = doc.nodes[at].parent
+    }
+}
+
+fn Above.put(mut a: Above, mark: u32) { a.bits[(mark >> 6 & 63).to_u64()] |= 1u64 << (mark & 63).to_u64() }
+
+pub fn Above.may_have(a: Above, mark: u32) -> bool { a.bits[(mark >> 6 & 63).to_u64()] >> (mark & 63).to_u64() & 1 == 1 }
+
 /// Specificity: a million for an id, a thousand for a class, one for a tag. The largest of the
 /// alternatives counts.
 pub fn Selector.weight(sel: Selector) -> u64 {

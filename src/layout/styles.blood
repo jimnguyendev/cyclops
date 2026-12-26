@@ -36,8 +36,9 @@ fn Keys.new() -> Keys { Keys { ids: Map.new(), classes: Map.new(), tags: Map.new
 /// in the tree of an `x-menu`, by their `part`: `near` is the same as in `item`, about the `x-menu`.
 struct Across { item: u32, near: cyclops.css.Selector, parts: Vec<str> }
 
-/// The rules of one tree. Those for `::before` and its like are kept apart.
-struct Index { items: Vec<Item>, plain: Keys, pseudo: Keys, has_far: bool, slotted: Vec<Across>, parts: Vec<Across> }
+/// The rules of one tree. Those for `::before` and its like are kept apart. `gates` has for each item
+/// what must stand above an element for the rule to apply, see `Selector.gate`.
+struct Index { items: Vec<Item>, gates: Vec<u32>, plain: Keys, pseudo: Keys, has_far: bool, slotted: Vec<Across>, parts: Vec<Across> }
 
 /// More than there are layers in one tree. What a page says about a part goes before what the
 /// element says itself.
@@ -102,6 +103,9 @@ pub struct Styles {
     /// What of `:hover` and its like the sheets ask for.
     pub watched: u32
     motions: Motions
+    /// What stands above the element whose rules were looked for last: its parent, and when that was.
+    above: cyclops.css.Above
+    above_of: (u64, u64)
     pub view: (f64, f64)
     /// The document whose styles these are: the page, or what is in a frame.
     pub tree: u64 = cyclops.dom.ROOT
@@ -110,13 +114,13 @@ pub struct Styles {
 pub fn Styles.new() -> Styles {
     Styles {
         words: Words.new(), indexes: [], roots: Map.new(), generation: 1, blocks: [], frames: Map.new(), own_ids: Map.new(), own_texts: [], own_blocks: [], merged: [], merged_ids: Map.new()
-        known: [], ghosts: Map.new(), has_broken: false, needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new()
+        known: [], ghosts: Map.new(), has_broken: false, needs: [], slots: [], looks: [], supplies: 1, fonts: cyclops.paint.PageFonts.new(), page_types: Map.new(), families: Map.new(), root_size: 16.0, root_size_at: 0, images: Map.new(), view: (1280.0, 720.0), watched: 0, motions: Motions.new(), above: cyclops.css.Above.new(), above_of: (cyclops.dom.NIL, 0)
     }
 }
 
 /// Starts the index of a tree anew.
 pub fn Styles.start_index(mut s: Styles, root: u64) -> u32 {
-    let fresh = Index { items: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false, slotted: [], parts: [] }
+    let fresh = Index { items: [], gates: [], plain: Keys.new(), pseudo: Keys.new(), has_far: false, slotted: [], parts: [] }
     s.generation += 1
     if s.roots.lookup(root) is .Some(old) {
         s.indexes[old.to_u64()] = fresh
@@ -165,6 +169,7 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
         let item = s.indexes[at].items.len().to_u32()
         if far && pseudo.is_empty() { s.indexes[at].has_far = true }
         let is_plain = pseudo.is_empty()
+        s.indexes[at].gates.push(selector.gate())
         s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { weight + 1000 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far })
         if is_plain { s.indexes[at].plain.add(move key, is_host, item) } else { s.indexes[at].pseudo.add(move key, is_host, item) }
     }
@@ -203,6 +208,7 @@ fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str
     let i = index.to_u64()
     let item = s.indexes[i].items.len().to_u32()
     let weight = place.weight() + selector.weight() + 1
+    s.indexes[i].gates.push(0)
     s.indexes[i].items.push(Item { selector, pseudo: "", weight, layer: if is_part { OUTER + layer } else { 0 }, rule, far: true })
     let across = Across { item, near: place, parts: if is_part { cyclops.css.classes(what) } else { [] } }
     if is_part { s.indexes[i].parts.push(across) } else { s.indexes[i].slotted.push(across) }
@@ -354,11 +360,27 @@ fn Styles.forget_tables(mut s: Styles) {
 }
 
 fn Styles.hits(s: Styles, doc: cyclops.dom.Document, node: u64, index: u32, list: Vec<u32>, pseudo: str, far: bool, mut out: Vec<(u32, u32)>) {
+    let is_gated = list.len() >= FEW && s.above_of.0 == doc.nodes[node].parent && s.above_of.1 == doc.changes
     for item in list {
+        if is_gated {
+            let gate = s.indexes[index.to_u64()].gates[item.to_u64()]
+            if gate != 0 && !s.above.may_have(gate) { continue }
+        }
         let it = s.indexes[index.to_u64()].items[item.to_u64()]
         if it.far != far || it.pseudo != pseudo { continue }
         if it.selector.matches(doc, node) { out.push((index, item)) }
     }
+}
+
+/// So few rules are looked at one by one, without `look_above`.
+const FEW: u64 = 16
+
+/// Notes what stands above `node`, once for all children of its parent.
+fn Styles.look_above(mut s: Styles, doc: cyclops.dom.Document, node: u64, index: u32) {
+    let parent = doc.nodes[node].parent
+    if index == NONE || s.indexes[index.to_u64()].items.len() < FEW || (s.above_of.0 == parent && s.above_of.1 == doc.changes) { return }
+    s.above.read(doc, parent)
+    s.above_of = (parent, doc.changes)
 }
 
 /// The rules that match `node`, as places in an index.
@@ -447,6 +469,7 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
         let index = s.index_at(root)
         let shadow = doc.shadow_of(node)
         let inner = if shadow == cyclops.dom.NIL { NONE } else { s.index_at(shadow) }
+        s.look_above(doc, node, index)
         let far: Vec<(u32, u32)> = []
         if (index != NONE && s.indexes[index.to_u64()].has_far) || (inner != NONE && s.indexes[inner.to_u64()].has_far) { s.matching(doc, node, index, inner, "", true, mut far) }
         if doc.has_shadows() { s.matching_across(doc, node, root, mut far) }
