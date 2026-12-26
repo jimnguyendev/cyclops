@@ -144,7 +144,7 @@ const childList = (key, find, C, elements) => (node) => key.get(node) ?? key.set
 
 const childrenOf = host.children;
 const canHold = (p) => { const k = host.kind(p); return k === ELEMENT || k === DOCUMENT || k === FRAGMENT; };
-const customs = new Map(), REGISTRY = field(); let isCustom = false; // name -> definition
+const customs = new Map(), REGISTRY = field(), DEFINED = field(); let isCustom = false; // name -> definition
 /** The definitions that count in a document. A frame has its own. */
 const customsIn = (d) => d === document ? customs : infoOf(d).customs ?? customs;
 /** What an element does by itself once it is in the document: scripts run, styles "load". */
@@ -574,12 +574,12 @@ host.buildElement = (target) => {
   const waiting = building.pop();
   if (waiting !== undefined && getPrototypeOf(waiting) === target.prototype) return waiting;
   if (waiting !== undefined) building.push(waiting);
-  for (const all of host.registries) for (const [name, d] of all) if (d.C === target) { const e = host.createNode(ELEMENT, d.base ?? name); CUSTOM.set(e, d); return setPrototypeOf(e, target.prototype); }
+  const known = DEFINED.get(target);
+  if (known !== undefined) { const { name, d } = known, e = host.createNode(ELEMENT, d.base ?? name); CUSTOM.set(e, d); return setPrototypeOf(e, target.prototype); }
   throw new TypeError("Illegal constructor");
 };
-host.registries = [customs];
 /** Gives the frame with the document `d` a registry of its own, or one it had. */
-host.newRegistry = (d, old) => { const r = old ?? host.create(CustomElementRegistry.prototype), all = old ? REGISTRY.get(old).customs : new Map(); if (!old) host.registries.push(all); REGISTRY.set(r, { customs: all, document: d, promises: REGISTRY.get(r)?.promises ?? new Map() }); infoOf(d).customs = all; return r; };
+host.newRegistry = (d, old) => { const r = old ?? host.create(CustomElementRegistry.prototype), all = old ? REGISTRY.get(old).customs : new Map(); REGISTRY.set(r, { customs: all, document: d, promises: REGISTRY.get(r)?.promises ?? new Map() }); infoOf(d).customs = all; return r; };
 const promised = new Map(), registry = (r) => REGISTRY.get(r) ?? { customs, document, promises: promised };
 class CustomElementRegistry {
   define(name, C, options = undefined) {
@@ -592,7 +592,7 @@ class CustomElementRegistry {
     const d = { C, base: options?.extends === undefined ? undefined : String(options.extends), observed: [] };
     for (const k of ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"]) if (typeof p[k] === "function") d[k] = p[k];
     if (d.attributeChangedCallback && C.observedAttributes) d.observed = [...C.observedAttributes].map(String);
-    customs.set(name, d); isCustom = true; host.define(name);
+    customs.set(name, d); DEFINED.set(C, { name, d }); isCustom = true; host.define(name);
     for (const e of d.base === undefined ? host.query(document, escapeCss(name), true) : host.query(document, `${d.base}[is="${name}"]`, true)) { upgrade(e); react(e, "connectedCallback"); }
     promises.get(name)?.resolve(C); promises.delete(name);
   }
