@@ -131,7 +131,7 @@ All six fetched the style sheet, the script and the JSON. Chrome also asked for 
 
 ## Where it wins
 
-The large page: 36 ms, close to obscura and seven times as fast as Blood Browser, which needs 272. Ten of them take 92 MB in one process, against 126 MB for obscura and 232 MB for Blood Browser, which gives every page a process. JavaScript that computes runs faster than in Blood Browser, and the app faster than in moli and obscura. Except for Blood Browser's, the other installs are at least 1.8 times as large. And Cyclops paints pages the way they look. Lightpanda's pictures have the text in its place but no colors or images; those of the other three were not compared.
+The large page: 36 ms, close to obscura and seven times as fast as Blood Browser, which needs 272. Ten of them take 92 MB in one process, against 126 MB for obscura and 232 MB for Blood Browser, which gives every page a process. JavaScript that computes runs faster than in Blood Browser, and the app faster than in moli and obscura. Except for Blood Browser's, the other installs are at least 1.8 times as large. Cyclops paints pages the way they look, and so does Blood Browser: on react.dev, a page of Wikipedia and one of GitHub both came out like Chrome's, and on svelte.dev Blood Browser was closer, with the right fonts and icons. Lightpanda's pictures have the text in its place but no colors or images; those of obscura and moli were not compared.
 
 ## Before and after V8
 
