@@ -14,6 +14,8 @@ pub struct Cookie {
     pub same_site: str
     /// Milliseconds since 1970; `None` lasts as long as the browser.
     pub expires: Option<f64>
+    /// When it got this value. Not kept in a profile: what comes from there is old.
+    pub made: f64 = 0.0
 }
 
 pub struct Jar {
@@ -39,7 +41,7 @@ pub fn Jar.set(mut jar: Jar, url: cyclops.url.Url, text: str, now_ms: f64, from_
     let name = if has_name { pair[0..equals].trim().clone() } else { "" }
     let value = if has_name { pair[equals + 1..pair.len()].trim().clone() } else { pair.trim().clone() }
     if name.is_empty() && value.is_empty() { return }
-    let c = Cookie { name, value, domain: url.host.clone(), host_only: true, path: default_path(url), secure: false, http_only: false, same_site: "", expires: .None }
+    let c = Cookie { name, value, domain: url.host.clone(), host_only: true, path: default_path(url), secure: false, http_only: false, same_site: "", expires: .None, made: now_ms }
     let max_age: Option<f64> = .None
     for i in 1..parts.len() {
         let part: view str = parts[i]
@@ -70,6 +72,8 @@ pub fn Jar.set(mut jar: Jar, url: cyclops.url.Url, text: str, now_ms: f64, from_
     if max_age is .Some(end) { c.expires = .Some(end) }
     let is_safe = (url.scheme is "https" | "wss") || is_local(url.host)
     if (from_script && c.http_only) || (c.secure && !is_safe) { return }
+    // Who wants to be sent along from anywhere has to say that it goes by safe ways only.
+    if c.same_site == "None" && !c.secure { return }
     if c.name.starts_with("__Secure-") && !c.secure { return }
     if c.name.starts_with("__Host-") && !(c.secure && c.host_only && c.path == "/") { return }
     jar.put(move c, now_ms, from_script)
@@ -81,6 +85,8 @@ pub fn Jar.put(mut jar: Jar, move c: Cookie, now_ms: f64, from_script: bool) {
     for i in 0..jar.cookies.len() {
         if jar.cookies[i].name != c.name || jar.cookies[i].domain != c.domain || jar.cookies[i].path != c.path { continue }
         if from_script && jar.cookies[i].http_only { return }
+        // The same once more is no new one.
+        if jar.cookies[i].value == c.value { c.made = jar.cookies[i].made }
         let _ = jar.cookies.try_remove(i)
         jar.changes += 1
         break
@@ -91,12 +97,19 @@ pub fn Jar.put(mut jar: Jar, move c: Cookie, now_ms: f64, from_script: bool) {
     if jar.cookies.len() > MAX_COOKIES { let _ = jar.cookies.try_remove(0) }
 }
 
-/// Who asks: a page of the same site, one of another, or one of another that leads the user here.
+/// Who asks: a page of the same site, one of another, or one of another that leads the user here, by a
+/// link or by a form that it sends.
 @derive(Copy, Eq)
-pub enum From { Same, Other, Visit }
+pub enum From { Same, Other, Visit, Form }
+
+/// How long a cookie that says nothing may still come with a form from another site, in milliseconds.
+/// Those who sign in with one site at another come back that way.
+priv const YOUNG: f64 = 120000.0
 
 /// Whether a cookie goes along. One that says nothing about it is taken for `Lax`.
-priv fn From.lets(from: From, rule: str) -> bool { match from { .Same => true, .Other => rule == "None", .Visit => rule != "Strict" } }
+priv fn From.lets(from: From, c: Cookie, now_ms: f64) -> bool {
+    match from { .Same => true, .Other => c.same_site == "None", .Visit => c.same_site != "Strict", .Form => c.same_site == "None" || (c.same_site.is_empty() && now_ms - c.made <= YOUNG) }
+}
 
 /// The cookies for a request to `url`, longest path first. `to_script` leaves out what scripts must not see.
 pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, from: From, to_script: bool) -> Vec<u64> {
@@ -107,7 +120,7 @@ pub fn Jar.matching(jar: Jar, url: cyclops.url.Url, now_ms: f64, from: From, to_
         if c.host_only && c.domain != url.host || !is_under(url.host, c.domain) { continue }
         if !(path == c.path || (path.starts_with(c.path) && (c.path.ends_with("/") || path.byte(c.path.len()) == '/'))) { continue }
         if c.secure && !(url.scheme is "https" | "wss") && !is_local(url.host) { continue }
-        if to_script && c.http_only || !from.lets(c.same_site) { continue }
+        if to_script && c.http_only || !from.lets(c, now_ms) { continue }
         if c.expires is .Some(end) { if end <= now_ms { continue } }
         let at = found.len()
         while at > 0 && jar.cookies[found[at - 1]].path.len() < c.path.len() { at -= 1 }

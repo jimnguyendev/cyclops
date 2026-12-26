@@ -13,7 +13,19 @@ const getter = host.windowGetters = (names) => { for (const k of Object.keys(nam
 
 class Window extends EventTarget { constructor() { throw new TypeError("Illegal constructor"); } } platform(Window, { TEMPORARY: 0, PERSISTENT: 1 });
 /** `<div id="box">` is also the global `box`, as long as nothing else has that name. The name of a frame stands for its window. */
-const named = (k) => { if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined; if (!host.mayName(k)) return undefined; const plain = !/["\\\n]/.test(k), frame = plain ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined; return document.getElementById(k) ?? (plain ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined; };
+/** Names that no element has which could be asked for by its `name`, as of the change `unnamedAt`: to find that out takes a walk through the page, and a script may ask in a loop. */
+let unnamed = { __proto__: null }, unnamedAt = -1;
+const isNamed = (k) => {
+  if (!host.mayName(k, true) || /["\\\n]/.test(k)) return false;
+  const now = host.changes(); if (now !== unnamedAt) { unnamed = { __proto__: null }; unnamedAt = now; }
+  return !unnamed[k] && (document.querySelector(`:is(iframe,a,embed,form,img,object)[name="${k}"]`) !== null || !(unnamed[k] = true));
+};
+const named = (k) => {
+  if (typeof k !== "string" || k === "") return undefined; if (/^\d+$/.test(k)) return host.query(document, "iframe", true)[k]?.contentWindow ?? undefined;
+  if (!host.mayName(k)) return undefined;
+  const may = isNamed(k), frame = may ? document.querySelector(`iframe[name="${k}"]`) : null; if (frame !== null) return frame.contentWindow ?? undefined;
+  return document.getElementById(k) ?? (may ? document.querySelector(`:is(a,embed,form,img,object)[name="${k}"]`) : null) ?? undefined;
+};
 const NamedProperties = new Proxy(Object.create(EventTarget.prototype), { get: (t, k, r) => k in t ? Reflect.get(t, k, r) : named(k), has: (t, k) => k in t || named(k) !== undefined, getOwnPropertyDescriptor: (t, k) => { const value = named(k); return value === undefined ? undefined : { value, writable: true, enumerable: false, configurable: true }; } });
 setPrototypeOf(Window.prototype, NamedProperties); try { setPrototypeOf(window, Window.prototype); } catch {}
 for (const k of ["window", "self", "frames"]) defineProperty(window, k, { value: window, writable: k !== "window", enumerable: true, configurable: true });

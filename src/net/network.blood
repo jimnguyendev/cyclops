@@ -465,7 +465,7 @@ priv fn Network.headers_for(mut n: Network, r: Request) -> Vec<(str, str)> needs
     if r.has_cookies {
         let now_ms = wall_ms()
         let is_own = !r.is_abroad && (r.site.is_empty() || site_of(r.site) == site_of(r.url.host))
-        let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, if is_own { .Same } else if r.is_visit && r.method == "GET" { .Visit } else { .Other }, false) }
+        let cookies = n.commons.with_mutex { mut c => c.jars[r.jar].header(r.url, now_ms, if is_own { .Same } else if !r.is_visit { .Other } else if r.method == "GET" { .Visit } else { .Form }, false) }
         if !cookies.is_empty() { out.push(("Cookie", cookies)) }
         let login = n.commons.with_mutex { mut c => c.login(r.jar, origin_of(r.url)) }
         if !login.is_empty() && !has_login { out.push(("Authorization", "Basic ${std.enc.base64_str(std.bytes.of_str(login), .Standard)}")) }

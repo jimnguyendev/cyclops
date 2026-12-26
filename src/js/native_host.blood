@@ -304,7 +304,8 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
     match f {
         .Document => return vm.node(cyclops.dom.ROOT),
         .Changes => return .Number(vm.document.changes.to_f64()),
-        .MayName => return .Bool(vm.document.may_name(vm.to_utf8(a)?)),
+        // name, whether only a `name` counts and no id
+        .MayName => return .Bool(vm.document.may_name(vm.to_utf8(a)?, vm.truthy(b))),
         .NameCount => return .Number(vm.document.names.len().to_f64()),
         .HasBase => return .Bool(vm.document.may_have("base")),
         // name, nodes: from now on these are the ones

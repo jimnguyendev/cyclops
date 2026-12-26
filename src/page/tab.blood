@@ -391,7 +391,7 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
     // In a frame the page around it counts, in the tab itself whoever leads there.
     let own = party_of(visit.from)
     let site = if tab.top_host.is_empty() && !visit.from.is_empty() { own.clone() } else { tab.top_host.clone() }
-    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site, is_abroad: !visit.from.is_empty() && tab.is_abroad(own), is_visit: tab.top_host.is_empty(), asker: origin_of(asker) }
+    let request = cyclops.net.Request { owner: tab.id, id: key_of(number, 0), method: visit.method.clone(), url: address, headers, body: visit.body.clone(), jar: tab.context, site, is_abroad: !visit.from.is_empty() && tab.is_foreign(own), is_visit: tab.top_host.is_empty(), asker: origin_of(asker) }
     tab.send(mut shared, move request, "Document")
     number
 }
@@ -972,9 +972,15 @@ fn Tab.site(tab: Tab) -> str {
 /// Whether somebody of `host` who asks for something from here is not at home: the page or one that it
 /// stands in is of another site. Cookies meant for their own site only stay behind then, whatever is asked for.
 fn Tab.is_abroad(tab: Tab, host: str) -> bool {
-    if tab.top_host.is_empty() { return tab.cage.is_sealed() }
+    tab.cage.is_sealed() || tab.is_foreign(host)
+}
+
+/// The same for who leads this tab to its next page. What the tab is in does not count: that holds for
+/// the page that comes, and not for the one that sends it here.
+fn Tab.is_foreign(tab: Tab, host: str) -> bool {
+    if tab.top_host.is_empty() { return false }
     let home = cyclops.net.site_of(tab.top_host)
-    tab.cage.is_sealed() || cyclops.net.site_of(host) != home || tab.ancestors.any({ o => cyclops.net.site_of(party_of(o)) != home })
+    cyclops.net.site_of(host) != home || tab.ancestors.any({ o => cyclops.net.site_of(party_of(o)) != home })
 }
 
 /// How others see the page when it sends them somewhere.

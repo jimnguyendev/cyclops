@@ -74,6 +74,7 @@ const cases = {
     same(await events(`${THEM}/a.events`), "error", "events"); same(await events(`${THEM}/open.events`), "SECRET", "where it is allowed");
   },
   async "cookies go where they belong"() {
+    same(await run(`document.cookie = "loose=1; SameSite=None"; document.cookie = "firm=1; SameSite=Lax"; const all = document.cookie; document.cookie = "firm=; Max-Age=0"; return [/loose/.test(all), /firm/.test(all)].join()`), "false,true", "SameSite=None without Secure");
     const cookie = async (url, how) => { const n = seen.length; await fetched(url, how); return seen.slice(n).at(-1).cookie ?? ""; };
     same(await cookie(`${THEM}/known`, { credentials: "include" }), "", "to another site"); same(await cookie(`${THEM}/known`, { credentials: "omit" }), "", "left out");
     const q = await c.page(`${THEM}/set`); await until(() => q.run("document.title === 'theirs'"), "their page"); const n = seen.length; await run(`await fetch("/own")`, q); check(seen.slice(n).at(-1).cookie?.includes("plain=SECRET"), "their own page gets none"); await c.send("Target.closeTarget", { targetId: q.targetId });
@@ -191,9 +192,9 @@ const cases = {
   async "a frame of another site does not speak for the page around it"() {
     // The outer page has cookies for its own site only. A frame in it that asks there is still a stranger, and so is what stands in that frame.
     const ask = (name) => `<script>fetch("${THEM}/${name}", { mode: "no-cors", credentials: "include" }); parent.postMessage(["${name}", document.cookie], "*")</script>`;
-    const q = await c.page(say(THEM, `<script>got = {}; onmessage = (e) => { got[e.data[0]] = e.data[1]; };</script>${ask("own")}<iframe src="${say(US, `${ask("other")}<iframe src="${say(THEM, ask("within"))}"></iframe>`)}"></iframe><iframe sandbox="allow-scripts" src="${say(THEM, `<script>fetch("${THEM}/caged", { mode: "no-cors", credentials: "include" })</script>`)}"></iframe><iframe src="${THEM}/visited"></iframe><iframe src="${say(US, `<script>location = "${THEM}/sent"</script>`)}"></iframe>`));
-    const names = ["own", "other", "within", "caged", "visited", "sent"], last = (name) => seen.findLast((x) => x.at === `GET /${name}`); await until(() => names.every(last), "all requests");
-    same(names.map((name) => /strict=/.test(last(name).cookie)), [true, false, false, false, true, false], "who got the strict cookie"); same(names.map((name) => /lax=|plain=/.test(last(name).cookie)), [true, false, false, false, true, false], "and the others"); same(last("caged").referer, undefined, "who a sandbox says it is");
+    const q = await c.page(say(THEM, `<script>got = {}; onmessage = (e) => { got[e.data[0]] = e.data[1]; };</script>${ask("own")}<iframe src="${say(US, `${ask("other")}<iframe src="${say(THEM, ask("within"))}"></iframe>`)}"></iframe><iframe sandbox="allow-scripts" src="${say(THEM, `<script>fetch("${THEM}/caged", { mode: "no-cors", credentials: "include" })</script>`)}"></iframe><iframe src="${THEM}/visited"></iframe><iframe sandbox="allow-scripts" src="${THEM}/shown"></iframe><iframe sandbox="allow-scripts" src="${say(THEM, `<script>location = "${THEM}/left"</script>`)}"></iframe><iframe src="${say(US, `<script>location = "${THEM}/sent"</script>`)}"></iframe>`));
+    const names = ["own", "other", "within", "caged", "visited", "sent", "shown", "left"], last = (name) => seen.findLast((x) => x.at === `GET /${name}`); await until(() => names.every(last), "all requests");
+    same(names.map((name) => /strict=/.test(last(name).cookie)), [true, false, false, false, true, false, true, false], "who got the strict cookie"); same(names.map((name) => /lax=|plain=/.test(last(name).cookie)), [true, false, false, false, true, false, true, false], "and the others"); same(last("caged").referer, undefined, "who a sandbox says it is");
     check((await q.run("got.own")).includes("strict="), "the page itself reads its cookies"); await c.send("Target.closeTarget", { targetId: q.targetId });
   },
   async "a frame in a sandbox has no origin"() {

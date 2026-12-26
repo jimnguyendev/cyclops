@@ -41,6 +41,25 @@ test "cookies go back only where they came from" {
     assert jar.header(url, 5.0, .Same, true) == "two=9"
 }
 
+test "cookies that go along from other sites" {
+    let jar = Jar {}
+    let url = cyclops.url.parse("https://shop.example/")?
+    jar.set(url, "bare=1; SameSite=None", 0.0, false)
+    jar.set(url, "any=1; SameSite=None; Secure", 0.0, false)
+    jar.set(url, "lax=1; SameSite=Lax", 0.0, false)
+    jar.set(url, "plain=1", 0.0, false)
+    jar.set(url, "strict=1; SameSite=Strict", 0.0, false)
+    assert jar.header(url, 0.0, .Same, false) == "any=1; lax=1; plain=1; strict=1"
+    assert jar.header(url, 0.0, .Visit, false) == "any=1; lax=1; plain=1"
+    assert jar.header(url, 0.0, .Other, false) == "any=1"
+    assert jar.header(url, 120000.0, .Form, false) == "any=1; plain=1"
+    // The same value again makes it no younger, a new one does.
+    jar.set(url, "plain=1", 120000.0, false)
+    assert jar.header(url, 120001.0, .Form, false) == "any=1"
+    jar.set(url, "plain=2", 120000.0, false)
+    assert jar.header(url, 120001.0, .Form, false) == "any=1; plain=2"
+}
+
 test "dates and sites" {
     assert parse_date("Wed, 21 Oct 2026 07:28:00 GMT") == Option.Some(1792567680000.0)
     assert parse_date("Thursday, 01-Jan-70 00:00:00 GMT") == Option.Some(0.0)
