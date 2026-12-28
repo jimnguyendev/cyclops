@@ -258,10 +258,11 @@ const path = (e) => { const out = []; for (; e !== null && e !== undefined; e = 
 const windowOf = (e) => host.worldIn(host.ownerOf(e)) ?? window;
 /** `p` counts from the corner of the page, and an event from that of the window it is in. */
 const mouse = (target, type, p, more = {}) => {
+  if (p.isTap && type.startsWith("pointer") || p.isHushed && type.startsWith("mouse")) return true;
   const by = host.outerOf(target);
-  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), detail: p.clickCount ?? 0, clientX: p.x - by.x, clientY: p.y - by.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
+  const button = Math.max(0, BUTTONS.indexOf(p.button)), init = { bubbles: true, cancelable: true, composed: true, view: windowOf(target), detail: type.startsWith("pointer") ? 0 : p.clickCount ?? 0, clientX: p.x - by.x, clientY: p.y - by.y, screenX: p.x, screenY: p.y, button: /move|over|out|enter|leave/.test(type) ? (type.startsWith("pointer") ? -1 : 0) : button, buttons: p.buttons ?? (/down/.test(type) ? [1, 4, 2, 8, 16][button] : 0), ...flags(p), ...more };
   const C = type.startsWith("pointer") || type === "click" || type === "contextmenu" || type === "auxclick" ? window.PointerEvent : type === "wheel" ? window.WheelEvent : window.MouseEvent;
-  if (C === window.PointerEvent) Object.assign(init, { pointerId: 1, pointerType: p.pointerType ?? "mouse", isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 });
+  if (C === window.PointerEvent) Object.assign(init, { pointerId: 1, pointerType: p.pointerType ?? "mouse", isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 }, more);
   return host.dispatch(target, host.trust(new C(type, init)));
 };
 const moveTo = (p) => {
@@ -327,6 +328,29 @@ const dragTo = (p) => {
   const n = firm(from[0]); if (n === null || !host.isInPage(n)) return;
   const by = host.outerOf(n), at = host.caretAt(p.x - by.x, p.y - by.y, host.ownerOf(n)); if (at !== null) window.getSelection().setBaseAndExtent(n, Math.min(from[1], host.kind(n) === 3 ? host.data(n).length : host.children(n).length), at[0], at[1]);
 };
+
+// Fingers. Each belongs to what it came down on until it is lifted, and tells of itself as a pointer before it does as a touch.
+
+const fingers = new Map(); let pointers = 1;
+const touchOf = (f) => { const by = host.outerOf(f.target), s = host.scrollOf(f.target), x = f.x - by.x, y = f.y - by.y; return new window.Touch({ identifier: f.id, target: f.target, clientX: x, clientY: y, screenX: f.x, screenY: f.y, pageX: x + s.x, pageY: y + s.y }); };
+const touch = (type, changed, p, target = changed[0].target) => {
+  const on = [...fingers.values()].filter((f) => !changed.includes(f) || !/end|cancel/.test(type));
+  return host.dispatch(target, host.trust(new window.TouchEvent(type, { bubbles: true, cancelable: type !== "touchcancel", composed: true, view: windowOf(target), touches: on.map(touchOf), targetTouches: on.filter((f) => f.target === target).map(touchOf), changedTouches: changed.map(touchOf), ...flags(p) })));
+};
+const point = (f, type, p, more = {}) => mouse(f.target, type, { x: f.x, y: f.y, modifiers: p.modifiers, pointerType: "touch", buttons: /up|out|leave|cancel/.test(type) ? 0 : 1 }, { pointerId: f.pointer, isPrimary: f.isFirst, ...more });
+const around = (f, type, p) => { for (const target of type === "pointerenter" ? path(f.target).reverse() : path(f.target)) point({ ...f, target }, type, p, { bubbles: false, cancelable: false }); };
+const press = (id, t, p) => {
+  const f = { id, target: host.deepAt(t.x, t.y).e ?? document.documentElement, x: t.x, y: t.y, from: t, pointer: ++pointers, isFirst: fingers.size === 0, isTap: fingers.size === 0, isHushed: false };
+  for (const other of fingers.values()) other.isTap = false;
+  fingers.set(id, f); point(f, "pointerover", p); around(f, "pointerenter", p); f.isHushed = !point(f, "pointerdown", p); if (!touch("touchstart", [f], p)) f.isTap = false;
+};
+const lift = (f, p) => {
+  const isEnd = p.type === "touchEnd"; point(f, isEnd ? "pointerup" : "pointercancel", p, isEnd ? {} : { cancelable: false }); point(f, "pointerout", p); around(f, "pointerleave", p);
+  const go = touch(isEnd ? "touchend" : "touchcancel", [f], p); fingers.delete(f.id); if (!isEnd || !go || !f.isTap) return;
+  for (const type of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ type, x: f.from.x, y: f.from.y, modifiers: p.modifiers, button: "left", clickCount: 1, pointerType: "touch", isTap: true, isHushed: f.isHushed });
+};
+/** A finger that goes further than this does not tap. */
+const SLIP = 15;
 const input = {
   "Input.dispatchMouseEvent"(p) {
     const target = moveTo(p);
@@ -344,10 +368,16 @@ const input = {
     return {};
   },
   "Input.dispatchTouchEvent"(p) {
-    const points = p.touchPoints.map((t, i) => { const { e, x, y } = host.deepAt(t.x, t.y), target = e ?? document.documentElement, s = host.scrollOf(target); return new window.Touch({ identifier: t.id ?? i, target, clientX: x, clientY: y, pageX: x + s.x, pageY: y + s.y }); });
-    const type = { touchStart: "touchstart", touchMove: "touchmove", touchEnd: "touchend", touchCancel: "touchcancel" }[p.type] ?? refuse("Invalid touch event type"); if (type === "touchstart" && points.length) { pointer.touch = points[0].target; pointer.at = points[0]; pointer.from = p.touchPoints[0]; }
-    const target = pointer.touch ?? document.documentElement, go = host.dispatch(target, host.trust(new window.TouchEvent(type, { bubbles: true, cancelable: true, composed: true, touches: points, targetTouches: points, changedTouches: points.length ? points : pointer.at ? [pointer.at] : [], ...flags(p) })));
-    if (type === "touchend" && go && pointer.at) { const q = { x: pointer.from.x, y: pointer.from.y, button: "left", clickCount: 1, pointerType: "touch" }; for (const t of ["mousePressed", "mouseReleased"]) input["Input.dispatchMouseEvent"]({ ...q, type: t }); }
+    if (!/^touch(Start|Move|End|Cancel)$/.test(p.type)) refuse("Invalid touch event type");
+    if (/End|Cancel/.test(p.type)) { for (const f of [...fingers.values()]) lift(f, p); return {}; }
+    const moved = [];
+    for (const [i, t] of p.touchPoints.entries()) {
+      const id = t.id ?? i, f = fingers.get(id); if (f === undefined) { press(id, t, p); continue; }
+      if (f.x === t.x && f.y === t.y) continue;
+      f.x = t.x; f.y = t.y; if (Math.hypot(f.x - f.from.x, f.y - f.from.y) > SLIP) f.isTap = false; point(f, "pointermove", p); moved.push(f);
+    }
+    // Each element hears of all of them.
+    for (const target of new Set(moved.map((f) => f.target))) touch("touchmove", moved, p, target);
     return {};
   },
   "Input.emulateTouchFromMouseEvent"(p) { return input["Input.dispatchMouseEvent"](p); },
