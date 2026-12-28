@@ -487,7 +487,10 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         "Performance.getMetrics" => {
             let vm: view cyclops.js.Vm = b.targets[i].tab.vm
             let nodes = vm.document.nodes.len()
-            return .Yes("{\"metrics\":[{\"name\":\"Timestamp\",\"value\":${seconds()}},{\"name\":\"Documents\",\"value\":1},{\"name\":\"Frames\",\"value\":1},{\"name\":\"Nodes\",\"value\":${nodes}},{\"name\":\"JSHeapUsedSize\",\"value\":${vm.memory()}},{\"name\":\"JSHeapTotalSize\",\"value\":${vm.memory()}}]}")
+            // Frames of the same origin have a layout each.
+            let (layouts, spent) = (vm.layout.passes, vm.layout.spent)
+            for l in vm.framed { layouts += l.passes; spent += l.spent }
+            return .Yes("{\"metrics\":[{\"name\":\"Timestamp\",\"value\":${seconds()}},{\"name\":\"Documents\",\"value\":1},{\"name\":\"Frames\",\"value\":1},{\"name\":\"Nodes\",\"value\":${nodes}},{\"name\":\"LayoutCount\",\"value\":${layouts}},{\"name\":\"LayoutDuration\",\"value\":${spent / 1000.0}},{\"name\":\"JSHeapUsedSize\",\"value\":${vm.memory()}},{\"name\":\"JSHeapTotalSize\",\"value\":${vm.memory()}}]}")
         },
         // Switches for things that send no events here, or that do not exist.
         "CSS.enable" | "CSS.disable" | "Accessibility.enable" | "Accessibility.disable" | "Performance.enable" | "Performance.disable" | "Security.enable" | "Security.disable"

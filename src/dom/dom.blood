@@ -37,6 +37,8 @@ pub struct Node {
     /// When something last changed that can make other rules apply to this node or to anything
     /// below it, and when its `style` attribute did. Both by `Document.changes`.
     touched: u64
+    /// When it last got or lost a child, or something about one of them changed.
+    grown: u64
     restyled: u64
     /// When an attribute other than `class` and `style` changed, or the node was made.
     renamed: u64
@@ -46,6 +48,8 @@ pub struct Document {
     pub nodes: Vec<Node>
     /// Goes up with every change, so that answers can be kept until then.
     pub changes: u64
+    /// Elements whose `::before` or `::after` says something else now. The layout takes them from here.
+    pub reworded: Vec<u64> = []
     /// Whether a style sheet looks at `style` attributes, as in `[style*="none"]`.
     pub style_is_matched: bool
     /// Written for the browsers of the nineties, which had rules of their own.
@@ -56,6 +60,8 @@ pub struct Document {
     pub moods: Map<u64, u32>
     /// Those that a style sheet asks for. Others may change without a new look.
     pub watched: u32
+    /// Names of elements that style sheets judge by what is beside or in them, see `Selector.names_by_place`.
+    by_place: Set<str> = Set.new()
     /// Scripts after which the parser goes on with a `<b>` or its like that is not around them.
     pub unsettled: Vec<u64>
     /// The names of custom elements that a script has defined.
@@ -95,6 +101,7 @@ pub struct Document {
 struct Place { parent: u64, elements: bool, count: u64, index: u64, node: u64 }
 
 const PLACES: u64 = 8
+const MOST_NAMES: u64 = 10_000
 /// How far to look for what stands on which side of a place, before the place is given up.
 const NEAR: u64 = 8
 
@@ -109,7 +116,7 @@ pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view st
     if kind == Kind.Element && is_rare(name) { doc.rare.insert(name.to_owned()) }
     doc.nodes.push(Node {
         kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: []
-        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, restyled: 0, renamed: doc.changes
+        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, grown: 0, restyled: 0, renamed: doc.changes
     })
     id
 }
@@ -135,7 +142,8 @@ pub fn Document.detach(mut doc: Document, id: u64) {
     if parent == NIL { return }
     if !doc.lively.is_empty() { doc.calm(id) }
     doc.changes += 1
-    doc.nodes[parent].touched = doc.changes
+    doc.nodes[parent].grown = doc.changes
+    doc.nodes[id].touched = doc.changes
     let prev = doc.nodes[id].prev
     let next = doc.nodes[id].next
     if prev == NIL { doc.nodes[parent].first = next } else { doc.nodes[prev].next = next }
@@ -168,7 +176,8 @@ pub fn Document.insert_before(mut doc: Document, parent: u64, child: u64, before
     if before != NIL && doc.nodes[before].parent != parent { return false }
     doc.detach(child)
     doc.changes += 1
-    doc.nodes[parent].touched = doc.changes
+    doc.nodes[parent].grown = doc.changes
+    doc.nodes[child].touched = doc.changes
     let prev = if before == NIL { doc.nodes[parent].last } else { doc.nodes[before].prev }
     doc.nodes[child].parent = parent
     doc.nodes[child].prev = prev
@@ -341,8 +350,9 @@ fn Document.touch(mut doc: Document, id: u64, name: view str) {
     doc.changes += 1
     if !(name is "style" | "class") { doc.nodes[id].renamed = doc.changes }
     if name == "style" && !doc.style_is_matched { doc.nodes[id].restyled = doc.changes } else {
+        doc.nodes[id].touched = doc.changes
         let parent = doc.nodes[id].parent
-        doc.nodes[if parent == NIL { id } else { parent }].touched = doc.changes
+        if parent != NIL { doc.nodes[parent].grown = doc.changes }
     }
 }
 
@@ -488,6 +498,7 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
     let .Some(shown) = text else {
         if node == NIL { return }
         // The node stays with its element, in case the text comes back.
+        if doc.nodes[node].kind == Kind.Element { doc.reworded.push(id) }
         doc.nodes[node].kind = .Comment
         return
     }
@@ -497,9 +508,11 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
         if is_after { both.1 = node } else { both.0 = node }
         doc.ghosts.insert(id, both)
     }
+    if doc.nodes[node].kind != Kind.Element { doc.reworded.push(id) }
     doc.nodes[node].kind = .Element
     let inside = doc.nodes[node].first
     if shown.is_empty() {
+        if inside != NIL { doc.reworded.push(id) }
         doc.nodes[node].first = NIL
         doc.nodes[node].last = NIL
         return
@@ -510,7 +523,10 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
         doc.nodes[node].first = inside
         doc.nodes[node].last = inside
     }
-    if doc.nodes[inside].text != shown { doc.nodes[inside].text = shown.clone() }
+    if doc.nodes[inside].text != shown {
+        doc.nodes[inside].text = shown.clone()
+        doc.reworded.push(id)
+    }
 }
 
 /// The nodes of `::before` and `::after`, or `NIL`.
@@ -535,7 +551,7 @@ pub fn Document.shown(doc: Document, id: u64) -> Vec<u64> {
 
 /// The children as they are shown: a shadow tree in place of an element's own, and in a slot what
 /// was put there.
-fn Document.shown_children(doc: Document, id: u64) -> Vec<u64> {
+pub fn Document.shown_children(doc: Document, id: u64) -> Vec<u64> {
     if doc.shadows.len() == 0 || doc.nodes[id].kind != Kind.Element { return doc.children(id) }
     if doc.shadows.lookup(id) is .Some(root) { return doc.children(root) }
     if doc.nodes[id].name == "slot" && doc.hosts.lookup(doc.root_of(id)) is .Some(holder) {
@@ -550,23 +566,57 @@ fn Document.shown_children(doc: Document, id: u64) -> Vec<u64> {
     doc.children(id)
 }
 
-/// The last change that can have given `id` other rules. `:has` looks further than this knows.
-pub fn Document.styled_at(doc: Document, id: u64) -> u64 {
+/// The last change that can have given `id` other rules. `:has` looks further than this knows. `judged`
+/// is where the answers of `goes_by_place` are kept, by the node.
+pub fn Document.styled_at(doc: Document, id: u64, mut judged: Vec<u64>) -> u64 {
+    if doc.nodes[id].name is "input" | "button" | "option" | "progress" && doc.by_place.contains("^") { return doc.changes }
     let last = doc.nodes[id].restyled
     let at = id
     while at != NIL {
         last = std.num.max(last, doc.nodes[at].touched)
-        if doc.nodes[at].parent == NIL && doc.hosts.len() > 0 && doc.hosts.lookup(at) is .Some(holder) {
-            // `:host([open]) p` looks at the element that holds the tree, and no further. What changes
-            // at that element is written down at its parent.
-            last = std.num.max(last, doc.nodes[holder].touched)
+        let parent = doc.nodes[at].parent
+        // Something beside it, or in it.
+        let near = if parent == NIL { doc.nodes[at].grown } else { std.num.max(doc.nodes[at].grown, doc.nodes[parent].grown) }
+        if near > last && doc.goes_by_place(at, mut judged) { last = near }
+        if parent == NIL && doc.hosts.len() > 0 && doc.hosts.lookup(at) is .Some(holder) {
+            // `:host([open]) p` looks at the element that holds the tree, and no further.
+            last = std.num.max(last, std.num.max(doc.nodes[holder].touched, doc.nodes[holder].grown))
             let beside = doc.nodes[holder].parent
-            if beside != NIL { last = std.num.max(last, doc.nodes[beside].touched) }
+            if beside != NIL { last = std.num.max(last, std.num.max(doc.nodes[beside].touched, doc.nodes[beside].grown)) }
         }
-        at = doc.nodes[at].parent
+        at = parent
     }
     last
 }
+
+/// Whether some rule looks at what is beside or in `id`. Shadow trees and old pages have rules of their own.
+fn Document.goes_by_place(doc: Document, id: u64, mut judged: Vec<u64>) -> bool {
+    if doc.nodes[id].kind != Kind.Element || doc.hosts.len() > 0 || doc.is_quirky || doc.otherwise.len() > 0 { return true }
+    if doc.by_place.is_empty() { return false }
+    if doc.by_place.contains("*") { return true }
+    // Both only go up, so the sum is another one as soon as one of them is. The lowest bit is the answer.
+    let stamp = (doc.nodes[id].touched + doc.by_place.len()) * 2
+    while judged.len() <= id { judged.push(0) }
+    if (judged[id] & ~1) != stamp { judged[id] = stamp + (if doc.is_named_by_place(id) { 1 } else { 0 }) }
+    (judged[id] & 1) == 1
+}
+
+fn Document.is_named_by_place(doc: Document, id: u64) -> bool {
+    if doc.by_place.contains(doc.nodes[id].name) || doc.by_place.contains(doc.nodes[id].name.lower()) { return true }
+    for attr in doc.nodes[id].attrs {
+        if attr.name == "id" && doc.by_place.contains("#${attr.value}") { return true }
+        if attr.name == "class" { for name in cyclops.css.classes(attr.value) { if doc.by_place.contains(".${name}") { return true } } }
+    }
+    false
+}
+
+/// Takes up what `Selector.names_by_place` says. With very many names, everything goes by its place.
+pub fn Document.learn_places(mut doc: Document, names: Vec<str>) {
+    for name in names { doc.by_place.insert(if doc.by_place.len() < MOST_NAMES { name.clone() } else { "*" }) }
+}
+
+/// The last change to `id` itself, its children or their attributes.
+pub fn Document.altered_at(doc: Document, id: u64) -> u64 { std.num.max(doc.nodes[id].touched, doc.nodes[id].grown) }
 
 pub fn Document.has_shadows(doc: Document) -> bool { doc.shadows.len() > 0 }
 
@@ -712,10 +762,23 @@ pub fn Document.text_content(doc: Document, id: u64) -> str {
     out
 }
 
+/// Adds words to a text.
+pub fn Document.lengthen(mut doc: Document, id: u64, text: view str) {
+    doc.nodes[id].text.push(text)
+    doc.changes += 1
+    doc.nodes[id].touched = doc.changes
+}
+
+/// Gives a text or a comment other words.
+pub fn Document.set_text(mut doc: Document, id: u64, move text: str) {
+    doc.nodes[id].text = text
+    doc.changes += 1
+    doc.nodes[id].touched = doc.changes
+}
+
 pub fn Document.set_text_content(mut doc: Document, id: u64, text: view str) {
     if doc.nodes[id].kind is .Text | .Comment {
-        doc.nodes[id].text = text.to_owned()
-        doc.changes += 1
+        doc.set_text(id, text.to_owned())
         return
     }
     doc.clear_children(id)

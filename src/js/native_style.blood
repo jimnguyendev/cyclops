@@ -5,12 +5,12 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { WidthIn, OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
+enum StyleFn { WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addCondition", .AddCondition), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
-        ("runLayout", .Run), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
+        ("runLayout", .Run), ("wordsIn", .WordsIn), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
         ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor), ("sheetsOf", .Sheets), ("fixedOnes", .FixedOnes)
@@ -96,6 +96,7 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
             let selectors = vm.to_utf8(d)?
             if vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE }) { vm.document.style_is_matched = true }
+            vm.document.learn_places(std.mem.take(mut vm.layout.styles.by_place))
             vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
             return .Undefined
         },
@@ -135,9 +136,12 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
         .Run => {
             let view = (vm.to_number(a)?, vm.to_number(b)?)
             let scroll = (vm.to_number(c)?, vm.to_number(d)?)
-            if !vm.layout.run(mut vm.document, view, scroll) { if vm.needs() is .Some(needs) { return needs } }
+            let from = Engine.time()
+            let is_done = vm.layout.run(mut vm.document, view, scroll)
+            vm.layout.spent += (Engine.time() - from).to_f64() / 1.0e6
+            if !is_done { if vm.needs() is .Some(needs) { return needs } }
             // The number of the layout, by which one can tell whether it is a new one.
-            return .Number(vm.layout.runs.to_f64())
+            return .Number(vm.layout.passes.to_f64())
         },
         // number, family, weights, size-adjust and three measures, whether slanted, ranges of characters
         .AddFont => {
@@ -269,6 +273,12 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             let value = vm.layout.styles.pseudo_value(vm.document, node, pseudo, name)
             if vm.needs() is .Some(needs) { return needs }
             if value is .Some(text) { vm.str_(text) } else { .Undefined }
+        },
+        // `undefined` if the prelude has to look for itself
+        .WordsIn => {
+            let words = vm.layout.words_in(vm.document, node)
+            if vm.needs() is .Some(needs) { return needs }
+            if words is .Some(text) { vm.str_(text) } else { .Undefined }
         },
         .FontSize => {
             if !vm.truthy(d) && vm.layout.lags(vm.document) { return .Bool(true) }

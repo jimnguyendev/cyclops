@@ -1,0 +1,214 @@
+/// The words on a page as a person would read them, for `innerText` and `fetch --text`.
+///
+/// Every element is asked for four things. Done from a script that was most of the time that the text of
+/// a large page took, so it is done here, and the prelude has the same for the few pages that need more
+/// than this knows: letters outside ASCII that a style sheet makes large or small, `pre-line`, and very
+/// deep trees.
+namespace cyclops.layout
+
+struct Reading {
+    out: str
+    /// New lines that come before the next word, and whether a space does.
+    lines: u64
+    has_space: bool
+    /// Something came up that is left to the prelude.
+    is_beyond: bool
+}
+
+/// What `innerText` says, or `None` if the prelude has to find out.
+pub fn Layout.words_in(mut l: Layout, doc: cyclops.dom.Document, root: u64) -> Option<str> {
+    if l.lags(doc) || !doc.is_element(root) { return .None }
+    if l.styles.shown_as(doc, root) == "none" { return .Some(doc.text_content(root)) }
+    let r = Reading { out: "", lines: 0, has_space: false, is_beyond: false }
+    l.styles.read_in(doc, root, mut r, 0)
+    if r.is_beyond { return .None }
+    // No tabs at the end of a line, and no lines without anything at both ends.
+    let out = ""
+    let from: u64 = 0
+    let src: [u8] = r.out
+    let i: u64 = 0
+    while i < src.len {
+        if src[i] != '\t' {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < src.len && src[end] == '\t' { end += 1 }
+        if end == src.len || src[end] == '\n' {
+            out.push(r.out[from..i])
+            from = end
+        }
+        i = end
+    }
+    out.push(r.out[from..src.len])
+    let all: [u8] = out
+    let (first, last) = (0u64, all.len)
+    while first < last && all[first] == '\n' { first += 1 }
+    while last > first && all[last - 1] == '\n' { last -= 1 }
+    .Some(out[first..last].clone())
+}
+
+/// How an element is displayed: in a flex box or grid, or apart from the lines, it is a block whatever it says.
+fn Styles.shown_as(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> str {
+    let own = s.words.text(s.specified(doc, node, P_DISPLAY))
+    if doc.nodes[node].space != cyclops.dom.Space.Html { return if doc.nodes[node].name == "svg" { "inline-block" } else if own == "none" { "none" } else { "inline" } }
+    if !own.starts_with("inline") { return own }
+    let parent = doc.nodes[node].parent
+    let has_parent = doc.is_element(parent)
+    if has_parent {
+        let is_item = s.has_boxes(doc, parent)
+        let place = s.words.text(s.specified(doc, node, P_POSITION))
+        let float = s.words.text(s.specified(doc, node, P_FLOAT))
+        if !is_item && !(place is "absolute" | "fixed") && !(float is "left" | "right") { return own }
+    } else if own != "inline" { return own }
+    if own is "inline" | "inline-block" { "block" } else { own[7..own.len()].clone() }
+}
+
+fn Styles.has_boxes(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
+    let shown = s.words.text(s.specified(doc, node, P_DISPLAY))
+    shown.contains("flex") || shown.contains("grid")
+}
+
+fn Reading.line(mut r: Reading, count: u64) {
+    r.lines = std.num.max(r.lines, count)
+    r.has_space = false
+}
+
+fn Reading.put(mut r: Reading, text: view str) {
+    if text.len() == 0 { return }
+    if !r.out.is_empty() && r.lines > 0 { for _ in 0..r.lines { r.out.push("\n") } } else if r.has_space && !r.out.is_empty() && !ends_in_space(r.out) { r.out.push(" ") }
+    r.lines = 0
+    r.has_space = false
+    r.out.push(text)
+}
+
+/// What a script takes for a space, which is more than what a page joins.
+fn is_wide_space(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || (c >= 0xa0 && (c is 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff || (c >= 0x2000 && c <= 0x200a))) }
+
+fn ends_in_space(text: view str) -> bool {
+    let src: [u8] = text
+    let at = src.len
+    while at > 0 {
+        at -= 1
+        // To where the last letter begins.
+        if src[at] & 0xc0 != 0x80 { break }
+    }
+    for c: u32 in text[at..src.len].chars() { return is_wide_space(c) }
+    false
+}
+
+/// Every run of spaces as one. `wide`: also of those that a page would leave alone, and none at the ends.
+fn in_one_line(text: view str, wide: bool) -> str {
+    let out = ""
+    let src: [u8] = text
+    let from: u64 = 0
+    let i: u64 = 0
+    if !wide {
+        while i < src.len {
+            if !(src[i] is ' ' | '\t' | '\n' | '\r' | 12) {
+                i += 1
+                continue
+            }
+            let end = i
+            while end < src.len && src[end] is ' ' | '\t' | '\n' | '\r' | 12 { end += 1 }
+            out.push(text[from..i])
+            out.push(" ")
+            from = end
+            i = end
+        }
+        out.push(text[from..src.len])
+        return out
+    }
+    // `i` is where a letter begins, `from` where the word does that it stands in.
+    for c: u32 in text.chars() {
+        let size: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if is_wide_space(c) {
+            if i > from { out.push(text[from..i]) }
+            if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+            from = i + size
+        }
+        i += size
+    }
+    out.push(text[from..src.len])
+    if out.ends_with(" ") { return out[0..out.len() - 1].clone() }
+    out
+}
+
+fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Reading, depth: u64) {
+    if depth > DEEPEST { r.is_beyond = true }
+    if r.is_beyond { return }
+    let has_boxes = s.has_boxes(doc, node)
+    // Asked for with the first text in it.
+    let knows = false
+    let (is_seen, white, letters) = (true, "", "")
+    for c in doc.shown_children(node) {
+        if doc.nodes[c].kind == cyclops.dom.Kind.Text {
+            if !knows {
+                knows = true
+                is_seen = s.specified(doc, node, P_VISIBILITY) == V_VISIBLE
+                white = s.words.text(s.specified(doc, node, P_WHITE_SPACE))
+                letters = s.words.text(s.specified(doc, node, P_TEXT_TRANSFORM))
+            }
+            if !is_seen { continue }
+            if white == "pre-line" { r.is_beyond = true }
+            if white.starts_with("pre") || white.starts_with("break") {
+                r.put(doc.nodes[c].text)
+                continue
+            }
+            let text = in_one_line(doc.nodes[c].text, false)
+            let (from, to) = (0u64, text.len())
+            if text.starts_with(" ") {
+                r.has_space = true
+                from = 1
+            }
+            let ends = to > from && text.ends_with(" ")
+            if ends { to -= 1 }
+            if letters is "uppercase" | "lowercase" {
+                for i in 0..text.len() { if text.byte(i) >= 128 { r.is_beyond = true } }
+                text = if letters == "uppercase" { text.upper() } else { text.lower() }
+            }
+            r.put(text[from..to])
+            if ends { r.has_space = true }
+            continue
+        }
+        if !doc.is_element(c) { continue }
+        let name = doc.nodes[c].name
+        let shown = s.shown_as(doc, c)
+        if shown == "none" || name is "script" | "style" | "noscript" | "template" | "textarea" | "video" | "audio" | "canvas" | "iframe" { continue }
+        if name == "select" {
+            for o in doc.descendants(c) {
+                if doc.nodes[o].name != "option" || !doc.is_element(o) { continue }
+                r.line(1)
+                r.put(in_one_line(doc.text_content(o), true))
+            }
+            r.line(1)
+            continue
+        }
+        if name == "br" {
+            if !r.out.is_empty() || r.lines == 0 {
+                for _ in 0..r.lines + 1 { r.out.push("\n") }
+                r.lines = 0
+                r.has_space = false
+            }
+            continue
+        }
+        if shown == "table-cell" {
+            s.read_in(doc, c, mut r, depth + 1)
+            if doc.nodes[c].next != NIL {
+                r.out.push("\t")
+                r.has_space = false
+            }
+            continue
+        }
+        let is_block = has_boxes && shown != "contents" || !(shown.starts_with("inline") || shown.starts_with("contents") || shown.starts_with("ruby"))
+        let around: u64 = if name == "p" { 2 } else { 1 }
+        if is_block { r.line(around) }
+        s.read_in(doc, c, mut r, depth + 1)
+        if is_block { r.line(around) }
+    }
+}
+
+test "spaces are joined as a page joins them" {
+    assert in_one_line(" a \n\t b\u{a0} ", false) == " a b\u{a0} " && in_one_line(" a \n\t b\u{a0} ", true) == "a b" && in_one_line("", true) == ""
+    assert ends_in_space("a ") && ends_in_space("a\u{a0}") && !ends_in_space("é") && !ends_in_space("")
+}

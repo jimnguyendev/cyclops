@@ -387,7 +387,7 @@ fn Builder.insert_text(mut b: Builder, mut doc: cyclops.dom.Document, text: view
     let before = if spot.before == cyclops.dom.NIL { doc.nodes[spot.parent].last } else { doc.nodes[spot.before].prev }
     if before != cyclops.dom.NIL && before != b.apart && doc.nodes[before].kind == cyclops.dom.Kind.Text {
         if before < b.mark && !b.grown.any({ g => g.0 == before }) { b.grown.push((before, doc.nodes[before].text.len())) }
-        doc.nodes[before].text.push(text)
+        doc.lengthen(before, text)
         return
     }
     let id = doc.create_text(text)

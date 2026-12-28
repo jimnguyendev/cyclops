@@ -142,8 +142,24 @@ struct Flow {
 pub struct Layout {
     pub styles: Styles
     placed: Vec<Placed>
-    /// Counts layouts. What an earlier one left behind does not count.
+    /// Counts layouts that began with nothing. What was left behind before the last of them does not count.
     runs: u64
+    /// Counts all of them.
+    pub passes: u64 = 0
+    /// How long they took, in milliseconds.
+    pub spent: f64 = 0.0
+    /// What the next layout can keep of this one, see `keep.blood`.
+    past: Vec<Past> = []
+    /// Blocks that stay as they were, if somebody asks for them.
+    waiting: Vec<u64> = []
+    /// Elements that a script scrolled since the last layout.
+    nudged: Vec<u64> = []
+    /// Whether the last layout came to its end, which one it was, and what it went by.
+    is_sound: bool = false
+    sound: u64 = 0
+    held_by: (u64, u64, u64)
+    /// How many pieces of text there were when nothing was kept.
+    spots_then: u64 = 0
     texts: Vec<(u64, u64)>
     spots: Vec<Vec<Spot>>
     widths: Vec<(u64, f64, f64)>
@@ -196,6 +212,8 @@ pub struct Layout {
     boxed: Vec<u64>
     /// The state of things at the last run.
     stamp: (u64, u64, u64)
+    /// How often the page had changed at the last layout that came to its end.
+    stamp_changes: u64 = 0
     /// How much may still be spent on copies in drawings, and how many copies we are in. See `effort.blood`.
     effort: f64 = EFFORT
     copies: u64 = 0
@@ -204,12 +222,13 @@ pub struct Layout {
 pub fn Layout.new() -> Layout {
     Layout {
         styles: Styles.new(), placed: [], runs: 0, texts: [], spots: [], widths: [], gauges: Map.new(), floats: [], lines: (UNKNOWN, UNKNOWN), below: Map.new(), base_room: UNKNOWN, deep: 0, hanging: 0.0, escaped: false, base: UNKNOWN, first: UNKNOWN, has_fixed: false, sticky: [], stuck: Map.new(), dotted: [], edges: Map.new(), is_counting: false, marks: Map.new(), places: Map.new(), traced: (NIL, 0, []), scroll: (0.0, 0.0)
-        scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], boxed: [], stamp: (NIL, 0, 0)
+        scrolled: Map.new(), photos: Map.new(), shown_photos: Map.new(), is_bare: false, is_heard: false, said: [], boxed: [], stamp: (NIL, 0, 0), held_by: (0, 0, 0)
     }
 }
 
 pub fn Layout.set_scrolled(mut l: Layout, node: u64, x: f64, y: f64) {
     l.scrolled.insert(node, (x, y))
+    l.nudged.push(node)
     l.stamp = (NIL, 0, 0)
 }
 
@@ -254,31 +273,45 @@ fn Layout.run_once(mut l: Layout, mut doc: cyclops.dom.Document) -> bool {
     let view = l.styles.view
     let root = doc.nodes[l.styles.tree].first
     while root != NIL && !doc.is_element(root) { root = doc.nodes[root].next }
-    l.runs += 1
-    l.spots = []
+    l.passes += 1
     l.has_fixed = false
     l.sticky = []
     l.stuck = Map.new()
     l.dotted = []
-    l.below = Map.new()
     l.is_counting = false
     l.marks = Map.new()
     l.places = Map.new()
-    l.gauges = Map.new()
+    l.traced = (NIL, 0, [])
     l.boxed = []
     if root != NIL {
         l.prepare(mut doc, root)
         if l.is_counting || l.styles.counts_marks() { l.count(mut doc, root, mut [], 0) }
         if !l.styles.needs.is_empty() { return false }
+        let keeps = l.may_keep(root)
+        l.is_sound = false
+        if !keeps {
+            l.runs += 1
+            l.spots = []
+            l.below = Map.new()
+            l.gauges = Map.new()
+        }
         while l.placed.len() < doc.nodes.len() { l.placed.push(NOTHING) }
         while l.texts.len() < doc.nodes.len() { l.texts.push((0, 0)) }
         while l.widths.len() < doc.nodes.len() { l.widths.push((0, 0.0, 0.0)) }
+        l.compare(mut doc, root, l.stamp_changes, l.sound)
+        if keeps { l.take_over(doc, root) }
         l.deep = 0
         let _ = l.block(doc, root, 0.0, 0.0, view.0, Holder { node: NIL, known: view.1 }, false, (UNKNOWN, UNKNOWN))
         if l.placed[root].run == l.runs { l.placed[root].rect.width = view.0 }
+        l.end_waiting(doc)
         if !l.styles.needs.is_empty() { return false }
+        if !keeps { l.spots_then = l.spots.len() }
         l.stick(doc)
-    }
+        l.is_sound = true
+        l.sound = l.passes
+        l.held_by = (l.styles.generation, l.styles.turns, root)
+        l.stamp_changes = doc.changes
+    } else { l.runs += 1 }
     l.stamp = (doc.changes, l.styles.generation, l.styles.supplies)
     true
 }
@@ -364,6 +397,8 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     let base_room = std.mem.replace(mut l.base_room, UNKNOWN)
     let around = l.held(holder.node)
     let old = l.placed[e]
+    let waits = l.past[e].waits
+    l.past[e].waits = false
     if old.memo == l.runs && (l.floats.is_empty() || l.keeps_floats(doc, e, shrinks)) && old.room == room && is_same(old.base_room, base_room) && old.shrinks == shrinks && is_same(old.given.0, given.0) && is_same(old.given.1, given.1) && (!old.uses_known || is_same(old.known, holder.known)) {
         let is_still = old.x == x && old.y == y
         if !old.escapes || (is_still && is_same_rect(old.holder, around)) {
@@ -380,6 +415,8 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
             return old.size
         }
     }
+    // It stayed as it was, but has other room now.
+    if waits { l.let_go(doc, e) }
     let look = l.look(doc, e)
     let size = look.size
     let part_of = either(base_room, room)
@@ -391,7 +428,11 @@ fn Layout.block(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64
     p = Sides { top: p.top + look.border.top, right: p.right + look.border.right, bottom: p.bottom + look.border.bottom, left: p.left + look.border.left }
     // The name of a fieldset stands on its border.
     let legend = if doc.nodes[e].name == "fieldset" { l.legend_of(doc, e) } else { NIL }
+    // That is only to see how high it is: the lines in it are none of those around.
+    let lines_before = (l.base, l.first)
     let named = if legend != NIL { std.f64.max(0.0, l.block(doc, legend, 0.0, 0.0, room, holder, true, (UNKNOWN, UNKNOWN)).height - look.border.top) } else { 0.0 }
+    l.base = lines_before.0
+    l.first = lines_before.1
     p.top += named
     let extra_x = p.left + p.right
     let extra_y = p.top + p.bottom
@@ -1404,7 +1445,7 @@ fn Layout.spread(l: Layout, doc: cyclops.dom.Document, node: u64, mut ends: Ends
         }
         let is_box = doc.is_element(child) && l.placed[child].run == l.runs
         // What floats or stands somewhere else is not on the line.
-        if is_box && child < l.styles.slots.len() && l.styles.slots[child] != NONE {
+        if doc.is_element(child) && child < l.styles.slots.len() && l.styles.slots[child] != NONE {
             let its = l.styles.looks[l.styles.slots[child].to_u64()]
             if its.is_out || its.float == V_LEFT || its.float == V_RIGHT { continue }
         }

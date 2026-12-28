@@ -1,0 +1,173 @@
+/// What one layout can take over from the one before.
+///
+/// A chat gets one more line and then asks how high it is. Nearly every box on the page is what it was,
+/// so a block that nothing has touched keeps what is in it, and only goes to its new place. `Layout.block`
+/// can do that anyway, since an item of a flex box is laid out more than once in the same layout.
+///
+/// So before a layout the whole tree is looked through for what is not what it was, up to the root from
+/// there. What then is laid out again forgets everything first, as if it had never been there. A few
+/// things depend on more than what is in them. They count as changed every time, and where that is not
+/// enough nothing is kept: with counters and `@container`, and when style sheets, fonts or the window change.
+namespace cyclops.layout
+
+/// An element as the last layout saw it.
+@derive(Copy)
+struct Past {
+    /// The layout that saw it.
+    pass: u64
+    /// See `Styles.trail`.
+    trail: u64
+    /// The same for what the trail leaves out.
+    own: u64
+    /// The last layout for which it or something in it had changed.
+    changed: u64
+    temper: Temper
+    /// Left as it was, and nothing has asked for it yet.
+    waits: bool
+}
+
+/// Whether what is in a box says all about it. Known only once somebody has asked for its look.
+@derive(Copy, Eq)
+enum Temper { Unknown, Calm, Restless }
+
+const UNSEEN: Past = Past { pass: 0, trail: 0, own: 0, changed: 0, temper: .Unknown, waits: false }
+
+/// Pieces of text that nobody shows any more are left lying until there are this many.
+const LITTER: u64 = 2000
+
+/// Whether anything of the last layout may stay.
+fn Layout.may_keep(l: Layout, root: u64) -> bool {
+    l.is_sound && l.held_by == (l.styles.generation, l.styles.turns, root) && !l.styles.has_containers && !l.is_counting && !l.styles.counts_marks()
+        && l.spots.len() <= l.spots_then * 2 + LITTER
+}
+
+/// Looks through the tree for what is not what it was at change number `since`.
+fn Layout.compare(mut l: Layout, mut doc: cyclops.dom.Document, root: u64, since: u64, last: u64) {
+    while l.past.len() < doc.nodes.len() { l.past.push(UNSEEN) }
+    for node in std.mem.take(mut doc.reworded) { l.mark(doc, node) }
+    for node in std.mem.take(mut l.nudged) { if node < l.past.len() { l.mark(doc, node) } }
+    let has_ghosts = doc.has_ghosts()
+    let at = root
+    while at != NIL {
+        match doc.nodes[at].kind {
+            .Element => {
+                l.compare_one(doc, at, since, last)
+                if has_ghosts {
+                    let (before, after) = doc.ghosts_of(at)
+                    for ghost in [before, after] {
+                        if ghost == NIL || !doc.is_element(ghost) { continue }
+                        l.compare_one(doc, ghost, since, last)
+                        if doc.nodes[ghost].first != NIL { l.past[doc.nodes[ghost].first].pass = l.passes }
+                    }
+                }
+            },
+            .Text => {
+                if doc.altered_at(at) > since || l.past[at].pass != last { l.mark(doc, doc.above(at)) }
+                l.past[at].pass = l.passes
+            },
+            _ => {},
+        }
+        at = doc.after_all(at, root)
+    }
+}
+
+fn Layout.compare_one(mut l: Layout, doc: cyclops.dom.Document, node: u64, since: u64, last: u64) {
+    let old = l.past[node]
+    let trail = l.styles.trail(doc, node)
+    let slot = if node < l.styles.slots.len() { l.styles.slots[node] } else { NONE }
+    let is_other = old.pass != last || old.trail != trail
+    if is_other { old.temper = .Unknown }
+    let own: u64 = 0
+    let is_hidden = false
+    if slot != NONE {
+        let at = slot.to_u64()
+        if !l.styles.stays(doc, node, at) {
+            let look = l.look(doc, node)
+            own = l.styles.gist(look)
+        }
+        if l.styles.looks[at].trail == trail {
+            if old.temper == Temper.Unknown { old.temper = if l.is_restless(doc, node, l.styles.looks[at]) { .Restless } else { .Calm } }
+            is_hidden = l.styles.looks[at].outer == Outer.None
+        }
+    }
+    let is_changed = is_other || own != old.own
+    l.past[node] = Past { pass: l.passes, trail, own, changed: old.changed, temper: old.temper, waits: false }
+    // What goes on in something that is not shown is nobody's business.
+    if is_changed || (!is_hidden && (doc.altered_at(node) > since || old.temper == Temper.Restless)) { l.mark(doc, node) }
+}
+
+/// Something in `node` has changed, and so in all that is around it.
+fn Layout.mark(mut l: Layout, doc: cyclops.dom.Document, node: u64) {
+    let at = node
+    while at != NIL && l.past[at].changed != l.passes {
+        l.past[at].changed = l.passes
+        at = doc.above(at)
+    }
+}
+
+/// Whether how a box comes out depends on more than its style, what is in it and the room it gets.
+fn Layout.is_restless(l: Layout, doc: cyclops.dom.Document, node: u64, look: Look) -> bool {
+    if look.position != V_STATIC {
+        // These go by the window, and by how high the box around is.
+        if look.position == V_FIXED || l.is_sticky(look) || l.is_part(look.top) || l.is_part(look.bottom) { return true }
+    }
+    look.is_marked || look.lines > 0 || look.is_halved || look.collapses || doc.nodes[node].name == "slot" || is_field(doc.nodes[node].name)
+}
+
+/// What of a look can change while its trail stays the same, see `Styles.stays`.
+fn Styles.gist(s: Styles, look: Look) -> u64 {
+    let sum = mix(14695981039346656037, look.display)
+    for word in [look.margin.0, look.margin.1, look.margin.2, look.margin.3, look.width, look.height] { sum = mix(sum, word) }
+    let (width, height) = look.natural ?? (0.0 - 1.0, 0.0 - 1.0)
+    for size in [width, height, look.ratio] {
+        let bits = size.to_bits()
+        sum = mix(mix(sum, (bits >> 32).to_u32()), (bits & 0xffff_ffff).to_u32())
+    }
+    sum
+}
+
+/// Forgets where `node` was and all in it, but for the blocks that are what they were. Those wait until
+/// somebody asks for them.
+fn Layout.let_go(mut l: Layout, doc: cyclops.dom.Document, node: u64) {
+    l.wipe(node)
+    // What was in something that is not shown now would never be asked for.
+    let is_shown = node < l.styles.slots.len() && l.styles.slots[node] != NONE && l.look(doc, node).outer != Outer.None
+    // What a shadow tree or a slot shows in place of its children may be something else now.
+    if doc.has_shadows() && (doc.nodes[node].name == "slot" || doc.shadow_of(node) != NIL) { for c in doc.children(node) { l.wipe_all(doc, c) } }
+    for c in doc.shown(node) {
+        if doc.is_element(c) && is_shown && l.past[c].changed != l.passes && l.placed[c].memo == l.runs && !l.placed[c].escapes {
+            l.past[c].waits = true
+            l.waiting.push(c)
+        } else if doc.is_element(c) { l.let_go(doc, c) } else { l.wipe(c) }
+    }
+}
+
+fn Layout.wipe(mut l: Layout, node: u64) {
+    if l.placed[node].run == l.runs && l.gauges.len() > 0 { let _ = l.gauges.remove(node) }
+    if l.below.len() > 0 { let _ = l.below.remove(node) }
+    l.placed[node].run = 0
+    l.placed[node].memo = 0
+    l.texts[node] = (0, 0)
+    l.widths[node].0 = 0
+}
+
+/// Makes the last layout the beginning of this one.
+fn Layout.take_over(mut l: Layout, doc: cyclops.dom.Document, root: u64) {
+    // What is no longer in the tree.
+    for node in 0..l.past.len() { if l.past[node].pass != l.passes && (l.placed[node].run == l.runs || l.texts[node].0 == l.runs) { l.wipe(node) } }
+    if l.past[root].changed == l.passes { l.let_go(doc, root) }
+}
+
+/// Forgets the blocks that nobody has asked for.
+fn Layout.end_waiting(mut l: Layout, doc: cyclops.dom.Document) {
+    for node in std.mem.take(mut l.waiting) {
+        if !l.past[node].waits { continue }
+        l.past[node].waits = false
+        l.wipe_all(doc, node)
+    }
+}
+
+fn Layout.wipe_all(mut l: Layout, doc: cyclops.dom.Document, node: u64) {
+    l.wipe(node)
+    for c in doc.shown(node) { l.wipe_all(doc, c) }
+}

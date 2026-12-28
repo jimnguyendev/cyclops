@@ -464,8 +464,8 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
         .ChildCount => .Number(vm.document.child_count(node, vm.truthy(b)).to_f64()),
         .Data => vm.str_(vm.document.nodes[node].text),
         .SetData => {
-            vm.document.nodes[node].text = vm.to_utf8(b)?
-            vm.document.changes += 1
+            let words = vm.to_utf8(b)?
+            vm.document.set_text(node, move words)
             .Undefined
         },
         .Attr => {

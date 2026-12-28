@@ -129,6 +129,7 @@ defineScroll("clientWidth", (e) => isTop(e) ? windowAt(docOf(e))?.width ?? 0 : /
 function defineScroll(name, read) { const old = Object.getOwnPropertyDescriptor(window.Element.prototype, name); Object.defineProperty(window.Element.prototype, name, { ...old, get: Object.getOwnPropertyDescriptor({ get [name]() { return Math.round(read(this)); } }, name).get }); }
 /** The words on the page as a person would read them: `innerText`. */
 host.visibleText = (root) => {
+  if (host.kind(root) === ELEMENT) { host.indexStyles(host.rootOf(root)); const words = host.askStyle(host.wordsIn, root); if (words !== undefined) return words; }
   let out = "", want = 0, space = false;
   const hidden = (e) => specified(e, "visibility") !== "visible";
   const line = (n) => { want = Math.max(want, n); space = false; };

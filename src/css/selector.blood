@@ -559,6 +559,57 @@ pub fn Selector.key(sel: Selector) -> Key {
     if !class.is_empty() { .Class(class) } else if !tag.is_empty() { .Tag(tag) } else { .Any }
 }
 
+/// Names of elements for which this selector may give another answer once something beside them changes,
+/// or once they have other children: `#id`, `.class`, `tag` or `*`. All others only go by themselves and
+/// by what is above them.
+/// `^` stands for fields that go by others anywhere in their form. What has a very long name is `*`.
+pub fn Selector.names_by_place(sel: Selector) -> Vec<str> {
+    let out: Vec<str> = []
+    sel.add_names_by_place("*", mut out)
+    out
+}
+
+/// `around`: the name of the element that the last part is about, where this stands in `:not(...)` and its like.
+fn Selector.add_names_by_place(sel: Selector, around: str, mut out: Vec<str>) {
+    for compounds in sel.alternatives {
+        for i in 0..compounds.len() {
+            let name = if i + 1 == compounds.len() { around.clone() } else { "*" }
+            let has_class = false
+            let goes_by_place = i > 0 && (compounds[i].link is .Next | .Later)
+            let inside: Vec<u64> = []
+            for simple in compounds[i].simples {
+                match simple {
+                    .Id(id) => { name = "#${id}"; has_class = true },
+                    .Class(class) => if !has_class { name = ".${class}"; has_class = true },
+                    .Tag(_, low) => if !has_class { name = low.clone() },
+                    .Nth { of, .. } => { goes_by_place = true; if of != cyclops.dom.NIL { inside.push(of) } },
+                    .Empty | .Checked => goes_by_place = true,
+                    // What stands in the first legend of a disabled fieldset is not disabled with it.
+                    .Disabled | .Enabled | .ReadOnly | .ReadWrite => out.push("legend"),
+                    .Default | .Indeterminate => out.push(if i + 1 == compounds.len() { "^" } else { "*" }),
+                    .Has(k) => { goes_by_place = true; inside.push(k) },
+                    .Is(k) | .Where(k) | .Not(k) | .Host(k) => inside.push(k),
+                    _ => {},
+                }
+            }
+            if name.len() > LONGEST { name = "*" }
+            for k in inside { if k < sel.inner.len() { sel.inner[k].add_names_by_place(name, mut out) } }
+            if goes_by_place { out.push(name) }
+        }
+    }
+}
+
+test "who has to be looked at again when something beside it changes" {
+    for (text, want) in [
+        (".a .b", ""), ("li", ""), (".a > li:last-child b", "li"), (".a + .b .c", ".b"), ("#x ~ p.q", ".q"), ("div:not(:first-child)", "div"), (":is(.a + .b, i) .c", ".b"), ("p:empty", "p"), (".a:has(> img) .b", ".a")
+        ("* + *", "*"), ("td:nth-child(2n of .z)", "td"), ("a:hover", ""), (":not(.x)", ""), ("ul.m li:first-child, .k ~ .l", "li .l"), ("input:disabled", "legend"), ("p :default", "^"), (":default + b", "* b")
+    ] {
+        let .Ok(sel) = try parse(text) else { assert false; return }
+        let got = std.text.join(sel.names_by_place(), " ")
+        assert got == want
+    }
+}
+
 /// Longer values are not marked: they would take longer to read than they save.
 const LONGEST: u64 = 48
 

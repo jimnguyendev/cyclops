@@ -117,6 +117,10 @@ pub struct Styles {
     has_broken: bool
     /// What of `:hover` and its like the sheets ask for.
     pub watched: u32
+    /// What has come since somebody last took it, see `Document.by_place`.
+    pub by_place: Vec<str> = []
+    /// See `Document.styled_at`.
+    judged: Vec<u64> = []
     motions: Motions
     /// What stands above the element whose rules were looked for last: its parent, and when that was.
     above: cyclops.css.Above
@@ -182,6 +186,7 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
     for part in across { let _ = s.add_across(index, rule, layer, part, when) }
     for (selector, pseudo, is_host) in move ready {
         s.watched |= selector.moods()
+        s.by_place.append_move(selector.names_by_place())
         let far = selector.looks_around()
         let weight = selector.weight() + (if pseudo.is_empty() { 0 } else { 1 })
         let at = index.to_u64()
@@ -525,7 +530,7 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
         if doc.has_shadows() { s.matching_across(doc, node, root, mut far) }
         let around = if s.has_conditions { box_around(doc, node) } else { cyclops.dom.NIL }
         let far_rules = s.in_order(doc, around, far)
-        let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node) < s.known[node].at && far_rules == s.known[node].far
+        let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node, mut s.judged) < s.known[node].at && far_rules == s.known[node].far
         s.known[node].at = now
         if stays { return s.known[node].merged }
         s.matching(doc, node, index, inner, "", false, mut far)

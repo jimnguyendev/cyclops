@@ -116,10 +116,11 @@ Not every page is UTF-8. What a page is written in stands in its first bytes, in
 
 A page asks how wide an element is, and the answer needs every rule and every box around it. `styles.blood` finds the rules: it looks them up by the id, class or tag of their last part, so most are never tried. Elements with the same rules share one table of declarations. `values.blood` works out `inherit`, `var()` and lengths. `layout.blood` stacks blocks, wraps text and shares out rows of flex and grid.
 
-Two ideas make it fast enough:
+Three ideas make it fast enough:
 
 - Each node remembers when something last changed that could give it other rules. After a change, only the elements near it are matched again.
 - A flex container lays out its items once to measure them and again to place them. Nested ten deep, that is a thousand times. Each box therefore remembers the space it was given and what came of it.
+- A chat gets one message, and hundreds of others stay as they are. A block that has not changed, and is given the same space as last time, is moved to its new place with everything in it. `keep.blood` decides which blocks may be kept. Those that look beyond themselves, such as sticky ones, are always laid out again. `tools/relayout.mjs` changes random pages step by step and compares every box with a layout made from the start.
 
 The widths of letters are tables taken from the usual fonts, so words are as wide as in Chrome even on a machine without fonts.
 
