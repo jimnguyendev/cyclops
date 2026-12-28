@@ -164,6 +164,8 @@ pub struct Layout {
     spots: Vec<Vec<Spot>>
     widths: Vec<(u64, f64, f64)>
     gauges: Map<u64, Vec<Gauge>>
+    /// Loose texts that share an item of a flex or grid box with the text before them.
+    joined: Map<u64, Vec<u64>> = Map.new()
     floats: Vec<Float>
     /// From where to where the last lines of a flow go that no block stands between.
     lines: (f64, f64)
@@ -294,6 +296,7 @@ fn Layout.run_once(mut l: Layout, mut doc: cyclops.dom.Document) -> bool {
             l.spots = []
             l.below = Map.new()
             l.gauges = Map.new()
+            l.joined = Map.new()
         }
         while l.placed.len() < doc.nodes.len() { l.placed.push(NOTHING) }
         while l.texts.len() < doc.nodes.len() { l.texts.push((0, 0)) }

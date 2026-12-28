@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>texts next to each other are one item, and innerText</title>
+<style>body{margin:8px}.b{font:16px/20px Arial;width:400px;margin-bottom:5px}.g{display:grid;gap:10px;justify-content:start}.f{display:flex;gap:10px}.n{width:60px}.c{display:contents;font-size:24px}.n .c{font-size:16px}</style>
+<div id=boxes></div><div id=words></div>
+<script>
+const e = (tag, cls, ...kids) => { const x = document.createElement(tag); if (cls) x.className = cls; x.append(...kids); return x; }, note = () => document.createComment("n");
+const range = document.createRange(), place = (n) => { if (n.nodeType === 3) range.selectNodeContents(n); const r = (n.nodeType === 3 ? range : n).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 10) / 10); };
+const kinds = { three: () => ["1", " of ", "9"], two: () => ["one", " two"], comment: () => ["one", note(), "two"], spaces: () => ["one", " ", "two", " "], element: () => ["one", e("b", "", "x"), "two"], contents: () => ["one", e("span", "c", " two"), " three"],
+  gone: () => { const x = e("b", "", "x"); x.style.display = "none"; return ["one", x, "two"]; }, out: () => { const x = e("b", "", "x"); x.style.position = "absolute"; return ["one", x, "two"]; }, long: () => ["some words that", " are longer than", " the box is wide, some words that are longer than the box"] };
+const texts = (x) => { const w = document.createTreeWalker(x, 4), out = []; while (w.nextNode()) if (w.currentNode.data.trim()) out.push(place(w.currentNode)); return out; };
+const words = ["a<details><summary>s</summary>hidden</details>", "a<details open><summary>s</summary>seen</details>b", "a<details>b<summary>s</summary><summary>t</summary></details>c", "<pre>a\n</pre>", "a<button> b </button>c", "a <button>b</button> c", "a<button> </button> c", "a <span style='display:inline-block'> b <i> c </i></span>d", "a<p style='visibility:hidden'>b</p>c", "a<p style='visibility:hidden'>b<b style='visibility:visible'>x</b></p>c", "a<br>", "<p>a</p><p>b</p>", "<textarea>in</textarea>x"];
+const answer = () => {
+  const out = [];
+  for (const cls of ["b g", "b f", "b f n", "b g n"]) for (const name in kinds) { const box = e("div", cls, ...kinds[name]()); boxes.append(box); out.push({ [cls + " " + name]: [place(box), ...texts(box)] }); box.remove(); }
+  // Later in the life of the page: what stood between goes, and comes back.
+  for (const cls of ["b g", "b f"]) { const x = e("b", "", "x"), box = e("div", cls, "one", x, "two", " three"); boxes.append(box, e("p", "", "below")); const a = texts(box); x.remove(); const b = [place(box), ...texts(box)]; box.insertBefore(x, box.lastChild); const c = [place(box), ...texts(box)]; box.firstChild.data = " "; const d = [place(box), ...texts(box)]; out.push({ ["later " + cls]: { a, b, c, d } }); boxes.textContent = ""; }
+  for (const html of words) { const box = document.getElementById("words"); box.innerHTML = html; out.push({ [html]: "=" + box.innerText }); box.textContent = ""; }
+  const area = e("textarea", "", "in"); boxes.append(area); out.push({ area: "=" + area.innerText }); area.remove();
+  return out;
+};
+</script>

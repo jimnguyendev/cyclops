@@ -130,17 +130,19 @@ function defineScroll(name, read) { const old = Object.getOwnPropertyDescriptor(
 /** The words on the page as a person would read them: `innerText`. */
 host.visibleText = (root) => {
   if (host.kind(root) === ELEMENT) { host.indexStyles(host.rootOf(root)); const words = host.askStyle(host.wordsIn, root); if (words !== undefined) return words; }
-  let out = "", want = 0, space = false;
+  let out = "", want = 0, space = false, first = false, kept = 0;
+  const folded = (n, c) => host.name(n) === "details" && host.attr(n, "open") === null && c !== host.children(n).find((x) => host.kind(x) === ELEMENT && host.name(x) === "summary");
   const hidden = (e) => specified(e, "visibility") !== "visible";
   const line = (n) => { want = Math.max(want, n); space = false; };
-  const put = (t) => { if (t === "") return; if (out !== "" && want > 0) out += "\n".repeat(want); else if (space && out !== "" && !/\s$/.test(out)) out += " "; want = 0; space = false; out += t; };
+  const put = (t) => { if (t === "") return; if (out !== "" && want > 0) out += "\n".repeat(want); else if (space && out !== "" && !/\s$/.test(out)) out += " "; want = 0; space = first = false; out += t; };
   const walk = (n) => { const inBoxes = host.kind(n) === ELEMENT && /flex|grid/.test(displayOf(n)); for (const c of childrenOf(n)) {
-    if (host.kind(c) === TEXT) { if (hidden(n)) continue; let t = host.data(c); const white = specified(n, "white-space"); if (/^(pre|break)/.test(white)) { put(white === "pre-line" ? t.replace(/[ \t\f\r]*\n[ \t\f\r]*/g, "\n").replace(/[ \t\f\r]+/g, " ") : t); continue; } t = t.replace(/[\t\n\f\r ]+/g, " "); if (t[0] === " ") { space = true; t = t.slice(1); } const end = t.endsWith(" "); if (end) t = t.slice(0, -1); const how = specified(n, "text-transform"); put(how === "uppercase" ? t.toUpperCase() : how === "lowercase" ? t.toLowerCase() : t); if (end) space = true; }
-    else if (host.kind(c) === ELEMENT) { const d = displayOf(c), name = host.name(c); if (d === "none" || /^(script|style|noscript|template|textarea|video|audio|canvas|iframe)$/.test(name)) continue; if (name === "select") { for (const o of host.query(c, "option", true)) { line(1); put(host.text(o).replace(/\s+/g, " ").trim()); } line(1); continue; } if (name === "br") { if (out !== "" || want === 0) { out += "\n".repeat(want) + "\n"; want = 0; space = false; } continue; } if (d === "table-cell") { walk(c); if (host.next(c) !== null) { out += "\t"; space = false; } continue; } const isBlock = (inBoxes && d !== "contents") || !/^(inline|contents|ruby)/.test(d); if (isBlock) line(name === "p" ? 2 : 1); walk(c); if (isBlock) line(name === "p" ? 2 : 1); }
+    if (host.kind(n) === ELEMENT && folded(n, c)) continue;
+    if (host.kind(c) === TEXT) { if (hidden(n)) continue; let t = host.data(c); const white = specified(n, "white-space"); if (/^(pre|break)/.test(white)) { put(white === "pre-line" ? t.replace(/[ \t\f\r]*\n[ \t\f\r]*/g, "\n").replace(/[ \t\f\r]+/g, " ") : t); kept = out.length; continue; } t = t.replace(/[\t\n\f\r ]+/g, " "); if (t[0] === " ") { space ||= !first; t = t.slice(1); } const end = t.endsWith(" "); if (end) t = t.slice(0, -1); const how = specified(n, "text-transform"); put(how === "uppercase" ? t.toUpperCase() : how === "lowercase" ? t.toLowerCase() : t); if (end) space ||= !first; }
+    else if (host.kind(c) === ELEMENT) { const d = displayOf(c), name = host.name(c); if (d === "none" || /^(script|style|noscript|template|textarea|video|audio|canvas|iframe)$/.test(name)) continue; if (name === "select") { for (const o of host.query(c, "option", true)) { line(1); put(host.text(o).replace(/\s+/g, " ").trim()); } line(1); continue; } if (name === "br") { if (out !== "" || want === 0) { out += "\n".repeat(want) + "\n"; kept = out.length; want = 0; space = false; } continue; } if (d === "table-cell") { walk(c); if (host.next(c) !== null) { out += "\t"; space = false; } continue; } const isBlock = (inBoxes && d !== "contents") || !/^(inline|contents|ruby)/.test(d); if (!isBlock && d.startsWith("inline-")) { const len = out.length, had = space, was = first; first = true; walk(c); if (out.length !== len) space = false; else { space = had; first = was; } continue; } const breaks = isBlock && !hidden(c); if (breaks) line(name === "p" ? 2 : 1); walk(c); if (breaks) line(name === "p" ? 2 : 1); }
   } };
   if (host.kind(root) === ELEMENT && displayOf(root) === "none") return host.text(root);
   walk(root);
-  return out.replace(/\t+(?=\n|$)/g, "").replace(/^\n+|\n+$/g, "");
+  const all = out.replace(/\t+(?=\n|$)/g, "").replace(/^\n+/, ""); return kept === out.length ? all : all.replace(/\n+$/, "");
 };
 
 window.DOMRect ??= DOMRect; Object.assign(host, { layOut: (n) => layout(n === undefined ? document : docOf(n)), spotsOf: spotsAt, seenRect: seenAt });

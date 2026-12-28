@@ -13,18 +13,38 @@ struct FlexItem {
     width: f64
 }
 
-/// The items of a flex or grid box. Loose text counts as an item of its own.
-fn Layout.items_of(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, mut later: Vec<(u64, f64, f64)>, mut out: Vec<u64>, depth: u64) {
+/// The items of a flex or grid box. Loose texts with no box between them are one item, which goes by the
+/// first of them; the others are in `Layout.joined`.
+fn Layout.items_of(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, mut later: Vec<(u64, f64, f64)>, mut out: Vec<u64>) {
+    let head = NIL
+    l.add_items(doc, e, x, y, mut later, mut out, mut head, 0)
+}
+
+/// `head`: the text that the next one belongs to.
+fn Layout.add_items(mut l: Layout, doc: cyclops.dom.Document, e: u64, x: f64, y: f64, mut later: Vec<(u64, f64, f64)>, mut out: Vec<u64>, mut head: u64, depth: u64) {
     if depth > DEEPEST { return }
     for c in doc.shown(e) {
         if doc.nodes[c].kind == cyclops.dom.Kind.Text {
-            if !doc.nodes[c].text.trim().is_empty() { out.push(c) }
+            if head != NIL {
+                let others = l.joined.remove(head) ?? []
+                others.push(c)
+                l.joined.insert(head, move others)
+            } else if !doc.nodes[c].text.trim().is_empty() {
+                head = c
+                if l.joined.len() > 0 { let _ = l.joined.remove(c) }
+                out.push(c)
+            }
             continue
         }
         if doc.nodes[c].kind != cyclops.dom.Kind.Element { continue }
         let its = l.look(doc, c)
         if its.outer == Outer.None { continue }
-        if its.is_out { later.push((c, x, y)) } else if its.outer == Outer.Contents { l.items_of(doc, c, x, y, mut later, mut out, depth + 1) } else { out.push(c) }
+        if !its.is_out && its.outer == Outer.Contents {
+            l.add_items(doc, c, x, y, mut later, mut out, mut head, depth + 1)
+            continue
+        }
+        head = NIL
+        if its.is_out { later.push((c, x, y)) } else { out.push(c) }
     }
 }
 
@@ -40,6 +60,12 @@ fn Layout.place(mut l: Layout, doc: cyclops.dom.Document, c: u64, x: f64, y: f64
     let width = if is_known(given.0) { given.0 } else { room }
     let f = Flow.new(look, x, y, width, holder)
     l.text(doc, c, look, mut f)
+    if l.joined.len() > 0 && l.joined.lookup(c) is .Some(others) {
+        for other in others {
+            let its = l.look(doc, doc.above(other))
+            l.text(doc, other, its, mut f)
+        }
+    }
     l.close(doc, mut f)
     Size { width: if shrinks { std.f64.min(f.widest, width) } else { width }, height: f.top - y, margin: NO_SIDES }
 }
@@ -111,7 +137,7 @@ fn Layout.flex_items(mut l: Layout, doc: cyclops.dom.Document, look: Look, nodes
 fn Layout.flex_wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, depth: u64) -> Wants {
     let nodes: Vec<u64> = []
     let later: Vec<(u64, f64, f64)> = []
-    l.items_of(doc, e, 0.0, 0.0, mut later, mut nodes, 0)
+    l.items_of(doc, e, 0.0, 0.0, mut later, mut nodes)
     let is_column = l.styles.is_word(look.direction, "column")
     let gap = either(l.len(doc, look.column_gap, 0.0, look.size), 0.0)
     let all = Wants { least: 0.0, most: 0.0 }
@@ -137,7 +163,7 @@ fn Layout.flex_wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Loo
 fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
     let is_column = l.styles.is_word(look.direction, "column")
     let nodes: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut nodes, 0)
+    l.items_of(doc, e, x, y, mut later, mut nodes)
     let gap = either(l.len(doc, if is_column { look.row_gap } else { look.column_gap }, room, look.size), 0.0)
     let cross = either(l.len(doc, if is_column { look.column_gap } else { look.row_gap }, room, look.size), 0.0)
     let items = l.flex_items(doc, look, nodes)

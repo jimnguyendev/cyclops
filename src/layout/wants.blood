@@ -203,6 +203,12 @@ fn Layout.item_wants(mut l: Layout, doc: cyclops.dom.Document, c: u64, depth: u6
     let r = Ruler { least: 0.0, most: 0.0, line: 0.0, run: 0.0, tail: UNKNOWN, loose: 0.0, floats: 0.0 }
     let look = l.look(doc, doc.above(c))
     l.rule_text(doc, c, look, mut r)
+    if l.joined.len() > 0 && l.joined.lookup(c) is .Some(others) {
+        for other in others {
+            let its = l.look(doc, doc.above(other))
+            l.rule_text(doc, other, its, mut r)
+        }
+    }
     r.flush()
     Wants { least: snug(r.least), most: snug(r.most) }
 }

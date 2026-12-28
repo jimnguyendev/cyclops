@@ -13,13 +13,18 @@ struct Reading {
     has_space: bool
     /// Something came up that is left to the prelude.
     is_beyond: bool
+    /// At the beginning of a box in a line, where a space is not seen.
+    is_first: bool
+    /// How much of `out` came from a text that keeps its new lines.
+    kept: u64
 }
 
 /// What `innerText` says, or `None` if the prelude has to find out.
 pub fn Layout.words_in(mut l: Layout, doc: cyclops.dom.Document, root: u64) -> Option<str> {
     if l.lags(doc) || !doc.is_element(root) { return .None }
     if l.styles.shown_as(doc, root) == "none" { return .Some(doc.text_content(root)) }
-    let r = Reading { out: "", lines: 0, has_space: false, is_beyond: false }
+    if doc.nodes[root].name == "textarea" { return .Some("") }
+    let r = Reading { out: "", lines: 0, has_space: false, is_beyond: false, is_first: false, kept: 0 }
     l.styles.read_in(doc, root, mut r, 0)
     if r.is_beyond { return .None }
     // No tabs at the end of a line, and no lines without anything at both ends.
@@ -44,7 +49,7 @@ pub fn Layout.words_in(mut l: Layout, doc: cyclops.dom.Document, root: u64) -> O
     let all: [u8] = out
     let (first, last) = (0u64, all.len)
     while first < last && all[first] == '\n' { first += 1 }
-    while last > first && all[last - 1] == '\n' { last -= 1 }
+    if r.kept != r.out.len() { while last > first && all[last - 1] == '\n' { last -= 1 } }
     .Some(out[first..last].clone())
 }
 
@@ -79,6 +84,7 @@ fn Reading.put(mut r: Reading, text: view str) {
     if !r.out.is_empty() && r.lines > 0 { for _ in 0..r.lines { r.out.push("\n") } } else if r.has_space && !r.out.is_empty() && !ends_in_space(r.out) { r.out.push(" ") }
     r.lines = 0
     r.has_space = false
+    r.is_first = false
     r.out.push(text)
 }
 
@@ -142,6 +148,7 @@ fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Re
     let knows = false
     let (is_seen, white, letters) = (true, "", "")
     for c in doc.shown_children(node) {
+        if is_folded(doc, c) { continue }
         if doc.nodes[c].kind == cyclops.dom.Kind.Text {
             if !knows {
                 knows = true
@@ -153,12 +160,13 @@ fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Re
             if white == "pre-line" { r.is_beyond = true }
             if white.starts_with("pre") || white.starts_with("break") {
                 r.put(doc.nodes[c].text)
+                r.kept = r.out.len()
                 continue
             }
             let text = in_one_line(doc.nodes[c].text, false)
             let (from, to) = (0u64, text.len())
             if text.starts_with(" ") {
-                r.has_space = true
+                if !r.is_first { r.has_space = true }
                 from = 1
             }
             let ends = to > from && text.ends_with(" ")
@@ -168,7 +176,7 @@ fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Re
                 text = if letters == "uppercase" { text.upper() } else { text.lower() }
             }
             r.put(text[from..to])
-            if ends { r.has_space = true }
+            if ends && !r.is_first { r.has_space = true }
             continue
         }
         if !doc.is_element(c) { continue }
@@ -189,6 +197,7 @@ fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Re
                 for _ in 0..r.lines + 1 { r.out.push("\n") }
                 r.lines = 0
                 r.has_space = false
+                r.kept = r.out.len()
             }
             continue
         }
@@ -202,9 +211,21 @@ fn Styles.read_in(mut s: Styles, doc: cyclops.dom.Document, node: u64, mut r: Re
         }
         let is_block = has_boxes && shown != "contents" || !(shown.starts_with("inline") || shown.starts_with("contents") || shown.starts_with("ruby"))
         let around: u64 = if name == "p" { 2 } else { 1 }
-        if is_block { r.line(around) }
+        if !is_block && shown.starts_with("inline-") {
+            // The spaces at both ends of it are not seen, those around it are.
+            let (len, had_space, was_first) = (r.out.len(), r.has_space, r.is_first)
+            r.is_first = true
+            s.read_in(doc, c, mut r, depth + 1)
+            if r.out.len() != len { r.has_space = false } else {
+                r.has_space = had_space
+                r.is_first = was_first
+            }
+            continue
+        }
+        let breaks = is_block && s.specified(doc, c, P_VISIBILITY) == V_VISIBLE
+        if breaks { r.line(around) }
         s.read_in(doc, c, mut r, depth + 1)
-        if is_block { r.line(around) }
+        if breaks { r.line(around) }
     }
 }
 
