@@ -78,6 +78,23 @@ Supply your own approval policy and independent result check. For a complete exa
 
 Keep the lookup function in memory within the same trust boundary. It checks the start URL, semantic observation, control marks and goal with one exact field substitution. A mismatch needs fresh review. A matching snapshot cannot establish that hidden page state is unchanged. Approve the new proposal and verify the new record independently.
 
+### Direct API planning
+
+From a checkout of main, supply a Go key explicitly to the SDK. The benchmark's `--direct` flag also accepts the active account via `opencode auth export opencode-go` if the environment key is absent. That command only resolves credentials. Inference goes directly to the fixed [OpenCode Go endpoint](https://opencode.ai/docs/console/go/#endpoints).
+
+```js
+import { goPlanner, planTogether } from './packaging/session.mjs'
+
+const askGo = goPlanner({ key: process.env.OPENCODE_GO_API_KEY })
+const proposals = await planTogether(jobs, async prompt => {
+  const { answer, input, output, listCost, allowance } = await askGo(prompt)
+  console.log({ input, output, listCost, allowance })
+  return answer
+}, { compact: true })
+```
+
+Use a new planner for each independent conversation. The callback sends goals and observations to the provider. Never include credentials or sensitive page data. Compact mode assigns letters to each job's controls and binds a single quoted value or reference code from its goal. Unsupported input uses the full command format before making a request. Missing or unknown action letters invalidate a job. Review each proposal, especially future clicks, before dispatch. Never submit a write twice after an uncertain response.
+
 ## Browser Use
 
 Start `cyclops serve --port 9222` on loopback, then supply that endpoint to a [Browser Use browser](https://docs.browser-use.com/customize/browser/all-parameters) in your existing project.

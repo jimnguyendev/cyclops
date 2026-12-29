@@ -173,6 +173,8 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 
 ## Benchmarks
 
+**[Direct OpenCode Go API](docs/agent-cost.md#direct-opencode-go-api)**. A compact plan for three local tasks used 169 input and 29 output tokens on Cyclops. At list prices plus browser CPU, that scales to $0.0150 per 1,000 verified tasks vs $0.0148 for moli with the same optimization. Both finished 6/6. [Try the SDK](docs/integrations.md#direct-api-planning).
+
 ### How much did a verified task cost?
 
 DeepSeek V4.1 Flash could group actions on all seven browsers. One live attempt per browser for each of three local tasks on 29 Dec 2026. Costs include failed attempts. The two estimates use the same token counts and sampled browser CPU. The CLI reported $0 in extra charges.

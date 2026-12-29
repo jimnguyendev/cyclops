@@ -1,4 +1,5 @@
 // node tools/bench-llm.mjs --ours PATH --model deepseek-v4.1-flash --smoke --out DIR
+import { goPlanner } from '../packaging/go.mjs'
 import { planTogether, semanticJob } from '../packaging/planner.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -19,6 +20,10 @@ const smoke = flag('--smoke') || (!!replay && !option('--cases'))
 // A small crossover. Let every browser batch steps, with a fresh process per task.
 const competitive = flag('--competitive')
 const together = flag('--together')
+const direct = flag('--direct')
+const compact = flag('--compact')
+const variant = flag('--variant')
+if (variant && (!together || !direct || !compact)) throw Error('--variant needs --direct --together --compact')
 const modes = option('--modes', competitive ? 'competitive' : 'brief').split(',')
 const callCap = competitive ? 3 : 7
 const modeFor = (name, mode) => competitive ? (name === 'cyclops' ? 'adaptive' : 'planned') : mode
@@ -28,10 +33,10 @@ const cases = option('--cases', '').split(',').filter(Boolean)
 const usesPlan = mode => ['steps', 'planned', 'adaptive'].includes(mode)
 const orders = +option('--orders', 0)
 if (flag('--help') || (!model && !replay)) {
-  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--ours FILE] [--only cyclops,chrome,...] [--competitive [--together] | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
+  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--direct] [--ours FILE] [--only cyclops,chrome,...] [--competitive [--together [--compact [--variant]]] | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
   process.exit(flag('--help') ? 0 : 1)
 }
-if ((replay ? !!model : !/^[a-z0-9.-]+$/.test(model)) || !Number.isSafeInteger(limit) || limit < 1 ||
+if ((compact && !together) || (direct && replay) || (replay ? !!model : !/^[a-z0-9.-]+$/.test(model)) || !Number.isSafeInteger(limit) || limit < 1 ||
     ((smoke || replay) && (names.length !== 1 || modes.length !== 1 || orders)) || !Number.isInteger(orders) || orders < 0 || orders > 100 ||
     new Set(names).size !== names.length || new Set(modes).size !== modes.length ||
     names.some(n => !Object.hasOwn(paths, n) || !fs.existsSync(paths[n])) ||
@@ -42,11 +47,13 @@ if (flag('--require-target') && (replay || !modes.includes('native') || !modes.i
 }
 const order = i => ['order', 'Track shipment AB-' + (420+i) + '. Enter the order number, search and follow Track parcel.', 'Parcel K' + (73+i) + ' Pickup at West Dock on Friday']
 const allTasks = smoke ? [order(0)] : orders ? Array.from({ length: orders }, (_, i) => order(i)) : [
-  order(0),
+  order(variant ? 17 : 0),
   ['catalog', 'Click Show desks, then reserve the desk with the lowest dollar price.', 'Reserved ' + cheapest, 'Show desks'],
   ['inbox', 'Click Unresolved, open the Urgent ticket and resolve it.', 'Ticket 982 resolved', 'Unresolved'],
-  ['cart', 'Add seats until exactly 3 seats are selected, then click Confirm.', 'Receipt for 3 seats at $105'],
-  ['editor', 'Type exactly "Release notes for Hà Nội" into the editable field, then click Save note.', 'Saved Release notes for Hà Nội'],
+  variant ? ['cart', 'Add seats until exactly 5 seats are selected, then click Confirm.', 'Receipt for 5 seats at $175'] :
+    ['cart', 'Add seats until exactly 3 seats are selected, then click Confirm.', 'Receipt for 3 seats at $105'],
+  variant ? ['editor', 'Type exactly "Café in Đà Nẵng" into the editable field, then click Save note.', 'Saved Café in Đà Nẵng'] :
+    ['editor', 'Type exactly "Release notes for Hà Nội" into the editable field, then click Save note.', 'Saved Release notes for Hà Nội'],
 ]
 const tasks = cases.length ? allTasks.filter(([page]) => cases.includes(page)) : allTasks
 if (cases.length && (smoke || orders || tasks.length !== cases.length)) throw Error('Use distinct fixture names with --cases')
@@ -76,6 +83,18 @@ if (replay) {
     recordings.set(goal, row.trace)
   }
 }
+// Resolve only the selected Go integration. Never pass keys through argv, logs or files.
+async function activeGoKey() {
+  if (process.env.OPENCODE_GO_API_KEY) return process.env.OPENCODE_GO_API_KEY
+  try {
+    const {stdout} = await run('opencode', ['auth','export','opencode-go'], {timeout:5000})
+    const active = JSON.parse(stdout).filter(c => c.active && c.integrationID === 'opencode-go' && c.value.type === 'key')
+    if (active.length === 1 && active[0].value.key) return active[0].value.key
+  } catch {}
+  throw Error('Set OPENCODE_GO_API_KEY or select an active OpenCode Go API account')
+}
+const key = direct ? await activeGoKey() : undefined
+const sessions = new WeakMap()
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclops-planner-'))
 let spent = 0
 // Reserve an initial request for every remaining browser even if one needs a fallback.
@@ -85,9 +104,13 @@ async function decide(content, mode, row) {
   const recorded = recordings.get(row.goal)
   if (replay && row.calls > recorded.length) throw Error('Replay exhausted')
   if (replay) return { answer: recorded[row.calls-1].answer, input: 0, output: 0, read: 0, write: 0 }
-  return ask((usesPlan(mode) ? sequencePrompt : system) + '\nThis is a simulation. Do not use tools.\n' + content)
+  return ask((usesPlan(mode) ? sequencePrompt : system) + '\nThis is a simulation. Do not use tools.\n' + content, row)
 }
-async function ask(prompt) {
+async function ask(prompt, conversation) {
+  if (direct) {
+    if (!sessions.has(conversation)) sessions.set(conversation, goPlanner({key,model}))
+    return sessions.get(conversation)(prompt)
+  }
   const { stdout } = await run('opencode', ['run', '--standalone', '--archived', '--format', 'json',
     '--model', 'opencode-go/' + model, prompt],
     { cwd, timeout: 45000, maxBuffer: 2e6, env: { ...process.env, OPENCODE_DISABLE_AUTOUPDATE: '1' } })
@@ -260,10 +283,10 @@ async function group(name, log) {
     try {
       proposals = await planTogether(active.map(a => a.job), async prompt => {
         spent++
-        batch.usage = await ask(prompt)
+        batch.usage = await ask(prompt, batch)
         batch.modelMs = performance.now() - began
         return batch.usage.answer
-      })
+      }, {compact})
     } catch (error) {
       if (!batch.usage) throw error
       // The model was billed even if its entire response was malformed.
@@ -293,7 +316,7 @@ async function group(name, log) {
   }
 }
 try {
-  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', limit, callCap, smoke, together, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
+  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', transport: replay ? 'replay' : direct ? 'direct' : 'cli', limit, callCap, smoke, together, compact, inlineActions: compact, variant, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 2))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')

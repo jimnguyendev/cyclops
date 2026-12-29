@@ -54,6 +54,10 @@ Most rounds were lost because the number that counts was looked at last. So look
 - If batching or verified reuse helps, offer it to both adapters. Count a shared request once
   plus all fallbacks. Compare the input-only price floor with the target before tuning CPU.
   Use `node tools/check-together.mjs` to reprice the paired records offline.
+- Separate harness overhead from the page. Compare the same prompt with `--direct` before
+  changing formats, then offer `--together --compact` to both browsers. Chat Completions
+  totals already include cache reads and reasoning. Check list cost against the response,
+  record subscription usage separately and run `node tools/check-direct.mjs` offline.
 - Rank DOM interaction and visual output separately. A Markdown printout serves a different
   use case from a PDF with the page's CSS. Test extracted text as well as pixels.
 
