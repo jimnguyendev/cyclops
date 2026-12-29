@@ -58,8 +58,15 @@ Most rounds were lost because the number that counts was looked at last. So look
 - Count a shared request once plus all fallbacks. Compare the input-only price floor with
   the target before tuning CPU. Run the same SDK on the released browser as a control.
   Label routing differences and distinguish known commands from held-out tasks. Reprice
-  saved records with `node tools/check-bindings.mjs --require-target` and document the
+  saved records with `node tools/check-fields-cost.mjs --require-target` and document the
   bottleneck, failed approaches, tradeoffs and remaining limits in a retrospective.
+- Freeze product code and scoring rules before opening held-out pages. Split by workflow
+  and site. A new ID, paraphrase or translated key alone does not create a new task.
+  Retire opened examples to regression tests. Never ship or score a grammar written to
+  recognize benchmark instructions as evidence of first-encounter savings.
+- Distinguish structured inputs from free text. Include the cost of obtaining a record
+  if the application lacks it. Report component savings separately from end-to-end
+  savings. A field mapping audit cannot certify the overall 30% goal.
 - Separate harness overhead from the page. Compare the same prompt with `--direct` before
   changing formats. For a matched planner test, use the existing shared settings. Chat Completions
   totals already include cache reads and reasoning. Check list cost against the response,

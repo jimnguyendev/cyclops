@@ -78,12 +78,36 @@ Supply your own approval policy and independent result check. For a complete exa
 
 Keep the lookup function in memory within the same trust boundary. It checks the start URL, semantic observation, control marks and goal with one exact field substitution. A mismatch needs fresh review. A matching snapshot cannot establish that hidden page state is unchanged. Approve the new proposal and verify the new record independently.
 
+### Fill a new form from a record
+
+On main, build the browser and import its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.
+
+```js
+import { planFields, goPlanner } from './packaging/session.mjs'
+
+const ask = goPlanner({ key: process.env.OPENCODE_GO_API_KEY })
+const proposal = await planFields(
+  (method, params) => session.send(method, params),
+  { url: 'https://portal.example/apply', record: { 'Họ': 'Nguyễn', 'Tên': 'An' } },
+  async prompt => (await ask(prompt)).answer
+)
+if (proposal && await approveMapping(proposal)) {
+  await session.send('Cyclops.act', proposal)
+}
+```
+
+Supply a CDP session for the loaded tab, a trusted URL and your own approval function. Review the mapping before dispatch. The model can swap two valid fields. A page may transmit a value on the first keystroke. The proposed steps contain the actual record, so avoid logging them. Verify the business result separately.
+
+The helper accepts one to eight nonempty single-line strings. It supports one group of empty, uniquely labeled text, email, URL, search, telephone or textarea fields. It can decline before inference if the browser lacks the feature or the form is ambiguous. A null proposal runs nothing. Invalid requests and transport errors can throw. During dispatch the browser checks the URL, marks, labels, types and values before continuing. Inspect any partial write before retrying. The helper never adds a submit step.
+
+[Read the eight-template test](trials/fields/README.md) or run `CYCLOPS=./cyclops node tools/check-fields.mjs` without a model.
+
 ### Local form and counter actions
 
 Build the browser and import the SDK from the **same main checkout**. The v0.13.0 release predates the browser commands. These helpers return a proposal. The application owns permission to submit, handling errors and checking the final result.
 
 ```js
-import { bindForm, bindCounter, bindInstruction } from './packaging/session.mjs'
+import { bindForm, bindCounter } from './packaging/session.mjs'
 
 // Use a CDP session attached to the tab. Supply the trusted starting URL.
 const send = (method, params) => session.send(method, params)
@@ -99,9 +123,7 @@ if (proposal && await approve(proposal)) {
 
 Use `bindCounter(send, { url, increment: 'Add ticket', suffix: 'tickets selected', to: 4, submit: 'Next' })` for a visible counter such as “1 tickets selected”. It allows one to seven increments. The browser checks progress after each click. Ambiguous controls, stale marks and unexpected counts interrupt the sequence.
 
-`bindInstruction(send, { url, goal })` recognizes a small English command grammar. For example, `Type exactly "Ready" into Comment, then click Save.` It also accepts a reference code followed by explicit field and action names, or a request to increment a labeled count. Prefer structured inputs when you have them.
-
-A `null` proposal means nothing ran. Route unsupported wording to your planner only if the job can be sent to it. Review all proposals before use. Once dispatch begins, an error can mean a partial write. Inspect the record before any retry. The browser checks observable controls and state. It cannot establish the business effect of a button.
+A `null` proposal means nothing ran. Review all proposals before use. Once dispatch begins, an error can mean a partial write. Inspect the record before any retry. The browser checks observable controls and state. It cannot establish the business effect of a button.
 
 Run `CYCLOPS=./cyclops node tools/check-binding.mjs "$work"` with the [local fixtures](tasks.md#reproduce) to exercise these paths without a model.
 

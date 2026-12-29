@@ -37,33 +37,3 @@ export async function bindCounter(send, {url, suffix, increment, submit, to}) {
   steps.push({target:state.finish})
   return {do:'steps',at,counter:{...spec,from:state.count,to},steps}
 }
-
-// A small opt-in English command grammar. Only explicit literals, named
-// buttons and bounded counts qualify. No page paths or expected answers.
-function formRequest(goal) {
-  const quoted = /^(?:type|enter|fill)(?: exactly)? "([^"\r\n]+)" (?:in|into) (?:the )?([^,]+),? then (?:click|press) ([^.!?,\r\n]+)[.]?$/i.exec(goal)
-  if (quoted) {
-    const [,value,field,button] = quoted
-    return {field:/^(?:editable |text )?field$/i.test(field) ? '' : field,button,value}
-  }
-  const reference = /^(?:track|find|look up|check|search for) (?:[\w ]+ )?([a-z]+-\d+)\. (?:enter|type) (?:the )?([^,\r\n]+), (?:click |press )?([^,.!?\r\n]+?)(?: and follow ([^,.!?\r\n]+))?\.?$/i.exec(goal)
-  if (!reference) return null
-  const [,value,field,button,follow] = reference
-  return {field,button,value,follow}
-}
-
-function counterRequest(goal) {
-  const match = /^Add ([a-z]+)s until exactly ([1-9]\d*) \1s are (\w+), then click ([^.!?,\r\n]+)\.?$/i.exec(goal)
-  if (!match) return null
-  const [,unit,n,state,submit] = match
-  return {suffix:unit+'s '+state,increment:'Add '+unit,submit,to:Number(n)}
-}
-
-export async function bindInstruction(send, {url,goal}) {
-  if (typeof goal !== 'string' || goal.length > 1024 || /[\x00-\x1f\x7f]/.test(goal)) return null
-  const form = formRequest(goal)
-  if (form) return bindForm(send,{...form,url})
-  const count = counterRequest(goal)
-  if (count && Number.isSafeInteger(count.to)) return bindCounter(send,{...count,url})
-  return null
-}

@@ -4,7 +4,18 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
-**Can Cyclops cut costs by 30% on unfamiliar tasks?** We have yet to establish that. The [three-command prototype](trials/bindings/README.md) used rules written for the test instructions. Its 91.8% saving measures reuse of known patterns. Changing the values did not test new workflows. The [released 0.13.0 binary](trials/bindings/stock.json) still made one call for those three commands.
+**What does an agent save on a new form?** With a structured record in hand, the development build of Cyclops sent the model just the key names and field descriptions. The model returned field numbers. Cyclops and the existing moli agent each filled all 34 fields correctly across eight previously unseen form excerpts, using one model call per form.
+
+| Agent setup | Exact records | Input / output tokens | Estimated USD per 1,000 exact records |
+|---|---:|---:|---:|
+| Cyclops on main + field mapping | 8/8 | 855 / 84 | $0.02294 |
+| moli 1.1.37 + existing planner | 8/8 | 2,296 / 453 | $0.07737 |
+
+The estimated saving was **70.35% for this step**. Cyclops used more browser CPU. We tested local reconstructions of text fields with translated keys. We did not test navigation, submission or unfamiliar workflows end to end. The 30% target across whole tasks remains open.
+
+[Try field mapping](integrations.md#fill-a-new-form-from-a-record) · [Protocol, costs and 24 attempts](trials/fields/README.md)
+
+The [earlier three-command prototype](trials/bindings/README.md) used rules written for the test instructions. Changing the values only tested known patterns. The [released 0.13.0 binary](trials/bindings/stock.json) still made one call for those three commands.
 
 **Earlier measurements on 0.13.0.** With DeepSeek V4.1 Flash, the earlier three-job Cyclops request averaged **15,598 input tokens via OpenCode CLI**, **302 via the direct API** and **169 input plus 29 output via the compact API**. Both browsers finished 6/6 in the compact test at about 1.5 cents per 1,000 successes.
 

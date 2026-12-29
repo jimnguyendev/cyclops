@@ -17,6 +17,12 @@ Before a run, fix the workload, required outputs, oracle, model, retry cap, cach
 - Freeze the comparison binary, adapter commit and settings before changing Cyclops. Keep the alternative’s existing features enabled. If the routing differs, describe both agent configurations. A hypothetical port belongs in a separate experiment.
 - For adoption, require at least 100 independent held-out tasks from relevant workflows, a cost reduction of at least 30% and no more than a two percentage point loss in completion rate. Require comparable output quality and no critical wrong actions. Expand the sample if the result is inconclusive. A hundred order IDs on the same form are one workflow.
 
+### How to test new tasks
+
+Freeze the implementation, baselines, prompts, retry limits and per-task checks before opening the evaluation split. Hold out entire sites and workflows. Include all steps from the original instruction through independently checked results, including any record extraction, navigation and recovery. Count wrong writes separately. Retire inspected cases to regression tests. Test on fresh sites after changing the system.
+
+The [field mapping experiment](trials/fields/README.md) measures one step. Weight component savings by their share of previous spend before estimating a workflow impact. Verify the estimate against observed end-to-end costs before making a product claim.
+
 ## Investment priorities
 
 | Priority | Work | Test |

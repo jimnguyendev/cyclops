@@ -19,3 +19,9 @@ Browser CPU increased from 0.59 to 1.34 seconds over 12 tasks. If model usage ha
 [AgentOccam](https://arxiv.org/abs/2410.13825) studies how observation and action design affect web agents. We narrowed the browser response to control references and state. [Agent Workflow Memory](https://arxiv.org/abs/2409.07429) studies reuse of induced workflows. We hand-wrote these routines. [BrowserGym](https://arxiv.org/abs/2412.05467) motivates standardizing evaluation. We kept the goals and verifiers fixed in our own local fixtures. We did not run BrowserGym.
 
 For the next comparison, record the competing binary, adapter revision, price model and oracle first. Keep a released-build control, inspect missing usage and failed attempts, then publish the code and trial records together. Run `node tools/check-bindings.mjs --require-target` to audit this experiment offline.
+
+## Correction after the first comparison
+
+We designed the grammar with the three benchmark instructions in front of us. It recognized their wording and skipped inference. Varying an ID or quantity left that advantage intact. Declaring the project target met was an error. We removed the grammar from both the SDK and the live comparison. The explicit form and counter primitives remain available to callers who already have those parameters.
+
+For the [next trial](../fields/README.md), we froze the browser code, SDK and sampling plan before opening the eight templates. The model had to infer a mapping for each record. This addresses first encounters with field layouts only. A test of unrelated tasks must hold out entire workflows and include the cost of obtaining any structured inputs.

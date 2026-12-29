@@ -107,4 +107,4 @@ export async function downloadExport(page, href, { maxBytes = 1024 * 1024, timeo
 
 export { planTogether, semanticJob, rememberVerified, planFields } from './planner.mjs'
 export { goPlanner } from './go.mjs'
-export { bindForm, bindCounter, bindInstruction } from './binding.mjs'
+export { bindForm, bindCounter } from './binding.mjs'

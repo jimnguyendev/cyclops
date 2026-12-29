@@ -1,5 +1,7 @@
 # Can a recurring job skip inference?
 
+**Scope correction.** We wrote the command grammar using the benchmark sentences. The numbers below describe a regression test for those commands. They cannot count toward the 30% goal on new tasks. See the [separate test on new field layouts](../fields/README.md).
+
 On 29 December 2026 UTC, the development build of Cyclops and its SDK handled all three tested instruction formats locally. We compared this configuration with our existing moli 1.1.37 agent. Each adapter received the same goal strings. Each job started a new browser process. The model budget was one direct OpenCode Go request per batch per browser.
 
 | Round | First | Inputs | Cyclops USD / 1k | moli USD / 1k | Reduction |
@@ -27,7 +29,7 @@ The result compares complete configurations. A developer could implement determi
 
 Run `node tools/check-bindings.mjs --require-target` offline from the repo root. It checks [all eight batches](paired.jsonl) against the original goals, counts model usage once per batch, checks completion and requires at least 30% lower estimated cost in each round. [A control with the released binary](stock.json) used the same new SDK and fell back to 169 input and 29 output tokens for the original three jobs.
 
-To run the live test, prepare the [fixtures and binaries](../../tasks.md#reproduce). Build commit `97789cd` with `tools/dev.sh release`, set `CYCLOPS_BIN` to that binary and `MOLI_BIN` to moli 1.1.37. Set `OPENCODE_GO_API_KEY` or select an active OpenCode Go account. The commands below allow at most eight API calls.
+The command grammar has been retired from the SDK and current benchmark. To reproduce this historical experiment, use a separate checkout of `97789cd` for the runner and build. Prepare the [fixtures and binaries](../../tasks.md#reproduce). Build commit `97789cd` with `tools/dev.sh release`, set `CYCLOPS_BIN` to that binary and `MOLI_BIN` to moli 1.1.37. Set `OPENCODE_GO_API_KEY` or select an active OpenCode Go account. The commands below allow at most eight API calls.
 
 ```sh
 base=$(mktemp -d)

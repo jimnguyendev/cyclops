@@ -6,6 +6,7 @@
 // Run it before a change is written, with OLD twice, to see how much the numbers move by themselves,
 // and before a change is committed. The builds take turns, so both see the same machine. The scenes
 // are made up here, except for `page`, which needs the network. Exits with 1 if something got worse.
+import { planFields, semanticJob, planTogether } from "../packaging/planner.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -77,9 +78,19 @@ const scenes = {
     const c = await connect(b.url), p = await c.page(site);
     await until(() => p.run("document.title === 'x'"), "the page");
     await p.run(`document.body.innerHTML = '<input aria-label="Name"><input aria-label="Team">'`);
-    const r = await p.send("Cyclops.act", {do:"read", as:"fields", at:site});
-    const row = {name:"Sample account", team:"Documentation"};
-    note("fields: value bytes in planner request", r.page.fields?.length === 2 ? 0 : Buffer.byteLength(Object.values(row).join("")));
+    const record = {name:"Sample account", team:"Documentation"};
+    let prompt;
+    const ask = async input => { prompt = input; return "[]"; };
+    await planFields(p.send, {url:site, record}, ask);
+    if (!prompt) {
+      const r = await p.send("Cyclops.act", {do:"read", as:"semantic"});
+      const goal = "Fill these fields without submitting. " + JSON.stringify(record);
+      await planTogether([semanticJob(site, goal, r.page.text)], async input => {
+        prompt = input;
+        return '[{"id":1,"commands":[]}]';
+      }, {compact:true});
+    }
+    note("fields: model input bytes", Buffer.byteLength(prompt));
     note("fields: writes", await p.run("document.querySelector('input').value.length"), true);
     c.close();
   },
