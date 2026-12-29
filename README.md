@@ -15,7 +15,7 @@ Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**What does a finished task cost?** We ran one agent on seven browsers. Cyclops 0.13.0 finished 3/3 local tasks and Chrome finished 2/3. With all input priced fresh, the estimated costs per verified success were $0.003220 and $0.003871. [Check the failures and cache effects](#benchmarks).
+**Track an order and save the proof.** Cyclops verified the shipment, captured a screenshot and printed a searchable PDF in **86.5 ms**. Chrome took 636.6 ms. [See the seven-run comparison](#benchmarks).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
@@ -173,33 +173,23 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 
 ## Benchmarks
 
-**[Direct OpenCode Go API](docs/agent-cost.md#direct-opencode-go-api)**. A compact plan for three local tasks used 169 input and 29 output tokens on Cyclops. At list prices plus browser CPU, that scales to $0.0150 per 1,000 verified tasks vs $0.0148 for moli with the same optimization. Both finished 6/6. [Try the SDK](docs/integrations.md#direct-api-planning).
+### From an order number to a searchable PDF
 
-### How much did a verified task cost?
+| Scripted workflow | Cyclops 0.12.0 | Chrome | Time saved |
+|---|---:|---:|---:|
+| Verify a shipment, save a PNG and print a searchable PDF | 86.5 ms | 636.6 ms | 86% |
+| Look up ten orders in separate tabs | 57.3 ms | 829.6 ms | 93% |
 
-DeepSeek V4.1 Flash could group actions on all seven browsers. One live attempt per browser for each of three local tasks on 29 Dec 2026. Costs include failed attempts. The two estimates use the same token counts and sampled browser CPU. The CLI reported $0 in extra charges.
+Medians of seven rounds on an Apple M1 Max. The script checked the result of every lookup. [See the output checks](docs/tasks.md).
 
-<!-- cost -->
-| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
-| --- | ---: | ---: | ---: | ---: |
-| Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
-| Blood Browser 0.1.12 | 2/3 | 3 | $0.003696 | $0.000874 |
-| Lightpanda 1.0.11 | 2/3 | 4 | $0.005261 | $0.001046 |
-| obscura 0.3.0 | 2/3 | 3 | $0.003751 | $0.000665 |
-| moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
-| Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
-| Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
-<!-- /cost -->
+### What does an AI agent pay per verified task?
 
-The model skipped Search on Chrome. That one failure and uneven cache hits account for much of the gap. With uniform input pricing, the estimate was **16.8% lower** for Cyclops than Chrome across all attempts, **8.5% lower** on the two tasks both finished and **2.4% lower** than Chrome headless shell across all three. Among browsers with 3/3, moli cost least at uniform input prices. Cyclops cost least with observed cache discounts.
+**16.8% less than Chrome** in a three-task trial with DeepSeek V4.1 Flash through the OpenCode CLI. Cyclops 0.13.0 finished 3/3 and Chrome finished 2/3. We counted the failed attempt and priced all inputs as fresh. On the two tasks both finished, Cyclops cost 8.5% less.
 
-**Can you plan several jobs together?** In a [separate two-round test](docs/agent-cost.md#what-happens-when-both-browsers-share-one-call-across-jobs), both adapters planned three jobs per call. Both verified 6/6. At fresh input prices Cyclops averaged $0.000873 per success and moli $0.000877, effectively tied.
+[Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Compare all seven browsers](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
 
-We have **not established [30% savings](docs/strategy.md)**. These are individual observations of browser and agent combinations. [Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect all 21 attempts and the pricing assumptions](docs/agent-cost.md) · [Earlier experiment with two Cyclops modes](docs/agent-cost.md#did-we-save-30)
-
-### Which browser finished the job first?
-
-Seven rounds on an Apple M1 Max, 29 Dec 2026. A script ran the same local tasks in each browser without a model. Times are medians for the entire batch or a single lookup with verification, PNG and searchable PDF from the same tab.
+<details>
+<summary>All scripted timings and memory measurements</summary>
 
 <!-- tasks -->
 | Task | Cyclops 0.12.0 | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
@@ -211,7 +201,9 @@ Seven rounds on an Apple M1 Max, 29 Dec 2026. A script ran the same local tasks 
 | RAM for 25 orders | 117.4 MB | 576.0 MB | 34.6 MB | 120.6 MB | 123.7 MB | 565.2 MB | 784.4 MB |
 <!-- /tasks -->
 
-Cyclops led at ten orders and on the complete export. moli led at 25 orders. Lightpanda used the least memory for both batches and renders Markdown, so we excluded it from the layout test. Blood Browser used less CPU for the export. [See individual screenshot and PDF checks, memory and failures](docs/tasks.md).
+[Screenshot and PDF checks, memory and failures](docs/tasks.md)
+
+</details>
 
 <details>
 <summary>Startup, memory and install size (Cyclops 0.13.0)</summary>

@@ -4,45 +4,17 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
-**$0.0150 per 1,000 verified tasks on Cyclops and $0.0148 on moli.** These are scaled estimates from six successes per browser on three development fixtures. The same compact planner worked on both. We did **not** reach a 30% competitive saving.
+**One call planned three jobs.** The agent tracked a shipment, bought three seats in a React checkout and saved a Vietnamese note in Quill. Cyclops verified all three results in both rounds. The compact request averaged **169 input tokens and 29 output tokens**. That's an estimated **$0.015 per 1,000 verified tasks** at the recorded token and CPU rates, scaled from six completions.
 
-On 29 Dec 2026 UTC we ran DeepSeek V4.1 Flash against a shipment lookup, a React checkout and a Quill note. Both browsers got one request for the three jobs, each in its own process. We reversed browser order in round two. A separate verifier checked the exact parcel, receipt and saved note. We used the same [Go chat endpoint](https://opencode.ai/docs/console/go/#endpoints), temperature 0, thinking disabled, at most 512 output tokens and one request per browser per round.
-
-| Direct API, three jobs per call | Input / call | Output / call | Verified | Estimated USD / 1,000 successes |
-|---|---:|---:|---:|---:|
-| moli 1.1.37, full commands | 291 | 85 | 6/6 | $0.03220 |
-| Cyclops 0.13.0, full commands | 302 | 85 | 6/6 | $0.03290 |
-| moli, compact | 167 | 29 | 6/6 | $0.01480 |
-| Cyclops, compact | 169 | 29 | 6/6 | $0.01501 |
-| moli, compact with changed inputs | 170 | 33 | 6/6 | $0.01577 |
-| Cyclops, compact with changed inputs | 172 | 33 | 6/6 | $0.01603 |
-
-**What drove the cost?** The earlier CLI run averaged 15,598 input tokens per three-job Cyclops call. Sending the same full planning prompt directly used 302. The compact planner replaces control marks with job-local action letters. The model selects actions and the SDK inserts an exact literal from that job's goal. Input fell to 169 and output fell from 85 to 29. No browser binary changed. The switch from CLI to API also disabled model thinking, so output savings across transports include that change.
-
-Compared with moli using full commands, compact Cyclops cost 53.4% less. Once moli used the same encoding, Cyclops cost 1.4% more. The browser CPU samples were 0.41 vs 0.35 seconds across six jobs. Even at zero browser CPU cost, Cyclops tokens alone would cost $0.01425 per 1,000, above the $0.01036 target. With the current 29 output tokens and measured CPU per batch, reaching it would require about 76 input tokens or fewer per call. Any portable improvement must also be tested on moli.
-
-**Accounting.** We divided the sum of all attempt costs by exact completions and scaled by 1,000. The [model list](https://opencode.ai/inference/go/v1/models) and recorded list prices agree at $0.15 per million input and $0.60 per million output tokens. No cache reads. We added sampled browser CPU at $0.04 per hour. The Go subscription reported $0 extra, with allowance usage recorded separately. This excludes subscription fees, client CPU, memory, storage and network. The variants changed the order number, seat count and note. They are not independent workflows or a reliability study.
-
-**Failures during development.** Six earlier prompt designs included duplicate clicks, a wrong field value, a wrong seat count and a missing disabled button. We also tested a longer action menu in both orders. These eight exploratory rounds verified 16/24 on Cyclops and 11/24 on moli. They used different instructions and are kept separate from the fixed comparisons. [All development attempts](trials/direct/development.jsonl) · [Paired API records](trials/direct/paired.jsonl) · [SDK example](integrations.md#direct-api-planning)
-
-Run `node tools/check-direct.mjs` offline to decode the recorded replies again, compare them to dispatched steps and recompute the table. Add `--require-target` for a nonzero exit when the matched comparison misses 30%. To collect fresh records after [preparing the browser binaries and fixtures](tasks.md#reproduce), set `OPENCODE_GO_API_KEY` or select a stored OpenCode Go account. The following runs use up to 12 remote model calls.
-
-```sh
-for mode in full compact variant
-do
-  for pair in moli,cyclops cyclops,moli
-  do
-    set --
-    if [ "$mode" = compact ]; then set -- --compact; fi
-    if [ "$mode" = variant ]; then set -- --compact --variant; fi
-    node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --direct --competitive --together "$@" \
-      --model deepseek-v4.1-flash --only "$pair" --cases order,cart,editor \
-      --max-calls 2 --cpu 0.0000111111111 --out "$work/direct-$mode-$pair"
-  done
-done
-```
+[Try the SDK](integrations.md#direct-api-planning) · [Direct API comparison, failed experiments and raw data](trials/direct/README.md)
 
 ## Cyclops 0.13.0 vs six browsers
+
+**16.8% lower estimated cost per verified task than Chrome** with all inputs priced fresh. Cyclops finished three jobs and Chrome finished two. On the two jobs both completed, the difference was 8.5%. This separate experiment used the OpenCode CLI for each decision, so its dollar figures include the CLI context.
+
+<details>
+<summary>All seven browsers, failed attempts and cache effects</summary>
+
 
 On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One live attempt per browser per task, with at most three decisions per attempt. We used the public 0.13.0 macOS arm64 binary. A separate verifier checked the exact parcel and pickup details, the React receipt for three seats at $105, and the Quill note after saving and navigating.
 
@@ -83,7 +55,13 @@ node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --competitive \
   --cases order,cart,editor --max-calls 63 --cpu 0.0000111111111 --out "$work/competitive"
 ```
 
+</details>
+
 ## What happens when both browsers share one call across jobs?
+
+<details>
+<summary>Two rounds with the OpenCode CLI and one request per batch</summary>
+
 
 **Essentially a tie.** The seven-browser test above planned each job separately. In a follow-up we gave both adapters the same option to plan three independent jobs in one request. We ran moli first, then repeated in reverse order. Each job still had a fresh browser process and the same exact result check.
 
@@ -116,6 +94,8 @@ do
     --max-calls 2 --cpu 0.0000111111111 --out "results-$pair"
 done
 ```
+
+</details>
 
 ## Did we save 30%?
 

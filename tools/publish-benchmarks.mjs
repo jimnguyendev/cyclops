@@ -97,7 +97,6 @@ const cost = markdown(['Browser','Verified','Model calls','USD/success, all inpu
 update('docs/agent-cost.md', { cost })
 update('docs/benchmarks.md', { latest: markdown(['Measurement','Median','Minimum'],latest) })
 update('README.md', {
-  cost,
   tasks: markdown(['Task','Cyclops 0.12.0', ...names.slice(1)], jobs),
   browser: markdown(['Measurement', 'Cyclops ' + version, ...names.slice(1)], browser)
 })
