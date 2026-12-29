@@ -29,7 +29,7 @@ Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file
 [Run a verified workflow](docs/integrations.md) with Node 22+ on supported platforms. Two local order lookups, one reusable plan, a PNG and a searchable PDF.
 
 ```sh
-npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.13.0/cyclops-agent.tgz cyclops demo
+npx -y github:jimnguyendev/cyclops#v0.13.0 demo
 ```
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.

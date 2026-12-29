@@ -9,6 +9,10 @@ try { program = require.resolve(`${name}/cyclops`); } catch {
   process.exit(1);
 }
 const args = process.argv.slice(2);
+if (args[0] === "demo") {
+  args.splice(0, 1, require.resolve("./tools/demo-steps.mjs"), program);
+  program = process.execPath;
+}
 // Newer versions of Node can hand over the process, and then nothing of Node stays in memory.
 if (typeof process.execve === "function") { try { process.removeAllListeners("warning"); process.on("warning", () => {}); process.execve(program, [program, ...args], process.env); } catch {} }
 const child = spawn(program, args, { stdio: "inherit" });

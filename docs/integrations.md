@@ -1,12 +1,17 @@
 # From install to a verified lookup
 
-On Apple silicon or Linux x64/arm64 with Node 22+, curl and tar, run this from an empty directory.
+On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.13.0` by default. The demo checks two shipments and prints the temporary folder containing parcel.png and parcel.pdf. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
+
+## Using npx
+
+The public GitHub release works without an npm registry account. The first command downloads the small launcher and the binary for your platform. The second uses the tagged repository.
 
 ```sh
-time npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.13.0/cyclops-agent.tgz cyclops demo
+npx -y https://github.com/jimnguyendev/cyclops/releases/download/v0.13.0/cyclops-agent.tgz demo
+npx -y github:jimnguyendev/cyclops#v0.13.0 demo
 ```
 
-The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.13.0` by default. The demo checks two shipments and prints the temporary folder containing parcel.png and parcel.pdf. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
+On one Apple M1 Max, the release launcher verified two orders and wrote the PNG and PDF in 6.17 seconds with a fresh binary cache and 1.31 seconds on reuse. Node and npm were installed beforehand. Network time will vary.
 
 ## MCP
 
