@@ -73,6 +73,17 @@ const compute = {
 };
 
 const scenes = {
+  async bind(b, note) {
+    const c = await connect(b.url), p = await c.page(site);
+    await until(() => p.run("document.title === 'x'"), "the page");
+    await p.run(`document.body.innerHTML = '<input aria-label="Reference"><button>Check</button>'`);
+    const r = await p.send("Cyclops.act", {do:"read", as:"binding", at:site, field:"Reference", button:"Check"});
+    const matched = r.page.binding?.field && r.page.binding?.button;
+    const fallback = matched ? "" : (await p.send("Cyclops.act",{do:"read",as:"semantic"})).page.text;
+    note("bind: model input bytes", Buffer.byteLength(fallback));
+    note("bind: writes", await p.run("document.querySelector('input').value.length"), true);
+    c.close();
+  },
   async page(b, note) {
     const dir = mkdtempSync(join(tmpdir(), "cyclops-gauge-"));
     try {

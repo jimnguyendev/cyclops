@@ -12,8 +12,10 @@ export function totals(rows, prices, batch) {
   const sum = key => rows.reduce((n, row) => n + row[key], 0)
   const steps = rows.flatMap(row => row.trace)
   const batches = Array.isArray(batch) ? batch : batch ? [batch] : []
-  steps.push(...batches.map(b => b.usage))
-  const shared = key => batches.reduce((n, b) => n + b.usage[key], 0)
+  const requests = batches.filter(b => b.usage)
+  if (batches.some(b => !b.usage && b.pages?.length !== 0)) throw Error('Missing shared usage')
+  steps.push(...requests.map(b => b.usage))
+  const shared = key => requests.reduce((n, b) => n + b.usage[key], 0)
   const input = sum('input') + shared('input')
   const output = sum('output') + shared('output')
   const read = steps.reduce((n, step) => n + step.read, 0)
@@ -23,7 +25,7 @@ export function totals(rows, prices, batch) {
   // Within a batch, elapsed times overlap. Older recordings only stored job times.
   const elapsed = batches.length ? batches.reduce((n,b) => n + b.ms, 0) : sum('ms')
   return {
-    ok, attempts: rows.length, calls: sum('calls') + batches.length, retries: sum('retries'), more: sum('more'),
+    ok, attempts: rows.length, calls: sum('calls') + requests.length, retries: sum('retries'), more: sum('more'),
     input, output, tokensPerSuccess: per(input + output),
     read, write,
     cliCostPerSuccess: steps.every(t => Number.isFinite(t.cost)) ? per(steps.reduce((n, step) => n + step.cost, 0)) : null,

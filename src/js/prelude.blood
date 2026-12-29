@@ -9458,9 +9458,12 @@ const visibleStep = (e) => {
   const r = host.rectIn(e);
   return r.width > 0 && r.height > 0;
 };
-const stepAt = ({ steps, values }, index) => {
+const stepAt = (p, index) => {
+  const { steps, values } = p;
   const step = steps[index];
   try {
+    checkBinding(p, index);
+    checkCounter(p, index);
     if (Object.hasOwn(step, "label") || Object.hasOwn(step, "field")) {
       const field = Object.hasOwn(step, "field"), name = squash(field ? step.field : step.label);
       const selector = field ? 'input:not([type=hidden]):not([type=password]):not([type=file]),textarea,select,[contenteditable=true]' :
@@ -9529,6 +9532,87 @@ const hiddenBranch = (e) => {
   for (let n = e; n; n = above(n)) if (isHidden(n)) return true;
   return false;
 };
+// Resolve an explicit field and action in the browser's composed tree, including
+// slotted controls. No values, page prose or scripts enter the returned binding.
+// An empty field name asks for exactly one text editor. Reject partial scans.
+const bindForm = ({ at, field, button }, afterFill = false) => {
+  if (typeof at !== "string" || at !== document.location.href || !/^https?:/.test(at) ||
+      typeof field !== "string" || typeof button !== "string" || !squash(button) ||
+      field.length > 200 || button.length > 200 || !document.body) return null;
+  const equal = (a, b) => squash(a).toLowerCase() === squash(b).toLowerCase();
+  const pending = [document.body], fields = [], buttons = [];
+  let remaining = 4096;
+  while (pending.length) {
+    const e = pending.pop();
+    if (--remaining < 0) return null;
+    if (host.kind(e) !== 1 || isHidden(e)) continue;
+    const editable = attr(e, "contenteditable");
+    const rich = editable === "" || editable === "true" || editable === "plaintext-only";
+    const input = isHtml(e, "textarea") || (isHtml(e, "input") && /^(text|search|email|url|tel)$/.test(e.type));
+    if ((input || rich) && (!field || equal(nameOf(e), field)) && visibleStep(e)) fields.push(e);
+    if ((isHtml(e, "button") || (isHtml(e, "input") && /^(button|submit)$/.test(e.type)) ||
+         attr(e, "role") === "button") && equal(nameOf(e), button) && visibleStep(e)) buttons.push(e);
+    if (fields.length > 1 || buttons.length > 1) return null;
+    for (const child of host.shown(e)) {
+      if (pending.length >= remaining) return null;
+      pending.push(child);
+    }
+  }
+  if (fields.length !== 1 || buttons.length !== 1) return null;
+  const f = fields[0], b = buttons[0];
+  if (f === b || isOff(f) || isOff(b) || f.readOnly || (f.form ?? null) !== (b.form ?? null)) return null;
+  const value = isHtml(f, "input", "textarea") ? f.value : f.textContent;
+  if (!afterFill && value !== "") return null;
+  return { field: markOf(f), button: markOf(b) };
+};
+
+// A mark alone cannot tell if a framework renamed or replaced the submit
+// button while processing the input event. Re-resolve before both actions.
+const checkBinding = (p, index) => {
+  if (index > 1 || !Object.hasOwn(p, "binding")) return;
+  const { binding, steps } = p;
+  if (!binding || typeof binding !== "object" || (steps.length !== 2 && steps.length !== 3) ||
+      typeof steps[0].text !== "string" || Object.hasOwn(steps[1], "text") ||
+      (steps.length === 3 && !Object.hasOwn(steps[2], "label"))) refuse("Invalid bound actions.");
+  const found = bindForm({ at: p.at, field: binding.field, button: binding.button }, index === 1);
+  if (!found || steps[0].target !== found.field || steps[1].target !== found.button) refuse("Form changed or ambiguous.");
+  if (index === 1) {
+    const f = find(found.field);
+    const value = isHtml(f, "input", "textarea") ? f.value : f.textContent;
+    if (value !== steps[0].text) refuse("Field did not retain the requested text.");
+  }
+};
+
+// A bounded counter is observable state. Re-read it after each settled click.
+// The final button may start disabled, but must be unique from the outset.
+const readCounter = (at, spec) => {
+  if (at !== document.location.href || !/^https?:/.test(at) || !spec) return null;
+  const { suffix, increment, submit } = spec;
+  if (![suffix, increment, submit].every(s => typeof s === "string" && s.length <= 160 && squash(s)) ||
+      increment === submit) return null;
+  const labels = host.query(document, "button,[role=button]", true).filter(visibleStep);
+  const named = text => labels.filter(e => squash(nameOf(e)) === text);
+  const add = named(increment), finish = named(submit);
+  if (add.length !== 1 || finish.length !== 1 || isOff(add[0])) return null;
+  const matches = [];
+  for (const e of host.query(document, "p,span,output,[role=status]", true)) {
+    if (e.firstElementChild || !visibleStep(e)) continue;
+    const text = squash(e.innerText), m = /^(0|[1-9]\d{0,7}) (.+)$/.exec(text);
+    if (m && m[2] === suffix) matches.push(+m[1]);
+  }
+  if (matches.length !== 1) return null;
+  return { count: matches[0], add: markOf(add[0]), finish: markOf(finish[0]) };
+};
+const checkCounter = (p, index) => {
+  if (!Object.hasOwn(p, "counter")) return;
+  const now = readCounter(p.at, p.counter);
+  if (!now || !Number.isSafeInteger(p.counter.to) || !Number.isSafeInteger(p.counter.from) ||
+      p.counter.from < 0 || p.steps.length !== p.counter.to - p.counter.from + 1 ||
+      now.count !== p.counter.from + index || p.steps.some((s, i) =>
+        Object.hasOwn(s, "text") || s.target !== (i === p.steps.length - 1 ? now.finish : now.add)))
+    refuse("Counter or controls changed. Stopped before clicking.");
+};
+
 const acceptsLine = (s, match) => !match || s.toLowerCase().includes(match);
 
 // No geometry, bitmap or print requests in this path. Respect computed
@@ -9679,6 +9763,14 @@ commands["Cyclops.end"] = (p) => {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
     out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+  } else if (p.do === "read" && p.as === "counter") {
+    forget(); previous = null;
+    out.counter = !p.isLast && !told.length ? readCounter(p.at, p.counter) : null;
+    out.text = "";
+  } else if (p.do === "read" && p.as === "binding") {
+    forget(); previous = null;
+    out.binding = !p.isLast && !told.length ? bindForm(p) : null;
+    out.text = "";
   } else out.text = snapshot(p, most);
   out.marks = last; return out;
 };

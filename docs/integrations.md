@@ -78,6 +78,33 @@ Supply your own approval policy and independent result check. For a complete exa
 
 Keep the lookup function in memory within the same trust boundary. It checks the start URL, semantic observation, control marks and goal with one exact field substitution. A mismatch needs fresh review. A matching snapshot cannot establish that hidden page state is unchanged. Approve the new proposal and verify the new record independently.
 
+### Local form and counter actions
+
+Build the browser and import the SDK from the **same main checkout**. The v0.13.0 release predates the browser commands. These helpers return a proposal. The application owns permission to submit, handling errors and checking the final result.
+
+```js
+import { bindForm, bindCounter, bindInstruction } from './packaging/session.mjs'
+
+// Use a CDP session attached to the tab. Supply the trusted starting URL.
+const send = (method, params) => session.send(method, params)
+const proposal = await bindForm(send, {
+  url: 'https://shop.example/orders', field: 'Order number',
+  value: 'AB-521', button: 'Search', follow: 'Track parcel',
+})
+if (proposal && await approve(proposal)) {
+  await send('Cyclops.act', proposal)
+  await verifyParcel('AB-521')
+}
+```
+
+Use `bindCounter(send, { url, increment: 'Add ticket', suffix: 'tickets selected', to: 4, submit: 'Next' })` for a visible counter such as “1 tickets selected”. It allows one to seven increments. The browser checks progress after each click. Ambiguous controls, stale marks and unexpected counts interrupt the sequence.
+
+`bindInstruction(send, { url, goal })` recognizes a small English command grammar. For example, `Type exactly "Ready" into Comment, then click Save.` It also accepts a reference code followed by explicit field and action names, or a request to increment a labeled count. Prefer structured inputs when you have them.
+
+A `null` proposal means nothing ran. Route unsupported wording to your planner only if the job can be sent to it. Review all proposals before use. Once dispatch begins, an error can mean a partial write. Inspect the record before any retry. The browser checks observable controls and state. It cannot establish the business effect of a button.
+
+Run `CYCLOPS=./cyclops node tools/check-binding.mjs "$work"` with the [local fixtures](tasks.md#reproduce) to exercise these paths without a model.
+
 ### Direct API planning
 
 From a checkout of main, supply a Go key explicitly to the SDK. The benchmark's `--direct` flag also accepts the active account via `opencode auth export opencode-go` if the environment key is absent. That command only resolves credentials. Inference goes directly to the fixed [OpenCode Go endpoint](https://opencode.ai/docs/console/go/#endpoints).

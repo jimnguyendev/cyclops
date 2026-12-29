@@ -1,4 +1,5 @@
 // node tools/bench-llm.mjs --ours PATH --model deepseek-v4.1-flash --smoke --out DIR
+import { bindInstruction } from '../packaging/binding.mjs'
 import { goPlanner } from '../packaging/go.mjs'
 import { planTogether, semanticJob } from '../packaging/planner.mjs'
 import fs from 'node:fs'
@@ -23,6 +24,9 @@ const together = flag('--together')
 const direct = flag('--direct')
 const compact = flag('--compact')
 const variant = flag('--variant')
+const bindings = flag('--bindings')
+if (bindings && (!direct || !compact || !names.includes('cyclops')))
+  throw Error('--bindings needs Cyclops with --direct --together --compact')
 if (variant && (!together || !direct || !compact)) throw Error('--variant needs --direct --together --compact')
 const modes = option('--modes', competitive ? 'competitive' : 'brief').split(',')
 const callCap = competitive ? 3 : 7
@@ -33,7 +37,7 @@ const cases = option('--cases', '').split(',').filter(Boolean)
 const usesPlan = mode => ['steps', 'planned', 'adaptive'].includes(mode)
 const orders = +option('--orders', 0)
 if (flag('--help') || (!model && !replay)) {
-  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--direct] [--ours FILE] [--only cyclops,chrome,...] [--competitive [--together [--compact [--variant]]] | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
+  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--direct] [--ours FILE] [--only cyclops,chrome,...] [--competitive [--together [--compact [--variant] [--bindings]]] | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
   process.exit(flag('--help') ? 0 : 1)
 }
 if ((compact && !together) || (direct && replay) || (replay ? !!model : !/^[a-z0-9.-]+$/.test(model)) || !Number.isSafeInteger(limit) || limit < 1 ||
@@ -93,7 +97,7 @@ async function activeGoKey() {
   } catch {}
   throw Error('Set OPENCODE_GO_API_KEY or select an active OpenCode Go API account')
 }
-const key = direct ? await activeGoKey() : undefined
+let key
 const sessions = new WeakMap()
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclops-planner-'))
 let spent = 0
@@ -108,6 +112,7 @@ async function decide(content, mode, row) {
 }
 async function ask(prompt, conversation) {
   if (direct) {
+    key ??= await activeGoKey()
     if (!sessions.has(conversation)) sessions.set(conversation, goPlanner({key,model}))
     return sessions.get(conversation)(prompt)
   }
@@ -179,7 +184,11 @@ async function* attempt(browser, [page, goal, expected, filter], mode, row) {
     if (stale) row.retries++
     previous = JSON.stringify(state)
     let observation, refs, clipped
-    if (native) {
+    const bound = bindings && native && !row.shared ? await bindInstruction(send,{url,goal}) : null
+    if (bound) {
+      observation = ''
+      refs = []
+    } else if (native) {
       const query = mode === 'adaptive' && !row.more
         ? { do: 'read', as: 'semantic', maxTokens: 512 }
         : { do: 'read', brief: !row.calls }
@@ -201,7 +210,8 @@ async function* attempt(browser, [page, goal, expected, filter], mode, row) {
         url, goal, observation, controls: refs.map((target,i) => ({target, kind: view.fields[i] ? 'field' : 'click'})),
       }
       // Pause before any writes. A joint response can only use the marks in this job.
-      const proposal = yield job
+      const proposal = yield {job,bound}
+      if (bound) row.binding = bound.counter ? 'counter' : 'form'
       row.shared = { observation, steps: proposal?.steps ?? null }
       if (proposal) {
         const last = proposal.steps.at(-1)
@@ -275,28 +285,31 @@ async function group(name, log) {
       active.push(entry)
       const ready = await driver.next()
       if (ready.done) throw Error('No initial observation')
-      entry.job = ready.value
+      Object.assign(entry,ready.value)
     }
-    const batch = { name, pages: tasks.map(task => task[0]) }
+    const pending = active.filter(a => !a.bound)
+    const batch = { name, pages: pending.map(a => a.row.page) }
     const began = performance.now()
-    let proposals
+    let proposals = []
     try {
-      proposals = await planTogether(active.map(a => a.job), async prompt => {
-        spent++
-        batch.usage = await ask(prompt, batch)
-        batch.modelMs = performance.now() - began
-        return batch.usage.answer
-      }, {compact})
+      if (pending.length) {
+        proposals = await planTogether(pending.map(a => a.job), async prompt => {
+          spent++
+          batch.usage = await ask(prompt, batch)
+          batch.modelMs = performance.now() - began
+          return batch.usage.answer
+        }, {compact})
+      }
     } catch (error) {
       if (!batch.usage) throw error
       // The model was billed even if its entire response was malformed.
       batch.error = 'Invalid shared response'
-      proposals = active.map(() => null)
+      proposals = pending.map(() => null)
     }
     batches.push(batch)
     for (const [i,{row,browser,driver}] of active.entries()) {
       try {
-        await driver.next(proposals[i])
+        await driver.next(active[i].bound ?? proposals.shift())
       } catch (error) {
         row.error = error.message
       }
@@ -316,7 +329,7 @@ async function group(name, log) {
   }
 }
 try {
-  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', transport: replay ? 'replay' : direct ? 'direct' : 'cli', limit, callCap, smoke, together, compact, inlineActions: compact, variant, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
+  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', transport: replay ? 'replay' : direct ? 'direct' : 'cli', limit, callCap, smoke, together, compact, inlineActions: compact, variant, bindings, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 2))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
