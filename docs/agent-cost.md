@@ -43,6 +43,40 @@ node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --competitive \
   --cases order,cart,editor --max-calls 63 --cpu 0.0000111111111 --out "$work/competitive"
 ```
 
+## What happens when both browsers share one call across jobs?
+
+**Essentially a tie.** The seven-browser test above planned each job separately. In a follow-up we gave both adapters the same option to plan three independent jobs in one request. We ran moli first, then repeated in reverse order. Each job still had a fresh browser process and the same exact result check.
+
+| Browser and planning method | Verified | Calls | USD/success, fresh input | USD/success, observed cache |
+|---|---:|---:|---:|---:|
+| moli 1.1.37, separate jobs | 3/3 | 3 | $0.002549 | $0.000504 |
+| Cyclops 0.13.0, separate jobs | 3/3 | 4 | $0.003220 | $0.000422 |
+| moli 1.1.37, grouped jobs | 6/6 | 2 | $0.000877 | $0.000313 |
+| Cyclops 0.13.0, grouped jobs | 6/6 | 2 | $0.000873 | $0.000309 |
+
+**Why moli won with separate jobs and fresh input.** On the shipment page the Cyclops plan stopped after Search. A new CLI session consumed 15,512 input and 166 output tokens just to return `CLICK e3`. The moli plan included `CLICK_LABEL Track parcel` in the first request. Both adapters supported this. The lookup cost $0.004823 on Cyclops versus $0.002422 on moli. Cyclops was slightly cheaper on checkout and note saving. Across all three jobs Cyclops used 61,975 input and 600 output tokens versus 46,453 and 1,128 on moli. The browser CPU difference was 0.04 seconds in total, under $0.000001. One extra decision explains the gap in this sample. With recorded cache hits the ranking reversed.
+
+**What changed with grouping.** Cyclops used one request per three jobs, down from four. At fresh prices that cuts the estimate by 72.9% against its own separate run. With the same grouping on moli the difference was only **0.47%** (1.32% with recorded cache reads). Both produced the same actions. Cyclops dispatched three native plans per round while the CDP adapter issued eleven action commands. That saved protocol calls but barely moved the modeled cost.
+
+**Why 30% remains out of reach in these runs.** The fresh-input target was $0.000614 per success against grouped moli. The 31,196 Cyclops input tokens alone cost $0.000780 per success. Even eliminating all output and browser CPU would miss the target at that input volume. Reusing a verified plan on another shipment avoided a new decision in an [offline integration check](../tools/check-planner.mjs). That check is excluded from the table. A comparison on repeated work must also give other browsers the option to reuse plans.
+
+This is a small development sample using DeepSeek V4.1 Flash and the rates above. The CLI reported $0 extra. Three processes stayed open while waiting for a shared plan. No RAM charge or queueing delay is included. The two rounds repeat the same three fixtures. We cannot infer a reliable browser advantage or generalize to unrelated workloads.
+
+[First round](trials/together/first/) · [Reverse order](trials/together/reverse/) · [SDK and trust boundaries](integrations.md#group-independent-jobs)
+
+Run `node tools/check-together.mjs` to reprice both rounds offline. Each browser's shared usage in `plans.jsonl` counts once, plus any separate calls in `attempts.jsonl`. Add `--require-target` to fail unless both browsers finish every task and Cyclops saves at least 30% under both price assumptions. This local check is separate from the [held-out adoption criteria](strategy.md).
+
+After preparing the same fixtures as above, reproduce the two rounds with up to four remote calls in total.
+
+```sh
+for pair in moli,cyclops cyclops,moli
+do
+  node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --competitive --together \
+    --model deepseek-v4.1-flash --only "$pair" --cases order,cart,editor \
+    --max-calls 2 --cpu 0.0000111111111 --out "results-$pair"
+done
+```
+
 ## Did we save 30%?
 
 In an earlier **Cyclops-only pilot** we did, under the prices below. This is an engineering result for a change in agent behavior. It cannot establish savings for other sites, other models or competing browsers.

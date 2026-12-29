@@ -54,6 +54,30 @@ Each job gets a fresh browser process and context. After a tab closes, `await re
 
 For a **trusted, public, repeatable** start page only, specify both `repeatable: true` and `chrome: '/absolute/path/to/chrome'`. If Cyclops fails to open the page or find the ready selector, the helper tries a fresh Chrome once. Even a GET can have side effects. Never opt in for sign-in links, token-bearing URLs or pages that write on load. No cookies, profile or prior actions transfer. Once your callback begins, failures propagate directly. The operator should charge both startup attempts and the entire job to its outcome. The adapter assumes trusted URLs and is separate from MCP.
 
+## Group independent jobs
+
+The [planner helpers](../packaging/planner.mjs) are available from a checkout of main with the 0.13.0 browser. The tagged 0.13.0 launcher predates these helpers. Use them only for independent jobs in **one trusted workspace**. Keep identities, tenants and secrets separate. Sharing an origin alone cannot prevent prompt injection or data disclosure. Your model callback receives all goals and page observations together.
+
+```js
+import { semanticJob, planTogether, rememberVerified } from './packaging/session.mjs'
+
+// Each entry has its own tab. Read the actual starting URL and semantic text.
+const jobs = entries.map(({ url, goal, text }) => semanticJob(url, goal, text))
+const proposals = await planTogether(jobs, ask) // ask(prompt) returns a JSON string
+const first = proposals[0]
+if (!first || !await approve(jobs[0], first)) throw Error('Needs review')
+await entries[0].send('Cyclops.act', first)
+const verified = await checkShipment(entries[0], 'AB-420')
+const lookup = rememberVerified(jobs[0], first, { verified, value: 'AB-420' })
+const nextProposal = lookup(nextJob, 'AB-421')
+```
+
+Supply your own approval policy and independent result check. For a complete example using synthetic pages and a recorded response, run `CYCLOPS=./cyclops node tools/check-planner.mjs "$work"` after [preparing the fixtures](tasks.md#reproduce).
+
+`planTogether` accepts one to eight jobs on one HTTP(S) origin. It returns proposals in job order. A declined or invalid command list yields `null` for that job. Malformed envelopes throw. The helpers never dispatch actions. Treat all proposed actions as untrusted, including exact labels for controls that may appear later. Check the current page and intended effect before each submission. Never retry a possible write automatically.
+
+Keep the lookup function in memory within the same trust boundary. It checks the start URL, semantic observation, control marks and goal with one exact field substitution. A mismatch needs fresh review. A matching snapshot cannot establish that hidden page state is unchanged. Approve the new proposal and verify the new record independently.
+
 ## Browser Use
 
 Start `cyclops serve --port 9222` on loopback, then supply that endpoint to a [Browser Use browser](https://docs.browser-use.com/customize/browser/all-parameters) in your existing project.

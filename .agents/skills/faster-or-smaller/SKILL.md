@@ -51,6 +51,9 @@ Most rounds were lost because the number that counts was looked at last. So look
   CLI session can add thousands of tokens to a short interaction. Include failed attempts
   when dividing total cost by verified completions. Record subscriptions and estimated rates
   separately from the cost reported by the CLI.
+- If batching or verified reuse helps, offer it to both adapters. Count a shared request once
+  plus all fallbacks. Compare the input-only price floor with the target before tuning CPU.
+  Use `node tools/check-together.mjs` to reprice the paired records offline.
 - Rank DOM interaction and visual output separately. A Markdown printout serves a different
   use case from a PDF with the page's CSS. Test extracted text as well as pixels.
 

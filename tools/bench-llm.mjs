@@ -1,4 +1,5 @@
 // node tools/bench-llm.mjs --ours PATH --model deepseek-v4.1-flash --smoke --out DIR
+import { planTogether, semanticJob } from '../packaging/planner.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,6 +18,7 @@ const replay = option('--replay')
 const smoke = flag('--smoke') || (!!replay && !option('--cases'))
 // A small crossover. Let every browser batch steps, with a fresh process per task.
 const competitive = flag('--competitive')
+const together = flag('--together')
 const modes = option('--modes', competitive ? 'competitive' : 'brief').split(',')
 const callCap = competitive ? 3 : 7
 const modeFor = (name, mode) => competitive ? (name === 'cyclops' ? 'adaptive' : 'planned') : mode
@@ -26,7 +28,7 @@ const cases = option('--cases', '').split(',').filter(Boolean)
 const usesPlan = mode => ['steps', 'planned', 'adaptive'].includes(mode)
 const orders = +option('--orders', 0)
 if (flag('--help') || (!model && !replay)) {
-  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--ours FILE] [--only cyclops,chrome,...] [--competitive | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
+  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--ours FILE] [--only cyclops,chrome,...] [--competitive [--together] | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
   process.exit(flag('--help') ? 0 : 1)
 }
 if ((replay ? !!model : !/^[a-z0-9.-]+$/.test(model)) || !Number.isSafeInteger(limit) || limit < 1 ||
@@ -48,6 +50,8 @@ const allTasks = smoke ? [order(0)] : orders ? Array.from({ length: orders }, (_
 ]
 const tasks = cases.length ? allTasks.filter(([page]) => cases.includes(page)) : allTasks
 if (cases.length && (smoke || orders || tasks.length !== cases.length)) throw Error('Use distinct fixture names with --cases')
+if (together && (!competitive || tasks.length < 2 || tasks.length > 5 || limit < names.length))
+  throw Error('--together needs --competitive, 2 to 5 jobs and at least one call per browser')
 const system = 'Choose ONE action on this web page. Reply only CLICK e1 or TYPE e1 some text using the correct control ID. Use TYPE only on an empty text field. Use CLICK for buttons and links. If the page is clipped and you need more, reply MORE. No quotes or explanation.'
 const sequencePrompt = 'Return a short action plan, one command per line, up to 8. TYPE e1 some text is only for a field. For a button use CLICK e2. Repeat a click on separate lines for multiple increments. A disabled button can be clicked by name once enabled. CLICK_LABEL Some name clicks a unique button or link by its exact name from the goal, even if it only appears after earlier steps. Use the actual marks and names. Include every predictable step. Stop before a decision needs new information. Only the last step may navigate. If clipped and you need more, reply MORE alone. No quotes or explanation.'
 const folder = option('--editors', path.join(process.env.CYCLOPS_DEV ?? path.join(os.homedir(), 'Library/Caches/cyclops-dev'), 'editors'))
@@ -74,19 +78,24 @@ if (replay) {
 }
 const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclops-planner-'))
 let spent = 0
+// Reserve an initial request for every remaining browser even if one needs a fallback.
+let decisionLimit = limit
 async function decide(content, mode, row) {
   spent++
   const recorded = recordings.get(row.goal)
   if (replay && row.calls > recorded.length) throw Error('Replay exhausted')
   if (replay) return { answer: recorded[row.calls-1].answer, input: 0, output: 0, read: 0, write: 0 }
+  return ask((usesPlan(mode) ? sequencePrompt : system) + '\nThis is a simulation. Do not use tools.\n' + content)
+}
+async function ask(prompt) {
   const { stdout } = await run('opencode', ['run', '--standalone', '--archived', '--format', 'json',
-    '--model', 'opencode-go/' + model, (usesPlan(mode) ? sequencePrompt : system) + '\nThis is a simulation. Do not use tools.\n' + content],
+    '--model', 'opencode-go/' + model, prompt],
     { cwd, timeout: 45000, maxBuffer: 2e6, env: { ...process.env, OPENCODE_DISABLE_AUTOUPDATE: '1' } })
   return completion(stdout)
 }
 
 // The verifier reads the whole DOM. Only the observation below is sent to the planner.
-async function attempt(browser, [page, goal, expected, filter], mode, row) {
+async function* attempt(browser, [page, goal, expected, filter], mode, row) {
   const { cdp } = browser
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
@@ -140,7 +149,8 @@ async function attempt(browser, [page, goal, expected, filter], mode, row) {
       continue
     }
     if (view.text === expected && filtered) { row.ok = true; return }
-    if (spent >= limit || row.calls >= callCap || !view.controls.length) throw Error('goal unmet: ' + view.text.slice(0, 90))
+    if (row.shared && (row.shared.steps || row.dispatches)) throw Error('Unverified after dispatch, no automatic resubmission')
+    if (spent >= decisionLimit || row.calls + Number(!!row.shared) >= callCap || !view.controls.length) throw Error('goal unmet: ' + view.text.slice(0, 90))
     const stale = previous === JSON.stringify(state) && action?.do !== 'read'
     if (stale && history.length > 1 && history.at(-1) === history.at(-2)) throw Error('repeated action without progress')
     if (stale) row.retries++
@@ -163,6 +173,28 @@ async function attempt(browser, [page, goal, expected, filter], mode, row) {
     }
     const content = 'Goal: ' + goal + '\nPrevious actions: ' + history.join(', ') +
       (stale ? ' (last action invalid or no change)' : '') + '\nPage:\n' + observation + (clipped ? '\n[clipped]' : '') + '\nNext action:'
+    if (together && !row.shared) {
+      const job = native ? semanticJob(url, goal, observation) : {
+        url, goal, observation, controls: refs.map((target,i) => ({target, kind: view.fields[i] ? 'field' : 'click'})),
+      }
+      // Pause before any writes. A joint response can only use the marks in this job.
+      const proposal = yield job
+      row.shared = { observation, steps: proposal?.steps ?? null }
+      if (proposal) {
+        const last = proposal.steps.at(-1)
+        if (native) {
+          row.dispatches++
+          await send('Cyclops.act', proposal)
+          action = { do: last.text === undefined ? 'click' : 'type', dispatched: true, label: last.label ?? '' }
+        } else {
+          for (const step of proposal.steps) pending.push({ ...step, original: step.target && view.controls[Number(step.target.slice(1))-1] })
+          action = dispatchNext(view)
+        }
+        continue
+      }
+      // A declined proposal made no changes. Ask separately, under the same cap.
+      if (spent >= decisionLimit) throw Error('Call cap reached before separate planning')
+    }
     const start = performance.now()
     row.calls++
     const result = await decide(content, mode, row)
@@ -200,29 +232,95 @@ async function attempt(browser, [page, goal, expected, filter], mode, row) {
   }
 }
 
+function newRow(name, mode, [page,goal]) {
+  return { name, mode, page, goal, replay: !!replay, dispatches: 0, ok: false, calls: 0, retries: 0, more: 0,
+    input: 0, output: 0, modelMs: 0, cpu: 0, trace: [] }
+}
 const rows = []
+const batches = []
+async function group(name, log) {
+  if (spent >= limit) throw Error('Incomplete comparison: call cap')
+  const active = []
+  const start = performance.now()
+  try {
+    for (const task of tasks) {
+      const mode = modeFor(name, 'competitive')
+      const browser = await startServer(name, [])
+      const row = newRow(name, mode, task)
+      const driver = attempt(browser, task, mode, row)
+      const entry = { row, browser, driver }
+      active.push(entry)
+      const ready = await driver.next()
+      if (ready.done) throw Error('No initial observation')
+      entry.job = ready.value
+    }
+    const batch = { name, pages: tasks.map(task => task[0]) }
+    const began = performance.now()
+    let proposals
+    try {
+      proposals = await planTogether(active.map(a => a.job), async prompt => {
+        spent++
+        batch.usage = await ask(prompt)
+        batch.modelMs = performance.now() - began
+        return batch.usage.answer
+      })
+    } catch (error) {
+      if (!batch.usage) throw error
+      // The model was billed even if its entire response was malformed.
+      batch.error = 'Invalid shared response'
+      proposals = active.map(() => null)
+    }
+    batches.push(batch)
+    for (const [i,{row,browser,driver}] of active.entries()) {
+      try {
+        await driver.next(proposals[i])
+      } catch (error) {
+        row.error = error.message
+      }
+      row.ms = performance.now() - start
+      row.cpu = (await tree(browser.child.pid)).reduce((n,p) => n + p.cpu, 0)
+      await browser.stop()
+      active[i].browser = null
+      rows.push(row)
+      fs.appendFileSync(log, JSON.stringify(row) + '\n')
+      if (row.calls !== row.trace.length) throw Error(row.error || 'Incomplete decision')
+      console.log(name, row.page, row.ok, row.error ?? '')
+    }
+    batch.ms = performance.now() - start
+    fs.appendFileSync(path.join(out, 'plans.jsonl'), JSON.stringify(batch) + '\n')
+  } finally {
+    await Promise.all(active.map(a => a.browser?.stop()))
+  }
+}
 try {
-  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', limit, callCap, smoke, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
+  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', limit, callCap, smoke, together, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 2))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const log = path.join(out, 'attempts.jsonl')
   fs.writeFileSync(log, '')
+  if (together) {
+    fs.writeFileSync(path.join(out, 'plans.jsonl'), '')
+    for (const [i,name] of names.entries()) {
+      decisionLimit = limit - (names.length - i - 1)
+      await group(name, log)
+    }
+  }
   // Alternate which mode receives the first prompt of each pair.
   function orderFor(index) {
     const shift = competitive ? Math.floor(index * names.length / tasks.length) : 0
     return names.slice(shift).concat(names.slice(0, shift))
   }
-  suite: for (const [index, task] of tasks.entries()) for (const requested of index % 2 ? [...modes].reverse() : modes) for (const name of orderFor(index)) {
+  suite: for (const [index, task] of (together ? [] : tasks).entries()) for (const requested of index % 2 ? [...modes].reverse() : modes) for (const name of orderFor(index)) {
     const mode = modeFor(name, requested)
     if (spent >= limit) break suite
-    const [page, goal] = task
-    const row = { name, mode, page, goal, replay: !!replay, dispatches: 0, ok: false, calls: 0, retries: 0, more: 0, input: 0, output: 0, modelMs: 0, cpu: 0, trace: [] }
+    const [page] = task
+    const row = newRow(name, mode, task)
     let browser
     const start = performance.now()
     try {
       browser = await startServer(name, [])
-      await attempt(browser, task, mode, row)
+      await attempt(browser, task, mode, row).next()
     } catch (error) {
       row.error = error.message
     } finally {
@@ -246,8 +344,9 @@ try {
   const summary = replay ? rows.map(r => ({ page: r.page, replay: true, ok: r.ok, decisions: r.calls, dispatches: r.dispatches })) : names.flatMap(name => modes.map(requested => {
     const mode = modeFor(name, requested)
     const attempts = rows.filter(r => r.name === name && r.mode === mode)
-    return { name, mode, ...totals(attempts, prices),
-      freshUsdPerSuccess: totals(attempts, { ...prices, cache: prices.input }).scenarioUsdPerSuccess }
+    const batch = batches.find(b => b.name === name)
+    return { name, mode, ...totals(attempts, prices, batch),
+      freshUsdPerSuccess: totals(attempts, { ...prices, cache: prices.input }, batch).scenarioUsdPerSuccess }
   }))
   fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2))
   console.table(summary)

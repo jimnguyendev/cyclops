@@ -64,7 +64,7 @@ for (const [machine, os, cpu] of MACHINES) pack(`cyclops-browser-${os}-${cpu}`, 
 pack("cyclops-browser", { description: ABOUT, keywords: ["headless", "browser", "mcp", "agent", "screenshot", "puppeteer", "playwright"], bin: { cyclops: "launch.js", "cyclops-browser": "launch.js" }, exports: "./packaging/session.mjs", files: ["launch.js", "tools", "packaging"], engines: { node: ">=18" }, optionalDependencies: Object.fromEntries(MACHINES.map(([, os, cpu]) => [`cyclops-browser-${os}-${cpu}`, version])) }, (dir) => {
   mkdirSync(join(dir, "tools/tasks"), { recursive: true });
   mkdirSync(join(dir, "packaging"), { recursive: true });
-  for (const f of ["tools/demo-steps.mjs", "tools/tasks/pages.mjs", "packaging/session.mjs"]) copyFileSync(join(here, f), join(dir, f));
+  for (const f of ["tools/demo-steps.mjs", "tools/tasks/pages.mjs", "packaging/session.mjs", "packaging/planner.mjs"]) copyFileSync(join(here, f), join(dir, f));
   copyFileSync(join(here, "packaging/launch.js"), join(dir, "launch.js")); chmodSync(join(dir, "launch.js"), 0o755); for (const f of ["README.md", "LICENSE"]) copyFileSync(join(here, f), join(dir, f));
 });
 if (!given) rmSync(from, { recursive: true });

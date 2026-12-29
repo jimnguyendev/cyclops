@@ -191,6 +191,8 @@ DeepSeek V4.1 Flash could group actions on all seven browsers. One live attempt 
 
 The model skipped Search on Chrome. That one failure and uneven cache hits account for much of the gap. With uniform input pricing, the estimate was **16.8% lower** for Cyclops than Chrome across all attempts, **8.5% lower** on the two tasks both finished and **2.4% lower** than Chrome headless shell across all three. Among browsers with 3/3, moli cost least at uniform input prices. Cyclops cost least with observed cache discounts.
 
+**Can you plan several jobs together?** In a [separate two-round test](docs/agent-cost.md#what-happens-when-both-browsers-share-one-call-across-jobs), both adapters planned three jobs per call. Both verified 6/6. At fresh input prices Cyclops averaged $0.000873 per success and moli $0.000877, effectively tied.
+
 We have **not established [30% savings](docs/strategy.md)**. These are individual observations of browser and agent combinations. [Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect all 21 attempts and the pricing assumptions](docs/agent-cost.md) · [Earlier experiment with two Cyclops modes](docs/agent-cost.md#did-we-save-30)
 
 ### Which browser finished the job first?

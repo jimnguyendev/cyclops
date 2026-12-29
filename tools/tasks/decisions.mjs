@@ -8,21 +8,28 @@ export function parse(answer, refs, clipped) {
   return { do: match[1].toLowerCase(), target, text: match[3] }
 }
 
-export function totals(rows, prices) {
+export function totals(rows, prices, batch) {
   const sum = key => rows.reduce((n, row) => n + row[key], 0)
   const steps = rows.flatMap(row => row.trace)
+  const batches = Array.isArray(batch) ? batch : batch ? [batch] : []
+  steps.push(...batches.map(b => b.usage))
+  const shared = key => batches.reduce((n, b) => n + b.usage[key], 0)
+  const input = sum('input') + shared('input')
+  const output = sum('output') + shared('output')
   const read = steps.reduce((n, step) => n + step.read, 0)
   const write = steps.reduce((n, step) => n + step.write, 0)
   const ok = rows.filter(row => row.ok).length
   const per = n => ok ? n / ok : null
+  // Within a batch, elapsed times overlap. Older recordings only stored job times.
+  const elapsed = batches.length ? batches.reduce((n,b) => n + b.ms, 0) : sum('ms')
   return {
-    ok, attempts: rows.length, calls: sum('calls'), retries: sum('retries'), more: sum('more'),
-    input: sum('input'), output: sum('output'), tokensPerSuccess: per(sum('input') + sum('output')),
+    ok, attempts: rows.length, calls: sum('calls') + batches.length, retries: sum('retries'), more: sum('more'),
+    input, output, tokensPerSuccess: per(input + output),
     read, write,
     cliCostPerSuccess: steps.every(t => Number.isFinite(t.cost)) ? per(steps.reduce((n, step) => n + step.cost, 0)) : null,
-    scenarioUsdPerSuccess: per(((sum('input') - read) * prices.input + read * prices.cache +
-      sum('output') * prices.output) / 1e6 + sum('cpu') * prices.cpu),
-    msPerSuccess: per(sum('ms')),
+    scenarioUsdPerSuccess: per(((input - read) * prices.input + read * prices.cache +
+      output * prices.output) / 1e6 + sum('cpu') * prices.cpu),
+    msPerSuccess: Number.isFinite(elapsed) ? per(elapsed) : null,
   }
 }
 
