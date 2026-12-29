@@ -261,6 +261,8 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 
 ## Security
 
+[Report a vulnerability](SECURITY.md) without disclosing sensitive details in public.
+
 `fetch`, `serve` and `mcp` give up what they do not need before the first page is loaded: Seatbelt on macOS, Landlock and seccomp on Linux. Pages of different sites are kept apart as in other browsers. Three limits matter most:
 
 - All tabs share one process, so a hole in V8 reaches every tab and the profile.

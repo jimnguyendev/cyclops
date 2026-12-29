@@ -1,6 +1,6 @@
 # Security
 
-What Cyclops keeps from a page, what it does not, and what to switch on. Found a hole? [Open an issue](https://github.com/jimnguyendev/cyclops/issues/new) that says only that, without the details, and we will find a private way to talk.
+For a suspected vulnerability, follow the [security reporting policy](../SECURITY.md). Keep reproduction details private.
 
 For pages that others have written:
 

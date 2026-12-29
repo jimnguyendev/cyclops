@@ -1,5 +1,7 @@
 # Working on Cyclops
 
+For suspected vulnerabilities, follow the [security policy](SECURITY.md) before opening a public issue.
+
 The most useful thing you can send is a page that comes out wrong: [open an issue](https://github.com/jimnguyendev/cyclops/issues/new) with its address, or better, with a few lines of HTML that show the same mistake. That decides what is done next more than the [roadmap](docs/roadmap.md) does.
 
 ## Building
