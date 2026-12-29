@@ -50,13 +50,18 @@ cyclops page --html=FILE STEPS
     run the scripts of STEPS, divided by U+001E, one after the other in the page FILE
 """
 
+/// Only startup may restart the current executable. No paths, symbols or pointers cross this boundary.
+priv extern service AllocatorStartup {
+    fn restart() = "cy_restart_for_allocator"
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } { provide { cyclops.js.Engine, System, Witness } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { cyclops.js.Engine, Witness } {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
         // Before anything is started that does not come back.
         if command is "--help" | "-h" | "help" || args.len() > 1 && (args.contains("--help") || args[1] == "-h") { return say(USAGE) }
-        if command is "fetch" | "serve" | "mcp" { start_again() }
+        if command is "fetch" | "serve" | "mcp" { provide { AllocatorStartup } { AllocatorStartup.restart() } }
         // These two start the engine themselves, behind the fence.
         if !(command is "fetch" | "serve" | "mcp" | "api" | "try" | "trust") { cyclops.js.start_engine() }
         match command {
