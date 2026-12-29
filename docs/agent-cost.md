@@ -4,9 +4,24 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
-**One call planned three jobs.** The agent tracked a shipment, bought three seats in a React checkout and saved a Vietnamese note in Quill. Cyclops verified all three results in both rounds. The compact request averaged **169 input tokens and 29 output tokens**. That's an estimated **$0.015 per 1,000 verified tasks** at the recorded token and CPU rates, scaled from six completions.
+**When can an agent skip the model call?** For three recurring jobs, the Cyclops development build verified **12/12** results without sending the instructions or pages to a model. The same jobs took four model calls with our existing moli setup, one per batch. This cut estimated cost per verified task by **91.8%** in this small test.
 
-[Try the SDK](integrations.md#direct-api-planning) · [Direct API comparison, failed experiments and raw data](trials/direct/README.md)
+| Setup | Verified | Model calls | Input / output tokens, total | Estimated USD per 1,000 successes |
+|---|---:|---:|---:|---:|
+| Cyclops development build + SDK bindings | 12/12 | 0 | 0 / 0 | $0.00124 |
+| moli 1.1.37 + existing compact agent | 12/12 | 4 | 674 / 124 | $0.01517 |
+
+The agent looked up a shipment, confirmed a seat count in a local React checkout and saved a note in Quill. We checked the parcel and pickup details, the exact quantity and price, and the saved text after navigation. We ran four rounds, reversed browser order and changed the inputs halfway through.
+
+**What changed in Cyclops?** The SDK recognizes a limited set of explicit instructions. The browser checks the live field, button and typed value, or checks the count after each click before confirming. Only unmatched jobs need the model. We developed these rules on the three workflows. The comparison measures the two agent setups, including their different routing. It cannot establish a general browser advantage on unfamiliar tasks.
+
+The [new actions and SDK](https://github.com/jimnguyendev/cyclops/commit/97789cd058509722cd3c7e16a4757554de1ab7a3) are opt-in on **main**. We also [tested the released 0.13.0 binary](trials/bindings/stock.json) with the new SDK. It made one model call for the original three jobs (169 input tokens, 29 output).
+
+**Earlier measurements on 0.13.0.** With DeepSeek V4.1 Flash, the earlier three-job Cyclops request averaged **15,598 input tokens via OpenCode CLI**, **302 via the direct API** and **169 input plus 29 output via the compact API**. Both browsers finished 6/6 in the compact test at about 1.5 cents per 1,000 successes.
+
+All prices scale measured attempts to 1,000 successes. We priced model tokens and sampled browser CPU, including failed attempts. Cyclops used more CPU in the new test. The Go subscription reported $0 in extra charges.
+
+[Use the local actions](integrations.md#local-form-and-counter-actions) · [Four rounds, accounting and reproduction](trials/bindings/README.md) · [Earlier direct API data and failed experiments](trials/direct/README.md)
 
 ## Cyclops 0.13.0 vs six browsers
 
@@ -76,7 +91,7 @@ node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --competitive \
 
 **What changed with grouping.** Cyclops used one request per three jobs, down from four. At fresh prices that cuts the estimate by 72.9% against its own separate run. With the same grouping on moli the difference was only **0.47%** (1.32% with recorded cache reads). Both produced the same actions. Cyclops dispatched three native plans per round while the CDP adapter issued eleven action commands. That saved protocol calls but barely moved the modeled cost.
 
-**Why 30% remains out of reach in these runs.** The fresh-input target was $0.000614 per success against grouped moli. The 31,196 Cyclops input tokens alone cost $0.000780 per success. Even eliminating all output and browser CPU would miss the target at that input volume. Reusing a verified plan on another shipment avoided a new decision in an [offline integration check](../tools/check-planner.mjs). That check is excluded from the table. A comparison on repeated work must also give other browsers the option to reuse plans.
+**Why the earlier CLI batches missed 30%.** The fresh-input target was $0.000614 per success against grouped moli. The 31,196 Cyclops input tokens alone cost $0.000780 per success. Even eliminating all output and browser CPU would miss the target at that input volume. Reusing a verified plan on another shipment avoided a new decision in an [offline integration check](../tools/check-planner.mjs). That check is excluded from the table. A comparison on repeated work must also give other browsers the option to reuse plans.
 
 This is a small development sample using DeepSeek V4.1 Flash and the rates above. The CLI reported $0 extra. Three processes stayed open while waiting for a shared plan. No RAM charge or queueing delay is included. The two rounds repeat the same three fixtures. We cannot infer a reliable browser advantage or generalize to unrelated workloads.
 
@@ -97,7 +112,7 @@ done
 
 </details>
 
-## Did we save 30%?
+## Did the earlier Cyclops-only pilot save 30%?
 
 In an earlier **Cyclops-only pilot** we did, under the prices below. This is an engineering result for a change in agent behavior. It cannot establish savings for other sites, other models or competing browsers.
 

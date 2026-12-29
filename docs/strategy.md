@@ -14,6 +14,7 @@ Before a run, fix the workload, required outputs, oracle, model, retry cap, cach
 
 - For engineering, compare the same Cyclops build with one decision per action and with the P0 features enabled. Report uncached and observed-cache scenarios plus the CLI's reported charge. Preserve success on each paired task. A sample of local forms only tests a mechanism.
 - For a competitive claim, compare against the least expensive alternative that meets the same requirements, including a well-tuned planner capable of batching actions on other browsers. Match session lifetime, concurrency, network, cache state, data and output quality. Rotate order and repeat measurements. Include model, browser compute and memory, storage, traffic, fallback and amortized integration costs. Report uncertainty and break down results by workflow.
+- Freeze the comparison binary, adapter commit and settings before changing Cyclops. Keep the alternative’s existing features enabled. If the routing differs, describe both agent configurations. A hypothetical port belongs in a separate experiment.
 - For adoption, require at least 100 independent held-out tasks from relevant workflows, a cost reduction of at least 30% and no more than a two percentage point loss in completion rate. Require comparable output quality and no critical wrong actions. Expand the sample if the result is inconclusive. A hundred order IDs on the same form are one workflow.
 
 ## Investment priorities

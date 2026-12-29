@@ -1,4 +1,6 @@
-# Direct API measurements
+# Direct API measurements with the same planner
+
+This earlier test used Cyclops 0.13.0. See [the follow-up with local actions](../bindings/README.md) for the development build.
 
 **$0.0150 per 1,000 verified tasks on Cyclops and $0.0148 on moli.** These are scaled estimates from six successes per browser on three development fixtures. The same compact planner worked on both. We did **not** reach a 30% competitive saving.
 

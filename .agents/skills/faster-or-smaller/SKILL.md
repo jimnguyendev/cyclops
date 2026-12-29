@@ -51,11 +51,17 @@ Most rounds were lost because the number that counts was looked at last. So look
   CLI session can add thousands of tokens to a short interaction. Include failed attempts
   when dividing total cost by verified completions. Record subscriptions and estimated rates
   separately from the cost reported by the CLI.
-- If batching or verified reuse helps, offer it to both adapters. Count a shared request once
-  plus all fallbacks. Compare the input-only price floor with the target before tuning CPU.
-  Use `node tools/check-together.mjs` to reprice the paired records offline.
+- Freeze the competing binary, adapter commit, options, goals, prompts and checks before
+  changing Cyclops. Keep existing features enabled. Never implement a competing feature
+  for a product comparison. Only test a port separately if asked. Open source makes a
+  port possible. That tells us nothing about availability today.
+- Count a shared request once plus all fallbacks. Compare the input-only price floor with
+  the target before tuning CPU. Run the same SDK on the released browser as a control.
+  Label routing differences and distinguish known commands from held-out tasks. Reprice
+  saved records with `node tools/check-bindings.mjs --require-target` and document the
+  bottleneck, failed approaches, tradeoffs and remaining limits in a retrospective.
 - Separate harness overhead from the page. Compare the same prompt with `--direct` before
-  changing formats, then offer `--together --compact` to both browsers. Chat Completions
+  changing formats. For a matched planner test, use the existing shared settings. Chat Completions
   totals already include cache reads and reasoning. Check list cost against the response,
   record subscription usage separately and run `node tools/check-direct.mjs` offline.
 - Rank DOM interaction and visual output separately. A Markdown printout serves a different
