@@ -1,10 +1,34 @@
 # Benchmarks
 
-See the [0.12.0 task benchmarks](tasks.md) for multi-step agent work, screenshot and PDF quality, concurrent tabs and observation tokens. The microbenchmarks below use 0.11.0.
+Start with [cost per verified task](agent-cost.md) for the model pilot or [browser tasks](tasks.md) for concurrent orders, screenshot and PDF quality.
+
+## Cyclops 0.13.0 on 29 Dec 2026
+
+Three rounds on the macOS arm64 release, Apple M1 Max, macOS 27.3.1, Node 26.15.1. Load average ranged from 14.2 to 15.3 on ten cores. **Provisional** results for this binary only. All page checks passed. One of three single-page footprint readings was missing. All three ten-page readings were available.
+
+<!-- latest -->
+| Measurement | Median | Minimum |
+| --- | ---: | ---: |
+| Start to text | 29.3 ms | 24.5 ms |
+| 5,000 elements | 65.7 ms | 36.3 ms |
+| Large page text | 87.7 ms | 78.8 ms |
+| 2,000 rows | 94.1 ms | 73.1 ms |
+| JS computation | 52.0 ms | 40.5 ms |
+| First CDP reply | 46.2 ms | 26.9 ms |
+| Peak RSS, large page | 39.5 MB | 35.5 MB |
+| 10 open pages | 93.3 MB | 93.3 MB |
+| Install size | 50.7 MB |  |
+<!-- /latest -->
+
+The [raw data](trials/browser.json) includes individual samples and CPU time. Reproduce with `node tools/bench.mjs --ours ./cyclops --runs 3 --only cyclops --out /tmp/cyclops-light`. The release binary has SHA-256 `59844546ccfe0025282fc2fdfb5de6301cce5f1c16b1d7e4caaa9155a398ff43`.
+
+The README and home page use medians for both dates. The older figures for other browsers provide context only. To update those tables after recording a new sample, check the dates, versions and caveats, then run `node tools/publish-benchmarks.mjs`. Use `--check` to verify without writing.
+
+## Archived comparison on 28 Dec 2026 (Cyclops 0.11.0)
 
 Cyclops against [Blood Browser](https://github.com/context-dot-dev/blood-browser), [Lightpanda](https://github.com/lightpanda-io/browser), [obscura](https://github.com/h4ckf0r0day/obscura), [moli](https://github.com/lexmount/moli) and headless Chrome, both the full one and the smaller [headless shell](https://developer.chrome.com/blog/chrome-headless-shell) that Puppeteer and Playwright download.
 
-All were measured in one run on 2026-12-28, with 21 rounds. It was a desktop in use, on 10 cores with a load average between 8 and 12, so a median may have caught a busy moment. The fastest run is in parentheses, and the short tables in the README and on the site use that one, for every browser. Treat differences of a few milliseconds as noise.
+All were measured in one run on 2026-12-28, with 21 rounds. It was a desktop in use, on 10 cores with a load average between 8 and 12, so a median may have caught a busy moment. The fastest run is in parentheses. Treat differences of a few milliseconds as noise.
 
 If you work on one of these browsers and know a faster way to ask it for the same thing, please open an issue. An earlier version of this page had Blood Browser at 272 ms on the large page, because it asked for `text`, which needs a layout, while Cyclops was asked for a value. That was not a fair comparison. Now each answers in its fastest way, and the text of the large page has a row of its own.
 

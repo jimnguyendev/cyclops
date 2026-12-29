@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cyclops · Fewer model calls for recurring web tasks</title>
-<meta name="description" content="A headless browser for AI agents. Run a short plan, check the result and keep a screenshot and searchable PDF from the same tab.">
+<meta name="description" content="A headless browser for AI agents. Group predictable actions into one model call. Compare the estimated cost per verified task in a three-task pilot.">
 <meta name="theme-color" content="#0a0a0a">
 <meta property="og:title" content="Cyclops">
-<meta property="og:description" content="Run a short plan. Check the result. Keep the screenshot and searchable PDF.">
+<meta property="og:description" content="In a local pilot, agents completed the same three tasks in 4 model calls instead of 9. Explore the cost per verified task.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -164,15 +164,6 @@ footer nav { display: flex; gap: 1.6em; }
   .box { padding: 1em 1.1em; }
   .box .copy { right: 1.1em; top: 1em; }
   pre { font-size: 13px; }
-  thead { display: none; }
-  #race, #race tbody { display: block; width: 100%; }
-  tbody tr { display: grid; grid-template-columns: 1fr auto; padding: .55em 0; }
-  tbody td { padding: 0; }
-  td:first-child { grid-area: 1 / 1; }
-  td.gain { grid-area: 1 / 2; }
-  td.bar-cell { grid-area: 2 / 1 / 3 / 3; width: auto; padding: .3em 0; }
-  .ours { text-align: left; }
-  .ours::before { content: "Cyclops "; color: var(--dim); }
   #eyes { height: 260px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
@@ -188,13 +179,14 @@ footer nav { display: flex; gap: 1.6em; }
   <filter id="ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
   <filter id="ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="29"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
 </svg>
-<a class="skip" href="#demo">Skip to the content</a>
+<a class="skip" href="#cost">Skip to the content</a>
 <div class="page">
 <div class="top">
   <div class="view" role="group" aria-label="Show this page as">
     <button type="button" aria-pressed="true" data-view="human">human</button><button type="button" aria-pressed="false" data-view="agent">agent</button>
   </div>
-  <a class="try" href="#demo">demo</a>
+  <a class="try" href="#cost">cost</a>
+  <a href="#demo">demo</a>
   <a href="fewer-calls.html">blog</a>
   <a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a>
 </div>
@@ -203,24 +195,74 @@ footer nav { display: flex; gap: 1.6em; }
 <header class="hero" id="hero">
   <div class="words">
     <h1 translate="no"><svg viewBox="0 0 74 74" aria-hidden="true"><path d="M1 37C16 9 58 9 73 37 58 65 16 65 1 37Z" fill="currentColor"/><circle cx="37" cy="37" r="12.500" fill="#0a0a0a"/></svg>Cyclops</h1>
-    <p class="lead">a <a class="stamp" href="#sees">headless browser</a> for AI agents. run a short plan in one call, verify the result and keep a screenshot and searchable PDF from the same tab.</p>
-    <p class="actions"><a href="#demo">Try Cyclops ↓</a> No install needed</p>
-    <p class="young"><b>young.</b> nobody has audited it. do not use it for accounts you care about.</p>
+    <p class="lead">A <a class="stamp" href="#sees">headless browser</a> for AI agents. Plan several steps in one model call. Run them in Cyclops and verify the result.</p>
+    <div class="proof">
+      <h2>9 model calls → 4</h2>
+      <p>Our agent finished <strong>3/3 local tasks</strong> both ways. Grouping actions cut the estimated cost per verified task by <strong>54%</strong> in this pilot.</p>
+    </div>
+    <p class="actions"><a href="#cost">Compare task costs ↓</a><a href="#demo">Try the demo ↓</a></p>
+    <p class="young"><b>Unaudited.</b> Keep sensitive accounts out of Cyclops.</p>
     <div class="tabset" data-label="Set it up">
       <div class="panels">
         <div data-tab="verify two orders"><div class="box"><pre>npx -y <b>github:jimnguyendev/cyclops#v0.13.0</b> demo</pre></div></div>
         <div data-tab="macOS, Linux"><div class="box"><pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh</pre></div></div>
       </div>
     </div>
-    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="fewer-calls.html">9 model calls → 4</a></p>
+    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="fewer-calls.html">Read the pilot</a></p>
   </div>
   <div class="giant" aria-hidden="true"><canvas id="sky" hidden></canvas></div>
 </header>
 
+<section id="cost" aria-labelledby="cost-title">
+  <div class="rail">
+    <h2 id="cost-title">Cost per verified task</h2>
+    <p>We asked DeepSeek V4.1 Flash to choose one action at a time, then to plan several at once. Both used Cyclops development builds.</p>
+    <p>Estimates include tokens and CPU for all attempts, excluding exports. Each call opened a fresh CLI session. The CLI reported $0 in extra charges.</p>
+    <a href="fewer-calls.html">Read the experiment →</a>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">Check prices and traces</a>
+  </div>
+  <div>
+    <p>In our three local examples, the estimate fell from <strong>$0.003160 to $0.001455</strong> per verified task. Checkout took one call instead of four. Shipment lookup cost 0.9% more.</p>
+    <form id="mix" hidden data-skip aria-label="Compare task costs">
+      <div>
+        <strong>Change the task mix</strong>
+        <p>Each slider repeats one recorded example. Try shipments alone.</p>
+        <label>Shipments <input type="range" name="order" min="0" max="10" value="1"><span data-count="order"></span></label>
+        <label>Checkouts <input type="range" name="cart" min="0" max="10" value="1"><span data-count="cart"></span></label>
+        <label>Notes <input type="range" name="editor" min="0" max="10" value="1"><span data-count="editor"></span></label>
+        <label><input type="checkbox" name="first"> Use the first trial (checkout failed)</label>
+        <label><input type="checkbox" name="cold"> Price all input as fresh</label>
+        <button type="reset">Reset mix</button>
+      </div>
+      <div class="totals">
+        <p>One action → short plans</p>
+        <output aria-live="polite"></output>
+        <strong data-cost></strong>
+        <p>Estimated USD per verified task</p>
+        <p data-calls></p>
+        <p data-pass></p>
+        <p data-target></p>
+      </div>
+    </form>
+    <script type="module" src="trials/mix.js"></script>
+    <p class="links"><a href="#workflow">Watch an order lookup ↓</a><a href="#speed">Compare browsers ↓</a></p>
+  </div>
+</section>
+
+<section id="workflow">
+  <div class="rail">
+    <h2>Verify the next order</h2>
+    <p>Watch Cyclops reuse a plan with a new order number, check the pickup details and save a screenshot and searchable PDF from the same tab.</p>
+    <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/integrations.md">Run the workflow →</a>
+    <a href="film/parcel.pdf">Inspect the PDF ↓</a>
+  </div>
+  <video width="960" height="540" style="display:block;width:100%;height:auto;border:1px solid var(--edge)" controls playsinline preload="none" poster="film/poster.png" aria-label="Reuse a plan to look up a new order and verify parcel K73"><source src="film/cyclops.mp4" type="video/mp4"></video>
+</section>
+
 <section id="demo" aria-labelledby="demo-title" data-skip>
   <div class="demo-intro">
     <h2 id="demo-title">See what your agent gets</h2>
-    <p>Pick a page or paste your own HTML. No install.</p>
+    <p>Inspect a sample PNG and searchable PDF, or paste HTML to preview locally. No install.</p>
   </div>
   <div class="presets" role="group" aria-label="Choose a page">
     <button data-sample="weekly" aria-pressed="true"><img alt="" src="demo/weekly.png">Dashboard</button>
@@ -265,34 +307,50 @@ footer nav { display: flex; gap: 1.6em; }
   <noscript>Enable JavaScript to edit HTML and switch outputs.</noscript>
 </section>
 
-<section id="cost">
-  <div class="rail">
-    <h2>9 model calls down to 4</h2>
-    <p>Three local tasks with DeepSeek Flash. Both approaches finished all three. The shipment lookup cost slightly more.</p>
-    <a href="fewer-calls.html">Read the experiment →</a>
-    <a href="film/parcel.pdf">Inspect the PDF ↓</a>
-  </div>
-  <video width="960" height="540" style="display:block;width:100%;height:auto;border:1px solid var(--edge)" controls playsinline preload="none" poster="film/poster.png" aria-label="Reuse a plan to look up a new order and verify parcel K73"><source src="film/cyclops.mp4" type="video/mp4"></video>
-</section>
-
 <section id="speed">
   <div class="rail">
-    <h2>Small pages in 23&nbsp;ms, apps in 71</h2>
-    <p>fastest of 21 runs on an Apple M1 Max, on pages of our own, with 0.11.0 on 28 December. the Chrome is the small one, <i>chrome-headless-shell</i>. a few milliseconds are noise.</p>
-    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">how it was measured</a>
+    <h2>Which browser finished first?</h2>
+    <p>Seven rounds on an Apple M1 Max, 29 Dec 2026. Cyclops 0.12.0 and six other browsers ran the same local scripts without a model.</p>
+    <p>Median time for each batch or export. Memory covers all processes after the batch.</p>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/tasks.md">See all output checks</a>
   </div>
-  <div>
-    <table id="race">
-      <thead><tr><th><span class="unseen">What</span></th><th>Cyclops</th><th>Blood Browser</th><th>Lightpanda</th><th>obscura</th><th>moli</th><th>Chrome shell</th></tr></thead>
+  <div class="comparison">
+    <table id="race" aria-label="Local browser tasks on Cyclops 0.12.0">
+      <!-- tasks -->
+      <thead><tr><th>Task</th><th>Cyclops</th><th>Blood Browser</th><th>Lightpanda</th><th>obscura</th><th>moli</th><th>Chrome shell</th><th>Chrome</th></tr></thead>
       <tbody>
-      <tr><td>start, print a page</td><td class="ours">23 ms</td><td>7 ms</td><td>25 ms</td><td>16 ms</td><td>26 ms</td><td>205 ms</td></tr>
-      <tr><td>5,000 elements</td><td class="ours">37 ms</td><td>16 ms</td><td>40 ms</td><td>37 ms</td><td>86 ms</td><td>317 ms</td></tr>
-      <tr><td>app with 2,000 rows</td><td class="ours">71 ms</td><td>70 ms</td><td>71 ms</td><td>3,986 ms</td><td>264 ms</td><td>316 ms</td></tr>
-      <tr><td>answer over DevTools</td><td class="ours">26 ms</td><td>10 ms</td><td>22 ms</td><td>19 ms</td><td>30 ms</td><td>155 ms</td></tr>
-      <tr><td>10 large pages open</td><td class="ours">93 MB</td><td>232 MB</td><td>38 MB</td><td>120 MB</td><td>89 MB</td><td>502 MB</td></tr>
-      <tr><td>on the disk</td><td class="ours">51 MB</td><td>26 MB</td><td>93 MB</td><td>143 MB</td><td>107 MB</td><td>216 MB</td></tr>
+        <tr><td>Lookup + PNG + PDF</td><td class="ours">86.5 ms</td><td>100.1 ms</td><td>Outside scope</td><td>No searchable text</td><td>139.4 ms</td><td>249.5 ms</td><td>636.6 ms</td></tr>
+        <tr><td>10 orders</td><td class="ours">57.3 ms</td><td>114.8 ms</td><td>69.8 ms</td><td>132.9 ms</td><td>74.9 ms</td><td>370.2 ms</td><td>829.6 ms</td></tr>
+        <tr><td>25 orders</td><td class="ours">100.3 ms</td><td>158.4 ms</td><td>122.7 ms</td><td>291.1 ms</td><td>89.6 ms</td><td>654.2 ms</td><td>1178.9 ms</td></tr>
+        <tr><td>RAM for 10 orders</td><td class="ours">53.5 MB</td><td>340.8 MB</td><td>26.2 MB</td><td>55.6 MB</td><td>56.6 MB</td><td>252.1 MB</td><td>445.4 MB</td></tr>
+        <tr><td>RAM for 25 orders</td><td class="ours">117.4 MB</td><td>576.0 MB</td><td>34.6 MB</td><td>120.6 MB</td><td>123.7 MB</td><td>565.2 MB</td><td>784.4 MB</td></tr>
       </tbody>
+      <!-- /tasks -->
     </table>
+    <p class="scope">Cyclops led at 10 orders and on the full export. moli led at 25 orders. Blood Browser used less CPU for the export. The export includes a verified order lookup, a screenshot and a searchable PDF from one tab. Lightpanda renders Markdown, so we exclude it from the layout test. The obscura PDF lacked searchable text.</p>
+    <details id="micro">
+      <summary>Startup, memory and install size · Cyclops 0.13.0</summary>
+      <p>Provisional medians from three runs on a busy M1 Max, 29 Dec 2026. The other browsers ran on 28 Dec, with 21 rounds for time and seven for memory. Conditions differed.</p>
+      <div class="raw" tabindex="0" role="region" aria-label="Browser measurements">
+        <table aria-label="Browser medians from separate runs">
+          <!-- browser -->
+          <thead><tr><th>Task</th><th>Cyclops</th><th>Blood Browser</th><th>Lightpanda</th><th>obscura</th><th>moli</th><th>Chrome shell</th><th>Chrome</th></tr></thead>
+          <tbody>
+            <tr><td>Start to text</td><td class="ours">29.3 ms</td><td>16.1 ms</td><td>42.2 ms</td><td>21.2 ms</td><td>38.3 ms</td><td>238 ms</td><td>559 ms</td></tr>
+            <tr><td>5,000 elements</td><td class="ours">65.7 ms</td><td>17.8 ms</td><td>43.6 ms</td><td>41.3 ms</td><td>90.8 ms</td><td>361 ms</td><td>652 ms</td></tr>
+            <tr><td>Large page text</td><td class="ours">87.7 ms</td><td>275 ms</td><td>59.8 ms</td><td>41.8 ms</td><td>843 ms</td><td>338 ms</td><td>651 ms</td></tr>
+            <tr><td>2,000 rows</td><td class="ours">94.1 ms</td><td>74.4 ms</td><td>81.8 ms</td><td>4075 ms</td><td>283 ms</td><td>336 ms</td><td>662 ms</td></tr>
+            <tr><td>JS computation</td><td class="ours">52.0 ms</td><td>65.2 ms</td><td>49.0 ms</td><td>34.0 ms</td><td>49.3 ms</td><td>239 ms</td><td>577 ms</td></tr>
+            <tr><td>First CDP reply</td><td class="ours">46.2 ms</td><td>11.5 ms</td><td>25.0 ms</td><td>19.9 ms</td><td>34.3 ms</td><td>167 ms</td><td>455 ms</td></tr>
+            <tr><td>Peak RSS, large page</td><td class="ours">39.5 MB</td><td>28.0 MB</td><td>30.3 MB</td><td>48.2 MB</td><td>58.6 MB</td><td>117.7 MB</td><td>208.1 MB</td></tr>
+            <tr><td>10 open pages</td><td class="ours">93.3 MB</td><td>231.8 MB</td><td>37.7 MB</td><td>119.5 MB</td><td>89.1 MB</td><td>501.9 MB</td><td>664.7 MB</td></tr>
+            <tr><td>Install size</td><td class="ours">50.7 MB</td><td>25.7 MB</td><td>92.6 MB</td><td>143.4 MB</td><td>107.0 MB</td><td>216.4 MB</td><td>791.4 MB</td></tr>
+          </tbody>
+          <!-- /browser -->
+        </table>
+      </div>
+      <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/benchmarks.md">Method and raw data</a>
+    </details>
   </div>
 </section>
 
@@ -530,15 +588,25 @@ for (const box of document.querySelectorAll(".box")) {
   scale.dataset.skip = blank.dataset.skip = ""; head.cells[0].after(scale, blank);
   const drawn = rows.map((r) => { const bar = make("span", { className: "bar" }), a = make("td", { className: "bar-cell" }, bar), b = make("td", { className: "gain" }); a.dataset.skip = b.dataset.skip = ""; r.cells[0].after(a, b); return [bar, b]; });
   const [row, pick] = tabs("Compare with", names, (n) => {
-    other.textContent = `${names[n]} (100%)`;
+    other.textContent = names[n];
+    table.setAttribute("aria-label", "Cyclops 0.12.0 compared with " + names[n]);
     for (const r of [head, ...rows]) [...r.cells].slice(4).forEach((c, i) => c.hidden = i !== n);
     drawn.forEach(([bar, gain], i) => {
-      const ours = data[i][0], theirs = data[i][n + 1], won = ours <= theirs, times = won ? theirs / ours : ours / theirs, size = rows[i].textContent.includes("MB");
-      bar.style.setProperty("--n", Math.min(1, ours / theirs));
-      gain.textContent = `${times.toFixed(times < 10 ? 2 : 1)}× ${size ? (won ? "smaller" : "larger") : won ? "faster" : "slower"}`; gain.classList.toggle("worse", !won);
+      const ours = data[i][0], theirs = data[i][n + 1];
+      bar.hidden = !Number.isFinite(theirs);
+      gain.textContent = "";
+      if (bar.hidden) return;
+      const max = Math.max(ours, theirs);
+      bar.style.setProperty("--n", ours / max);
+      bar.style.setProperty("--other", theirs / max);
+      const delta = Math.round(100 * (ours / theirs - 1));
+      const unit = rows[i].cells[3].textContent.includes("MB") ? "RAM" : "time";
+      gain.textContent = delta ? Math.abs(delta) + "% " + (delta < 0 ? "less " : "more ") + unit : "Within 1%";
+      gain.classList.toggle("worse", delta >= 0);
     });
   });
-  table.before(row); pick(names.length - 1);
+  table.classList.add("interactive");
+  table.before(row); pick(0);
 }
 // The layers, each as long as its code.
 {
@@ -654,6 +722,7 @@ const blocks = (e) => {
   if (e.classList.contains("links")) return ["- " + [...e.children].map((a) => `[${squash(a.textContent)}](${a.href})`).join("\n- ")];
   switch (e.localName) {
     case "h1": return ["# " + squash(e.textContent)];
+    case "summary": return ["### " + squash(e.textContent)];
     case "h2": return ["## " + squash(e.textContent)];
     case "p": return [squash(e.textContent)];
     case "a": return [`[${squash(e.textContent)}](${e.href})`];
@@ -678,7 +747,7 @@ const show = (view) => {
   scrollTo({ top: places[view], behavior: "instant" });
 };
 for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => show(b.dataset.view));
-for (const link of document.querySelectorAll('[href="#demo"]')) link.addEventListener("click", () => show("human"));
+for (const link of document.querySelectorAll('.top a[href^="#"]')) link.addEventListener("click", () => show("human"));
 </script>
 </body>
 </html>
