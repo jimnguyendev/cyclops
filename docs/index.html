@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cyclops: a headless browser written in Blood</title>
-<meta name="description" content="A small headless browser for agents. HTML, CSS, layout, painting and the network written from scratch in Blood, with V8 for the scripts. One file, no Chromium.">
+<title>Cyclops · Fewer model calls for recurring web tasks</title>
+<meta name="description" content="A headless browser for AI agents. Run a short plan, check the result and keep a screenshot and searchable PDF from the same tab.">
 <meta name="theme-color" content="#0a0a0a">
 <meta property="og:title" content="Cyclops">
-<meta property="og:description" content="A headless browser for agents, written in Blood. One file, no Chromium.">
+<meta property="og:description" content="Run a short plan. Check the result. Keep the screenshot and searchable PDF.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -151,6 +151,7 @@ footer nav { display: flex; gap: 1.6em; }
 @media (max-width: 860px) {
   section { grid-template-columns: minmax(0, 1fr); }
   .rail p { max-width: 60ch; }
+  .page { overflow-x: clip; }
   .hero { display: flex; flex-direction: column; min-height: 0; padding: 0 0 var(--band); }
   h1 { font-size: clamp(64px, 19.5vw, 116px); }
   .giant { position: relative; right: auto; width: 420px; height: 400px; order: -1; margin: 0 0 -8px 50%; transform: translateX(-50%); }
@@ -164,6 +165,7 @@ footer nav { display: flex; gap: 1.6em; }
   .box .copy { right: 1.1em; top: 1em; }
   pre { font-size: 13px; }
   thead { display: none; }
+  #race, #race tbody { display: block; width: 100%; }
   tbody tr { display: grid; grid-template-columns: 1fr auto; padding: .55em 0; }
   tbody td { padding: 0; }
   td:first-child { grid-area: 1 / 1; }
@@ -193,7 +195,7 @@ footer nav { display: flex; gap: 1.6em; }
     <button type="button" aria-pressed="true" data-view="human">human</button><button type="button" aria-pressed="false" data-view="agent">agent</button>
   </div>
   <a class="try" href="#demo">demo</a>
-  <a href="blog.html">story</a>
+  <a href="fewer-calls.html">blog</a>
   <a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a>
 </div>
 
@@ -201,16 +203,16 @@ footer nav { display: flex; gap: 1.6em; }
 <header class="hero" id="hero">
   <div class="words">
     <h1 translate="no"><svg viewBox="0 0 74 74" aria-hidden="true"><path d="M1 37C16 9 58 9 73 37 58 65 16 65 1 37Z" fill="currentColor"/><circle cx="37" cy="37" r="12.500" fill="#0a0a0a"/></svg>Cyclops</h1>
-    <p class="lead">a <a class="stamp" href="#sees">headless browser</a> for agents, in one file. it prints a small page in <a class="stamp" href="#speed">23 ms</a> with <a class="stamp" href="#inside">no Chromium</a> inside. Puppeteer and Playwright <a class="stamp" href="#run">drive it</a> as they drive Chrome.</p>
+    <p class="lead">a <a class="stamp" href="#sees">headless browser</a> for AI agents. run a short plan in one call, verify the result and keep a screenshot and searchable PDF from the same tab.</p>
     <p class="actions"><a href="#demo">Try Cyclops ↓</a> No install needed</p>
     <p class="young"><b>young.</b> nobody has audited it. do not use it for accounts you care about.</p>
     <div class="tabset" data-label="Set it up">
       <div class="panels">
-        <div data-tab="agent"><div class="box"><pre>Set up Cyclops from <b>https://github.com/jimnguyendev/cyclops</b> and read its README.</pre></div></div>
+        <div data-tab="verify two orders"><div class="box"><pre>npx -y <b>github:jimnguyendev/cyclops#v0.13.0</b> demo</pre></div></div>
         <div data-tab="macOS, Linux"><div class="box"><pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh</pre></div></div>
       </div>
     </div>
-    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="blog.html">The story</a></p>
+    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="fewer-calls.html">9 model calls → 4</a></p>
   </div>
   <div class="giant" aria-hidden="true"><canvas id="sky" hidden></canvas></div>
 </header>
@@ -261,6 +263,16 @@ footer nav { display: flex; gap: 1.6em; }
     <button id="copy-command" aria-live="polite">Copy command</button>
   </div>
   <noscript>Enable JavaScript to edit HTML and switch outputs.</noscript>
+</section>
+
+<section id="cost">
+  <div class="rail">
+    <h2>9 model calls down to 4</h2>
+    <p>Three local tasks with DeepSeek Flash. Both approaches finished all three. The shipment lookup cost slightly more.</p>
+    <a href="fewer-calls.html">Read the experiment →</a>
+    <a href="film/parcel.pdf">Inspect the PDF ↓</a>
+  </div>
+  <video width="960" height="540" style="display:block;width:100%;height:auto;border:1px solid var(--edge)" controls playsinline preload="none" poster="film/poster.png" aria-label="Reuse a plan to look up a new order and verify parcel K73"><source src="film/cyclops.mp4" type="video/mp4"></video>
 </section>
 
 <section id="speed">
@@ -349,10 +361,14 @@ $ cyclops fetch <b>https://example.com</b> --pdf page.pdf</pre></div>
 <section id="run">
   <div class="rail">
     <h2>Point your agent at it</h2>
-    <p><code>cyclops serve</code> opens a DevTools port. clients that know Chrome know what to do with it.</p>
+    <p>use <code>cyclops mcp</code> for short plans, or connect your existing client to <code>cyclops serve</code>.</p>
+    <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/integrations.md">Setup and recovery →</a>
   </div>
   <div class="tabset" data-label="Ways to drive it">
     <div class="panels">
+      <div data-tab="MCP"><pre><i># after installing Cyclops, choose your client</i>
+codex mcp add cyclops -- cyclops mcp
+claude mcp add cyclops -- cyclops mcp</pre></div>
       <div data-tab="Puppeteer"><pre><i>// first: cyclops serve --port 9222</i>
 <b>import</b> puppeteer <b>from</b> <s>"puppeteer-core"</s>;
 

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My agent tried to type into a button · Cyclops</title>
+<meta name="description" content="A bug in a three-seat checkout changed what I measure in a headless browser. The traces behind nine model calls becoming four.">
+<meta property="og:image" content="https://jimnguyendev.github.io/cyclops/film/poster.png">
+<meta name="theme-color" content="#0a0a0a">
+<style>
+@font-face{font-family:Anton;src:url(fonts/anton.woff2);font-display:swap}
+@font-face{font-family:Mono;src:url(fonts/openmono-kinky-400.woff2);font-display:swap}
+*{box-sizing:border-box}
+body{margin:auto;padding:0 22px 72px;max-width:916px;background:#0a0a0a;color:#efede7;font:clamp(18px,2.4vw,21px)/1.55 system-ui,sans-serif}
+a{color:#ff5469;text-underline-offset:4px}
+nav,aside,pre,table,figcaption,.meta,footer{font:clamp(13px,2vw,16px)/1.65 Mono,monospace}
+nav,footer{display:flex;justify-content:space-between;gap:1em;padding:26px 0;border-bottom:1px solid #343230}
+nav a{text-decoration:none}
+.meta{color:#ff5469;margin:64px 0 18px}
+h1,h2{font:normal clamp(48px,9vw,100px)/1.08 Anton,sans-serif;letter-spacing:-.012em;margin:0 0 .5em}
+h2{font-size:clamp(32px,5vw,54px);margin:1.25em 0 .35em}
+p,aside,pre,table{max-width:700px}
+pre{padding:20px;overflow:auto;background:#171615;border-left:3px solid #dc1f3a}
+figure{margin:2em 0}
+video{width:100%;height:auto;display:block;border:1px solid #343230}
+aside,figcaption{color:#aeaaa6;margin-top:14px}
+table{width:100%;border-collapse:collapse}
+td,th{padding:.8em 0;border-bottom:1px solid #343230;text-align:right}
+td:first-child,th:first-child{text-align:left}
+tr:last-child td{color:#ff5469}
+footer{margin-top:60px;border-top:1px solid #343230;border-bottom:none}
+#mix{max-width:700px;border:1px solid #43403f;background:#141313;margin:2em 0;padding:clamp(15px,4vw,30px);font:16px/1.55 Mono,monospace}
+#mix label{display:flex;align-items:center;gap:12px;margin:14px 0}
+#mix input{accent-color:#ff5469;min-width:0}
+#mix input[type=range]{flex:1}
+#mix output{display:block;color:#ff5469;font:clamp(26px,5vw,42px)/1.2 Anton,sans-serif;margin:16px 0}
+#mix button{background:none;color:#efede7;border:1px solid #777;padding:8px 16px;font:inherit;cursor:pointer}
+#mix aside{margin:0 0 14px}
+</style>
+</head>
+<body>
+<nav><a href="./">◉ Cyclops</a><a href="https://github.com/jimnguyendev/cyclops">GitHub ↗</a></nav>
+<main>
+<div class="meta">29 DEC 2026 &nbsp; / &nbsp; FIELD NOTES &nbsp; / &nbsp; 0.13</div>
+<h1>My agent tried to type into a button.</h1>
+<p>I asked it to buy three seats. Here’s what the browser sent back.</p>
+<pre>Team plan
+0 seats selected
+[Add seat]{e1} [Confirm](off)</pre>
+<p>The model replied <code>TYPE e1 3</code>. I went back to the trace and read it again. Where had I told it that “Add seat” was a button?</p>
+<p>I’d spent days shaving milliseconds off page loads. Here I’d lost the entire checkout trying to save a few characters.</p>
+<h2>The cost of a finished job</h2>
+<p>When you run an agent, every trip back to the model can cost another prompt, another wait and another chance to get the next step wrong. If a checkout fails, you still pay for the attempt. So I started adding up the cost of every attempt and dividing by the number of jobs I could verify.</p>
+<p>My first target for Cyclops is to cut that figure by 30% on recurring web tasks. The browser needs to tell the agent what it can do, carry out the steps it already knows, then show enough of the result to check the work.</p>
+<figure>
+<video controls playsinline preload="none" width="960" height="540" poster="film/poster.png" aria-label="A short plan looks up two orders and returns the second collection slip"><source src="film/cyclops.mp4" type="video/mp4"></video>
+<figcaption>One plan, two order numbers. Inspect the actual <a href="film/parcel.png">screenshot</a> or search the <a href="film/parcel.pdf">PDF</a> for K73.</figcaption>
+</figure>
+<h2>What changed</h2>
+<p>I put the control roles back in the short view. Cyclops checks the target before it types. An agent can now send a plan of up to eight steps in one MCP call. Each step waits for the page to settle. A button replaced by React can be found again by its exact name. If two match, the browser stops.</p>
+<p>For a recurring lookup, the first successful run can save the plan in the tab. Open the same form again and supply a new order number and expected result. For the example above, the second call looks like this.</p>
+<pre>{
+  "page": "p1",
+  "workflow": "pickup",
+  "values": { "order": "AB-420" },
+  "expect": "Parcel K73",
+  "evidence": true
+}</pre>
+<p>The screenshot and PDF come from the same tab. The demo checks the order number, dock and day too. A substring alone is a weak receipt.</p>
+<h2>Nine model calls became four</h2>
+<p>I gave DeepSeek V4.1 Flash three local jobs through OpenCode Go. First I asked for one action at a time. Then I let it plan ahead. The first attempt at batching finished two jobs and saved an estimated 22% per success. The checkout failed.</p>
+<p>After the fix I reran the planner against the same pages. Here’s the comparison with the original baseline. Both finished all three.</p>
+<table>
+<thead><tr><th>Job</th><th>Model calls</th><th>Est. cost in USD</th></tr></thead>
+<tbody>
+<tr><td>Shipment</td><td>3 → 2</td><td>.00286 → .00289</td></tr>
+<tr><td>React cart</td><td>4 → 1</td><td>.00441 → .00078</td></tr>
+<tr><td>Quill note</td><td>2 → 1</td><td>.00221 → .00070</td></tr>
+<tr><td>Per success</td><td>3 → 1.33</td><td>.00316 → .00146</td></tr>
+</tbody>
+</table>
+<p>That’s about 54% lower on this sample. Look at the shipment row, though. Even with one fewer call it cost a little more. Cache hits and output tokens matter.</p>
+<aside>The CLI reported $0 in incremental charges. I modeled token prices and browser CPU. Each decision started a new CLI session. That gives batching a big advantage. A persistent agent may save much less. This pilot used development builds, excluded exports and reused the same tasks while tuning. <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">See prices, failed attempts and the replay commands.</a></aside>
+<form id="mix" hidden aria-label="Reweight the local pilot">
+<strong>Change the mix</strong>
+<aside>Each slider repeats one recorded attempt. Try shipments alone. These are estimates from the same three examples.</aside>
+<label>Shipment <input type="range" name="order" min="0" max="10" value="1"><span data-count="order"></span></label>
+<label>Cart <input type="range" name="cart" min="0" max="10" value="1"><span data-count="cart"></span></label>
+<label>Note <input type="range" name="editor" min="0" max="10" value="1"><span data-count="editor"></span></label>
+<label><input type="checkbox" name="first"> Use the first, failed checkout run</label>
+<label><input type="checkbox" name="cold"> Price all input as fresh</label>
+<output aria-live="polite"></output>
+<div data-cost></div>
+<aside>USD per success · <span data-pass></span><br>One action at a time → short plans</aside>
+<button type="reset">Reset mix</button>
+</form>
+<script type="module" src="trials/mix.js"></script>
+<h2>Where I’d try it first</h2>
+<p>A support tool that opens the same three forms every day, checks a shipment and attaches a receipt to the ticket. Let the model handle exceptions. Keep the routine clicks in the browser.</p>
+<p>I still need to test at least 100 independent tasks against other browsers with equally good planners. A hundred order numbers on this form would only tell me about one form.</p>
+<p>If you run a browser agent, <a href="https://github.com/jimnguyendev/cyclops/issues/new">send me one workflow that keeps getting expensive</a>. A small reproduction, usual call count and what counts as success are enough. Please leave out credentials and customer data.</p>
+</main>
+<footer><a href="./#demo">Try Cyclops</a><a href="blog.html">The original story →</a></footer>
+</body>
+</html>
