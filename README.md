@@ -186,8 +186,6 @@ Medians of seven rounds on an Apple M1 Max. The script checked the result of eve
 
 **16.8% less than Chrome** in a three-task trial with DeepSeek V4.1 Flash through the OpenCode CLI. Cyclops 0.13.0 finished 3/3 and Chrome finished 2/3. We counted the failed attempt and priced all inputs as fresh. On the two tasks both finished, Cyclops cost 8.5% less.
 
-**On main, three recurring jobs ran without a model call.** Cyclops matched explicit instructions to live controls for a shipment lookup, a seat selection and a saved note. In four rounds, Cyclops and our existing moli agent each verified 12/12 results. Estimated token and browser CPU cost per success was 91.8% lower with Cyclops on these three instruction patterns. [See the code, assumptions and 0.13.0 control](docs/agent-cost.md#direct-opencode-go-api).
-
 [Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Compare all seven browsers](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
 
 <details>

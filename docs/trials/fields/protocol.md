@@ -1,0 +1,11 @@
+# First encounter with a form
+
+Freeze the engine, SDK and these choices before inspecting the test templates. Test one question. Given a small structured record with different key names, can an agent fill a previously unseen form at 30% lower estimated cost per verified record, without losing any successes or making a wrong write?
+
+Use [FormFactory](https://github.com/formfactory-ai/formfactory/tree/b7ef0d669d77d2afd41ff4d51ab31becbdeff30b/templates) at that revision. A11, A12 and C11 were inspected during development. Take one other template per domain in order A13, B11, C12, D11, E11, F11, G11, H11. Extract up to the first five explicitly labeled text, tel, email or URL inputs per template. Rebuild just these inputs with their labels on loopback. Keep unsupported templates in the ledger without replacements. Never run external scripts, send real records or submit a form.
+
+Generate Vietnamese key names by translating the labels separately before evaluation. Shuffle the record keys independently of DOM order. Use the same synthetic strings, labels, key order and verifier on both sides. This tests cross-language field mapping on new schemas. It is neither an official FormFactory score nor a test of end-to-end websites.
+
+Use the existing moli 1.1.37 observer and compact planner at e232f83. Give it the whole single record as JSON and a request to fill without submitting. Test Cyclops with the new field schema and one model call. Also measure the old Cyclops semantic planner on the same tasks. Rotate order. Use direct OpenCode Go DeepSeek V4.1 Flash, fresh sessions, zero temperature, one request per configuration per form, no retries, no reuse and no instruction grammar. Keep all failed requests. Check every final field by position and value. Count incomplete and incorrect writes separately from abstentions.
+
+Charge $0.15 per million fresh input tokens, $0.003 cached and $0.60 output, plus $0.04 per sampled browser CPU hour. Divide total cost by exact successes. Report token counts, observed subscription charge, errors and test coverage. Only compare like-for-like supported templates. Fewer than eight independent schemas or a single domain cannot establish the broader [adoption target](../../strategy.md). Once opened, these templates are regression cases for future changes.

@@ -177,6 +177,7 @@ const stepAt = (p, index) => {
   const { steps, values } = p;
   const step = steps[index];
   try {
+    checkSchema(p, index);
     checkBinding(p, index);
     checkCounter(p, index);
     if (Object.hasOwn(step, "label") || Object.hasOwn(step, "field")) {
@@ -247,6 +248,41 @@ const hiddenBranch = (e) => {
   for (let n = e; n; n = above(n)) if (isHidden(n)) return true;
   return false;
 };
+// Return only the schema of a single set of editable text fields. Keep values,
+// markup, surrounding prose and selectors out of the model request.
+const fieldSchema = (at, completed = []) => {
+  if (!at || document.location.href !== at) return null;
+  const inputs = host.query(document, "input,textarea", true);
+  if (inputs.length > 256) return null;
+  const rows = [], names = new Set();
+  let owner;
+  for (const e of inputs) {
+    const type = isHtml(e, "textarea") ? "textarea" : e.type;
+    if (!/^(text|email|tel|url|search|textarea)$/.test(type) ||
+        isOff(e) || e.readOnly || !visibleStep(e)) continue;
+    if (/^(?:cc-|one-time-code|current-password|new-password)/i.test((attr(e, "autocomplete") ?? "").split(/\s+/).pop())) continue;
+    if (!rows.length) owner = e.form ?? null;
+    if ((e.form ?? null) !== owner || rows.length >= 32) return null;
+    const label = squash(nameOf(e)), key = label.toLowerCase();
+    if (!key || key.length > 160 || names.has(key)) return null;
+    names.add(key);
+    const target = markOf(e), prior = completed.find(s => s.target === target);
+    if (e.value !== (prior ? prior.text : "")) return null;
+    rows.push({ target, label, type });
+  }
+  return rows.length ? rows : null;
+};
+const checkSchema = (p, index) => {
+  if (!Object.hasOwn(p, "schema")) return;
+  const live = fieldSchema(p.at, p.steps.slice(0, index));
+  if (!live || !Array.isArray(p.schema) || live.length !== p.schema.length ||
+      live.some(({target, label, type}, i) => target !== p.schema[i]?.target ||
+        label !== p.schema[i]?.label || type !== p.schema[i]?.type) ||
+      new Set(p.steps.map(s => s.target)).size !== p.steps.length ||
+      p.steps.some(s => typeof s.text !== "string" || !s.text || !live.some(r => r.target === s.target)))
+    refuse("Form or values changed. Inspect before retrying.");
+};
+
 // Resolve an explicit field and action in the browser's composed tree, including
 // slotted controls. No values, page prose or scripts enter the returned binding.
 // An empty field name asks for exactly one text editor. Reject partial scans.
@@ -467,6 +503,7 @@ commands["Cyclops.end"] = (p) => {
     stepAt(p, p.step);
     return { isNext: true };
   }
+  if (p.do === "steps" && Object.hasOwn(p, "schema")) checkSchema(p, p.steps.length);
   if (p.do === "steps" && p.expect && (said.length || !squash(p.expect) || !squash(document.body?.innerText ?? "").includes(squash(p.expect)))) {
     refuse("Expected result missing or interrupted. Read the page before retrying.");
   }
@@ -478,6 +515,10 @@ commands["Cyclops.end"] = (p) => {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
     out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+  } else if (p.do === "read" && p.as === "fields") {
+    forget(); previous = null;
+    out.fields = !p.isLast && !told.length ? fieldSchema(p.at) : null;
+    out.text = "";
   } else if (p.do === "read" && p.as === "counter") {
     forget(); previous = null;
     out.counter = !p.isLast && !told.length ? readCounter(p.at, p.counter) : null;

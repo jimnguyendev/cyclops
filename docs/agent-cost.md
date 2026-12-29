@@ -4,22 +4,11 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
-**When can an agent skip the model call?** For three recurring jobs, the Cyclops development build verified **12/12** results without sending the instructions or pages to a model. The same jobs took four model calls with our existing moli setup, one per batch. This cut estimated cost per verified task by **91.8%** in this small test.
-
-| Setup | Verified | Model calls | Input / output tokens, total | Estimated USD per 1,000 successes |
-|---|---:|---:|---:|---:|
-| Cyclops development build + SDK bindings | 12/12 | 0 | 0 / 0 | $0.00124 |
-| moli 1.1.37 + existing compact agent | 12/12 | 4 | 674 / 124 | $0.01517 |
-
-The agent looked up a shipment, confirmed a seat count in a local React checkout and saved a note in Quill. We checked the parcel and pickup details, the exact quantity and price, and the saved text after navigation. We ran four rounds, reversed browser order and changed the inputs halfway through.
-
-**What changed in Cyclops?** The SDK recognizes a limited set of explicit instructions. The browser checks the live field, button and typed value, or checks the count after each click before confirming. Only unmatched jobs need the model. We developed these rules on the three workflows. The comparison measures the two agent setups, including their different routing. It cannot establish a general browser advantage on unfamiliar tasks.
-
-The [new actions and SDK](https://github.com/jimnguyendev/cyclops/commit/97789cd058509722cd3c7e16a4757554de1ab7a3) are opt-in on **main**. We also [tested the released 0.13.0 binary](trials/bindings/stock.json) with the new SDK. It made one model call for the original three jobs (169 input tokens, 29 output).
+**Can Cyclops cut costs by 30% on unfamiliar tasks?** We have yet to establish that. The [three-command prototype](trials/bindings/README.md) used rules written for the test instructions. Its 91.8% saving measures reuse of known patterns. Changing the values did not test new workflows. The [released 0.13.0 binary](trials/bindings/stock.json) still made one call for those three commands.
 
 **Earlier measurements on 0.13.0.** With DeepSeek V4.1 Flash, the earlier three-job Cyclops request averaged **15,598 input tokens via OpenCode CLI**, **302 via the direct API** and **169 input plus 29 output via the compact API**. Both browsers finished 6/6 in the compact test at about 1.5 cents per 1,000 successes.
 
-All prices scale measured attempts to 1,000 successes. We priced model tokens and sampled browser CPU, including failed attempts. Cyclops used more CPU in the new test. The Go subscription reported $0 in extra charges.
+All prices scale measured attempts to 1,000 successes. We priced model tokens and sampled browser CPU, including failed attempts. The Go subscription reported $0 in extra charges.
 
 [Use the local actions](integrations.md#local-form-and-counter-actions) · [Four rounds, accounting and reproduction](trials/bindings/README.md) · [Earlier direct API data and failed experiments](trials/direct/README.md)
 

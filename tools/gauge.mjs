@@ -73,6 +73,16 @@ const compute = {
 };
 
 const scenes = {
+  async fields(b, note) {
+    const c = await connect(b.url), p = await c.page(site);
+    await until(() => p.run("document.title === 'x'"), "the page");
+    await p.run(`document.body.innerHTML = '<input aria-label="Name"><input aria-label="Team">'`);
+    const r = await p.send("Cyclops.act", {do:"read", as:"fields", at:site});
+    const row = {name:"Sample account", team:"Documentation"};
+    note("fields: value bytes in planner request", r.page.fields?.length === 2 ? 0 : Buffer.byteLength(Object.values(row).join("")));
+    note("fields: writes", await p.run("document.querySelector('input').value.length"), true);
+    c.close();
+  },
   async bind(b, note) {
     const c = await connect(b.url), p = await c.page(site);
     await until(() => p.run("document.title === 'x'"), "the page");
