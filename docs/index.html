@@ -175,6 +175,8 @@ footer nav { display: flex; gap: 1.6em; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
 </style>
+<link rel="stylesheet" href="demo/play.css">
+<script type="module" src="demo/play.js"></script>
 <noscript><style>#tabs [data-skip] { display: none; }</style></noscript>
 </head>
 <body>
@@ -184,12 +186,13 @@ footer nav { display: flex; gap: 1.6em; }
   <filter id="ink-2" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
   <filter id="ink-3" x="-12%" y="-25%" width="124%" height="150%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency=".055 .085" numOctaves="2" seed="29"/><feDisplacementMap in="SourceGraphic" scale="3.400" xChannelSelector="R" yChannelSelector="G"/></filter>
 </svg>
-<a class="skip" href="#speed">Skip to the content</a>
+<a class="skip" href="#demo">Skip to the content</a>
 <div class="page">
 <div class="top">
   <div class="view" role="group" aria-label="Show this page as">
     <button type="button" aria-pressed="true" data-view="human">human</button><button type="button" aria-pressed="false" data-view="agent">agent</button>
   </div>
+  <a class="try" href="#demo">demo</a>
   <a href="blog.html">story</a>
   <a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a>
 </div>
@@ -199,6 +202,7 @@ footer nav { display: flex; gap: 1.6em; }
   <div class="words">
     <h1 translate="no"><svg viewBox="0 0 74 74" aria-hidden="true"><path d="M1 37C16 9 58 9 73 37 58 65 16 65 1 37Z" fill="currentColor"/><circle cx="37" cy="37" r="12.500" fill="#0a0a0a"/></svg>Cyclops</h1>
     <p class="lead">a <a class="stamp" href="#sees">headless browser</a> for agents, in one file. it prints a small page in <a class="stamp" href="#speed">23 ms</a> with <a class="stamp" href="#inside">no Chromium</a> inside. Puppeteer and Playwright <a class="stamp" href="#run">drive it</a> as they drive Chrome.</p>
+    <p class="actions"><a href="#demo">Try Cyclops ↓</a> No install needed</p>
     <p class="young"><b>young.</b> nobody has audited it. do not use it for accounts you care about.</p>
     <div class="tabset" data-label="Set it up">
       <div class="panels">
@@ -210,6 +214,54 @@ footer nav { display: flex; gap: 1.6em; }
   </div>
   <div class="giant" aria-hidden="true"><canvas id="sky" hidden></canvas></div>
 </header>
+
+<section id="demo" aria-labelledby="demo-title" data-skip>
+  <div class="demo-intro">
+    <h2 id="demo-title">See what your agent gets</h2>
+    <p>Pick a page or paste your own HTML. No install.</p>
+  </div>
+  <div class="presets" role="group" aria-label="Choose a page">
+    <button data-sample="weekly" aria-pressed="true"><img alt="" src="demo/weekly.png">Dashboard</button>
+    <button data-sample="boarding" aria-pressed="false"><img alt="" src="demo/boarding.png">Boarding pass</button>
+    <button data-sample="invoice" aria-pressed="false"><img alt="" src="demo/invoice.png">Invoice</button>
+    <button data-sample="custom" aria-pressed="false"><span aria-hidden="true">&lt;/&gt;</span>Your HTML</button>
+  </div>
+  <div class="workbench">
+    <div class="input-side">
+      <div class="demo-bar">
+        <button id="visual" aria-pressed="true">Screenshot</button>
+        <button id="source" aria-pressed="false">HTML</button>
+        <a id="png" download href="demo/weekly.png">PNG ↓</a>
+        <a id="pdf" download href="demo/weekly.pdf">PDF ↓</a>
+        <button id="reset" hidden>Reset</button>
+        <button id="clear-draft" hidden>Clear</button>
+      </div>
+      <div class="paper">
+        <img id="shot" src="demo/weekly.png" alt="Weekly revenue dashboard rendered by Cyclops" width="900" height="570">
+        <textarea hidden id="editor" aria-label="Page HTML" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste your HTML here…"></textarea>
+        <iframe hidden sandbox="allow-same-origin" title="Local preview of your HTML" id="preview" srcdoc="<!doctype html><meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'&quot;><style>body{margin:5%;font:16px/1.5 system-ui;color:#202520;overflow-wrap:anywhere}h1{line-height:1.1}a{color:#b32438}td,th{padding:.3em;border:1px solid #ccc}pre{white-space:pre-wrap}</style><body inert>"></iframe>
+      </div>
+    </div>
+    <div class="output-side">
+      <div class="demo-bar">
+        <button data-format="markdown" aria-pressed="true">Markdown</button>
+        <button data-format="text" aria-pressed="false">Text</button>
+        <button data-format="links" aria-pressed="false">Links</button>
+        <button id="copy-result" aria-live="polite" disabled>Copy</button>
+      </div>
+      <pre id="result" tabindex="0" aria-label="Extracted content">Loading sample…</pre>
+    </div>
+    <div class="demo-note">
+      <p id="origin">Samples rendered by Cyclops.</p>
+      <output id="sizes" aria-live="polite"></output>
+    </div>
+  </div>
+  <div class="demo-cli" hidden>
+    <code id="command"></code>
+    <button id="copy-command" aria-live="polite">Copy command</button>
+  </div>
+  <noscript>Enable JavaScript to edit HTML and switch outputs.</noscript>
+</section>
 
 <section id="speed">
   <div class="rail">
@@ -610,7 +662,7 @@ const show = (view) => {
   scrollTo({ top: places[view], behavior: "instant" });
 };
 for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click", () => show(b.dataset.view));
-document.querySelector(".skip").addEventListener("click", () => show("human"));
+for (const link of document.querySelectorAll('[href="#demo"]')) link.addEventListener("click", () => show("human"));
 </script>
 </body>
 </html>

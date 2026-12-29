@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Fieldwork / Week 52</title>
+<style>
+@page {size: 900px 570px; margin:0}
+*{box-sizing:border-box} body{margin:0;background:#faf8f2;font:16px Arial,sans-serif;color:#202520}main{width:900px;padding:34px 48px}
+header,.title,.stats,footer{display:flex;justify-content:space-between;align-items:center}
+header{border-bottom:2px solid #202520;padding-bottom:20px}
+strong{font-size:24px;letter-spacing:-1px}strong span{font-style:normal;color:#d73925}small,footer,.tag{font:13px monospace;letter-spacing:1px}
+.title{margin:28px 0 20px}h1{font-size:44px;letter-spacing:-2px;margin:0}.tag{background:#dedfd3;padding:8px 12px}
+.stats{align-items:flex-end;margin:0 0 14px}.value{font-size:32px;letter-spacing:-1px;margin-top:5px;font-weight:bold}canvas{display:block}
+footer{margin-top:18px;padding-top:17px;border-top:1px solid #908f85;color:#565b55;font-size:12px}
+</style><body><main>
+<header><strong><span>●</span> Fieldwork</strong><small>SALES REPORT &nbsp; / &nbsp; 52</small></header>
+<div class="title"><h1>Weekly revenue</h1><div class="tag">21–27 DEC 2026</div></div>
+<div class="stats"><div><small>NET SALES</small><div class="value" id="sales"></div></div><div><small>ORDERS</small><div class="value" id="orders"></div></div><div><small>BEST DAY</small><div class="value" id="best"></div></div></div>
+<canvas width="804" height="214" id="chart"></canvas>
+<footer><a href="https://example.org/sales" style="color:inherit">EXPLORE SALES</a><span>USD &nbsp; · &nbsp; WEEK 52</span></footer>
+</main><script>
+const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const totals=[3540,4850,4320,6100,5280,8150,6680], peak=totals.indexOf(Math.max(...totals));
+const dollar=n=>'$'+String(n).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+document.getElementById('sales').textContent=dollar(totals.reduce((a,b)=>a+b,0));
+document.getElementById('orders').textContent='695';
+document.getElementById('best').textContent=days[peak]+'  /  '+dollar(totals[peak]);
+const g=document.getElementById('chart').getContext('2d');
+g.font='14px Arial';g.textAlign='center';
+for(let j=0;j<=3;j++){g.fillStyle='#dad9d1';g.fillRect(0,182-j*46,804,1)}
+totals.forEach((v,i)=>{const x=i*115+57,h=v/55; g.fillStyle=i===peak?'#d73925':'#263e38';g.fillRect(x-42,182-h,84,h);g.fillText(dollar(v),x,173-h);g.fillText(days[i],x,205)});
+</script></body></html>

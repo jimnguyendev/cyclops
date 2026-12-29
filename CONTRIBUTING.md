@@ -36,6 +36,10 @@ Cyclops was written to learn how a browser works, so it is meant to be read. [do
 
 The web APIs are in `src/js/prelude/*.js`. The build makes `src/js/prelude.blood` out of them, so do not edit that one.
 
+## Landing page demo
+
+The examples in `docs/demo` are standalone HTML pages. Run `node tools/demo.mjs ./cyclops` to refresh their screenshots, PDFs, extracted output and the browser copy of `src/js/tools/extract.js`. Serve `docs` over HTTP, then run `node tools/demo.mjs --check ./cyclops http://127.0.0.1:8000/` to exercise the samples and the live editor. Adjust the port to match your server.
+
 ## Tests
 
 While working, `node tools/check.mjs changed --bin ./cyclops` runs only the tests near what you changed, in a few seconds. Before a pull request, run everything:

@@ -26,6 +26,9 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
 
 ## Quick start
 
+[Try Cyclops without installing it](https://jimnguyendev.github.io/cyclops/#demo).
+Compare screenshots and PDFs with the Markdown, text and links from three pages, or paste HTML to run the extractor in your browser.
+
 On macOS (Apple silicon) or Linux (x86-64 and arm64):
 
 ```sh
