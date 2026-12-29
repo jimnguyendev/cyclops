@@ -8,12 +8,26 @@ async function load(path) {
 }
 async function start() {
   const records = async file => (await load(file + '/attempts.jsonl')).trim().split('\n').map(line => JSON.parse(line))
-  const [original, revised, settings] = await Promise.all([records('initial'), records('revised'), load('revised/meta.json')])
+  const rival = form.elements.rival
+  const dir = rival ? 'competitive' : 'revised'
+  const [attempts, settings] = await Promise.all([records(dir), load(dir + '/meta.json')])
   const { prices, cases } = JSON.parse(settings)
-  const baseline = original.filter(row => row.mode === 'native')
-  const initial = original.filter(row => row.mode === 'adaptive')
-  for (const group of [initial, baseline, revised]) {
-    if (group.length !== cases.length || group.some((r,i) => r.page !== cases[i])) throw Error('Inconsistent inputs')
+  const groups = new Map()
+  function add(name, rows) {
+    if (rows.length !== cases.length || rows.some((r,i) => r.page !== cases[i] || r.replay || r.trace.length !== r.calls)) {
+      throw Error('Inconsistent inputs')
+    }
+    groups.set(name, rows)
+  }
+  if (rival) {
+    for (const name of ['cyclops', ...Array.from(rival.options, o => o.value)]) {
+      add(name, attempts.filter(row => row.name === name))
+    }
+  } else {
+    const original = await records('initial')
+    add('native', original.filter(row => row.mode === 'native'))
+    add('initial', original.filter(row => row.mode === 'adaptive'))
+    add('revised', attempts)
   }
   function render() {
     const weights = cases.map(name => Number(form.elements[name].value))
@@ -31,20 +45,26 @@ async function start() {
       })
       return { calls, ok, unit: ok ? amount / ok : null }
     }
-    const old = score(baseline), plan = score(form.elements.first.checked ? initial : revised)
+    const baseline = groups.get(rival ? rival.value : 'native')
+    const candidate = groups.get(rival ? 'cyclops' : form.elements.first.checked ? 'initial' : 'revised')
+    const old = score(baseline), plan = score(candidate)
     const change = old.unit && plan.unit ? (1 - plan.unit / old.unit) * 100 : null
     const money = v => v === null ? '—' : '$' + v.toFixed(6)
     form.querySelector('[data-cost]').textContent = money(old.unit) + ' → ' + money(plan.unit)
     form.querySelector('[data-pass]').textContent = old.ok + '/' + total + ' → ' + plan.ok + '/' + total + ' verified'
     const verdict = change === null ? '' : Math.abs(change).toFixed(1) + '% ' + (change < 0 ? 'higher' : 'lower')
-    const calls = form.querySelector('[data-calls]')
-    if (calls) calls.textContent = old.calls + ' → ' + plan.calls + ' model calls'
-    const target = form.querySelector('[data-target]')
-    const status = change === null ? '' : plan.ok < old.ok ? 'lost completions' :
-      change >= 30 ? 'Met 30% in this mix' : 'Below the 30% target'
-    if (target) target.textContent = status
-    result.textContent = !total ? 'Choose at least one job' : !plan.ok ? 'No verified completion' :
-      verdict + (target ? '' : ' · ' + status)
+    if (rival) {
+      const label = rival.selectedOptions[0].textContent
+      form.querySelector('[data-pair]').textContent = label + ' → Cyclops'
+      form.querySelector('[data-calls]').textContent = old.calls + ' → ' + plan.calls + ' model calls'
+      const differs = baseline.some((r,i) => weights[i] && r.ok !== candidate[i].ok)
+      form.querySelector('[data-target]').textContent = differs ? 'Different tasks passed. Failed attempts count toward cost.' : ''
+      result.textContent = !total ? 'Choose at least one job' : !old.ok ? label + ' had no success' :
+        !plan.ok ? 'Cyclops had no success' : verdict
+    } else {
+      result.textContent = !total ? 'Choose at least one job' : !plan.ok ? 'No verified completion' :
+        verdict + (plan.ok < old.ok ? ' · lost completions' : change >= 30 ? ' · Met 30% in this mix' : ' · Below the 30% target')
+    }
   }
   form.oninput = render
   form.onreset = () => requestAnimationFrame(render)

@@ -15,21 +15,25 @@ const out = path.resolve(option('--out', path.join(os.tmpdir(), 'cyclops-llm')))
 const names = option('--only', 'cyclops').split(',')
 const replay = option('--replay')
 const smoke = flag('--smoke') || (!!replay && !option('--cases'))
-const modes = option('--modes', 'brief').split(',')
+// A small crossover. Let every browser batch steps, with a fresh process per task.
+const competitive = flag('--competitive')
+const modes = option('--modes', competitive ? 'competitive' : 'brief').split(',')
+const callCap = competitive ? 3 : 7
+const modeFor = (name, mode) => competitive ? (name === 'cyclops' ? 'adaptive' : 'planned') : mode
 const limit = smoke ? 3 : replay ? 35 : Number(option('--max-calls', 0))
 const prices = { input: +option('--input', 0.15), output: +option('--output', 0.60), cache: +option('--cache', 0.003), cpu: +option('--cpu', 0) }
 const cases = option('--cases', '').split(',').filter(Boolean)
 const usesPlan = mode => ['steps', 'planned', 'adaptive'].includes(mode)
 const orders = +option('--orders', 0)
 if (flag('--help') || (!model && !replay)) {
-  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--ours FILE] [--only cyclops,chrome,...] [--modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
+  console.log('node tools/bench-llm.mjs (--replay FILE | --model GO_MODEL (--smoke | --max-calls N)) [--ours FILE] [--only cyclops,chrome,...] [--competitive | --modes full,brief,planned,native,steps,adaptive] [--cases order,cart,editor] [--out DIR] [--editors DIR] [--orders 1..100] [--require-target] [--input 0.15 --output 0.60 --cache 0.003 --cpu 0]')
   process.exit(flag('--help') ? 0 : 1)
 }
 if ((replay ? !!model : !/^[a-z0-9.-]+$/.test(model)) || !Number.isSafeInteger(limit) || limit < 1 ||
     ((smoke || replay) && (names.length !== 1 || modes.length !== 1 || orders)) || !Number.isInteger(orders) || orders < 0 || orders > 100 ||
     new Set(names).size !== names.length || new Set(modes).size !== modes.length ||
     names.some(n => !Object.hasOwn(paths, n) || !fs.existsSync(paths[n])) ||
-    modes.some(m => !['full', 'brief', 'planned', 'native', 'steps', 'adaptive'].includes(m) || ['native', 'steps', 'adaptive'].includes(m) && names.some(n => n !== 'cyclops')) ||
+    (competitive ? !!(smoke || replay || orders || flag('--modes')) : modes.some(m => !['full', 'brief', 'planned', 'native', 'steps', 'adaptive'].includes(m) || ['native', 'steps', 'adaptive'].includes(m) && names.some(n => n !== 'cyclops'))) ||
     Object.values(prices).some(n => !Number.isFinite(n) || n < 0)) throw Error('Check model ID, call limit, binaries, modes, orders and prices')
 if (flag('--require-target') && (replay || !modes.includes('native') || !modes.includes('adaptive'))) {
   throw Error('--require-target needs live native and adaptive modes')
@@ -136,7 +140,7 @@ async function attempt(browser, [page, goal, expected, filter], mode, row) {
       continue
     }
     if (view.text === expected && filtered) { row.ok = true; return }
-    if (spent >= limit || row.calls >= 7 || !view.controls.length) throw Error('goal unmet: ' + view.text.slice(0, 90))
+    if (spent >= limit || row.calls >= callCap || !view.controls.length) throw Error('goal unmet: ' + view.text.slice(0, 90))
     const stale = previous === JSON.stringify(state) && action?.do !== 'read'
     if (stale && history.length > 1 && history.at(-1) === history.at(-2)) throw Error('repeated action without progress')
     if (stale) row.retries++
@@ -198,14 +202,19 @@ async function attempt(browser, [page, goal, expected, filter], mode, row) {
 
 const rows = []
 try {
-  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', limit, smoke, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
+  const meta = { date: new Date(), cpu: os.cpus()[0].model, versions, model, provider: replay ? 'offline replay' : 'opencode-go', limit, callCap, smoke, system, sequencePrompt, modes, prices, orders, cases: tasks.map(t => t[0]) }
   fs.writeFileSync(path.join(out, 'meta.json'), JSON.stringify(meta, null, 2))
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const log = path.join(out, 'attempts.jsonl')
   fs.writeFileSync(log, '')
   // Alternate which mode receives the first prompt of each pair.
-  suite: for (const [index, task] of tasks.entries()) for (const mode of index % 2 ? [...modes].reverse() : modes) for (const name of names) {
+  function orderFor(index) {
+    const shift = competitive ? Math.floor(index * names.length / tasks.length) : 0
+    return names.slice(shift).concat(names.slice(0, shift))
+  }
+  suite: for (const [index, task] of tasks.entries()) for (const requested of index % 2 ? [...modes].reverse() : modes) for (const name of orderFor(index)) {
+    const mode = modeFor(name, requested)
     if (spent >= limit) break suite
     const [page, goal] = task
     const row = { name, mode, page, goal, replay: !!replay, dispatches: 0, ok: false, calls: 0, retries: 0, more: 0, input: 0, output: 0, modelMs: 0, cpu: 0, trace: [] }
@@ -233,7 +242,13 @@ try {
   const planned = tasks.length * modes.length * names.length
   if (rows.length < planned) console.warn('Call cap reached. Only ' + rows.length + ' of ' + planned + ' attempts ran.')
   if (replay && (rows.length !== planned || rows.some(r => !r.ok || r.calls !== recordings.get(r.goal).length))) throw Error('Replay failed or decisions left unused')
-  const summary = replay ? rows.map(r => ({ page: r.page, replay: true, ok: r.ok, decisions: r.calls, dispatches: r.dispatches })) : names.flatMap(name => modes.map(mode => ({ name, mode, ...totals(rows.filter(r => r.name === name && r.mode === mode), prices) })))
+  if (competitive && rows.length !== planned) throw Error('Incomplete browser comparison')
+  const summary = replay ? rows.map(r => ({ page: r.page, replay: true, ok: r.ok, decisions: r.calls, dispatches: r.dispatches })) : names.flatMap(name => modes.map(requested => {
+    const mode = modeFor(name, requested)
+    const attempts = rows.filter(r => r.name === name && r.mode === mode)
+    return { name, mode, ...totals(attempts, prices),
+      freshUsdPerSuccess: totals(attempts, { ...prices, cache: prices.input }).scenarioUsdPerSuccess }
+  }))
   fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify(summary, null, 2))
   console.table(summary)
   if (!replay && modes.includes('native') && modes.includes('adaptive')) {

@@ -15,7 +15,7 @@ Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**9 model calls → 4.** Our agent finished all three local tasks with either single actions or short plans. Short plans cut the estimated cost per verified task by 54% in this [Cyclops pilot](#benchmarks). Shipment lookup alone cost 0.9% more.
+**What does a finished task cost?** We ran one agent on seven browsers. Cyclops 0.13.0 finished 3/3 local tasks and Chrome finished 2/3. With all input priced fresh, the estimated costs per verified success were $0.003220 and $0.003871. [Check the failures and cache effects](#benchmarks).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
@@ -175,18 +175,23 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 
 ### How much did a verified task cost?
 
-We compared one model call per action with short plans on Cyclops development builds. DeepSeek V4.1 Flash used a fresh OpenCode Go session for each decision. Both approaches completed **3/3** local tasks.
+DeepSeek V4.1 Flash could group actions on all seven browsers. One live attempt per browser for each of three local tasks on 29 Dec 2026. Costs include failed attempts. The two estimates use the same token counts and sampled browser CPU. The CLI reported $0 in extra charges.
 
-| Task | Model calls | Estimated cost in USD |
-| --- | ---: | ---: |
-| Find a shipment | 3 → 2 | $0.002863 → $0.002887 |
-| Buy three seats | 4 → 1 | $0.004409 → $0.000781 |
-| Save a note | 2 → 1 | $0.002209 → $0.000696 |
-| **Per verified task** | **3 → 1.33** | **$0.003160 → $0.001455** |
+<!-- cost -->
+| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
+| --- | ---: | ---: | ---: | ---: |
+| Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
+| Blood Browser 0.1.12 | 2/3 | 3 | $0.003696 | $0.000874 |
+| Lightpanda 1.0.11 | 2/3 | 4 | $0.005261 | $0.001046 |
+| obscura 0.3.0 | 2/3 | 3 | $0.003751 | $0.000665 |
+| moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
+| Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
+| Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
+<!-- /cost -->
 
-We divided estimated token and browser CPU cost for all attempts by verified completions. The CLI reported $0 in extra charges. The first plan failed checkout and finished 2/3. After a fix, the estimate fell **53.96%** against the original baseline. A persistent session may save less. This small pilot leaves the [30% target across independent workflows](docs/strategy.md) and comparisons with other agents open.
+The model skipped Search on Chrome. That one failure and uneven cache hits account for much of the gap. With uniform input pricing, the estimate was **16.8% lower** for Cyclops than Chrome across all attempts, **8.5% lower** on the two tasks both finished and **2.4% lower** than Chrome headless shell across all three. Among browsers with 3/3, moli cost least at uniform input prices. Cyclops cost least with observed cache discounts.
 
-[Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect prices, failures and recordings](docs/agent-cost.md)
+We have **not established [30% savings](docs/strategy.md)**. These are individual observations of browser and agent combinations. [Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect all 21 attempts and the pricing assumptions](docs/agent-cost.md) · [Earlier experiment with two Cyclops modes](docs/agent-cost.md#did-we-save-30)
 
 ### Which browser finished the job first?
 

@@ -1,5 +1,6 @@
 // Render the same static tables for GitHub, the no-JS site and its interactive comparison.
 import assert from 'node:assert/strict'
+import { totals } from './tasks/decisions.mjs'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const read = path => readFileSync(path, 'utf8')
@@ -75,8 +76,28 @@ function update(path, blocks) {
   assert.ok(!process.argv.includes('--check'), path + ' has stale benchmark tables')
   writeFileSync(path, text)
 }
+// The planner trial is independent of the scripted browser timings.
+const trial = JSON.parse(read('docs/trials/competitive/meta.json'))
+const records = read('docs/trials/competitive/attempts.jsonl').trim().split('\n').map(line => JSON.parse(line))
+const keys = ['cyclops','bloodbrowser','lightpanda','obscura','moli','headlessshell','chrome']
+assert.deepEqual(trial.cases, ['order','cart','editor'])
+assert.equal(records.length, keys.length * trial.cases.length)
+const usd = value => value === null ? 'N/A' : '$' + value.toFixed(6)
+const costs = keys.map((key,i) => {
+  const rows = records.filter(r => r.name === key)
+  assert.deepEqual(rows.map(r => r.page), trial.cases)
+  assert.ok(rows.every(r => !r.replay && r.calls > 0 && r.calls <= trial.callCap && r.calls === r.trace.length))
+  assert.ok(rows.every(r => r.mode === (key === 'cyclops' ? 'adaptive' : 'planned')))
+  const cached = totals(rows, trial.prices)
+  const fresh = totals(rows, { ...trial.prices, cache: trial.prices.input })
+  return [names[i] + ' ' + trial.versions[key].split(' ').at(-1), cached.ok + '/' + rows.length, cached.calls,
+    usd(fresh.scenarioUsdPerSuccess), usd(cached.scenarioUsdPerSuccess)]
+})
+const cost = markdown(['Browser','Verified','Model calls','USD/success, all input fresh','USD/success, observed cache'], costs)
+update('docs/agent-cost.md', { cost })
 update('docs/benchmarks.md', { latest: markdown(['Measurement','Median','Minimum'],latest) })
 update('README.md', {
+  cost,
   tasks: markdown(['Task','Cyclops 0.12.0', ...names.slice(1)], jobs),
   browser: markdown(['Measurement', 'Cyclops ' + version, ...names.slice(1)], browser)
 })

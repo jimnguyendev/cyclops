@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cyclops · Fewer model calls for recurring web tasks</title>
-<meta name="description" content="A headless browser for AI agents. Group predictable actions into one model call. Compare the estimated cost per verified task in a three-task pilot.">
+<title>Cyclops · A headless browser for recurring agent tasks</title>
+<meta name="description" content="A headless browser for AI agents. Group predictable actions into one model call. Compare cost per verified task with Chrome and five other browsers.">
 <meta name="theme-color" content="#0a0a0a">
 <meta property="og:title" content="Cyclops">
-<meta property="og:description" content="In a local pilot, agents completed the same three tasks in 4 model calls instead of 9. Explore the cost per verified task.">
+<meta property="og:description" content="Compare seven browsers on three local agent tasks. Inspect failed attempts and see how token caching changes the cost per success.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://jimnguyendev.github.io/cyclops/card.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -197,8 +197,8 @@ footer nav { display: flex; gap: 1.6em; }
     <h1 translate="no"><svg viewBox="0 0 74 74" aria-hidden="true"><path d="M1 37C16 9 58 9 73 37 58 65 16 65 1 37Z" fill="currentColor"/><circle cx="37" cy="37" r="12.500" fill="#0a0a0a"/></svg>Cyclops</h1>
     <p class="lead">A <a class="stamp" href="#sees">headless browser</a> for AI agents. Plan several steps in one model call. Run them in Cyclops and verify the result.</p>
     <div class="proof">
-      <h2>9 model calls → 4</h2>
-      <p>Our agent finished <strong>3/3 local tasks</strong> both ways. Grouping actions cut the estimated cost per verified task by <strong>54%</strong> in this pilot.</p>
+      <h2>Cost per verified task</h2>
+      <p>We tried three local tasks in seven browsers. At uniform input prices, we estimated <strong>$0.003220</strong> per verified task on Cyclops (3/3) and <strong>$0.003871</strong> on Chrome (2/3).</p>
     </div>
     <p class="actions"><a href="#cost">Compare task costs ↓</a><a href="#demo">Try the demo ↓</a></p>
     <p class="young"><b>Unaudited.</b> Keep sensitive accounts out of Cyclops.</p>
@@ -208,35 +208,43 @@ footer nav { display: flex; gap: 1.6em; }
         <div data-tab="macOS, Linux"><div class="box"><pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh</pre></div></div>
       </div>
     </div>
-    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="fewer-calls.html">Read the pilot</a></p>
+    <p class="links"><a class="out" href="https://github.com/jimnguyendev/cyclops">GitHub</a> <a class="out" href="https://github.com/jimnguyendev/cyclops/releases">Releases</a> <a href="fewer-calls.html">Why batch actions?</a></p>
   </div>
   <div class="giant" aria-hidden="true"><canvas id="sky" hidden></canvas></div>
 </header>
 
 <section id="cost" aria-labelledby="cost-title">
   <div class="rail">
-    <h2 id="cost-title">Cost per verified task</h2>
-    <p>We asked DeepSeek V4.1 Flash to choose one action at a time, then to plan several at once. Both used Cyclops development builds.</p>
-    <p>Estimates include tokens and CPU for all attempts, excluding exports. Each call opened a fresh CLI session. The CLI reported $0 in extra charges.</p>
-    <a href="fewer-calls.html">Read the experiment →</a>
-    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">Check prices and traces</a>
+    <h2 id="cost-title">What changed the cost?</h2>
+    <p>DeepSeek V4.1 Flash could plan several actions per call on every browser. We tried each task once per browser with a fresh CLI session per call.</p>
+    <p>We divided estimated token and CPU costs for all attempts by verified successes. The CLI reported $0 in extra charges. Exports are separate.</p>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">See all 21 attempts</a>
+    <a href="fewer-calls.html">How short plans work →</a>
   </div>
   <div>
-    <p>In our three local examples, the estimate fell from <strong>$0.003160 to $0.001455</strong> per verified task. Checkout took one call instead of four. Shipment lookup cost 0.9% more.</p>
+    <p>The agent skipped Search on Chrome, so the shipment lookup failed. That one miss matters. Pricing every input token as fresh, Cyclops 0.13.0 cost an estimated <strong>16.8% less per success</strong> across all attempts and <strong>8.5% less</strong> on the two tasks both finished.</p>
     <form id="mix" hidden data-skip aria-label="Compare task costs">
       <div>
-        <strong>Change the task mix</strong>
-        <p>Each slider repeats one recorded example. Try shipments alone.</p>
+        <label>Compare with
+          <select name="rival">
+            <option value="chrome">Chrome</option>
+            <option value="headlessshell">Chrome shell</option>
+            <option value="bloodbrowser">Blood Browser</option>
+            <option value="lightpanda">Lightpanda</option>
+            <option value="moli">moli</option>
+            <option value="obscura">obscura</option>
+          </select>
+        </label>
+        <p>Each slider repeats one recorded attempt. Set shipments to zero to compare just checkout and note saving.</p>
         <label>Shipments <input type="range" name="order" min="0" max="10" value="1"><span data-count="order"></span></label>
         <label>Checkouts <input type="range" name="cart" min="0" max="10" value="1"><span data-count="cart"></span></label>
         <label>Notes <input type="range" name="editor" min="0" max="10" value="1"><span data-count="editor"></span></label>
-        <label><input type="checkbox" name="first"> Use the first trial (checkout failed)</label>
-        <label><input type="checkbox" name="cold"> Price all input as fresh</label>
+        <label><input type="checkbox" name="cold" checked> Ignore cache discounts</label>
         <button type="reset">Reset mix</button>
       </div>
-      <div class="totals">
-        <p>One action → short plans</p>
-        <output aria-live="polite"></output>
+      <div class="totals" aria-live="polite">
+        <p data-pair></p>
+        <output></output>
         <strong data-cost></strong>
         <p>Estimated USD per verified task</p>
         <p data-calls></p>
@@ -245,6 +253,7 @@ footer nav { display: flex; gap: 1.6em; }
       </div>
     </form>
     <script type="module" src="trials/mix.js"></script>
+    <p class="scope">Among browsers that finished all three, moli cost least at uniform input prices. Cyclops cost least with the cache hits we observed. Cache history varied by call.</p>
     <p class="links"><a href="#workflow">Watch an order lookup ↓</a><a href="#speed">Compare browsers ↓</a></p>
   </div>
 </section>
@@ -606,7 +615,7 @@ for (const box of document.querySelectorAll(".box")) {
     });
   });
   table.classList.add("interactive");
-  table.before(row); pick(0);
+  table.before(row); pick(names.indexOf("Chrome"));
 }
 // The layers, each as long as its code.
 {

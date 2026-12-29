@@ -2,9 +2,50 @@
 
 Cyclops 0.13 adds short reads, changes since a previous read and a single MCP call that captures a PNG and a PDF from the current document. The [browser comparison](tasks.md) runs deterministic tasks separately.
 
+## Cyclops 0.13.0 vs six browsers
+
+On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One live attempt per browser per task, with at most three decisions per attempt. We used the public 0.13.0 macOS arm64 binary. A separate verifier checked the exact parcel and pickup details, the React receipt for three seats at $105, and the Quill note after saving and navigating.
+
+<!-- cost -->
+| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
+| --- | ---: | ---: | ---: | ---: |
+| Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
+| Blood Browser 0.1.12 | 2/3 | 3 | $0.003696 | $0.000874 |
+| Lightpanda 1.0.11 | 2/3 | 4 | $0.005261 | $0.001046 |
+| obscura 0.3.0 | 2/3 | 3 | $0.003751 | $0.000665 |
+| moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
+| Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
+| Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
+<!-- /cost -->
+
+Each dollar column divides the cost of **all attempts** by verified completions. We priced 1M input tokens at $0.15, 1M output tokens including reasoning at $0.60 and one browser CPU hour at $0.04. The first estimate prices every input token as fresh. The second prices recorded cache reads at $0.003 per million. These are scenarios applied to one recording, not bills or separate runs. The CLI reported $0 in extra charges.
+
+### What changed the result?
+
+- **Chrome vs Cyclops.** The model skipped Search and tried to follow a link before it appeared on Chrome. The driver stopped the invalid plan. This is a planner failure. With uniform input prices, Cyclops cost 16.8% less per success across all attempts. With recorded cache reads that gap grew to 76.1%. Cyclops had 57,088 cache reads out of 61,975 input tokens, Chrome 28,672 out of 46,453. We could not control the provider cache.
+- **Same successful tasks.** As a sensitivity check only, the checkout and note both passed on Chrome and Cyclops. Pricing all inputs fresh, those two tasks averaged $0.002642 and $0.002418 respectively, a difference of 8.5%. The main table still charges for every failure.
+- **Same completion rate.** Cyclops, Chrome headless shell and moli finished all three. At uniform input prices, Cyclops cost 2.4% less than the shell. moli completed all three in three calls and cost least. With observed cache reads, Cyclops cost least.
+- **Other misses.** The model repeated a malformed command during the Lightpanda lookup. Blood Browser and obscura returned “Saved” without the expected note text under this driver. The three tasks test DOM interaction only. See [separate layout checks](tasks.md) for visual outputs.
+
+The same prompt allowed batching on every browser. Cyclops used its built-in semantic read and plan execution (`adaptive`). The others used a shared CDP adapter with numbered controls and short plans (`planned`). Observations and execution differ. Each task started a fresh browser, each decision a fresh CLI session with substantial fixed context. The starting browser rotated by task. These fixtures were used in development. A single sample cannot separate model randomness from browser behavior or establish a [30% competitive advantage](strategy.md).
+
+CPU samples include the live browser process tree before shutdown, with 10 ms resolution. We excluded CLI CPU, subscription fees, RAM, network, storage, integration and exports. The [calculator](https://jimnguyendev.github.io/cyclops/#cost) reweights the same records. It never makes model calls.
+
+### Reproduce the comparison
+
+[21 attempts](trials/competitive/attempts.jsonl) · [Versions, settings and prices](trials/competitive/meta.json)
+
+Verify the published tables offline from the repository root with `node tools/publish-benchmarks.mjs --check`. For a fresh run, prepare the [fixtures and browser binaries](tasks.md#reproduce) and connect OpenCode Go. This consumes up to 63 remote calls.
+
+```sh
+node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --competitive \
+  --model deepseek-v4.1-flash --only chrome,cyclops,bloodbrowser,lightpanda,headlessshell,moli,obscura \
+  --cases order,cart,editor --max-calls 63 --cpu 0.0000111111111 --out "$work/competitive"
+```
+
 ## Did we save 30%?
 
-In a **three-task local pilot** we did, under the prices below. This is an engineering result for a change in agent behavior. It cannot establish savings for other sites, other models or competing browsers.
+In an earlier **Cyclops-only pilot** we did, under the prices below. This is an engineering result for a change in agent behavior. It cannot establish savings for other sites, other models or competing browsers.
 
 | Local workflow | Calls before → after | Modeled cost before → after |
 |---|---:|---:|
@@ -44,7 +85,7 @@ On 29 December 2026 we asked DeepSeek V4.1 Flash through OpenCode Go to track or
 
 Both succeeded without retries. Input plus output dropped from 46,439 to 15,733 tokens, **66.1%**. The two prompts differ in whether they permit planning ahead. Each call started a fresh archived CLI session. The CLI reported zero incremental charge for both runs. Scenario prices follow the assumptions below. Cache hits, reasoning and provider latency vary. This comparison used a local development build before the final visibility guard. The final build passed offline replay of both traces.
 
-This is one pair of observations, with the sequence run first. It measures a change in how the agent is driven. A caller can also implement sequencing on top of other browsers. An offline replay of the same plan succeeded on Cyclops, Chrome headless shell and Lightpanda using the common adapter. That adapter sent four action commands (focus, insert text, click and click), excluding reads and verification. Cyclops handled the sequence in one `Cyclops.act` command. There was no live cross-browser model comparison. An initial common-adapter replay timed out during navigation on Cyclops. All three passed after applying the same 2.5-second loading window to new documents as to initial loads.
+This is one pair of observations, with the sequence run first. It measures a change in how the agent is driven. A caller can also implement sequencing on top of other browsers. An offline replay of the same plan succeeded on Cyclops, Chrome headless shell and Lightpanda using the common adapter. That adapter sent four action commands (focus, insert text, click and click), excluding reads and verification. Cyclops handled the sequence in one `Cyclops.act` command. That earlier trial only compared Cyclops modes. An initial common-adapter replay timed out during navigation on Cyclops. All three passed after applying the same 2.5-second loading window to new documents as to initial loads.
 
 ### Try it without an LLM
 
@@ -150,6 +191,6 @@ node tools/bench-llm.mjs --model deepseek-v4.1-flash --max-calls 490 --editors "
 
 The five goals cover tracking, reserving the cheapest desk, resolving the urgent ticket, buying three seats in React and saving Vietnamese text in Quill. Use `--orders N` for up to 100 different numbers in one workflow. These variants share a template. Independent customer workflows need separate validation.
 
-Full and brief use the same CDP adapter for all engines. Brief clips the first observation only. The model can request MORE. Native uses Cyclops.act for marked reads and actions. The `steps` mode uses the native sequence, while `planned` executes the same plan with the common CDP adapter. The driver accepts only marks that it showed to the planner and exact click labels from the goal. The verifier reads the complete local DOM separately. A retry is a new decision after invalid input or an unchanged observation. Trials stop on a verified goal, a terminal state, repeated lack of progress, seven decisions or the global call cap. Check attempts and coverage before comparing any cost. Quota and transport errors abort the comparison.
+Full and brief use the same CDP adapter for all engines. Brief clips the first observation only. The model can request MORE. Native uses Cyclops.act for marked reads and actions. The `steps` mode uses the native sequence, while `planned` executes the same plan with the common CDP adapter. The driver accepts only marks that it showed to the planner and exact click labels from the goal. The verifier reads the complete local DOM separately. A retry is a new decision after invalid input or an unchanged observation. Trials stop on a verified goal, a terminal state, repeated lack of progress, seven decisions (three in competitive mode) or the global call cap. Check attempts and coverage before comparing any cost. Quota and transport errors abort the comparison.
 
 `attempts.jsonl` records observations, actions, usage, wall time and browser process CPU samples. `summary.json` sums costs from all attempted tasks, including failures, then divides by verified successes. Zero successes yield a null price. Use `--input`, `--cache`, `--output` in USD per million and `--cpu` in USD per CPU second. Cache writes use the fresh input rate. CLI charges are reported separately. Cache warmth and CLI overhead can dominate. Repeat with rotated browser order before making comparative claims.
