@@ -1,6 +1,6 @@
 # Cyclops with the fonts it needs. Takes a published version and compares its checksum.
 #
-#   docker build -t cyclops --build-arg VERSION=v0.11.0 packaging
+#   docker build -t cyclops --build-arg VERSION=v0.12.0 packaging
 #   docker run --rm cyclops fetch https://example.com --markdown
 #   docker run --rm -i cyclops mcp
 FROM debian:bookworm-slim AS load
