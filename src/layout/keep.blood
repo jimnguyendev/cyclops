@@ -7,7 +7,7 @@
 /// So before a layout the whole tree is looked through for what is not what it was, up to the root from
 /// there. What then is laid out again forgets everything first, as if it had never been there. A few
 /// things depend on more than what is in them. They count as changed every time, and where that is not
-/// enough nothing is kept: with counters and `@container`, and when style sheets, fonts or the window change.
+/// enough nothing is kept: with counter markers and `@container`, and when style sheets, fonts or the window change.
 namespace cyclops.layout
 
 /// An element as the last layout saw it.
@@ -37,7 +37,7 @@ const LITTER: u64 = 2000
 
 /// Whether anything of the last layout may stay.
 fn Layout.may_keep(l: Layout, root: u64) -> bool {
-    l.is_sound && l.held_by == (l.styles.generation, l.styles.turns, root) && !l.styles.has_containers && !l.is_counting && !l.styles.counts_marks()
+    l.is_sound && l.held_by == (l.styles.generation, l.styles.turns, root) && !l.styles.has_containers && !l.styles.counts_marks()
         && l.spots.len() <= l.spots_then * 2 + LITTER
 }
 

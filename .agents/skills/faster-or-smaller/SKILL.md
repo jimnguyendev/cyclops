@@ -27,6 +27,19 @@ Most rounds were lost because the number that counts was looked at last. So look
   snapshot is not in the program, and the first page takes 20 ms longer.
 - No gain means the change goes, however clever it was.
 
+## When another scene slows down
+
+- Keep the raw runs. Check the spread with `node tools/gauge.mjs OLD OLD --only SCENE --rounds 5`,
+  then compare OLD and NEW on the same quiet machine. Keep builds and test suites off the timing run.
+  With an even number of runs the gauge picks the upper middle value. Overlap can hide a shift, so
+  look at the pairs even when the `WORSE` column is empty.
+- Check whether the code ran. For layout, take the difference in `LayoutCount` and `LayoutDuration`
+  from `Performance.getMetrics` around the work. Compare CPU time with elapsed time.
+- In `photos`, the second batch follows 23 seconds of chatter. Workers can put buffers in files
+  after 20 seconds. Compare the first write after sleep with a warm repeat. To isolate that cost,
+  change only the storage delay in a scratch build and keep the wait, messages and checksums.
+  Count idle memory and bytes written too.
+
 ## Before a commit or a handover
 
 1. `node tools/gauge.mjs OLD NEW` with all scenes. It takes about two minutes. Nothing may be `WORSE`.

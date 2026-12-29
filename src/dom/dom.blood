@@ -48,7 +48,8 @@ pub struct Document {
     pub nodes: Vec<Node>
     /// Goes up with every change, so that answers can be kept until then.
     pub changes: u64
-    /// Elements whose `::before` or `::after` says something else now. The layout takes them from here.
+    /// Generated boxes whose text changed. Start with the box itself, since even a `::before`
+    /// can have a cached size of its own. Layout marks its ancestors as well.
     pub reworded: Vec<u64> = []
     /// Whether a style sheet looks at `style` attributes, as in `[style*="none"]`.
     pub style_is_matched: bool
@@ -498,7 +499,7 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
     let .Some(shown) = text else {
         if node == NIL { return }
         // The node stays with its element, in case the text comes back.
-        if doc.nodes[node].kind == Kind.Element { doc.reworded.push(id) }
+        if doc.nodes[node].kind == Kind.Element { doc.reworded.push(node) }
         doc.nodes[node].kind = .Comment
         return
     }
@@ -508,11 +509,11 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
         if is_after { both.1 = node } else { both.0 = node }
         doc.ghosts.insert(id, both)
     }
-    if doc.nodes[node].kind != Kind.Element { doc.reworded.push(id) }
+    if doc.nodes[node].kind != Kind.Element { doc.reworded.push(node) }
     doc.nodes[node].kind = .Element
     let inside = doc.nodes[node].first
     if shown.is_empty() {
-        if inside != NIL { doc.reworded.push(id) }
+        if inside != NIL { doc.reworded.push(node) }
         doc.nodes[node].first = NIL
         doc.nodes[node].last = NIL
         return
@@ -525,7 +526,7 @@ pub fn Document.set_ghost(mut doc: Document, id: u64, is_after: bool, text: Opti
     }
     if doc.nodes[inside].text != shown {
         doc.nodes[inside].text = shown.clone()
-        doc.reworded.push(id)
+        doc.reworded.push(node)
     }
 }
 
