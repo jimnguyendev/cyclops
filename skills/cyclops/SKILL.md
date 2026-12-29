@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.s
 
 ## The tools
 
-With `open`, `read`, `click`, `type`, `look`, `run` and `close` at hand:
+With `open`, `read`, `click`, `type`, `steps`, `look`, `evidence`, `run` and `close` at hand:
 
 1. `open` returns the page as Markdown, headed by its name, such as `p1`. Do not call `read` right after it.
 2. `{e12}` after a link, button or field is what `click` and `type` take as `target`. Marks stay the same while the document is there. After going to another page, take new ones from the answer.
@@ -34,6 +34,14 @@ With `open`, `read`, `click`, `type`, `look`, `run` and `close` at hand:
 5. `look` costs far more than `read`. Use it for colours, layout and images, and give it a `target` if one element is enough.
 6. `run` is for what is left: `return [...document.querySelectorAll("tr")].length`.
 7. `close` pages that you are done with.
+
+Check the server schema first. When available, use `brief: true` for an initial scan of a long page. If clipped, call `read` without brief or with `target` set to a mark or CSS selector. For later checks use `read` with `delta: true` after a whole Markdown read. If both visual and printable output are required, use `evidence` on the final page before closing it. It returns the viewport PNG and an embedded PDF.
+
+For a large list start with `as: "semantic", maxTokens: 512, mainOnly: true`. Use `as: "records"` with a row selector in `target` and a literal filter in `match`. Follow the supplied offset with `from`. Treat maxTokens as a conservative body byte limit.
+
+For recurring lookups save only verified templates with `saveAs`, the exact starting URL in `at`, named inputs such as `{"field":"Order number","param":"order"}`, button labels and `expect`. Reopen that URL on the same page before running `workflow`. Pass fresh `values` and `expect` each time. Never store secrets, retry a write automatically or rely on substring checks alone for irreversible actions.
+
+When `steps` is available, group up to eight actions you already know and are authorized to take. Use `target` with a mark, add `text` to fill it, or use `label` for a unique button or link whose exact name you know. Stop before a decision needs new information or confirmation. Put navigation last. Add `evidence: true` if both files are needed. On any failure read the current state before retrying. Earlier steps can have taken effect.
 
 Without the tools, add them to the client: command `cyclops`, argument `mcp`. For Claude Code:
 

@@ -4,7 +4,7 @@
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=${WORK:-/tmp/cyclops-$(printf %s "$here" | cksum | cut -d' ' -f1)}
-export PATH="$HOME/.blood/bin:$PATH" LC_ALL=C
+export PATH="${BLOOD_BIN_DIR:-$HOME/.blood/bin}:$PATH" LC_ALL=C
 # The compiler takes every core it can get. Leave some, and let one checkout compile at a time.
 export BLOOD_JOBS="${BLOOD_JOBS:-3}"
 [ -z "$CYCLOPS_LOCKED" ] && [ -x /usr/bin/lockf ] && CYCLOPS_LOCKED=1 exec /usr/bin/lockf -k /tmp/cyclops-build.lock nice -n 10 "$0" "$@"

@@ -31,10 +31,10 @@ priv const MAX_LINE: u64 = 64_000_000
 priv enum Heard { Line(str), End }
 
 /// A tool at work. `id` is JSON.
-priv struct Call { id: str, is_modern: bool, tool: str, deed: str, until: u64, heading: str, is_full: bool }
+priv struct Call { id: str, is_modern: bool, tool: str, deed: str, until: u64, heading: str, png: str, is_full: bool, wants_evidence: bool, save_as: str, recipe: str }
 
 /// `number` is the n of pn, and also names the client that talks to the tab.
-priv struct Page { number: u64, tab: u64, calls: Vec<Call>, is_busy: bool, asked: u64 }
+priv struct Page { number: u64, tab: u64, calls: Vec<Call>, workflows: Vec<(str, str)>, is_busy: bool, asked: u64 }
 
 priv struct Desk {
     pages: Vec<Page>
@@ -151,7 +151,7 @@ priv fn Desk.answer(mut d: Desk, call: Call, text: str, is_bad: bool, picture: s
 
 priv fn me() -> str { "{\"name\":\"cyclops\",\"title\":\"Cyclops\",\"version\":\"${cyclops.VERSION}\"}" }
 
-priv fn inner(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> { try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None } }
+fn inner(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> { try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None } }
 
 /// A number or a string as it stands there; else nothing.
 priv fn id_of(root: std.json.Cursor) -> Option<str> {
@@ -269,7 +269,7 @@ priv fn Desk.call(mut d: Desk, mut kernel: cyclops.cdp.Kernel, id: str, is_moder
     if !has_tool(tool) { return d.refuse(id, BAD_PARAMS, "Unknown tool: ${tool}", "") }
     let none = std.bytes.of_str("{}")
     let args = inner(params, "arguments") ?? std.json.Cursor.new(none)
-    let call = Call { id: id.clone(), is_modern, tool: tool.clone(), deed: deed_json(tool, args), until: std.sys.Clock.now() + PATIENCE_NS, heading: "", is_full: cyclops.page.flag(args, "full") }
+    let call = Call { id: id.clone(), is_modern, tool: tool.clone(), deed: deed_json(tool, args, ""), save_as: "", recipe: "", until: std.sys.Clock.now() + PATIENCE_NS, heading: "", png: "", is_full: cyclops.page.flag(args, "full"), wants_evidence: tool == "evidence" || (tool == "steps" && cyclops.page.flag(args, "evidence")) }
     let trouble = trouble_in(tool, args)
     if !trouble.is_empty() { return d.answer(call, trouble, true) }
     let name = cyclops.page.text(args, "page")
@@ -277,9 +277,24 @@ priv fn Desk.call(mut d: Desk, mut kernel: cyclops.cdp.Kernel, id: str, is_moder
         if d.pages.len() >= MAX_PAGES { return d.answer(call, "There are ${MAX_PAGES} pages already. Close one first. ${d.names()}", true) }
         d.made += 1
         kernel.open("about:blank", d.made)
-        return d.pages.push(Page { number: d.made, tab: 0, calls: [call], is_busy: false, asked: 0 })
+        return d.pages.push(Page { number: d.made, tab: 0, calls: [call], workflows: [], is_busy: false, asked: 0 })
     }
     let .Some(i) = d.page(name) else { return d.answer(call, "There is no page \"${name}\". ${d.names()}", true) }
+    if tool == "steps" {
+        let use_name = cyclops.page.text(args, "workflow")
+        if !use_name.is_empty() {
+            let found = false
+            for item in d.pages[i].workflows {
+                if item.0 == use_name { call.deed = deed_json(tool, args, item.1); found = true }
+            }
+            if !found { return d.answer(call, "No such workflow on this page.", true) }
+        }
+        call.save_as = cyclops.page.text(args, "saveAs")
+        if !call.save_as.is_empty() {
+            call.recipe = recipe_from(args)
+            if call.recipe.len() > 4096 { return d.answer(call, "A saved plan is limited to 4096 bytes.", true) }
+        }
+    }
     if tool != "close" { return d.pages[i].calls.push(call) }
     let number = d.pages[i].number
     d.drop(mut kernel, i, "p${number} was closed.")
@@ -350,7 +365,7 @@ priv fn Desk.adopt(mut d: Desk, mut kernel: cyclops.cdp.Kernel) needs { std.sys.
             continue
         }
         d.made += 1
-        d.pages.push(Page { number: d.made, tab: t.tab, calls: [], is_busy: false, asked: 0 })
+        d.pages.push(Page { number: d.made, tab: t.tab, calls: [], workflows: [], is_busy: false, asked: 0 })
         d.newcomers.push((d.made, t.tab))
         let _ = kernel.welcome(d.made, t.tab)
     }
@@ -372,6 +387,24 @@ priv fn Desk.hear(mut d: Desk, mut kernel: cyclops.cdp.Kernel, i: u64, text: str
         return
     }
     let .Some(result) = inner(root, "result") else { return }
+    if call.tool == "steps" && call.heading.is_empty() && (cyclops.page.flag(result, "isLate") || cyclops.page.number(result, "status") >= 400) {
+        return d.finish(i, "Page did not settle successfully. Check earlier actions before retrying.", true, "")
+    }
+    if call.wants_evidence {
+        if call.heading.is_empty() {
+            d.pages[i].calls[0].heading = told(name, result)
+            return d.ask(mut kernel, i, "Cyclops.evidencePNG", "{}")
+        }
+        let data = cyclops.page.text(result, "data")
+        if data.is_empty() { return d.finish(i, "Could not capture evidence.", true, "") }
+        if call.png.is_empty() {
+            d.pages[i].calls[0].png = data
+            return d.ask(mut kernel, i, "Cyclops.evidencePDF", "{}")
+        }
+        let image = ",{\"type\":\"image\",\"data\":${q(call.png)},\"mimeType\":\"image/png\"}"
+        let pdf = ",{\"type\":\"resource\",\"resource\":{\"uri\":\"cyclops://${name}/document.pdf\",\"mimeType\":\"application/pdf\",\"blob\":${q(data)}}}"
+        return d.finish(i, call.heading, false, "${image}${pdf}")
+    }
     if !call.heading.is_empty() {
         let kind = if call.is_full { "jpeg" } else { "png" }
         return d.finish(i, call.heading, false, ",{\"type\":\"image\",\"data\":${q(cyclops.page.text(result, "data"))},\"mimeType\":\"image/${kind}\"}")
@@ -395,6 +428,12 @@ priv fn Desk.finish(mut d: Desk, i: u64, text: str, is_bad: bool, picture: str) 
     d.pages[i].is_busy = false
     let .Some(call) = d.pages[i].calls.try_remove(0) else { return }
     if call.id.is_empty() { return }
+    // Retain only the verified template. Inputs and outcomes belong to this call.
+    if !is_bad && !call.save_as.is_empty() {
+        d.pages[i].workflows.retain { item => item.0 != call.save_as }
+        if d.pages[i].workflows.len() >= 8 { let _ = d.pages[i].workflows.try_remove(0) }
+        d.pages[i].workflows.push((call.save_as.clone(), call.recipe.clone()))
+    }
     let whole = text.clone()
     // Several agents may share this server. A window lives in the house of the page that has opened it.
     let house = d.pages[i].tab / cyclops.page.HOUSE_SIZE

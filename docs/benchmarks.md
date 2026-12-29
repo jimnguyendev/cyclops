@@ -1,5 +1,7 @@
 # Benchmarks
 
+See the [0.12.0 task benchmarks](tasks.md) for multi-step agent work, screenshot and PDF quality, concurrent tabs and observation tokens. The microbenchmarks below use 0.11.0.
+
 Cyclops against [Blood Browser](https://github.com/context-dot-dev/blood-browser), [Lightpanda](https://github.com/lightpanda-io/browser), [obscura](https://github.com/h4ckf0r0day/obscura), [moli](https://github.com/lexmount/moli) and headless Chrome, both the full one and the smaller [headless shell](https://developer.chrome.com/blog/chrome-headless-shell) that Puppeteer and Playwright download.
 
 All were measured in one run on 2026-12-28, with 21 rounds. It was a desktop in use, on 10 cores with a load average between 8 and 12, so a median may have caught a busy moment. The fastest run is in parentheses, and the short tables in the README and on the site use that one, for every browser. Treat differences of a few milliseconds as noise.

@@ -40,6 +40,20 @@ Most rounds were lost because the number that counts was looked at last. So look
   change only the storage delay in a scratch build and keep the wait, messages and checksums.
   Count idle memory and bytes written too.
 
+## Agent benchmarks
+
+- Check the configured provider and the user's compute budget first. Ask before downloading
+  weights or running inference on the user's CPU or GPU. A request for light tests leaves
+  the full comparison and performance runs for later.
+- Use a recorded order with `tools/bench-llm.mjs --replay FILE` for driver checks. For a live
+  smoke test, use the chosen fast model with `--smoke` and keep the CLI usage record.
+- Separate browser text size from total model input, cache reads, reasoning and output. A new
+  CLI session can add thousands of tokens to a short interaction. Include failed attempts
+  when dividing total cost by verified completions. Record subscriptions and estimated rates
+  separately from the cost reported by the CLI.
+- Rank DOM interaction and visual output separately. A Markdown printout serves a different
+  use case from a PDF with the page's CSS. Test extracted text as well as pixels.
+
 ## Before a commit or a handover
 
 1. `node tools/gauge.mjs OLD NEW` with all scenes. It takes about two minutes. Nothing may be `WORSE`.

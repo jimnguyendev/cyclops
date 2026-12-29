@@ -22,6 +22,12 @@ const PAGES = {
   "/ever": `<title>Ever</title><p id=p>there</p><button onclick="p.textContent='pressed'">Go</button><script>fetch("/never")</script>`,
   "/framed": `<title>Framed</title><h1>Around</h1><div style="height:900px"></div><iframe id=f style="margin:20px;border:4px solid" srcdoc="<body style='height:700px'><p id=said>quiet</p><p style='height:400px'></p><button onclick='said.textContent=\`pressed at \${event.clientX > 0}\`'>Inner</button><label>City <input name=city></label>"></iframe><p>after</p><script>f.contentWindow.document;</script>`,
   "/bad": `<title>Bad</title><p>text</p><script>nothing.at.all</script>`,
+  "/records": '<title>Rows</title><h1>Products</h1><section hidden><p>Private row</p></section><style>.gone{display:none}</style><p class=gone>Private CSS</p>' +
+    Array.from({ length: 14 }, (_, i) => '<p>Hà Nội ' + i + ' 😄 <button>Pick ' + i + '</button></p>').join(""),
+  "/replace": `<title>Replace</title><button onclick="this.outerHTML=this.outerHTML;document.querySelector('output').textContent++">Add</button><output>0</output>`,
+  "/steps": '<title>Shipment</title><input aria-label="Order"><button onclick="setTimeout(show, 100)">Search</button><main></main>' +
+    '<script>function show(){const a=document.createElement("a");a.href="/item?n="+document.querySelector("input").value;a.textContent="Track";document.querySelector("main").append(a)}</script>',
+  "/brief": '<title>Rows</title><h1>Choices</h1><main>' + Array.from({ length: 12 }, (_, i) => '<button>R' + i + '</button>').join("") + '</main><footer>End</footer>',
   "/long": `<title>Long</title>${Array.from({ length: 3000 }, (_, i) => `<p>line number ${i}</p>`).join("")}`,
   "/numbers": `<title>Numbers</title><form action="/sent"><label>Price <input type=number step=any name=price></label></form><label>Day <input type=date id=day></label><script>
     // A stand-in for React: it puts its own accessor on the field and believes only what did not pass it.
@@ -64,14 +70,14 @@ const mark = (text, label) => { const i = text.indexOf(label), m = i < 0 ? null 
 const cases = {
   async "the protocol of today"(s) {
     const found = await s.ask("server/discover"); same(found.result.supportedVersions, ["2026-07-28"], "versions"); same(found.result.resultType, "complete", "kind"); same(found.result.capabilities, { tools: {} }, "abilities"); check(found.result.instructions.length > 50 && found.result._meta["io.modelcontextprotocol/serverInfo"].name === "cyclops", "who it is"); check(Number.isInteger(found.result.ttlMs) && found.result.cacheScope === "public", "for how long");
-    const { result } = await s.ask("tools/list"); same(result.tools.map((t) => t.name), ["open", "read", "click", "type", "look", "run", "close"], "tools"); check(result.tools.every((t) => t.inputSchema.type === "object" && t.description), "schemas"); check(result.resultType === "complete" && result.ttlMs > 0 && result.cacheScope === "public", "about the list");
+    const { result } = await s.ask("tools/list"); same(result.tools.map((t) => t.name), ["open", "read", "click", "type", "steps", "look", "evidence", "run", "close"], "tools"); check(result.tools.every((t) => t.inputSchema.type === "object" && t.description), "schemas"); check(result.resultType === "complete" && result.ttlMs > 0 && result.cacheScope === "public", "about the list");
     same((await s.ask("tools/list", { _meta: { ...META, "io.modelcontextprotocol/protocolVersion": "1999-01-01" } })).error, { code: -32022, message: "Unsupported protocol version", data: { supported: ["2026-07-28"], requested: "1999-01-01" } }, "another version");
     same((await s.ask("tools/list", { _meta: {} })).error.code, -32602, "no version"); same((await s.ask("ping")).error.code, -32601, "ping is gone"); same((await s.ask("tools/call", { name: "fly", arguments: {} })).error.code, -32602, "unknown tool");
   },
   async "the protocol before"() {
     const s = begin(); const old = (method, params) => s.ask(method, { _meta: undefined, ...params });
     same((await old("ping")).result, {}, "ping comes first"); const hello = (await old("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).result; same([hello.protocolVersion, hello.capabilities, hello.serverInfo.name, "resultType" in hello], ["2025-06-18", { tools: {} }, "cyclops", false], "hello");
-    s.write({ jsonrpc: "2.0", method: "notifications/initialized" }); const list = (await old("tools/list")).result; same([list.tools.length, "ttlMs" in list], [7, false], "tools");
+    s.write({ jsonrpc: "2.0", method: "notifications/initialized" }); const list = (await old("tools/list")).result; same([list.tools.length, "ttlMs" in list], [9, false], "tools");
     const got = (await old("tools/call", { name: "open", arguments: { url: `${at}/bad` }, _meta: { progressToken: 1 } })).result; has(got.content[0].text, "p1: Bad", "text"); check(!("resultType" in got), "an answer of today"); same((await old("nothing/such")).error.code, -32601, "unknown method");
     same((await old("initialize", { protocolVersion: "1.0" })).result.protocolVersion, "2025-11-25", "a version nobody knows"); same(await s.stop(), 0, "the end");
   },
@@ -85,6 +91,143 @@ const cases = {
     same(mark(await s.use("read", { page }), "[A lamp]"), mark(t, "[A lamp]"), "marks stay"); has(await s.use("open", { url: `${at}/form`, page }), `${page}: Form`); has(await s.use("open", { url: `${at}/nowhere`, page }), "(the server says 404)", "none here");
     const l = await s.use("open", { url: `${at}/late`, page }); has(l, "came in and later"); has(await s.use("open", { url: `${at}/bad`, page }), "Errors in the console", "nothing is not defined");
     await s.fails("open", { url: "http://127.0.0.1:1/", page }, "ERR_CONNECTION_REFUSED"); await s.fails("open", {}, '"url"'); await s.fails("read", { page: "p99" }, 'no page "p99"'); await s.fails("read", { page, as: "music" }, '"as"'); await s.fails("open", { url: "javascript:1", page }, "javascript:"); has(await s.use("open", { url: "about:blank", page }), "about:blank");
+  },
+  async "smart reads"(s) {
+    const t = await s.use("open", { url: at + "/brief", brief: true }), page = t.split(":")[0];
+    has(t, "R0", "read without brief"); lacks(t, "R11", "End");
+    same(t.match(/\{e\d+\}/g).length, 8, "mark cap");
+    const full = await s.use("read", { page, delta: true });
+    has(full, "R11", "End"); same(mark(full, "R0"), mark(t, "R0"), "expand in place");
+    has(await s.use("read", { page, delta: true }), "Nothing on the page has changed");
+    await s.use("run", { page, script: "document.querySelector('footer').textContent='Changed'" });
+    const edited = await s.use("read", { page, delta: true }); has(edited, "At line", "Changed"); lacks(edited, "Choices");
+    await s.use("run", { page, script: "document.querySelector('footer').remove()" });
+    has(await s.use("read", { page, delta: true }), "remove", "insert 0 lines");
+    const one = await s.use("read", { page, target: mark(t, "R0") }); has(one, "R0"); lacks(one, "R1", "Choices");
+    has(await s.use("read", { page, target: "main" }), "R11");
+    has(await s.use("read", { page, delta: true }), "Choices", "R11");
+    await s.fails("read", { page, delta: true, brief: true }, "whole Markdown");
+    await s.fails("read", { page, target: ".missing" }, "Nothing on the page matches");
+    await s.fails("read", { page, brief: true, from: 20 }, "offset");
+    await s.use("open", { page, url: at + "/long", brief: true });
+    has(await s.use("read", { page, delta: true }), "line number 0", "from=");
+    has(await s.use("read", { page, delta: true }), "line number 0", "from=");
+    await s.use("open", { page, url: at });
+    has(await s.use("click", { page, target: "#more", brief: true }), "third thing");
+    has(await s.use("click", { page, target: "a[href*=item]", brief: true }), "got ?n=1");
+    await s.use("close", { page });
+  },
+  async "semantic roles and main region"(s) {
+    const t = await s.use("open", { url: at + "/steps", as: "semantic" }), page = t.split(":")[0];
+    has(t, "field [Order", "button [Search]");
+    await s.fails("steps", { page, steps: [{ label: "Search" }, { target: mark(t, "Search"), text: "invalid" }] }, "No steps ran");
+    lacks(await s.use("read", { page }), "Track");
+    await s.use("run", { page, script: "document.querySelector('main').textContent='Result'" });
+    const body = await s.use("read", { page, mainOnly: true });
+    has(body, "Result"); lacks(body, "Order", "Search");
+    await s.use("close", { page });
+  },
+  async "semantic budget and structured records"(s) {
+    const first = await s.use("open", { url: at + "/records", maxTokens: 128 });
+    const page = first.split(":")[0], body = t => t.split("\n\n").slice(1).join("\n\n");
+    has(first, "Products", "Pick 0", "more: from="); lacks(first, "Private", "Pick 13", "\uFFFD");
+    const parts = [];
+    for (let current = first; parts.length < 20;) {
+      check(Buffer.byteLength(body(current)) <= 128, "UTF-8 budget");
+      const next = /more: from=(\d+)/.exec(current);
+      parts.push(body(current));
+      if (!next) break;
+      current = await s.use("read", { page, maxTokens: 128, from: +next[1] });
+    }
+    same(parts.join(" ").match(/\{e\d+\}/g).length, 14, "no lost or duplicate marks");
+    const filtered = await s.use("read", { page, as: "semantic", match: "pick 13" });
+    has(filtered, "Hà Nội 13", "Pick 13"); lacks(filtered, "Private", "Products", "Pick 0");
+    let from = 0; const all = [];
+    do {
+      const text = body(await s.use("read", { page, target: "p", as: "records", maxTokens: 320, from }));
+      check(Buffer.byteLength(text) <= 320, "records budget");
+      const data = JSON.parse(text);
+      all.push(...data.records); from = data.next;
+    } while (from !== null && all.length < 20);
+    same(all.length, 14, "records pagination");
+    has(all[0].controls[0], mark(first, "Pick 0"), "Pick 0");
+    has(all.at(-1).text, "Hà Nội 13");
+    await s.fails("read", { page, as: "records" }, "selector");
+    await s.fails("read", { page, maxTokens: 10 }, "128");
+    await s.fails("read", { page, maxTokens: 128, delta: true }, "delta");
+    has(await s.use("read", { page, delta: true }), "Products", "Pick 13");
+    await s.use("close", { page });
+  },
+  async "workflow verifies before saving and binds fresh values"(s) {
+    const url = at + "/steps", first = await s.use("open", { url }), page = first.split(":")[0];
+    const plan = { page, saveAs: "track", at: url, steps: [
+      { field: "Order", param: "id" }, { label: "Search" }, { label: "Track" },
+    ], values: { id: "42" }, expect: "got ?n=42" };
+    const replay = { page, workflow: "track", values: { id: "91" }, expect: "got ?n=91" };
+    await s.fails("steps", { ...plan, steps: [{ target: mark(first, "Order"), text: "secret" }] }, "Invalid step");
+    await s.fails("steps", { ...plan, expect: "never appears" }, "Expected result missing");
+    await s.fails("steps", replay, "No such workflow");
+    await s.use("open", { page, url });
+    has(await s.use("steps", plan), "got ?n=42");
+    await s.fails("steps", replay, "Wrong starting URL");
+    await s.use("open", { page, url });
+    await s.fails("steps", { ...replay, values: {} }, "Missing field");
+    has(await s.use("steps", replay), "got ?n=91");
+    const other = (await s.use("open", { url })).split(":")[0];
+    await s.fails("steps", { ...replay, page: other }, "No such workflow");
+    await s.use("close", { page: other }); await s.use("close", { page });
+  },
+  async "workflow resolves a replaced button without replaying it"(s) {
+    const page = (await s.use("open", { url: at + "/replace" })).split(":")[0];
+    has(await s.use("steps", { page, steps: [{ label: "Add" }, { label: "Add" }], expect: "2" }), "2");
+    same((await s.use("run", { page, script: "document.querySelector('output').textContent" })).trim().split("\n").at(-1), "2", "clicked exactly twice");
+    await s.use("close", { page });
+  },
+  async "steps settle in order and return evidence"(s) {
+    const first = await s.use("open", { url: at + "/steps" }), page = first.split(":")[0];
+    const steps = [{ target: mark(first, "Order"), text: "42" }, { target: mark(first, "Search") }, { label: "Track" }];
+    const answer = await s.call("steps", { page, steps, evidence: true });
+    has(answer.content[0].text, "got ?n=42");
+    same(answer.content.map(x => x.type), ["text", "image", "resource"], "one final capture");
+    has(await s.use("read", { page }), "got ?n=42");
+    await s.use("close", { page });
+  },
+  async "steps reject malformed plans before acting"(s) {
+    const first = await s.use("open", { url: at + "/steps" }), page = first.split(":")[0];
+    const target = mark(first, "Order");
+    for (const steps of [[], Array(9).fill({ target }), "click"]) await s.fails("steps", { page, steps }, "1 to 8");
+    for (const bad of [{ target: "input" }, { label: "Search", text: "bad" }, { script: "alert()" }, null, { target, text: 1 }]) {
+      await s.fails("steps", { page, steps: [{ target, text: "changed" }, bad] }, "Invalid step 2");
+    }
+    lacks(await s.use("read", { page }), "changed");
+    await s.use("run", { page, script: "document.body.insertAdjacentHTML('beforeend','<div hidden><button>Invisible</button></div>')" });
+    await s.fails("steps", { page, steps: [{ label: "Invisible" }] }, "found 0");
+    await s.use("run", { page, script: "document.querySelector('input').style.display='none'" });
+    await s.fails("steps", { page, steps: [{ target, text: "no" }] }, "hidden");
+    await s.use("run", { page, script: "document.querySelector('input').style.display='block'" });
+    await s.fails("steps", { page, steps: [{ label: "Search" }, { label: "Missing" }] }, "Step 2 failed");
+    has(await s.use("read", { page }), "Track");
+    await s.fails("steps", { page, steps: [{ label: "Search" }, { label: "Track" }] }, "found 2");
+    await s.use("close", { page });
+  },
+  async "steps stop at navigation and dialogs"(s) {
+    const first = await s.use("open", { url: at }), page = first.split(":")[0];
+    await s.fails("steps", { page, steps: [{ label: "Ask" }, { label: "Show more" }] }, "Stopped after step 1");
+    lacks(await s.use("read", { page }), "third thing");
+    await s.fails("steps", { page, steps: [{ label: "A lamp" }, { label: "back" }] }, "Stopped after step 1");
+    has(await s.use("read", { page }), "got ?n=1");
+    await s.use("close", { page });
+  },
+  async "same tab evidence"(s) {
+    const t = await s.use("open", { url: at + "/brief" }), page = t.split(":")[0];
+    await s.use("run", { page, script: "document.querySelector('main').textContent='Parcel K73'" });
+    const result = await s.call("evidence", { page });
+    const [text, png, pdf] = result.content; has(text.text, "Parcel K73");
+    same([png.type, png.mimeType, pdf.type, pdf.resource.mimeType], ["image", "image/png", "resource", "application/pdf"], "content types");
+    same(Buffer.from(png.data, "base64").subarray(1, 4).toString(), "PNG", "image");
+    same(Buffer.from(pdf.resource.blob, "base64").subarray(0, 5).toString(), "%PDF-", "PDF");
+    has(await s.use("read", { page }), "Parcel K73");
+    await s.use("close", { page });
   },
   async "a long page in parts"(s) {
     let t = await s.use("open", { url: `${at}/long` }), all = t, parts = 1; const page = t.slice(0, t.indexOf(":"));
@@ -178,5 +321,5 @@ const cases = {
 
 const only = process.argv[2] ?? "", shared = begin(); let bad = 0, count = 0;
 const queue = Object.entries(cases).filter(([name]) => name.includes(only)).sort(([a], [b]) => b.startsWith("pages do") - a.startsWith("pages do")); count = queue.length;
-await Promise.all(Array.from({ length: 5 }, async () => { for (let next; (next = queue.shift());) { const [name, run] = next, from = Date.now(); try { await run(shared); console.log(`ok   ${name} (${Date.now() - from} ms)`); } catch (e) { bad++; console.log(`FAIL ${name}: ${e.message}`); } } }));
+await Promise.all(Array.from({ length: process.env.MCP_JOBS === "1" ? 1 : 5 }, async () => { for (let next; (next = queue.shift());) { const [name, run] = next, from = Date.now(); try { await run(shared); console.log(`ok   ${name} (${Date.now() - from} ms)`); } catch (e) { bad++; console.log(`FAIL ${name}: ${e.message}`); } } }));
 await shared.stop(); await pause(10); for (const r of waiting) r.destroy(); site.close(); console.log(`${count - bad} of ${count} cases`); process.exit(bad ? 1 : 0);

@@ -1,0 +1,155 @@
+# What a web task costs an agent
+
+Cyclops 0.13 adds short reads, changes since a previous read and a single MCP call that captures a PNG and a PDF from the current document. The [browser comparison](tasks.md) runs deterministic tasks separately.
+
+## Did we save 30%?
+
+In a **three-task local pilot** we did, under the prices below. This is an engineering result for a change in agent behavior. It cannot establish savings for other sites, other models or competing browsers.
+
+| Local workflow | Calls before → after | Modeled cost before → after |
+|---|---:|---:|
+| Find a shipment | 3 → 2 | $0.002863 → $0.002887 |
+| Buy three seats in React | 4 → 1 | $0.004409 → $0.000781 |
+| Save a note in Quill | 2 → 1 | $0.002209 → $0.000696 |
+| Per verified success (3/3 each) | 3 → 1.33 | **$0.003160 → $0.001455** |
+
+The first attempt at batching failed. DeepSeek V4.1 Flash tried to type a number into a button. Two tasks finished and the modeled reduction was 21.8% including the failure. We clarified the action instructions, exposed control roles and rejected invalid typing. We reran the candidate on the same three fixtures and reused the original single-action baseline. The two builds were development snapshots reporting 0.12.0 on December 29, 2026. The rerun was neither randomized nor held out. The order lookup got slightly more expensive.
+
+The revised run used 62,648 total tokens versus 139,281. Each decision launched a fresh OpenCode Go CLI session with substantial fixed context. We priced a million tokens at $0.15 for new input, $0.003 for cache reads and $0.60 for output, plus $0.04 per CPU hour. Total attempt cost divided by verified completions fell 53.96% with observed cache reads and 54.01% with all input priced fresh. The CLI reported $0 in incremental charges. The calculation excludes subscriptions, RAM, storage, traffic, integration and export. A persistent agent with smaller prompts may see much less benefit.
+
+Inspect [initial attempts](trials/initial/attempts.jsonl) and [revised attempts](trials/revised/attempts.jsonl). Recalculate without sending anything to a model.
+
+```sh
+node tools/tasks/compare.mjs docs/trials/initial                     # expected failure
+node tools/tasks/compare.mjs docs/trials/initial docs/trials/revised
+```
+
+On the 0.13.0 macOS binary all six successful recordings reached the right end state offline. Replay after installing the [fixture dependencies](tasks.md#reproduce). These runs cannot measure model quality or spend.
+
+```sh
+node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --cases order,cart,editor --modes native --replay docs/trials/initial/attempts.jsonl --out "$work/control"
+node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --cases order,cart,editor --modes adaptive --replay docs/trials/revised/attempts.jsonl --out "$work/plans"
+```
+
+For a fresh paid or quota-consuming comparison on one binary, use the fixtures described below and run `node tools/bench-llm.mjs --ours ./cyclops --editors "$work" --model deepseek-v4.1-flash --modes native,adaptive --cases order,cart,editor --max-calls 16 --cpu 0.0000111111111 --require-target --out "$work/pairs"`. The gate fails on missing pairs, a lost success or savings below 30% in either pricing scenario. The [adoption bar](strategy.md) requires independent tasks and comparison with a tuned alternative.
+
+## One decision for three actions
+
+On 29 December 2026 we asked DeepSeek V4.1 Flash through OpenCode Go to track order AB-420, search and follow “Track parcel”. The first page only showed an order field and a Search button. In `steps` mode the model named the future link from the goal. The browser waited for the fetch and located the link before clicking it. The verifier checked the parcel ID, pickup location and day on the resulting page.
+
+| Same development build, one local order | Model calls | Input (cache reads included) | Cache reads | Output incl. reasoning | Wall time | Scenario USD |
+|---|---:|---:|---:|---:|---:|---:|
+| Separate native actions | 3 | 46,283 | 15,104 | 156 | 34.54 s | 0.00482 |
+| Native sequence | 1 | 15,461 | 11,520 | 272 | 12.93 s | 0.00079 |
+
+Both succeeded without retries. Input plus output dropped from 46,439 to 15,733 tokens, **66.1%**. The two prompts differ in whether they permit planning ahead. Each call started a fresh archived CLI session. The CLI reported zero incremental charge for both runs. Scenario prices follow the assumptions below. Cache hits, reasoning and provider latency vary. This comparison used a local development build before the final visibility guard. The final build passed offline replay of both traces.
+
+This is one pair of observations, with the sequence run first. It measures a change in how the agent is driven. A caller can also implement sequencing on top of other browsers. An offline replay of the same plan succeeded on Cyclops, Chrome headless shell and Lightpanda using the common adapter. That adapter sent four action commands (focus, insert text, click and click), excluding reads and verification. Cyclops handled the sequence in one `Cyclops.act` command. There was no live cross-browser model comparison. An initial common-adapter replay timed out during navigation on Cyclops. All three passed after applying the same 2.5-second loading window to new documents as to initial loads.
+
+### Try it without an LLM
+
+Run `node tools/demo-steps.mjs ./cyclops` with a 0.13 binary and Node 22+. The script starts a local fixture, calls `open` and `steps` via MCP and writes both files in a fresh temporary folder. The live model comparison above timed the lookup only. The export is a separate test.
+
+Here is a one-off alternative when the form returned marks `e1` and `e2` on page `p1`.
+
+```json
+{
+  "name": "steps",
+  "arguments": {
+    "page": "p1",
+    "steps": [
+      {"target":"e1","text":"AB-420"},
+      {"target":"e2"},
+      {"label":"Track parcel"}
+    ],
+    "evidence": true
+  }
+}
+```
+
+The server validates the shape of all one to eight steps before acting. Literal text requires a field mark. Parameterized input uses a named field. A label must match exactly one visible enabled button or link by its accessible name. The browser waits after each action and sends back the final page. A dialog, document change or failure to settle interrupts the sequence before the next action. The last step can navigate. Earlier actions are never rolled back. Inspect the page before retrying and keep decisions requiring user confirmation outside the sequence.
+
+### Reuse a verified plan
+
+The demo first opens the local form, checks AB-421 and saves this template. Replace the address with the exact starting URL. Reopen that URL in the same tab before the second call.
+
+```json
+{"page":"p1","at":"https://example.org/orders","saveAs":"pickup","steps":[{"field":"Order number","param":"order"},{"label":"Search"},{"label":"Track parcel"}],"values":{"order":"AB-421"},"expect":"Parcel K74"}
+```
+
+```json
+{"page":"p1","workflow":"pickup","values":{"order":"AB-420"},"expect":"Parcel K73","evidence":true}
+```
+
+Only the template is kept in memory for the tab. Supply new values and a fresh expected result each time. The expected text is a substring check. For consequential actions verify the underlying record independently. Saved plans use field and control names, never marks or literal typed values. Keep credentials out of plans.
+
+### Read less, defer layout
+
+Run `node tools/bench-context.mjs --ours ./cyclops` to check a 180-row catalog. A semantic read with `maxTokens: 512` returned 458 body bytes, full Markdown 6,494. Both required zero layout passes. Clicking Show desks took one. A filtered read with `{"as":"records","target":"main p","match":"PO-4001","maxTokens":256}` returned 118 bytes and needed no new layout. This measures bytes and layout passes, not a CPU speedup.
+
+The budget is a conservative UTF-8 byte ceiling on the body, from 128 to 20,000. It excludes transport and headers. Use `mainOnly` for a single visible main region and `match` for a case-insensitive filter. Follow the returned offset with `from` (UTF-16 units for semantic text, source row index for records). Request a regional image with `look` and `target` when the task depends on appearance.
+
+## How much text did Cyclops return?
+
+On the 180-product catalog in `tools/tasks/pages.mjs`, a full MCP answer took 2,550 tokens. The first preview took **145 tokens** and retained the Show desks button. Changing just the heading to “Stock room updated” took **37 tokens** to report with a delta. Reading the updated page in full would have taken 2,551.
+
+These are o200k_base counts of the text block including the page name, title and address, with the local port normalized to 8000. They exclude tool schemas, the agent prompt, planning, images and PDF. Expanding a preview costs another read. This single example measures the response size on a long page. It says little about total spending across a mix of tasks, browser CPU or memory. The browser still constructs the Markdown.
+
+| MCP tool | Example arguments | Result |
+|---|---|---|
+| `open` | `{"url":"https://example.org","brief":true}` | Up to 280 UTF-16 code units and eight marks in the preview, plus the header and a clipping notice if needed |
+| `read` | `{"page":"p1"}` | Expand the page, following the usual 20,000-character pagination |
+| `read` | `{"page":"p1","target":"main"}` | Markdown for one matching element. An existing mark works too |
+| `read` | `{"page":"p1","delta":true}` | One replacement range with one-based line numbers, or an unchanged message |
+| `evidence` | `{"page":"p1"}` | Text, a viewport PNG image and a PDF embedded as an MCP resource |
+
+A delta needs a previous complete Markdown snapshot in this document. A clipped, paged, scoped or alternative-format read clears that baseline. A delta with no baseline returns a regular read. Reading a delta advances the baseline. Click and type keep their ordinary change summaries and also support `brief`. A full navigation starts a new document with new marks. Keep the prior snapshot if you intend to apply the line edits.
+
+Evidence waits for the normal page settling step, then captures the viewport and prints with backgrounds and CSS page size. It does not reload the page or write files on the server. It rejects a document change between the captures. A running script can still change the same document during capture. Print styles can differ from screen styles. Page text can be searched in the PDF, pixels in images have no OCR. Clients need to handle both the image block and the embedded resource.
+
+## One OpenCode Go trial
+
+On 29 December 2026, Cyclops 0.12.0 on an M1 Max completed one local order lookup with OpenCode CLI 2.6.6 and `opencode-go/deepseek-v4.1-flash`. The common CDP adapter showed the form to the model. It chose the following actions in three independent archived CLI sessions.
+
+| Answer | Input incl. cache | Cache read | Output incl. reasoning |
+|---|---:|---:|---:|
+| TYPE e1 AB-420 | 15,414 | 1,792 | 70 |
+| CLICK e2 | 15,427 | 1,792 | 25 |
+| CLICK e3 | 15,441 | 15,104 | 107 |
+| Total | **46,282** | **18,688** | **202** |
+
+The verifier found parcel K73 and the pickup details at West Dock on Friday. It took 11.70 seconds overall, including 11.59 seconds in the CLI. There were no retries. This measurement includes the CLI's own instructions and session startup. The model did not see the expected result. The order page is short enough to fit either view. This trial predates the new native tools. An offline replay on the new build verified the native actions separately.
+
+The CLI reported zero incremental cost. At example rates of $0.15 per million fresh input tokens, $0.003 per million cache reads and $0.60 per million output tokens the same counts give **$0.00432** before browser CPU. This scenario excludes subscription charges, any time-of-day multiplier and other infrastructure. See [OpenCode Go](https://opencode.ai/docs/console/go/) and its [model catalog](https://opencode.ai/inference/go/v1/models). The rates are configurable and never inferred from a model name.
+
+One lookup gives no cross-browser cost ranking. Three short trials with a different local 3B planner during development also showed how sensitive results are to action formatting. Even with constrained choices the final pilot completed only one of five tasks. Those runs used a different driver and are excluded from the Go trial.
+
+## Running the benchmark
+
+Use the [local fixtures and binary paths](tasks.md#reproduce) and a connected OpenCode Go CLI. The following live commands send synthetic observations to the configured model and can consume quota. They never install a model. Each CLI launch starts in an empty directory. The CLI may still use its global configuration. No arbitrary sites are accepted.
+
+```sh
+# Paired trial on a development build, at most three CLI calls per command
+node tools/bench-llm.mjs --model deepseek-v4.1-flash --smoke --modes steps --editors "$work" --out "$work/steps"
+node tools/bench-llm.mjs --model deepseek-v4.1-flash --smoke --modes native --editors "$work" --out "$work/native"
+
+# Offline replay using a common adapter on a different browser
+node tools/bench-llm.mjs --replay "$work/steps/attempts.jsonl" --modes planned --only headlessshell --editors "$work" --out "$work/shell"
+
+# One order, up to three CLI calls
+node tools/bench-llm.mjs --model deepseek-v4.1-flash --smoke --editors "$work" --out "$work/order"
+
+# Check the same decisions locally on a development binary, without any inference
+node tools/bench-llm.mjs --replay "$work/order/attempts.jsonl" --modes native --editors "$work" --out "$work/replay"
+
+# Optional larger comparison, with a global cap across all tasks and engines
+node tools/bench-llm.mjs --model deepseek-v4.1-flash --max-calls 490 --editors "$work" \
+  --only cyclops,lightpanda,obscura,moli,bloodbrowser,headlessshell,chrome \
+  --modes full,brief --out "$work/comparison"
+```
+
+The five goals cover tracking, reserving the cheapest desk, resolving the urgent ticket, buying three seats in React and saving Vietnamese text in Quill. Use `--orders N` for up to 100 different numbers in one workflow. These variants share a template. Independent customer workflows need separate validation.
+
+Full and brief use the same CDP adapter for all engines. Brief clips the first observation only. The model can request MORE. Native uses Cyclops.act for marked reads and actions. The `steps` mode uses the native sequence, while `planned` executes the same plan with the common CDP adapter. The driver accepts only marks that it showed to the planner and exact click labels from the goal. The verifier reads the complete local DOM separately. A retry is a new decision after invalid input or an unchanged observation. Trials stop on a verified goal, a terminal state, repeated lack of progress, seven decisions or the global call cap. Check attempts and coverage before comparing any cost. Quota and transport errors abort the comparison.
+
+`attempts.jsonl` records observations, actions, usage, wall time and browser process CPU samples. `summary.json` sums costs from all attempted tasks, including failures, then divides by verified successes. Zero successes yield a null price. Use `--input`, `--cache`, `--output` in USD per million and `--cpu` in USD per CPU second. Cache writes use the fresh input rate. CLI charges are reported separately. Cache warmth and CLI overhead can dominate. Repeat with rotated browser order before making comparative claims.

@@ -40,6 +40,8 @@ struct Deed {
     lines: u64
     /// It has led to another document.
     is_moved: bool
+    /// Zero outside a sequence, otherwise the step that just ran.
+    step: u64
 }
 
 fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
@@ -56,7 +58,7 @@ fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
     let tab = b.targets[i].tab.id
     let deed = Deed {
         client: b.sessions[s].client, session: b.sessions[s].id.clone(), command: id, tab, what: what.clone(), document: b.targets[i].tab.number, before: b.shared.net.open_requests(tab)
-        began: now, ends: now + (if limit == 0 { LIMIT_MS } else { limit }) * 1_000_000, ready_at: 0, loaded_at: 0, ahead: 0.0, trouble: "", is_hasty: true, lines: b.targets[i].tab.vm.console.len(), is_moved: false
+        began: now, ends: now + (if limit == 0 { LIMIT_MS } else { limit }) * 1_000_000, ready_at: 0, loaded_at: 0, ahead: 0.0, trouble: "", is_hasty: true, lines: b.targets[i].tab.vm.console.len(), is_moved: false, step: if cyclops.page.text(params, "do") == "steps" { 1 } else { 0 }
     }
     if cyclops.page.text(params, "do") == "open" {
         let url = address_of(cyclops.page.text(params, "url"))
@@ -158,7 +160,20 @@ priv fn Browser.tend(mut b: Browser, mut d: Deed) -> Option<str>
     b.rouse(i)
     // Without a timer and without a request only somebody else can end its script: a socket or a worker.
     let is_last = now >= d.ends || (is_calm && d.ahead + wait > FAR_AHEAD_MS && now > d.began + LATE_NS)
-    let json = b.ask_agent(i, "Cyclops.end", d.what, ",\"isLast\":${is_last}")?
+    let more = ",\"isLast\":${is_last}"
+    if d.step > 0 { more.push(",\"step\":${d.step},\"resume\":${is_calm && !is_last && !d.is_moved}") }
+    let json = b.ask_agent(i, "Cyclops.end", d.what, more)?
+    if d.step > 0 && json == "{\"isNext\":true}" {
+        // The next action ran in the same realm. Settle its network and timers
+        // separately, retaining the original deadline and pre-existing requests.
+        d.step += 1
+        d.ahead = 0.0
+        d.is_hasty = true
+        d.began = now
+        d.ready_at = 0
+        d.loaded_at = 0
+        return .None
+    }
     if json == "{\"isBusy\":true}" && !is_last { return if is_calm && d.ahead + wait <= FAR_AHEAD_MS { b.hurry(mut d, family, wait) } else { .None } }
     b.count_marks(i, json)
     let tab: view cyclops.page.Tab = b.targets[i].tab

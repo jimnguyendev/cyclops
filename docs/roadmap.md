@@ -1,5 +1,7 @@
 # Roadmap
 
+The [product strategy](strategy.md) sets the agent priorities and the cost and reliability criteria for expansion. The engineering backlog below tracks browser coverage.
+
 What is missing, roughly in the order it will be done. Numbers are from 2026-12-25 to 27.
 
 The browser is built like an operating system: first what isolates and schedules, then what draws, then the long tail. A tab that hangs hurts more than a rare feature that is missing.

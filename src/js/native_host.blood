@@ -643,7 +643,7 @@ pub fn Vm.node_list(mut vm: Vm, ids: Vec<u64>) -> Value needs { Engine } {
 /// Pages ask for the same few selectors again and again, so parsed ones are kept.
 fn Vm.parse_selector(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } {
     let text = vm.to_utf8(value)?
-    if vm.selector_cache.get_view(text) is .Some(i) { return i.to_owned() }
+    if vm.selector_cache.get_view(text) is .Some(i) { return i }
     let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(text)
     match move parsed {
         .Ok(selector) => {

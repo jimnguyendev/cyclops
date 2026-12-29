@@ -4,7 +4,7 @@ The most useful thing you can send is a page that comes out wrong: [open an issu
 
 ## Building
 
-You need [Blood](https://blood-lang.org/) 0.0.24, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
+You need [Blood](https://blood-lang.org/) 0.0.26, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops

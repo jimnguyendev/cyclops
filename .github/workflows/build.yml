@@ -7,7 +7,7 @@ permissions: { contents: read }
 concurrency: { group: "build-${{ github.ref }}", cancel-in-progress: true }
 
 env:
-  BLOOD: "0.0.24"
+  BLOOD: "0.0.26"
 
 jobs:
   build:
@@ -15,9 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x86_64, on: ubuntu-22.04, sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94 }
-          - { name: linux-arm64, on: ubuntu-22.04-arm, sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9 }
-          - { name: macos-arm64, on: macos-15, sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7 }
+          - { name: linux-x86_64, on: ubuntu-22.04, sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 }
+          - { name: linux-arm64, on: ubuntu-22.04-arm, sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 }
+          - { name: macos-arm64, on: macos-15, sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.on }}
     timeout-minutes: 30
@@ -47,18 +47,39 @@ jobs:
         run: tools/dev.sh release && cp "$WORK/cyclops" ./cyclops && ls -l cyclops
       - name: Unit tests
         run: tools/dev.sh test
+      - name: Agent tools and offline cost checks
+        run: |
+          node --test tools/tasks/decisions.test.mjs
+          node tools/tasks/compare.mjs docs/trials/initial docs/trials/revised
+          node tools/mcp.mjs
+          node tools/signin.mjs
+          CYCLOPS_BIN="$PWD/cyclops" packaging/agent.sh demo
+          node tools/bench-context.mjs --ours "$PWD/cyclops"
       - name: Compare with Node
         run: node tools/compare_js.mjs && node tools/fuzz_js.mjs 1 400 && node tools/webcrypto.mjs
       - name: Pages
         run: node tools/pages.mjs && node tools/hostile.mjs && node tools/houses.mjs && node tools/profiles.mjs && node tools/files.mjs && node tools/tls.mjs && node tools/sandbox.mjs && node tools/origins.mjs && node tools/images.mjs && node tools/fonts.mjs && node tools/shots.mjs && node tools/leaks.mjs && node tools/boxes.mjs && node tools/answers.mjs && node tools/hits.mjs && node tools/keys.mjs && node tools/pictures.mjs
       - name: A page over TLS
         run: test "$(./cyclops fetch https://example.com --eval location.host)" = example.com && ./cyclops fetch https://example.com --text
+      - name: Playwright session boundaries
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-fund --no-audit playwright-core@1.66.1
+          CYCLOPS_BIN="$PWD/cyclops" node tools/session.mjs "$RUNNER_TEMP/clients/node_modules/playwright-core"
       - name: Pack
         run: |
           mkdir -p tmp/cyclops && cp cyclops LICENSE LICENSES-V8 README.md tmp/cyclops/
           tar -czf cyclops-${{ matrix.name }}.tar.gz -C tmp cyclops
+          if [ "${{ matrix.name }}" = linux-x86_64 ]; then
+            npm pack --ignore-scripts
+            mv cyclops-agent-*.tgz cyclops-agent.tgz
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: "${{ matrix.name }}", path: "cyclops-*.tar.gz" }
+        with:
+          name: "${{ matrix.name }}"
+          path: |
+            cyclops-*.tar.gz
+            cyclops-agent.tgz
 
   release:
     needs: build
@@ -74,9 +95,9 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           test -f cyclops-linux-x86_64.tar.gz && test -f cyclops-linux-arm64.tar.gz
-          sha256sum cyclops-*.tar.gz > SHA256SUMS
+          sha256sum cyclops-*.tar.gz cyclops-agent.tgz > SHA256SUMS
           # A run that is started again, for a machine that came late, adds its files.
           gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes --latest=false
-          gh release upload "$GITHUB_REF_NAME" cyclops-*.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" cyclops-*.tar.gz cyclops-agent.tgz SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
           # install.sh takes the latest one, so that must have a program for everybody.
           if test -f cyclops-macos-arm64.tar.gz; then gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --latest; fi

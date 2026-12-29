@@ -9344,9 +9344,10 @@ const mark = (e, style, inline) => {
   return ` [${t || nameNode(e)}${state ? ` (${state})` : ""}]${isOff(e) ? "(off)" : note(e, role && ACTIVE.test(role) ? role : "button", squash(t) + (state ? ` (${state})` : ""))} `;
 };
 const forget = () => { for (const [n, e] of byNumber) if (!host.isInPage(e)) byNumber.delete(n); };
-const markdown = () => { const body = document.body ?? document.documentElement; return body === null ? "" : host.markdown(body, mark); };
-const readAs = (what) => {
+const markdown = (root) => { const body = root ?? document.body ?? document.documentElement; return body === null ? "" : host.markdown(body, mark); };
+const readAs = (what, target) => {
   forget();
+  if (target) return markdown(find(target));
   if (what === "text" || what === "links") return host.extract(what);
   if (what === "controls") { seen = []; try { markdown(); return [...new Set(seen)].join("\n"); } finally { seen = null; } }
   return markdown();
@@ -9417,11 +9418,76 @@ const run = (text) => {
 let doing = null;
 const lines = (text) => text.split("\n").filter((l) => l.trim() !== "");
 const DEEDS = { click: (p) => press(find(p.target)), type: (p) => { const e = find(p.target); fill(e, p.text); if (p.enter) key("Enter", 13, "\r"); }, run: (p) => run(p.script) };
+// Validate the entire plan before the first side effect. A label can only
+// click an unambiguous button or link. Reusable plans name fields and never retain their values.
+const validateSteps = ({ steps, values = {}, reusable, at, expect }) => {
+  if (at && document.location.href !== at) refuse("Wrong starting URL. No steps ran.");
+  if (reusable && (!at || !expect)) refuse("Require the starting URL and the result text.");
+  if (!values || typeof values !== "object" || Array.isArray(values)) refuse("Supply field values as an object.");
+  if (!Array.isArray(steps) || !steps.length || steps.length > 8) refuse("Supply 1 to 8 steps.");
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (step && typeof step === "object" && !Array.isArray(step)) {
+      const keys = Object.keys(step);
+      if (keys.length === 1 && keys[0] === "label" && typeof step.label === "string" && squash(step.label)) continue;
+      if (keys.length === 2 && keys.includes("field") && keys.includes("param") &&
+          typeof step.field === "string" && squash(step.field) && typeof step.param === "string" && step.param) {
+        if (!Object.hasOwn(values, step.param) || typeof values[step.param] !== "string") refuse("Missing field value at step " + (i + 1) + ".");
+        continue;
+      }
+      if (!reusable && keys.includes("target") && typeof step.target === "string" && /^e\d+$/.test(step.target) &&
+          (keys.length === 1 || (keys.length === 2 && keys.includes("text") && typeof step.text === "string"))) {
+        // Catch an invalid plan before an earlier click can have side effects.
+        if (keys.includes("text")) {
+          const e = find(step.target);
+          if (!isHtml(e, "input", "textarea", "select") && !e.isContentEditable && attr(e, "contenteditable") === null ||
+              isHtml(e, "input") && /^(button|submit|reset|checkbox|radio|hidden|file|image)$/.test(e.type)) {
+            refuse("Invalid step " + (i + 1) + ". " + step.target + " is not a field. No steps ran.");
+          }
+        }
+        continue;
+      }
+    }
+    refuse("Invalid step " + (i + 1) + ". Use a label or a field and param. Marks are for one-off steps.");
+  }
+};
+// An actionable descendant can sit inside an invisible container. Do not let
+// the ordinary click fallback dispatch a plan to a control with no layout box.
+const visibleStep = (e) => {
+  if (hiddenBranch(e)) return false;
+  const r = host.rectIn(e);
+  return r.width > 0 && r.height > 0;
+};
+const stepAt = ({ steps, values }, index) => {
+  const step = steps[index];
+  try {
+    if (Object.hasOwn(step, "label") || Object.hasOwn(step, "field")) {
+      const field = Object.hasOwn(step, "field"), name = squash(field ? step.field : step.label);
+      const selector = field ? 'input:not([type=hidden]):not([type=password]):not([type=file]),textarea,select,[contenteditable=true]' :
+        'a[href],button,input[type=submit],input[type=button],[role=button],[role=link]';
+      const matches = host.query(document, selector, true)
+        .filter((e) => !isOff(e) && squash(nameOf(e)) === name && visibleStep(e));
+      if (matches.length !== 1) refuse("Expected one visible control named " + name + ", found " + matches.length + ".");
+      if (field) {
+        if (isHtml(matches[0], "input") && /^(password|file|hidden|submit|reset|button|image|checkbox|radio)$/.test(matches[0].type)) refuse("Use an explicit mark for this field.");
+        fill(matches[0], values[step.param]);
+      } else press(matches[0]);
+    } else {
+      const e = find(step.target);
+      if (!visibleStep(e)) refuse("The marked control is hidden.");
+      if (Object.hasOwn(step, "text")) fill(e, step.text); else press(e);
+    }
+  } catch (error) {
+    refuse("Step " + (index + 1) + " failed. Earlier steps may have taken effect. " + error.message);
+  }
+};
 commands["Cyclops.begin"] = (p) => {
   if (p.marks > last) last = p.marks;
   said.length = 0; accepts = !!p.accept; const deed = DEEDS[p.do];
   doing = { isDone: true, before: p.do === "click" || p.do === "type" ? lines(markdown()) : undefined };
-  if (deed !== undefined) deed(p); return { marks: last };
+  if (p.do === "steps") { validateSteps(p); stepAt(p, 0); }
+  else if (deed !== undefined) deed(p);
+  return { marks: last };
 };
 /** A part of `text` that ends with a line, if it can. */
 const cut = (text, from, most) => {
@@ -9429,18 +9495,191 @@ const cut = (text, from, most) => {
   let to = Math.min(text.length, from + most); if (to < text.length) { const line = text.lastIndexOf("\n", to); if (line > from + most / 2) to = line; }
   return text.slice(from, to) + (to < text.length ? `\n\n(${text.length - to} more characters: read on with from=${to})` : "");
 };
+// Keep at most one complete Markdown read per document. A partial answer cannot
+// be a baseline: the agent has never seen the omitted controls.
+let previous = null;
+const preview = (text, most) => {
+  let end = Math.min(text.length, most, 280), count = 0;
+  for (const m of text.matchAll(/\{e\d+\}/g)) {
+    if (m.index >= end) break;
+    if (++count > 8 || m.index + m[0].length > end) { end = m.index; break; }
+  }
+  if (end === text.length) return text;
+  if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+  return text.slice(0, end).trimEnd() + "\n\n(Clipped: read without brief for the full page.)";
+};
+// A single contiguous replacement also reports removals, duplicates and reordering.
+const difference = (before, after) => {
+  if (before === after) return "Nothing on the page has changed.";
+  const a = before.split("\n"), b = after.split("\n");
+  let first = 0, end = a.length, to = b.length;
+  while (first < end && first < to && a[first] === b[first]) first++;
+  while (first < end && first < to && a[end - 1] === b[to - 1]) { end--; to--; }
+  return "At line " + (first + 1) + ", remove " + (end - first) + " and insert " + (to - first) + " lines:\n" + b.slice(first, to).join("\n");
+};
+// A byte is a conservative token bound for byte-fallback tokenizers. Keep
+// pagination instructions inside the allowance, never split a code point.
+const utf8Width = (c) => c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4;
+const bytesIn = (s) => {
+  let bytes = 0;
+  for (const c of s) bytes += utf8Width(c.codePointAt(0));
+  return bytes;
+};
+const hiddenBranch = (e) => {
+  for (let n = e; n; n = above(n)) if (isHidden(n)) return true;
+  return false;
+};
+const acceptsLine = (s, match) => !match || s.toLowerCase().includes(match);
+
+// No geometry, bitmap or print requests in this path. Respect computed
+// visibility, preserve native marks, and stop walking once the page is full.
+const semantic = (root, match, from, budget) => {
+  if (!root || hiddenBranch(root)) return "";
+  const skip = /^(script|style|template|noscript|head)$/;
+  const inline = (e) => {
+    let text = "";
+    for (const child of host.shown(e)) {
+      if (host.kind(child) === 3) text += host.data(child);
+      else if (host.kind(child) === 1 && !skip.test(host.name(child)) && !isHidden(child)) text += " " + inline(child);
+    }
+    return squash(text);
+  };
+  let line = "", at = 0, out = "", left = budget - 36, clipped = false;
+  const flush = () => {
+    const s = squash(line); line = "";
+    if (clipped || !s || !acceptsLine(s, match)) return;
+    const start = at;
+    at += s.length + 1;
+    if (at <= from) return;
+    const offset = Math.max(0, from - start), t = s.slice(offset);
+    if (out) { out += "\n"; left--; }
+    const size = bytesIn(t);
+    if (size <= left) { out += t; left -= size; return; }
+    let end = 0;
+    for (const c of t) {
+      left -= utf8Width(c.codePointAt(0));
+      if (left < 0) break;
+      end += c.length;
+    }
+    // Prefer complete lines, especially when a label precedes a mark.
+    if (out) end = 0;
+    else end = t.slice(0, end).replace(/\{(?:e\d*)?$/, "").length;
+    out += t.slice(0, end) + "\n(more: from=" + (start + offset + end) + ")";
+    clipped = true;
+  };
+  const walk = (n) => {
+    if (host.kind(n) === 3) { line += host.data(n); return; }
+    if (host.kind(n) !== 1 || skip.test(host.name(n)) || isHidden(n)) return;
+    const style = window.getComputedStyle(n), name = host.name(n);
+    const block = name === "br" || !/^(inline|contents)/.test(style.display);
+    if (block) flush();
+    if (clipped) return;
+    // A frame's document and image geometry are only needed by richer reads.
+    const value = name === "iframe" ? " [frame] " : mark(n, style, inline);
+    if (value !== undefined) {
+      // Preserve the action kind even on disabled controls that have no mark.
+      let kind = "";
+      if (value && name !== "iframe" && name !== "img") {
+        const role = roleOf(n);
+        kind = name === "select" ? "choice" : name === "textarea" || n.isContentEditable ||
+          (name === "input" && !/^(button|submit|reset|checkbox|radio|hidden|file|image)$/.test(n.type)) ? "field" : role || "button";
+      }
+      line += kind ? " " + kind + " " + value.trim() + " " : value;
+    }
+    else for (const child of host.shown(n)) { walk(child); if (clipped) break; }
+    if (block) flush();
+  };
+  walk(root); flush();
+  return out;
+};
+
+// Page complete JSON records by source row index. Never return a partial row.
+const records = (selector, match, from, budget) => {
+  if (!selector) refuse("Supply a row selector in target.");
+  let rows;
+  try { rows = host.query(document, selector, true); } catch { refuse("Invalid row selector."); }
+  const items = [];
+  let left = budget - 40, next = null;
+  for (let i = from; i < rows.length; i++) {
+    const row = rows[i];
+    if (hiddenBranch(row)) continue;
+    seen = [];
+    let text, controls;
+    try { text = squash(markdown(row)); controls = seen; } finally { seen = null; }
+    if (!text || !acceptsLine(text, match)) continue;
+    const json = JSON.stringify({ text, controls }), size = bytesIn(json) + 1;
+    if (size > left) {
+      if (!items.length) refuse("Row " + i + " exceeds maxTokens. Increase the budget or narrow target.");
+      next = i;
+      break;
+    }
+    items.push(json); left -= size;
+  }
+  return '{"records":[' + items.join(",") + '],"next":' + next + '}';
+};
+
+const snapshot = (p, most) => {
+  const target = p.do === "read" && p.target, from = p.from ?? 0;
+  if (p.as === "semantic" || p.as === "records" || p.maxTokens !== undefined || p.match || p.mainOnly) {
+    const budget = p.maxTokens ?? 20000, match = squash(p.match ?? "").toLowerCase();
+    if (!Number.isInteger(budget) || budget < 128 || budget > 20000) refuse("maxTokens must be 128 to 20000.");
+    if (!Number.isInteger(from) || from < 0) refuse("Invalid offset.");
+    previous = null;
+    forget();
+    if (p.as === "records") return records(target, match, from, budget);
+    let root = target ? find(target) : document.body ?? document.documentElement;
+    if (p.mainOnly && !target) {
+      const main = host.query(document, 'main,[role=main]', true).filter((e) => !hiddenBranch(e));
+      if (main.length === 1) root = main[0];
+    }
+    return semantic(root, match, from, budget);
+  }
+  const text = readAs(p.as, target);
+  const full = !target && !from && (!p.as || p.as === "markdown");
+  const answer = p.brief ? preview(text, most) : cut(text, from, most);
+  const before = previous;
+  previous = full && answer === text && text.length <= 20000 ? text : null;
+  if (p.delta && before !== null && previous !== null) {
+    const diff = difference(before, text);
+    if (diff.length <= most) return diff;
+  }
+  return answer;
+};
+
+// These commands share a document-local guard. A navigation between captures
+// creates a new realm and refuses the second half of the pair.
+let capture = "";
+commands["Cyclops.evidencePNG"] = (_, ticket) => {
+  if (capture !== "png") refuse("Document changed before screenshot.");
+  capture = "pdf";
+  return commands["Page.captureScreenshot"]({ format: "png" }, ticket);
+};
+commands["Cyclops.evidencePDF"] = (_, ticket) => {
+  if (capture !== "pdf") refuse("Document changed before printing.");
+  capture = "";
+  return commands["Page.printToPDF"]({ printBackground: true, preferCSSPageSize: true }, ticket);
+};
 /** What there is to say once the page has come to rest. Nothing if its script is still busy. */
 commands["Cyclops.end"] = (p) => {
   if (p.marks > last) last = p.marks;
   if (doing !== null && !doing.isDone && !p.isLast) return { isBusy: true };
+  if (p.do === "steps" && p.step < p.steps.length) {
+    if (!p.resume || !doing || said.length) refuse("Stopped after step " + p.step + ". The document changed, a dialog opened or the page did not settle. Read before continuing.");
+    stepAt(p, p.step);
+    return { isNext: true };
+  }
+  if (p.do === "steps" && p.expect && (said.length || !squash(p.expect) || !squash(document.body?.innerText ?? "").includes(squash(p.expect)))) {
+    refuse("Expected result missing or interrupted. Read the page before retrying.");
+  }
   const act = doing, most = p.most ?? 20000, told = said.splice(0); doing = null; accepts = false; const out = { said: told };
+  capture = p.do === "evidence" || (p.do === "steps" && p.evidence) ? "png" : "";
   if (p.do === "run" && act !== null) { out.text = act.isDone ? cut(act.value, 0, most) : "The script is not done yet, and its promise is still open."; out.isBad = act.isBad === true; }
   else if (p.do === "look") { let r; if (p.target) { const e = find(p.target); host.scrollTo(e); r = host.rectIn(e); if (r.width === 0 || r.height === 0) refuse(`${called(e)} cannot be seen.`); r = { x: r.x + host.scroll.x, y: r.y + host.scroll.y, width: r.width, height: r.height }; } else if (p.full) { const s = host.pageSize(); r = { x: 0, y: 0, width: s.width, height: s.height }; } else r = { x: host.scroll.x, y: host.scroll.y, width: host.view.width, height: host.view.height }; out.clip = r; }
   else if (act !== null && act.before !== undefined) {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
-    out.text = fresh.length ? `New on the page:\n\n${cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
-  } else out.text = cut(readAs(p.as), p.from ?? 0, most);
+    out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+  } else out.text = snapshot(p, most);
   out.marks = last; return out;
 };
 })

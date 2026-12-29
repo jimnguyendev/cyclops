@@ -6,8 +6,8 @@
 <h1 align="center">Cyclops</h1>
 
 <p align="center">
-<strong>A headless browser for AI agents that also sees the page.</strong><br>
-Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file of 51 MB.
+<strong>A headless browser that lets agents run a short plan and verify the result.</strong><br>
+Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file of 51 MB.
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
 
 - **Small and quick.** It prints a small page in 23 ms, where Chrome's headless shell takes 205.
 - **It paints.** Real screenshots and PDFs, with fonts, images, gradients and shadows, and no Chrome installed.
-- **Speaks to agents.** `cyclops mcp` gives Claude Code, Codex, Cursor and others a browser with seven tools.
+- **Speaks to agents.** `cyclops mcp` gives Claude Code, Codex, Cursor and others a browser with nine tools.
 - **Works with what you have.** Puppeteer and Playwright connect to it as they do to Chrome.
 - **Behind a fence.** Pages run inside a sandbox of the operating system, on macOS and Linux.
 
@@ -25,6 +25,14 @@ Not a Chromium fork, not a WebKit patch. Written from scratch in <a href="https:
 > Cyclops is a few days old, and nobody has audited it. Do not use it for accounts you care about, and read [what does not work](#what-does-not-work) before you depend on it.
 
 ## Quick start
+
+[Run a verified workflow](docs/integrations.md) with Node 22+ on supported platforms. Two local order lookups, one reusable plan, a PNG and a searchable PDF.
+
+```sh
+npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.13.0/cyclops-agent.tgz cyclops demo
+```
+
+[Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
 
 [Try Cyclops without installing it](https://jimnguyendev.github.io/cyclops/#demo).
 Compare screenshots and PDFs with the Markdown, text and links from three pages, or paste HTML to run the extractor in your browser.
@@ -73,9 +81,15 @@ Most other clients want the same as JSON:
 | `open` | Opens an address and returns the page as Markdown |
 | `read` | Returns it again, as Markdown, text, links, or only what can be clicked and filled in |
 | `click`, `type` | Work with what was read, and return what is new on the page |
+| `steps` | Runs up to eight known actions in sequence and optionally captures evidence |
 | `look` | A picture of the window, one element or the whole page |
+| `evidence` | Markdown, a viewport PNG and a PDF from the same tab |
 | `run` | A script, for the rest |
 | `close` | Closes a page |
+
+**Try an order lookup.** Run `node tools/demo-steps.mjs ./cyclops` with Cyclops 0.13 or newer. The demo opens a local form, fills it, clicks Search, follows the tracking link when it appears and saves a PNG and a searchable PDF. It uses no model or external site.
+
+Add `brief: true` to `open`, `read`, `click` or `type` for a short reply. Expand with `read` or focus on one region with `target`. Use `read` with `delta: true` to check what changed since a complete read. See [examples and agent costs](docs/agent-cost.md).
 
 Links, buttons and fields carry a mark in the Markdown, `[Sign in](/login){e9}`, and `click` takes `e9`. So an agent neither guesses selectors nor needs a picture to find a button. Nor does it wait: every answer comes when the page has come to rest, and the page's clock runs ahead to its next timer. Several agents can share one server, since every call names its page.
 
@@ -154,6 +168,10 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 | `--ca-file company.pem` | Also trusts the certificates in this file |
 
 ## Benchmarks
+
+Our [strategy](docs/strategy.md) targets a 30% reduction in cost per verified task. See [the paired agent trials](docs/agent-cost.md) for the scope of the evidence.
+
+[Agent tasks, screenshots and searchable PDFs](docs/tasks.md) were measured separately with Cyclops 0.12.0. The comparison includes failures, output checks and batches of 10 and 25 tabs.
 
 The fastest of 21 runs on an Apple M1 Max, on pages of our own from a local server; memory is the median of 7. Cyclops is 0.11.0, and the others were the newest releases on that day. The best of each row is bold, and so is what comes within a millisecond or so.
 

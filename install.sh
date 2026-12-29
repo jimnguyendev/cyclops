@@ -28,7 +28,9 @@ grep -q "^${sum%% *} .*$file\$" "$work/SHA256SUMS" || fail "the checksum of $fil
 tar -xzf "$work/$file" -C "$work"
 mkdir -p "$to"
 # Under a new name first: a system may kill a running program whose file is written over.
-cp "$work/cyclops/cyclops" "$to/.cyclops.new" && chmod 755 "$to/.cyclops.new" && mv -f "$to/.cyclops.new" "$to/cyclops"
+stage=$(mktemp "$to/.cyclops.XXXXXX")
+trap 'rm -rf "$work"; rm -f "$stage"' EXIT
+cp "$work/cyclops/cyclops" "$stage" && chmod 755 "$stage" && mv -f "$stage" "$to/cyclops"
 "$to/cyclops" --version >/dev/null || fail "$to/cyclops does not run here. On Linux it needs glibc 2.35 or newer"
 say "$("$to/cyclops" --version) is in $to"
 case ":$PATH:" in *":$to:"*) ;; *) say "Add it to your PATH: export PATH=\"$to:\$PATH\"" ;; esac
