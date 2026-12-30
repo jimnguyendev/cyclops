@@ -19,7 +19,7 @@ pub struct Shared {
     pub drawer: Drawer = Drawer {}
 }
 
-pub fn Shared.close(move s: Shared) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
+pub fn Shared.close(move s: Shared) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Fs } {
     let Shared { net, drawer, .. } = move s
     net.close()
     drawer.close()
@@ -351,7 +351,7 @@ pub fn origin_of(url: str) -> str {
 
 /// Starts to load a page. The one before stays until the new one has arrived.
 pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.stop(mut shared)
     let number = tab.next_number
     tab.next_number += 1
@@ -413,7 +413,7 @@ pub fn Tab.visit(mut tab: Tab, mut shared: Shared, move visit: Visit) -> u64
 }
 
 /// Gives up on the page that is on its way.
-pub fn Tab.stop(mut tab: Tab, mut shared: Shared) needs { std.sys.Net, std.sys.Poll } {
+pub fn Tab.stop(mut tab: Tab, mut shared: Shared) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let .Some(arrival) = tab.arrival.take() else { return }
     let key = key_of(arrival.number, 0)
     shared.net.stop(tab.id, key)
@@ -435,7 +435,7 @@ pub fn Tab.has_arrived(tab: Tab) -> bool { if tab.arrival is .Some(a) { a.is_don
 
 /// Shows the page that has arrived.
 priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     if !tab.is_bare {
         let title = tab.title()
         if tab.place < tab.history.len() { tab.history[tab.place].title = title }
@@ -495,11 +495,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
         },
         .None => tab.add_stop(arrival.visit.from, arrival.visit.replaces || (tab.history.len() == 1 && tab.history[0].url == "about:blank")),
     }
-    if tab.is_watched {
-        tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
-        tab.introduce()
-        if tab.is_for_agent { tab.vm.load_tools(cyclops.js.AGENT_TOOLS) }
-    }
+    if tab.is_watched || tab.is_for_agent { tab.equip() }
     tab.tell(.Committed)
     let origin = tab.origin()
     let context = tab.context
@@ -518,7 +514,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
 
 /// Shows a page of which there is only a part, if the rest takes long, and reads on in the one that is shown.
 priv fn Tab.read_ahead(mut tab: Tab, mut shared: Shared)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let now = std.sys.Clock.now()
     let seen: Option<(u64, u64)> = .None
     if tab.rest is .Some(r) && now >= r.read_at + PATIENT_NS { seen = .Some((r.key, r.size)) }
@@ -593,7 +589,7 @@ pub fn Tab.awaits_code(tab: Tab) -> bool {
 
 /// Takes everything that keeps the page from being read to its end as if it had failed: scripts, style
 /// sheets, and the rest of the page itself. False if there was nothing.
-pub fn Tab.wait_no_more(mut tab: Tab, mut shared: Shared) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, cyclops.js.Engine } {
+pub fn Tab.wait_no_more(mut tab: Tab, mut shared: Shared) -> bool needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, cyclops.js.Engine } {
     let late: Vec<(u64, str)> = []
     tab.asked.for_each({ key, a => if a.kind is "Script" | "Stylesheet" { late.push((key, a.kind.clone())) } })
     if tab.rest is .Some(r) { if !late.any({ l => l.0 == r.key }) && shared.net.open_requests(tab.id).contains(r.key) { late.push((r.key, "Document")) } }
@@ -630,8 +626,15 @@ pub fn Tab.is_worker(tab: Tab) -> bool { if tab.maker is .Some(m) { m.is_worker 
 /// Numbers of tabs and sessions say in which house they are, see `cdp/house.blood`.
 pub const HOUSE_SIZE: u64 = 10_000_000_000
 
+/// Install the page tools before site scripts can change the document.
+pub fn Tab.equip(mut tab: Tab) needs { cyclops.js.Engine } {
+    tab.vm.load_tools(cyclops.js.DEBUG_TOOLS)
+    tab.introduce()
+    if tab.is_for_agent { tab.vm.load_tools(cyclops.js.AGENT_TOOLS) }
+}
+
 /// Tells the debugger's part of the page who it is.
-pub fn Tab.introduce(mut tab: Tab) needs { cyclops.js.Engine } {
+priv fn Tab.introduce(mut tab: Tab) needs { cyclops.js.Engine } {
     // Nodes are numbered from here, and JavaScript counts exactly only up to 2^53: the house must stay out.
     let generation = tab.id % HOUSE_SIZE * 1000 + tab.number
     tab.hook("debug", ["{\"generation\":\"${generation}\",\"frame\":${cyclops.js.quote(frame_name(tab.id))},\"near\":${cyclops.js.quote(near_name(tab.id, tab.number, 0))}}"])
@@ -677,7 +680,7 @@ priv fn Tab.add_stop(mut tab: Tab, from: str, replaces: bool) {
 
 /// Goes to another step of the history. Answers whether there is one.
 pub fn Tab.go(mut tab: Tab, mut shared: Shared, to: u64) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     if to >= tab.history.len() { return false }
     if tab.history[to].number == tab.number && to != tab.place {
         // The same document under another address: the page moves by itself.
@@ -864,7 +867,7 @@ priv fn mentions(text: Vec<u8>, word: str) -> bool {
 
 /// Acts on everything the page has asked for since the last time.
 pub fn Tab.pump(mut tab: Tab, mut shared: Shared)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.vm.fonts.load_wanted()
     if tab.is_watched {
         for call in move std.mem.take(mut tab.vm.binding_calls) { tab.notices.push(.Binding { name: call.0, payload: call.1, window: call.2 }) }
@@ -876,7 +879,7 @@ pub fn Tab.pump(mut tab: Tab, mut shared: Shared)
 }
 
 priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let bytes = std.bytes.of_str(r.text)
     let about = std.json.Cursor.new(bytes)
     let key = key_of(tab.number, r.id)
@@ -1077,7 +1080,7 @@ pub fn sent_name(name: str) -> str { "sent ${name}" }
 
 /// Sends a request, unless somebody has something against it.
 fn Tab.send(mut tab: Tab, mut shared: Shared, move request: cyclops.net.Request, kind: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.dress(mut request.headers)
     request.asks_login = tab.asks_login
     let url = request.url.to_text()
@@ -1134,7 +1137,7 @@ priv fn Tab.release(mut tab: Tab, id: str) -> Option<Held> {
 
 /// Lets it go on, changed or not.
 pub fn Tab.let_go(mut tab: Tab, mut shared: Shared, id: str, url: Option<str>, move method: Option<str>, move headers: Option<Vec<(str, str)>>, move body: Option<Vec<u8>>) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let .Some(held) = tab.release(id) else { return false }
     let Held { request, .. } = held
     if url is .Some(text) {
@@ -1150,7 +1153,7 @@ pub fn Tab.let_go(mut tab: Tab, mut shared: Shared, id: str, url: Option<str>, m
 
 /// Answers in place of the server.
 pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reason: str, headers: Vec<(str, str)>, move body: Vec<u8>) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let .Some(held) = tab.release(id) else { return false }
     let url = held.request.url.to_text()
     let lower: Vec<(str, str)> = [(cyclops.html.lower(h.0), h.1.clone()) for h in headers]
@@ -1189,7 +1192,7 @@ pub fn Tab.fulfill(mut tab: Tab, mut shared: Shared, id: str, status: u64, reaso
 
 /// Says who asks, as `name:password`, or that nobody will say.
 pub fn Tab.log_in(mut tab: Tab, mut shared: Shared, id: str, login: Option<str>) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     for key in shared.net.unanswered(tab.id) {
         if tab.name_of(key) != id { continue }
         shared.net.log_in(tab.id, key, login)
@@ -1200,7 +1203,7 @@ pub fn Tab.log_in(mut tab: Tab, mut shared: Shared, id: str, login: Option<str>)
 
 /// Nobody decides about requests any more, so those that wait go on.
 pub fn Tab.set_free(mut tab: Tab, mut shared: Shared)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     tab.traps.clear()
     tab.asks_login = false
     let names: Vec<str> = [h.id.clone() for h in tab.held]
@@ -1218,7 +1221,7 @@ pub fn Tab.fail_held(mut tab: Tab, id: str, why: str) -> bool needs { std.sys.Cl
 
 /// Takes what came for this tab.
 pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let key = event.id
     let is_page = key % KEYS == 0
     let name = tab.name_of(key)
@@ -1310,7 +1313,7 @@ pub fn Tab.take(mut tab: Tab, mut shared: Shared, move event: cyclops.net.Event)
 
 /// Moves the page's clock to now, runs the timers that are due, and shows a page that has arrived.
 pub fn Tab.tick(mut tab: Tab, mut shared: Shared, now: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.settle_arrival(mut shared)
     tab.wind(now)
     tab.run_timers(mut shared)
@@ -1386,7 +1389,7 @@ pub fn Tab.memory_parts(tab: Tab) -> Vec<(str, u64, u64)> needs { cyclops.js.Eng
 
 /// Shows the page that has arrived, if one has.
 pub fn Tab.settle_arrival(mut tab: Tab, mut shared: Shared)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     if !tab.has_arrived() { return tab.read_ahead(mut shared) }
     if tab.arrival.take() is .Some(arrival) {
         tab.commit(mut shared, arrival)
@@ -1396,7 +1399,7 @@ pub fn Tab.settle_arrival(mut tab: Tab, mut shared: Shared)
 
 /// Runs the timers whose time has come, in their order.
 pub fn Tab.run_timers(mut tab: Tab, mut shared: Shared)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let end = tab.vm.now_ms
     let number = tab.number
     for _ in 0..1000 {

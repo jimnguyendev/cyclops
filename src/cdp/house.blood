@@ -78,7 +78,7 @@ fn own_addresses() -> Vec<u8> needs { cyclops.js.Engine } {
 
 /// The thread of a house: waits for a lease and lives until it is told to stop.
 pub fn move_in(leases: std.sync.Channel<Lease>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let got: Result<Lease, std.sync.ChannelClosed> = try leases.recv()
     match move got {
         .Ok(lease) => live(move lease),
@@ -87,7 +87,7 @@ pub fn move_in(leases: std.sync.Channel<Lease>)
 }
 
 priv fn live(move lease: Lease)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let Lease { house, poller, inbox, up, bell, commons, sessions, leash } = move lease
     cyclops.js.Engine.live_in(house)
     let b = Browser.new(house, move poller, move commons)
@@ -127,7 +127,7 @@ fn Browser.hears_page(b: Browser, tab: u64) -> bool { b.sessions.any({ x => x.ta
 
 /// Closes dialogs whose clients have left or listen no more. Nobody would answer them.
 priv fn Browser.close_unheard(mut b: Browser)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let is_any = false
     for i in 0..b.targets.len() {
         if !b.targets[i].tab.has_dialog() || b.hears_page(b.targets[i].tab.id) { continue }
@@ -157,7 +157,7 @@ priv fn Browser.report_to(mut b: Browser, up: std.sync.Sink<Up>, known: str, ope
 }
 
 priv fn Browser.obey(mut b: Browser, move message: Down, up: std.sync.Sink<Up>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     match move message {
         .Command { client, text, ticket, .. } => {
             b.command(client, text)

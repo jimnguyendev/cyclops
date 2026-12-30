@@ -1,18 +1,26 @@
-# Notes on Blood 0.0.26
+# Notes on Blood 0.0.28
 
-What we ran into while writing Cyclops. The language changes quickly; `blood guide` describes the version you have installed.
+## Upgrade from 0.0.26
+
+[Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27) made TLS an explicit capability. The network loop and every caller that can use or close a TLS connection now declare `needs { tls.Tls, ... }`. The single `tls.Unaudited` provider in [main](../src/main.blood) covers all workers. A connection parked by one tab must still belong to the same provider when another tab resumes it.
+
+`tls.io.Handshake.client_manual` now fails with `tls.Error` and consumes the socket even on failure. [Network.speak](../src/net/network.blood) clears the descriptor on error. A disabled provider ends the request without a TLS 1.2 retry.
+
+[Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) replaces the optional OpenSSL backends with AWS-LC. Cyclops already used the pure Blood implementation. Its direct dependencies remain `tls` and `tls.io`. The [security limitations](security.md) still apply.
+
+Keep the toolchain version in `package.blood`, the two package revisions in `package.lock` and the three compiler archive checksums in the [build workflow](../.github/workflows/build.yml) together. Run `blood pkg update` with the target compiler to regenerate the lockfile.
 
 ## Commands
 
 ```bash
 blood check --all-errors     # types and ownership
-blood test -k 'part of a name'
+tools/dev.sh test -k 'part of a name'
 blood map std.f64            # what is in a namespace
 blood show SYMBOL --sig      # one signature
 blood guide traps            # known pitfalls
 ```
 
-Tests that did not change come from a cache, so running all of them again takes seconds. The compiler uses every core by default; `BLOOD_JOBS=3` keeps a laptop cool.
+Use `tools/dev.sh` for builds and tests so V8 is linked in the temporary workspace. It defaults to three compiler jobs. Blood can disable test caching when it cannot verify native link inputs.
 
 ## Borrowing
 
@@ -20,7 +28,7 @@ Tests that did not change come from a cache, so running all of them again takes 
 - `s[a..b]` is a view. Add `.clone()` to return it.
 - `live_view` means a value is changed while part of it is borrowed. Read what you need into a variable first.
 - A loop borrows its elements: `for x in list` gives no ownership of `x`.
-- `std.mem.take` moves a field out and leaves an empty value. The interpreter does this with its stack, so that a function can have the stack and the machine at the same time.
+- `std.mem.take` moves a field out and leaves an empty value. The CDP loop uses it to drain pending actions while collecting new ones.
 
 ## Errors
 
@@ -29,7 +37,7 @@ Tests that did not change come from a cache, so running all of them again takes 
 
 ## Effects
 
-`needs { std.sys.Net }` says that a function may use the network. The HTML parser and the JavaScript machine have no `needs` at all, so the compiler guarantees that they read no file, no clock and no socket.
+`needs { std.sys.Net }` says that a function may use the network. The JavaScript VM declares `cyclops.js.Engine` to reach the V8 bridge. Network access goes through the browser.
 
 ## Threads
 
@@ -47,7 +55,7 @@ Tests that did not change come from a cache, so running all of them again takes 
 - A place in the code or a height of the stack that lives in a struct makes every step wait for the one before. As local variables they made our loops more than twice as fast.
 - A constant array that holds a `str` is copied as a whole each time it is read. Use `match` in a hot place.
 - `blood profile` shows on one screen where the time goes.
-- `@include_bytes` was not built yet in 0.0.21. We embed binary data as text.
+- The [prelude generator](../tools/embed_prelude.mjs) emits a constant per script to stay within the scanner’s 128 KiB statement limit.
 
 ## Easy to miss
 

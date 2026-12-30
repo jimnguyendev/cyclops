@@ -68,7 +68,7 @@ pub fn Kernel.new(move poller: std.sys.Poller, move bell: std.sys.Waker, move le
     Kernel { desk: move desk, houses: std.Vec.new_linear(), leases: move leases, up: std.sync.Channel.new(0), bell: move bell, guests: [], rounds: [], orders: [], next: 1, unmanned: 0, fallen: 0, losers: [], looks_at: 0, leashes: cyclops.js.new_leashes() }
 }
 
-pub fn Kernel.close(move k: Kernel) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine, std.sys.Fs } {
+pub fn Kernel.close(move k: Kernel) needs { tls.Tls, std.sys.Net, std.sys.Poll, cyclops.js.Engine, std.sys.Fs } {
     let Kernel { desk, houses, leases, up, bell, .. } = move k
     std.Vec.drain_with(move houses) { move h => vacate(move h) }
     leases.release()
@@ -88,7 +88,7 @@ fn vacate(move h: House) needs { cyclops.js.Engine } {
 }
 
 /// A lease that nobody has taken.
-pub fn tear_up(move lease: Lease) needs { std.sys.Net, std.sys.Poll } {
+pub fn tear_up(move lease: Lease) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let Lease { poller, inbox, up, bell, commons, .. } = move lease
     let _ = try std.sys.Poll.close(mut poller)
     inbox.release()
@@ -113,7 +113,7 @@ fn Kernel.pass(k: Kernel, i: u64, move message: Down) {
 }
 
 /// A house with room for one more tab.
-priv fn Kernel.room(mut k: Kernel) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Refused } {
+priv fn Kernel.room(mut k: Kernel) -> u64 needs { tls.Tls, std.sys.Net, std.sys.Poll } fails { Refused } {
     let best: Option<u64> = .None
     let least: u64 = 0
     let count: u64 = 0
@@ -137,7 +137,7 @@ priv fn Kernel.room(mut k: Kernel) -> u64 needs { std.sys.Net, std.sys.Poll } fa
     i
 }
 
-priv fn Kernel.build(mut k: Kernel, is_workshop: bool) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn Kernel.build(mut k: Kernel, is_workshop: bool) needs { tls.Tls, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     let bell = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKER })?
     let inbox: std.sync.Channel<Down> = std.sync.Channel.new(0)
@@ -176,7 +176,7 @@ priv fn Kernel.thin_out(mut k: Kernel) needs { cyclops.js.Engine } {
 // Workers
 
 /// Carries an errand between a page and its worker.
-priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine } {
+priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bool, move errand: Errand) needs { tls.Tls, std.sys.Net, std.sys.Poll, cyclops.js.Engine } {
     if !is_for_worker {
         if k.at(maker.tab / cyclops.page.HOUSE_SIZE) is .Some(i) { k.pass(i, .Work { maker, is_for_worker, errand }) }
         return
@@ -197,7 +197,7 @@ priv fn Kernel.carry(mut k: Kernel, maker: cyclops.page.Maker, is_for_worker: bo
 }
 
 /// A workshop nobody works in yet, or if there are too many the one with the fewest workers.
-priv fn Kernel.workshop(mut k: Kernel) -> Option<u64> needs { std.sys.Net, std.sys.Poll } {
+priv fn Kernel.workshop(mut k: Kernel) -> Option<u64> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let best: Option<u64> = .None
     let count: u64 = 0
     for i in 0..k.houses.len() {
@@ -240,7 +240,7 @@ priv fn Kernel.spread_last_session(k: Kernel) {
 }
 
 pub fn Kernel.goodbye(mut k: Kernel, client: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     k.desk.goodbye(client)
     k.guests.retain { g => g.0 != client }
     k.rounds.retain { r => r.client != client }
@@ -263,7 +263,7 @@ pub fn Kernel.tabs(k: Kernel) -> Vec<Listed> {
 pub fn Kernel.shut(k: Kernel, tab: u64) { if k.at(tab / cyclops.page.HOUSE_SIZE) is .Some(i) { k.pass(i, .Shut { tab }) } }
 
 /// Opens a tab that no client of the protocol has asked for. `client` waits for it over HTTP, or is 0.
-pub fn Kernel.open(mut k: Kernel, url: str, client: u64) needs { std.sys.Net, std.sys.Poll } {
+pub fn Kernel.open(mut k: Kernel, url: str, client: u64) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let ticket = k.fresh()
     let room: Result<u64, Refused> = try k.room()
     if room is .Ok(i) {
@@ -288,7 +288,7 @@ priv fn house_of(name: str) -> u64 {
 
 /// Handles one message of a client.
 pub fn Kernel.command(mut k: Kernel, client: u64, message: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let bytes = std.bytes.of_str(message)
     let root = std.json.Cursor.new(bytes)
     let method = cyclops.page.text(root, "method")
@@ -385,7 +385,7 @@ pub fn Kernel.wait_ns(k: Kernel, now: u64) -> u64 {
 
 /// Takes in what the houses have to say.
 pub fn Kernel.turn(mut k: Kernel)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     while k.up.try_recv() is .Ok(message) {
         match message {
             .Say(lines) => k.desk.outbox.append_move(move lines),

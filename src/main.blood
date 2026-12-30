@@ -1,7 +1,7 @@
 /// The command line.
 namespace cyclops
 
-pub const VERSION: str = "0.13.0"
+pub const VERSION: str = "0.14.0"
 /// Clients read a Chrome version out of the protocol's answers; this is the one whose events we follow.
 pub const CHROME_VERSION: str = "140.0.0.0"
 /// Sites look here for the form of a browser they know, and Google's sign-in script answers 403 without it.
@@ -10,11 +10,12 @@ pub const USER_AGENT: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 
 
 priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
+               | --query WORDS [--max-bytes N] [--from RANK]
                | --screenshot FILE [--full] | --pdf FILE [--pdf-options JSON]] [--console]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
               [--size WIDTHxHEIGHT[xSCALE]] [--max-memory MB] [--files DIR]...
               [--proxy URL] [--no-proxy HOSTS] [--ca-file FILE] [--cookies FILE] [--no-sandbox]
-    load a page, run its scripts, print it
+    load a page, run its scripts, print it. --query ranks visible passages as JSON (128-20000 bytes, default 13500).
 cyclops serve [--port N] [--profile-dir DIR] [--block-private-networks] [--ca-file FILE]
               [--proxy URL] [--no-proxy HOSTS] [--with-key] [--files DIR]... [--cookies FILE]
               [--no-sandbox] [URL]
@@ -56,7 +57,8 @@ priv extern service AllocatorStartup {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } { provide { cyclops.js.Engine, Witness } {
+    // A pooled connection can move between workers. They must share one TLS provider.
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, cyclops.js.Engine, Witness } {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
         // Before anything is started that does not come back.
@@ -80,7 +82,7 @@ pub fn main() -> u8 {
                 2
             },
         }
-    } }
+    }
 }
 
 fn say(text: str) -> u8 needs { std.sys.Stdio } { if (try std.sys.Stdio.write_out(text)).is_err() { 1 } else { 0 } }
@@ -191,8 +193,23 @@ priv fn place_for(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?) } catch { std.sys.IoError { .. } => .None }
 }
 
+priv struct Search { query: str, budget: u64, rank: u64 }
+
 priv fn fetch(args: Vec<str>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
+    let search: Option<Search> = .None
+    if args.contains("--query") || args.contains("--max-bytes") || args.contains("--from") {
+        let query = option(args, "--query") ?? ""
+        let budget = if args.contains("--max-bytes") { std.num.parse_u64(option(args, "--max-bytes") ?? "") ?? 0 } else { 13500 }
+        let rank = if args.contains("--from") { std.num.parse_u64(option(args, "--from") ?? "") ?? 20001 } else { 0 }
+        if query.trim().is_empty() || query.starts_with("--") || query.len() > 1024 ||
+            budget < 128 || budget > 20000 || rank > 20000 ||
+            args.any({ a => a is "--text" | "--html" | "--links" | "--markdown" | "--eval" | "--screenshot" | "--pdf" }) {
+            std.sys.Stdio.eprintln("cyclops: use --query WORDS [--max-bytes 128..20000] [--from 0..20000] as the only output mode")
+            return 2
+        }
+        search = .Some(Search { query, budget, rank })
+    }
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     // Behind the fence nothing can be made here any more, so the file is opened now.
@@ -218,7 +235,7 @@ priv fn fetch(args: Vec<str>) -> u8
         // `--parent` is what `cyclops api` says to its browsers, so that none is left when it ends.
         cyclops.js.Engine.mind((std.num.parse_u64(option(args, "--max-memory") ?? "") ?? 0) * 1_000_000, std.num.parse_u64(option(args, "--parent") ?? "") ?? 0)
         start_behind_fence(args, true)
-        code = show(args, move setup, picture, how)
+        code = show(args, move setup, picture, how, search)
     }
     if move picture is .Some(file) { std.sys.Fs.close_quiet(move file) }
     code
@@ -232,8 +249,8 @@ priv fn view_of(size: str) -> str {
 }
 
 /// Loads the page and prints what was asked for, or writes it into `picture`.
-priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.os.Fd>, how: str) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.os.Fd>, how: str, search: Option<Search>) -> u8
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     let opened: Result<cyclops.cdp.Browser, std.sys.IoError> = try cyclops.cdp.alone(setup)
     let .Ok(made) = move opened else {
         std.sys.Stdio.eprintln("cyclops: cannot start the network")
@@ -248,7 +265,7 @@ priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.
     }
     let settle = std.num.parse_u64(option(args, "--wait") ?? "") ?? 1000
     let limit = std.num.parse_u64(option(args, "--timeout") ?? "") ?? 30_000
-    let trouble = load(mut browser, cyclops.cdp.address_of(args[1]), view_of(option(args, "--size") ?? ""), settle.to_f64(), limit)
+    let trouble = load(mut browser, cyclops.cdp.address_of(args[1]), view_of(option(args, "--size") ?? ""), settle.to_f64(), limit, search.is_some())
     let code: u8 = 0
     if !trouble.is_empty() {
         std.sys.Stdio.eprintln("cyclops: ${args[1]}: ${trouble}")
@@ -260,6 +277,15 @@ priv fn show(args: Vec<str>, move setup: cyclops.net.Setup, picture: Option<std.
     } else if option(args, "--pdf") is .Some(path) {
         browser.targets[0].tab.want_pdf(how)
         code = write_picture(mut browser, picture, path)
+    } else if search is .Some(request) {
+        let answer: Result<str, cyclops.cdp.Refused> = try browser.passages(request.query, request.budget, request.rank)
+        match answer {
+            .Ok(body) => code = say("${body}\n"),
+            .Err(error) => {
+                std.sys.Stdio.eprintln("cyclops: ${error.message}")
+                code = 1
+            },
+        }
     } else if option(args, "--eval") is .Some(script) {
         let result: Result<cyclops.js.Value, cyclops.js.Throw> = try browser.targets[0].tab.vm.run(script, "eval")
         match result {
@@ -294,7 +320,7 @@ priv fn replace(file: std.os.Fd, bytes: Vec<u8>) needs { std.sys.Fs } fails { st
 
 /// Writes the picture or the PDF that the page was asked for.
 priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, path: str) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, cyclops.js.Engine } {
     if picture_of(mut browser) is .Some(picture) && to is .Some(file) {
         if picture.is_empty() {
             std.sys.Stdio.eprintln("cyclops: ${browser.targets[0].tab.paper_trouble}")
@@ -308,7 +334,7 @@ priv fn write_picture(mut browser: cyclops.cdp.Browser, to: Option<std.os.Fd>, p
 }
 
 priv fn serve(args: Vec<str>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
     let port = std.num.parse_u64(option(args, "--port") ?? "9222") ?? 65536
     if port > 65535 {
         std.sys.Stdio.eprintln("cyclops: bad port")
@@ -338,7 +364,7 @@ priv fn serve(args: Vec<str>) -> u8
 }
 
 priv fn serve_agent(args: Vec<str>) -> u8
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, cyclops.js.Engine } {
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
     if !fence_in(args, mut setup) { return 1 }

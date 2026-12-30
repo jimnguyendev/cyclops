@@ -1,44 +1,59 @@
 # From install to a verified lookup
 
-On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.13.0` by default. The demo checks two shipments and prints the temporary folder containing parcel.png and parcel.pdf. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
+On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.14.0` by default. The demo checks two shipments and prints the temporary folder containing parcel.png and parcel.pdf. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
 
 ## Using npx
 
 The public GitHub release works without an npm registry account. The first command downloads the small launcher and the binary for your platform. The second uses the tagged repository.
 
 ```sh
-npx -y https://github.com/jimnguyendev/cyclops/releases/download/v0.13.0/cyclops-agent.tgz demo
-npx -y github:jimnguyendev/cyclops#v0.13.0 demo
+npx -y https://github.com/jimnguyendev/cyclops/releases/download/v0.14.0/cyclops-agent.tgz demo
+npx -y github:jimnguyendev/cyclops#v0.14.0 demo
 ```
 
-On one Apple M1 Max, the release launcher verified two orders and wrote the PNG and PDF in 6.17 seconds with a fresh binary cache and 1.31 seconds on reuse. Node and npm were installed beforehand. Network time will vary.
+On one Apple M1 Max, the 0.13.0 launcher verified two orders and wrote the PNG and PDF in 6.17 seconds with a fresh binary cache and 1.31 seconds on reuse. Node and npm were installed beforehand. Network time will vary.
 
 ## MCP
 
-For a standalone install run the [installer](../install.sh) and put `~/.local/bin` on PATH. These are alternative setups. Replace `cyclops` with its absolute path if your editor uses a different PATH.
+Install the [release](../install.sh) or [build from source](../CONTRIBUTING.md#building). Choose the command for your client. Each registers a user-wide server with an absolute path. Substitute the path to your build if necessary.
 
 ```sh
-claude mcp add cyclops -- cyclops mcp
-codex mcp add cyclops -- cyclops mcp
+bin="$HOME/.local/bin/cyclops"
+claude mcp add --scope user cyclops -- "$bin" mcp --block-private-networks
+codex mcp add cyclops -- "$bin" mcp --block-private-networks
+opencode mcp add --global cyclops -- "$bin" mcp --block-private-networks
+agy mcp add cyclops -- "$bin" mcp --block-private-networks
 ```
+
+In a new session, check `claude mcp get cyclops`, `codex mcp get cyclops`, `opencode mcp list` or `agy mcp list`. Registration makes the tools available. To prefer them, add a rule to the client’s global instructions.
+
+> Use Cyclops first for headless browsing and searching a known page. Use web search to discover URLs. Check the source before quoting it and close the tab when finished.
+
+The commands above block localhost and private networks. For a trusted local app, run `cyclops fetch http://localhost:3000 --markdown` directly. The following examples use a client that can find `cyclops` on PATH.
 
 [Cursor](https://cursor.com/docs/context/mcp) in .cursor/mcp.json
 
 ```json
-{"mcpServers":{"cyclops":{"command":"cyclops","args":["mcp"]}}}
+{"mcpServers":{"cyclops":{"command":"cyclops","args":["mcp","--block-private-networks"]}}}
 ```
 
 [OpenCode v2](https://opencode.ai/docs/mcp-servers/) in opencode.jsonc
 
 ```json
-{"mcp":{"servers":{"cyclops":{"type":"local","command":["cyclops","mcp"]}}}}
+{"mcp":{"servers":{"cyclops":{"type":"local","command":["cyclops","mcp","--block-private-networks"]}}}}
 ```
 
 For network-facing use review [security](security.md) and consider `--block-private-networks`. Use one process and one private profile folder per identity. Omit `--profile-dir` for short-lived jobs. Do not use valuable credentials. A persistent session needs access controls even after the browser stops.
 
 ## Find and quote a passage
 
-Use a browser built from this checkout and its matching SDK. The 0.13.0 release predates this feature. When the MCP schema lists `query`, supply the question on the first `open` to avoid paying for an initial full read.
+Use Cyclops 0.14.0 or later and its matching SDK. Check `cyclops fetch --help` for `--query`. To search one URL without starting an MCP session, run the following command.
+
+```sh
+cyclops fetch https://example.com --query "documentation" --max-bytes 512 --block-private-networks
+```
+
+The CLI prints the same JSON body as MCP. `--max-bytes` controls its size. If `next` is a number, pass that number to `--from` with the same query. Each CLI invocation reloads the URL. For dynamic content or an interactive session, keep a tab open via MCP. When its schema lists `query`, supply the question on the first `open` to avoid an initial full read.
 
 ```json
 {"url":"https://example.org/handbook","query":"When do overnight deliveries leave?","mainOnly":true}
@@ -81,7 +96,7 @@ For a **trusted, public, repeatable** start page only, specify both `repeatable:
 
 ## Group independent jobs
 
-The [planner helpers](../packaging/planner.mjs) are available from a checkout of main with the 0.13.0 browser. The tagged 0.13.0 launcher predates these helpers. Use them only for independent jobs in **one trusted workspace**. Keep identities, tenants and secrets separate. Sharing an origin alone cannot prevent prompt injection or data disclosure. Your model callback receives all goals and page observations together.
+The [planner helpers](../packaging/planner.mjs) ship in the 0.14.0 SDK. Use them only for independent jobs in **one trusted workspace**. Keep identities, tenants and secrets separate. Sharing an origin alone cannot prevent prompt injection or data disclosure. Your model callback receives all goals and page observations together.
 
 ```js
 import { semanticJob, planTogether, rememberVerified } from './packaging/session.mjs'
@@ -105,7 +120,7 @@ Keep the lookup function in memory within the same trust boundary. It checks the
 
 ### Plan actions from an instruction
 
-Use the SDK and browser from main. The released 0.13.0 binary lacks the numbered action view. Give the SDK a trusted URL for the attached tab and a plain-language instruction. Review the proposed controls and the values before dispatch. This example assumes the caller supplies a CDP session, an approval policy and a result check.
+Use the matching SDK and browser from 0.14.0 or later. Give the SDK a trusted URL for the attached tab and a plain-language instruction. Review the proposed controls and the values before dispatch. This example assumes the caller supplies a CDP session, an approval policy and a result check.
 
 ```js
 import { goPlanner, planPage } from './packaging/session.mjs'
@@ -133,7 +148,7 @@ A null result means no proposal. A missing, clipped, repeated or unsupported vie
 
 ### Fill a new form from a record
 
-On main, build the browser and import its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.
+Use the 0.14.0 browser and its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.
 
 ```js
 import { planFields, goPlanner } from './packaging/session.mjs'
@@ -157,7 +172,7 @@ The helper accepts one to eight nonempty single-line strings. It supports one gr
 
 ### Local form and counter actions
 
-Build the browser and import the SDK from the **same main checkout**. The v0.13.0 release predates the browser commands. These helpers return a proposal. The application owns permission to submit, handling errors and checking the final result.
+Use the browser and SDK from the same release, starting with 0.14.0. These helpers return a proposal. The application owns permission to submit, handling errors and checking the final result.
 
 ```js
 import { bindForm, bindCounter } from './packaging/session.mjs'

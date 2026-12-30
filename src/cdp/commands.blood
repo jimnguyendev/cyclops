@@ -47,7 +47,7 @@ priv fn Browser.context(b: Browser, params: std.json.Cursor) -> u64 fails { Refu
 
 /// Answers a command, or `None` if the answer comes later.
 pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.json.Cursor) -> Option<str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     if method.starts_with("Target.") || method.starts_with("Browser.") || method.starts_with("Storage.") { return .Some(b.run_browser(s, method, params)?) }
     if b.sessions[s].kind != Kind.Page {
@@ -91,7 +91,7 @@ priv const DONE: str = "{}"
 priv const LARGEST_PIECE: u64 = 4_000_000
 
 priv fn Browser.run_browser(mut b: Browser, s: u64, method: str, params: std.json.Cursor) -> str
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Browser.getVersion" => "{\"protocolVersion\":\"1.3\",\"product\":\"Chrome/${cyclops.CHROME_VERSION} Cyclops/${cyclops.VERSION}\",\"revision\":\"\",\"userAgent\":${q(cyclops.USER_AGENT)},\"jsVersion\":\"\"}",
@@ -256,14 +256,14 @@ pub fn address_of(text: str) -> str {
 }
 
 priv fn Browser.go_to(mut b: Browser, s: u64, i: u64, id: i64, move visit: cyclops.page.Visit) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let number = b.targets[i].tab.visit(mut b.shared, visit)
     b.await_page(s, id, number)
     .Later
 }
 
 priv fn Browser.run_page(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     let tab = b.targets[i].tab.id
     match method {
@@ -382,7 +382,7 @@ priv fn Browser.add_world(mut b: Browser, i: u64, name: str) -> u64 {
 }
 
 priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Runtime.enable" => {
@@ -668,7 +668,7 @@ pub fn Browser.refresh_cookies(mut b: Browser) needs { std.sys.Clock, cyclops.js
 // Fetch: a debugger between the page and the network
 
 priv fn Browser.run_fetch(mut b: Browser, s: u64, i: u64, method: str, params: std.json.Cursor) -> Answer
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     match method {
         "Fetch.enable" => {

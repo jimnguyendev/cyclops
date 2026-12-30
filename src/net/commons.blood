@@ -107,7 +107,7 @@ priv const BEGIN: str = "-----BEGIN CERTIFICATE-----"
 priv const END: str = "-----END CERTIFICATE-----"
 
 /// Gives up one's hold on the commons. Who lets go last closes the connections.
-pub fn let_go(move commons: std.sync.Shared<std.sync.Mutex<Commons>>) needs { std.sys.Net } {
+pub fn let_go(move commons: std.sync.Shared<std.sync.Mutex<Commons>>) needs { tls.Tls, std.sys.Net } {
     std.sync.Shared.release_mutex_with(move commons) { move c =>
         let Commons { parked, .. } = move c
         std.Vec.drain_with(move parked) { move p => drop_parked(move p) }

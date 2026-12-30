@@ -45,7 +45,7 @@ struct Deed {
 }
 
 fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
     let bytes = std.bytes.of_str(what)
     let params = std.json.Cursor.new(bytes)
@@ -68,6 +68,16 @@ fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
         deed.lines = 0
     } else { b.count_marks(i, b.ask_agent(i, "Cyclops.begin", what, "")?) }
     b.deeds.push(move deed)
+}
+
+/// A one-shot fetch uses the same view as MCP, without creating a protocol session.
+pub fn Browser.passages(mut b: Browser, query: str, budget: u64, rank: u64) -> str needs { cyclops.js.Engine } fails { Refused } {
+    let params = "{\"do\":\"read\",\"query\":${q(query)},\"maxTokens\":${budget},\"from\":${rank}}"
+    let json = b.ask_agent(0, "Cyclops.end", params, "")?
+    let bytes = std.bytes.of_str(json)
+    let body = cyclops.page.text(std.json.Cursor.new(bytes), "text")
+    if !is_whole(body) { fail Refused { code: SERVER, message: "Invalid passage response" } }
+    body
 }
 
 /// More elements than this get no numbers of their own at once. The page says how many there were, and

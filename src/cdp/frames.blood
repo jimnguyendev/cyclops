@@ -28,7 +28,7 @@ priv fn Browser.end_wait(mut b: Browser, i: u64, window: u64) needs { cyclops.js
 
 /// Shows a page in a window of the page in tab `i`: in one that is there, or in a new frame.
 pub fn Browser.show_in(mut b: Browser, i: u64, window: u64, name: str, size: (u64, u64), move visit: cyclops.page.Visit, around: u64, levels: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     // A page from the network must not read files of this machine.
     if visit.url.starts_with("file:") && !b.targets[i].tab.url.starts_with("file:") { return b.end_wait(i, window) }
     if b.window(i, window) is .Some(k) {
@@ -87,7 +87,7 @@ pub fn Browser.come_near(mut b: Browser, i: u64, url: str) -> bool needs { cyclo
 
 /// Closes the frames and workers of tab `id` that belong to a document it does not show any more.
 pub fn Browser.drop_frames(mut b: Browser, id: u64, document: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let old: Vec<u64> = []
     for t in b.targets { if t.tab.maker is .Some(m) && (m.is_frame || m.is_worker) && m.tab == id && m.document != document { old.push(t.tab.id) } }
     for frame in old { b.shut(frame) }

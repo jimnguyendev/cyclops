@@ -193,10 +193,10 @@ fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.pus
 
 /// Begins a request. What comes of it is told by `poll`.
 pub fn Network.start(mut n: Network, move r: Request)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } { n.start_hop(move r, 0) }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } { n.start_hop(move r, 0) }
 
 fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     if !is_token(r.method) { return n.tell(r, .Fail("net::ERR_INVALID_ARGUMENT")) }
     // A line break in a URL would let a page add headers of its own.
     for i in 0..r.url.path.len() { if r.url.path.byte(i) <= 32 { return n.tell(r, .Fail("net::ERR_INVALID_URL")) } }
@@ -229,7 +229,7 @@ fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
 
 /// Gives a request to a connection that carries many, or lets it wait until there is room.
 priv fn Network.join(mut n: Network, k: u64, move r: Request, hops: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     if n.conns[k].http2.has_room() {
         n.ride(k, move r, hops)
         return n.step(k)
@@ -244,7 +244,7 @@ priv fn Network.join(mut n: Network, k: u64, move r: Request, hops: u64)
 
 /// Takes over a connection that somebody has left, if there is one that still works.
 priv fn Network.adopt(mut n: Network, origin: str, way: Way) -> Option<u64>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     loop {
         let found = n.commons.with_mutex { mut c => c.unpark(origin, way.key) }
         let .Some(p) = move found else { return .None }
@@ -270,7 +270,7 @@ priv fn Network.adopt(mut n: Network, origin: str, way: Way) -> Option<u64>
 }
 
 /// Leaves the connections that have nothing to do to all.
-priv fn Network.share_idle(mut n: Network) needs { std.sys.Net, std.sys.Poll } {
+priv fn Network.share_idle(mut n: Network) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     for i in 0..n.conns.len() {
         let is_many = n.conns[i].phase == Phase.Carry && n.conns[i].http2.may_rest() && n.conns[i].out.is_empty() && n.conns[i].input.is_empty()
         if (n.conns[i].phase != Phase.Idle && !is_many) || (n.wires[i] is .Gone) { continue }
@@ -285,13 +285,13 @@ priv fn Network.share_idle(mut n: Network) needs { std.sys.Net, std.sys.Poll } {
     }
 }
 
-priv fn drop_parked(move p: Parked) needs { std.sys.Net } {
+priv fn drop_parked(move p: Parked) needs { tls.Tls, std.sys.Net } {
     let Parked { wire, .. } = move p
     close(move wire)
 }
 
 /// Hangs up on servers that nobody has asked for anything lately.
-pub fn Network.sweep(n: Network) needs { std.sys.Net, std.sys.Clock } {
+pub fn Network.sweep(n: Network) needs { tls.Tls, std.sys.Net, std.sys.Clock } {
     let now = std.sys.Clock.now()
     loop {
         let found = n.commons.with_mutex { mut c => c.stale(now) }
@@ -329,7 +329,7 @@ priv fn Network.lookup(mut n: Network, name: str, port: u16) -> Vec<std.sys.Sock
 }
 
 priv fn Network.dial(mut n: Network, move r: Request, hops: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let proxy = n.proxy_for(r)
     let (is_walled, own_port) = n.commons.with_mutex { mut c => (c.is_walled, c.own_port) }
     // Behind the wall the address counts, so it is looked up here even if a proxy goes there.
@@ -385,7 +385,7 @@ fn Network.free_place(mut n: Network) -> u64 {
 
 /// Tries the next address of the host.
 priv fn Network.connect_next(mut n: Network, i: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     while !n.conns[i].addresses.is_empty() {
         let address = n.conns[i].addresses.try_remove(0) ?? break
         n.conns[i].address = .Some(address)
@@ -479,7 +479,7 @@ priv fn Network.headers_for(mut n: Network, r: Request) -> Vec<(str, str)> needs
 pub fn wall_ms() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1.0e6 }
 
 /// Stops a request. Nothing more is told about it.
-pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, std.sys.Poll } {
+pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     n.queue.retain { q => q.0.owner != owner || q.0.id != id }
     n.strangers.retain { q => q.0.owner != owner || q.0.id != id }
     n.events.retain { e => e.owner != owner || e.id != id }
@@ -489,7 +489,7 @@ pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { std.sys.Net, st
 }
 
 /// Stops everything a page asked for, but not `but`.
-pub fn Network.stop_all(mut n: Network, owner: u64, but: u64 = 0) needs { std.sys.Net, std.sys.Poll } {
+pub fn Network.stop_all(mut n: Network, owner: u64, but: u64 = 0) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     n.queue.retain { q => q.0.owner != owner }
     n.strangers.retain { q => q.0.owner != owner }
     n.events.retain { e => e.owner != owner || e.id == but }
@@ -520,7 +520,7 @@ pub fn Network.unanswered(n: Network, owner: u64) -> Vec<u64> { [q.0.id for q in
 
 /// Goes on with a request that waits for `name:password`. Without one the answer is what an unknown gets.
 pub fn Network.log_in(mut n: Network, owner: u64, id: u64, login: Option<str>)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     for i in 0..n.strangers.len() {
         if n.strangers[i].0.owner != owner || n.strangers[i].0.id != id { continue }
         let (r, hops, asker) = n.strangers.try_remove(i) ?? return
@@ -531,12 +531,12 @@ pub fn Network.log_in(mut n: Network, owner: u64, id: u64, login: Option<str>)
 
 /// Sends a WebSocket message.
 pub fn Network.send(mut n: Network, owner: u64, id: u64, is_text: bool, data: [u8])
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     n.send_frame(owner, id, if is_text { .Text } else { .Binary }, data)
 }
 
 pub fn Network.close_socket(mut n: Network, owner: u64, id: u64, code: u64, reason: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let payload: Vec<u8> = []
     if code != 1005 && code < 5000 && reason.len() <= 123 {
         payload.push((code / 256).to_u8())
@@ -547,7 +547,7 @@ pub fn Network.close_socket(mut n: Network, owner: u64, id: u64, code: u64, reas
 }
 
 priv fn Network.send_frame(mut n: Network, owner: u64, id: u64, opcode: Opcode, data: [u8])
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     for i in 0..n.conns.len() {
         let is_it = if n.conns[i].request is .Some(r) { r.owner == owner && r.id == id } else { false }
         if !is_it { continue }
@@ -575,7 +575,7 @@ priv fn Network.push_frame(mut n: Network, i: u64, opcode: Opcode, data: [u8]) n
 /// Waits at most `timeout_ns` for any socket, does what can be done, and answers what happened.
 /// Tokens of descriptors that are not the network's go into `others`.
 pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Vec<Event>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let ready: Vec<std.sys.PollEvent> = []
     let wait = if n.events.is_empty() { timeout_ns } else { 0 }
     for c in n.conns {
@@ -618,7 +618,7 @@ pub fn Network.poll(mut n: Network, timeout_ns: u64, mut others: Vec<u64>) -> Ve
     std.mem.take(mut n.events)
 }
 
-fn Network.hang_up(mut n: Network, i: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Network.hang_up(mut n: Network, i: u64) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if n.wires[i] is .Stream { n.leave(i) }
     if n.conns[i].phase == Phase.Carry { n.conns[i].http2 = Http2 {} }
     if n.conns[i].fd >= 0 { let _ = try std.sys.Poll.deregister(mut n.poller, n.conns[i].fd) }
@@ -632,9 +632,9 @@ fn Network.hang_up(mut n: Network, i: u64) needs { std.sys.Net, std.sys.Poll } {
     close(std.mem.replace(mut n.wires[i], .Gone))
 }
 
-fn Network.set_wire(mut n: Network, i: u64, move wire: Wire) needs { std.sys.Net } { close(std.mem.replace(mut n.wires[i], move wire)) }
+fn Network.set_wire(mut n: Network, i: u64, move wire: Wire) needs { tls.Tls, std.sys.Net } { close(std.mem.replace(mut n.wires[i], move wire)) }
 
-priv fn close(move wire: Wire) needs { std.sys.Net } {
+priv fn close(move wire: Wire) needs { tls.Tls, std.sys.Net } {
     match move wire {
         .Gone | .Stream => {},
         .Connecting(fd) | .Plain(fd) => std.sys.Net.close_quiet(move fd),
@@ -647,7 +647,7 @@ priv fn close(move wire: Wire) needs { std.sys.Net } {
 
 /// The connection broke before the answer was complete.
 fn Network.lose(mut n: Network, i: u64, why: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     if n.conns[i].phase == Phase.Carry { return n.sink(i, why) }
     let request = n.conns[i].request.take()
     let phase = n.conns[i].phase
@@ -673,7 +673,7 @@ priv enum Moved { Blocked, Progress, Broken, Ended }
 
 /// Does everything a connection can do right now without waiting.
 fn Network.step(mut n: Network, i: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     // An answer can lead to a new request on the same connection. It goes out when this one is read.
     if n.conns[i].is_stepping { return }
     let token = n.conns[i].token
@@ -683,7 +683,7 @@ fn Network.step(mut n: Network, i: u64)
 }
 
 priv fn Network.step_on(mut n: Network, i: u64, token: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     for _ in 0..10_000 {
         let before = n.conns[i].input.len()
         let moved = n.move_bytes(i)
@@ -722,7 +722,7 @@ fn Network.watch(mut n: Network, i: u64) needs { std.sys.Poll } {
 priv fn would_block(e: std.sys.IoError) -> bool { e.kind is .WouldBlock }
 
 fn Network.move_bytes(mut n: Network, i: u64) -> Moved
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     match std.mem.replace(mut n.wires[i], .Gone) {
         .Gone => .Broken,
         .Stream => {
@@ -803,19 +803,36 @@ fn Network.move_bytes(mut n: Network, i: u64) -> Moved
 
 /// There is a way to the server now, and what is said next goes to it.
 priv fn Network.speak(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     if !n.conns[i].origin.starts_with("https") {
         n.set_wire(i, .Plain(move fd))
         return .Progress
     }
-    let is_old = n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
-    if is_old || n.conns[i].is_older { return n.greet_older(i, move fd) }
-    match n.start_tls(i, move fd) {
-        .Some(hs) => {
+    let older = n.conns[i].is_older || n.commons.with_mutex { mut c => c.old_servers.contains(n.conns[i].origin) }
+    let .Some(who) = n.identity(i, if older { 80 } else { 32 }) else {
+        std.sys.Net.close_quiet(move fd)
+        n.conns[i].fd = -1
+        return .Broken
+    }
+    if older {
+        n.set_wire(i, .Older { fd: move fd, talk: Tls12.new(who.0, who.1, who.2, std.sys.Clock.wall(), n.offers(i)) })
+        return .Progress
+    }
+    let seed: [u8; 32] = [0; 32]
+    for k in 0..32u64 { seed[k] = who.2[k] }
+    let config = tls.ClientConfig { server_name: who.0, roots: who.1, alpn: n.offers(i) }
+    // client_manual consumes the socket, including on failure.
+    let opened: Result<tls.io.Handshake, tls.Error> = try tls.io.Handshake.client_manual(move config, move fd, seed, std.sys.Clock.wall())
+    match move opened {
+        .Ok(hs) => {
             n.set_wire(i, .Shaking(move hs))
             .Progress
         },
-        .None => .Broken,
+        .Err(error) => {
+            n.conns[i].fd = -1
+            n.conns[i].trouble = reason(error)
+            .Broken
+        },
     }
 }
 
@@ -883,7 +900,7 @@ priv fn Network.move_plain(mut n: Network, i: u64, fd: std.os.Fd) -> Moved needs
     }
 }
 
-priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) -> Moved needs { std.sys.Net } {
+priv fn Network.move_secure(mut n: Network, i: u64, move stream: tls.io.Stream) -> Moved needs { tls.Tls, std.sys.Net } {
     let s = move stream
     let sent = false
     if n.conns[i].sent < n.conns[i].out.len() && !s.wants_write() {
@@ -960,29 +977,6 @@ priv fn Network.move_older(mut n: Network, i: u64, fd: std.os.Fd, mut talk: Tls1
     }
 }
 
-priv fn Network.greet_older(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    if n.identity(i, 80) is .Some(who) {
-        n.set_wire(i, .Older { fd: move fd, talk: Tls12.new(who.0, who.1, who.2, std.sys.Clock.wall(), n.offers(i)) })
-        return .Progress
-    }
-    std.sys.Net.close_quiet(move fd)
-    n.conns[i].fd = -1
-    .Broken
-}
-
-priv fn Network.start_tls(mut n: Network, i: u64, move fd: std.os.Fd) -> Option<tls.io.Handshake>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    if n.identity(i, 32) is .Some(who) {
-        let seed: [u8; 32] = [0; 32]
-        for k in 0..32u64 { seed[k] = who.2[k] }
-        return .Some(tls.io.Handshake.client_manual(tls.ClientConfig { server_name: who.0, roots: who.1, alpn: n.offers(i) }, move fd, seed, std.sys.Clock.wall()))
-    }
-    std.sys.Net.close_quiet(move fd)
-    n.conns[i].fd = -1
-    .None
-}
-
 /// What every handshake needs: the name of the server, whom to believe, and random bytes.
 priv fn Network.identity(mut n: Network, i: u64, count: u64) -> Option<(tls.ServerName, tls.TrustStore, Vec<u8>)>
     needs { std.sys.Random, std.sys.TlsRoots } {
@@ -1017,16 +1011,22 @@ fn distrust(fault: tls.CertError) -> str {
 
 priv fn reason(error: tls.Error) -> str {
     match error {
+        .Disabled => "net::ERR_SSL_PROTOCOL_ERROR",
         .Cert { fault, .. } => distrust(fault),
         .Alert { .. } | .Protocol { .. } => "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH",
         .Truncated { .. } | .Io { .. } => "net::ERR_CONNECTION_CLOSED",
     }
 }
 
+test "disabled TLS fails without a version retry" {
+    assert !knows_only_older(.Disabled)
+    assert reason(.Disabled) == "net::ERR_SSL_PROTOCOL_ERROR"
+}
+
 // Reading answers
 
 priv fn Network.read_input(mut n: Network, i: u64, is_over: bool)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     loop {
         match n.conns[i].phase {
             // Nobody asked for this.
@@ -1042,7 +1042,7 @@ priv fn Network.read_input(mut n: Network, i: u64, is_over: bool)
 
 /// Reads the header of the answer. Answers whether there is more to do.
 priv fn Network.read_head(mut n: Network, i: u64) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let end = head_end(n.conns[i].input) ?? {
         if n.conns[i].input.len() > 262144 { n.lose(i, "net::ERR_RESPONSE_HEADERS_TOO_BIG") }
         return false
@@ -1062,7 +1062,7 @@ priv fn Network.read_head(mut n: Network, i: u64) -> bool
 /// The status and the headers of an answer are there, in whichever version of HTTP. `keeps` says whether
 /// the connection can be used again. Answers whether the body is to be read now.
 fn Network.heard_head(mut n: Network, i: u64, status: u64, move words: str, headers: Vec<(str, str)>, keeps: bool) -> bool
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let .Some(r) = n.conns[i].request.take() else { return false }
     let is_carried = n.wires[i] is .Stream
     let protocol = if is_carried { "h2" } else { "http/1.1" }
@@ -1173,7 +1173,7 @@ fn latin1(bytes: [u8]) -> str {
 }
 
 priv fn Network.follow(mut n: Network, i: u64, move r: Request, status: u64, words: str, location: str, headers: Vec<(str, str)>, protocol: str)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let hops = n.conns[i].hops + 1
     let is_empty = match n.conns[i].framing { .Nothing => true, .Length(size) => size == 0, _ => false }
     if is_empty && n.conns[i].keeps { n.rest(i) } else { n.hang_up(i) }
@@ -1212,7 +1212,7 @@ priv fn Network.rest(mut n: Network, i: u64) needs { std.sys.Clock } {
 }
 
 fn Network.read_body(mut n: Network, i: u64, is_over: bool)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let input = std.mem.take(mut n.conns[i].input)
     let is_done = false
     let has_grown = !input.is_empty()
@@ -1328,7 +1328,7 @@ pub fn unpack(body: Vec<u8>, how: str) -> Option<Vec<u8>> {
 }
 
 priv fn Network.read_frames(mut n: Network, i: u64)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     loop {
         let taken: Result<Option<Frame>, BadFrame> = try take_frame(mut n.conns[i].input, false)
         match move taken {
@@ -1369,7 +1369,7 @@ priv fn Network.read_frames(mut n: Network, i: u64)
 }
 
 /// Hangs up everywhere. A `Network` holds sockets, so the compiler insists on this call.
-pub fn Network.close(move n: Network) needs { std.sys.Net, std.sys.Poll } {
+pub fn Network.close(move n: Network) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let Network { poller, wires, commons, .. } = move n
     let_go(move commons)
     std.Vec.drain_with(move wires) { move wire => close(move wire) }

@@ -1,23 +1,28 @@
 # Roadmap
 
-The [product strategy](strategy.md) sets the agent priorities and the cost and reliability criteria for expansion. The engineering backlog below tracks browser coverage.
+Updated 30 December 2026. The [strategy](strategy.md) measures the cost of a verified result across a complete workflow, including failures and retries.
 
-What is missing, roughly in the order it will be done. Numbers are from 2026-12-25 to 27.
+## What works today
 
-The browser is built like an operating system: first what isolates and schedules, then what draws, then the long tail. A tab that hangs hurts more than a rare feature that is missing.
+| Build | What to try | How to verify |
+| --- | --- | --- |
+| [0.13.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.13.0) | Reuse a short plan with fresh order IDs. Save a screenshot and searchable PDF. | [Run the two-order demo](integrations.md#using-npx). Check both parcel IDs and the saved files. |
+| [0.14.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.14.0) | Search visible text by relevance through MCP or `fetch --query`. Expand a bounded result by rank. | [Compare the CLI and MCP](integrations.md#find-and-quote-a-passage) on the same page. Check source lines, hidden text and pagination. |
+| 0.14.0 SDK | Map structured values to fields and bind a plan to current controls. | [Field mapping](trials/fields/README.md) and [MiniWoB++](trials/miniwob/README.md) cover different parts of the workflow. |
 
-## How the order comes about
+Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [build instructions](../CONTRIBUTING.md#building) use Blood 0.0.28.
 
-In this order, what comes first counts most:
+## Next milestones
 
-1. What broke for somebody who uses it. An [issue](https://github.com/jimnguyendev/cyclops/issues) with a page in it beats every guess.
-2. What keeps it from running unattended for weeks.
-3. What similar browsers can do and this one cannot.
-4. What the tests that browsers share say. `tools/wpt.mjs` runs them.
+1. **Find and verify a passage.** Test the [ranked reader](trials/passages/README.md) against a baseline that also selects passages. Include missing answers, repeated phrases, paraphrases and pages that change between reads. Require a supporting source line. Count every expansion and abstention.
+2. **Finish a multi-page lookup.** Use the three [missed interactive tasks](trials/miniwob/README.md#every-task) as regressions. Read again after a result list changes, reject stale actions and stop on repeated views. Verify the final record independently and check that no write runs twice.
+3. **Measure adoption.** Freeze a fresh set of independent workflows and the comparison agent before running them. Track onboarding to the first verified task against the 30-second target and ask pilot teams whether they return the following week. Apply the [cost and correctness criteria](strategy.md#what-counts-as-a-win) before claiming a general saving.
 
-## Next
+## Browser coverage
 
-1. **Easy to try.** One line installs it now. `cyclops mcp` lets an agent open, read, click and look at a page without a library in between, and a [skill](../skills/cyclops/SKILL.md) says when to use what. A [Dockerfile](../packaging/Dockerfile) and a script that makes the packages for Homebrew and npm are here, and nothing is published there yet. [Lightpanda](https://github.com/lightpanda-io/browser) has shown how much this counts.
+Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and problems that stop unattended runs take priority. The coverage and memory figures below come from 25–27 December 2026. Run `tools/wpt.mjs` for current web platform results.
+
+1. **Distribution.** The [installer](../install.sh), [MCP setup](integrations.md#mcp), [agent skill](../skills/cyclops/SKILL.md) and [Dockerfile](../packaging/Dockerfile) are available. The npm launcher is distributed through GitHub releases. Verify each platform and the agent examples before tagging the next release.
 2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `dom` 96% pass. Conditions such as those of `@supports` are read properly now; keyword sizes such as `stretch` and `max-content`, `all`, `revert-layer` and spaces that are kept at the end of a line work since. Of the tests for cascade, lists and sizes 44% pass (38% before that); with nine more folders of CSS (flexbox, fonts, grid, position, pseudo, tables, text, values and cssom-view) it is 36%. Next there are `subgrid`, the static position in flex boxes, animating more values, choosing a font by `font-stretch`, and margins of `auto`, which `getComputedStyle` should give in pixels.
 3. **The rest of painting.** Screenshots and canvases work. Missing are AVIF images, the text in SVG files, and in a PDF the letters as shapes and named pages.
 4. **Layout of what changed.** Blocks that did not change are kept from one layout to the next, so a new message costs a quarter of what it did in a made-up chat. In a real one most of the time goes to its own scripts, and the gain was about a tenth. Counters are counted again, and a changed number in `::before` or `::after` makes its box and the boxes around it change too. Nothing is kept with counters in list markers or with container queries, nor after a style sheet, a font or the size of the window has changed. `Performance.getMetrics` tells how many layouts a page asked for and how long they took.

@@ -46,7 +46,7 @@ pub fn new_key() -> Option<str> needs { std.sys.Random } {
 /// Serves until a client sends `Browser.close`. Listens on this machine only. With a `key`, every
 /// address begins with it.
 pub fn serve(port: u16, first: str, key: str, move setup: cyclops.net.Setup)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, cyclops.js.Engine }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, cyclops.js.Engine }
     fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port)
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
@@ -134,7 +134,7 @@ priv fn leave(move c: Client) needs { std.sys.Net } {
 }
 
 priv fn read_client(mut c: Client, mut kernel: Kernel, door: Door)
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     loop {
         let bytes = std.bytes.Bytes.new()
         let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(c.fd, mut bytes, 262144)
@@ -216,7 +216,7 @@ priv fn respond(mut c: Client, status: str, body: str) {
 
 /// Reads the first request of a client: a question over HTTP, or the start of a WebSocket.
 priv fn greet(mut c: Client, mut kernel: Kernel, door: Door)
-    needs { std.sys.Net, std.sys.Poll, cyclops.js.Engine } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, cyclops.js.Engine } {
     let end = cyclops.net.head_end(c.input) ?? {
         if c.input.len() > MAX_HEAD { respond(mut c, "431 Request Header Fields Too Large", "{}") }
         return

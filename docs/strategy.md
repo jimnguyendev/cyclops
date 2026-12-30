@@ -8,6 +8,15 @@ Our first users are developers who operate browser agents. A useful starting job
 
 The north star is **verified weekly web tasks completed by external projects**. Count distinct retained projects and report volume per project alongside the total. Keep synthetic tests, CI runs, downloads and stars separate. Collect usage only from opt-in pilots. Keep identifiers and content with the operator.
 
+## Evidence as of 30 December 2026
+
+The [release demo](integrations.md) verifies a repeated lookup. Two development trials show what to test next.
+
+- [Long pages](trials/passages/README.md) used 27,731 input tokens across ten questions with local ranking, compared with 103,344 for full-page reads. Exact matches were 6/10 and 4/10. The next baseline needs its own retrieval step.
+- [Interactive tasks](trials/miniwob/README.md) finished 9/12 versus 5/12 on the comparison agent. Search, food ordering and phone book navigation failed on both. Count these as regression cases from now on.
+
+These samples leave the adoption target open. The next evaluation follows a user instruction through navigation, selection, verification and evidence capture. Report weekly return usage separately from the local results.
+
 ## What counts as a win
 
 Before a run, fix the workload, required outputs, oracle, model, retry cap, cache assumptions and baseline. Include initial setup, retries, failed attempts and fallbacks. Divide the total cost of attempts by verified completions. With zero successes there is no meaningful unit cost. Never publish a cheaper figure by dropping failed tasks.
@@ -33,7 +42,7 @@ The [field mapping experiment](trials/fields/README.md) measures one step. Weigh
 | P1 | Production reliability | Track site compatibility, authentication, isolation, recovery and explicit fallback to Chrome. Never silently repeat a write. |
 | P1 | Distribution | Time a developer from install to first verified workflow through MCP or an existing automation stack. Target 30 seconds. |
 
-Protect compatibility and security while testing these bets. A toolchain change needs a measured benefit or a relevant fix. Keep the current pin otherwise.
+Protect compatibility and security while testing these bets. Change the toolchain for a relevant fix or a measured benefit. Document the compatibility work, review native dependencies and rerun the network and agent suites. See the [Blood migration notes](blood.md).
 
 ## First 90 days
 

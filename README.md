@@ -6,8 +6,8 @@
 <h1 align="center">Cyclops</h1>
 
 <p align="center">
-<strong>A headless browser for AI agents that can run several steps per model call.</strong><br>
-Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file of 51 MB.
+<strong>A headless browser for AI agents to run multi-step workflows and verify results.</strong><br>
+Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chromium.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@ Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**Track an order and save the proof.** Cyclops verified the shipment, captured a screenshot and printed a searchable PDF in **86.5 ms**. Chrome took 636.6 ms. [See the seven-run comparison](#benchmarks).
+**Track an order and save the proof.** In a local benchmark, Cyclops 0.12.0 verified the shipment, captured a screenshot and printed a searchable PDF in **86.5 ms**. Chrome took 636.6 ms. [See the seven-run comparison](#benchmarks).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
@@ -26,14 +26,14 @@ Written from scratch in <a href="https://blood-lang.org/">Blood</a>, in one file
 - **Behind a fence.** Pages run inside a sandbox of the operating system, on macOS and Linux.
 
 > [!WARNING]
-> Cyclops is a few days old, and nobody has audited it. Do not use it for accounts you care about, and read [what does not work](#what-does-not-work) before you depend on it.
+> Cyclops is experimental and unaudited. Do not use it for accounts you care about, and read [what does not work](#what-does-not-work) before you depend on it.
 
 ## Quick start
 
 [Run a verified workflow](docs/integrations.md) with Node 22+ on supported platforms. Two local order lookups, one reusable plan, a PNG and a searchable PDF.
 
 ```sh
-npx -y github:jimnguyendev/cyclops#v0.13.0 demo
+npx -y github:jimnguyendev/cyclops#v0.14.0 demo
 ```
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
@@ -68,16 +68,16 @@ cyclops fetch https://example.com --text --console        # console and script e
 
 ### Give it to an agent
 
-`cyclops mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input and output. It needs version 0.7.3 or newer. For Claude Code:
+`cyclops mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input and output. For Claude Code, register it for your user account. See [setup for Codex, OpenCode and Antigravity](docs/integrations.md#mcp).
 
 ```sh
-claude mcp add cyclops -- cyclops mcp
+claude mcp add --scope user cyclops -- cyclops mcp --block-private-networks
 ```
 
-Most other clients want the same as JSON:
+For clients that accept JSON, this configuration allows public web pages. Use the CLI directly for trusted localhost tests.
 
 ```json
-{ "mcpServers": { "cyclops": { "command": "cyclops", "args": ["mcp"] } } }
+{ "mcpServers": { "cyclops": { "command": "cyclops", "args": ["mcp", "--block-private-networks"] } } }
 ```
 
 | Tool | |
@@ -91,7 +91,13 @@ Most other clients want the same as JSON:
 | `run` | A script, for the rest |
 | `close` | Closes a page |
 
-**Find an answer on a long page.** In a development build that lists `query` in the MCP schema, include your question in `open` or `read`. Cyclops ranks visible passages locally and returns source line numbers. [Use it with MCP or the SDK](docs/integrations.md#find-and-quote-a-passage) · [Ten measured pairs](docs/trials/passages/README.md)
+**Find an answer on a long page.** Ranked reads are available in Cyclops 0.14.0. Pass `query` to MCP `open` or `read`, or use the CLI on a known URL. Cyclops returns visible passages with source line numbers.
+
+```sh
+cyclops fetch https://example.com --query "documentation" --max-bytes 512 --block-private-networks
+```
+
+[Use it with MCP or the SDK](docs/integrations.md#find-and-quote-a-passage) · [Ten measured pairs](docs/trials/passages/README.md)
 
 **Try an order lookup.** Run `node tools/demo-steps.mjs ./cyclops` with Cyclops 0.13 or newer. The demo opens a local form, fills it, clicks Search, follows the tracking link when it appears and saves a PNG and a searchable PDF. It uses no model or external site.
 
@@ -275,11 +281,11 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 
 ## Inside
 
-The HTML parser, the DOM and the web APIs, CSS, layout, painting, HTTP, WebSocket and the DevTools protocol are all in this repository, written from scratch. Two things are not: V8 runs the scripts, and Blood's own package speaks TLS 1.3.
+Cyclops implements HTML parsing, the DOM, CSS, layout, painting, HTTP, WebSocket and DevTools in this repository. Blood provides the language and TLS 1.3 packages. A C bridge connects V8, which runs the page scripts and the JavaScript implementations of web APIs.
 
 Up to version 0.6.0 the JavaScript engine was written from scratch too, with a compiler to machine code. It is still there to read, in the tag [`v0.6.0`](https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js). [The story](https://jimnguyendev.github.io/cyclops/blog.html) tells why it had to go.
 
-Cyclops was written to learn how a browser works, so it is meant to be read. [A tour](docs/tour.md) follows a page from its address to its pixels, with something to try at every stop. [CONTRIBUTING.md](CONTRIBUTING.md) has the build, the modules and the tests.
+The [roadmap](docs/roadmap.md) tracks the goal of lowering the cost per verified task. [A tour](docs/tour.md) follows a page from its address to its pixels, with something to try at every stop. [CONTRIBUTING.md](CONTRIBUTING.md) has the build, the modules and the tests.
 
 ## License
 

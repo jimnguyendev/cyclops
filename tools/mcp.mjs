@@ -1,7 +1,8 @@
 // `cyclops mcp`: the protocol in both of its forms, and every tool on a small site of our own.
 //
 //   CYCLOPS=./cyclops node tools/mcp.mjs [part of a name]
-import { spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -125,6 +126,24 @@ const cases = {
     await s.use("run", { page, script: "document.querySelector('main').textContent='Result'" });
     const body = await s.use("read", { page, mainOnly: true });
     has(body, "Result"); lacks(body, "Order", "Search");
+    await s.use("close", { page });
+  },
+  async "fetch query matches the ranked MCP view"(s) {
+    const url = at + "/records", query = 'Hà Nội "13"';
+    const run = (...args) => promisify(execFile)(BIN, ["fetch", url, "--query", ...args]);
+    const opened = await s.use("open", { url, query, maxTokens: 180 });
+    const page = opened.split(":")[0];
+    const first = JSON.parse((await run(query, "--max-bytes", "180")).stdout);
+    same(first, JSON.parse(opened.split("\n\n").slice(1).join("\n\n")), "first page");
+    same(first.passages[0].line, 15, "top hit");
+    check(first.next > 0, "missing next rank");
+    const more = JSON.parse((await run(query, "--from", String(first.next))).stdout);
+    same(more.passages.length + first.passages.length, 14, "remaining hits");
+    same(JSON.parse((await run("Private")).stdout), { passages: [], next: null }, "hidden text");
+    for (const args of [[], [" "], ["--no-sandbox"], [query, "--text"], [query, "--from", "-1"], [query, "--max-bytes", "127"]]) {
+      const code = await run(...args).then(() => 0, e => e.code);
+      same(code, 2, "invalid query " + args);
+    }
     await s.use("close", { page });
   },
   async "query ranks the whole visible page and pages by rank"(s) {

@@ -6,35 +6,39 @@ The most useful thing you can send is a page that comes out wrong: [open an issu
 
 ## Building
 
-You need [Blood](https://blood-lang.org/) 0.0.26, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
+You need [Blood](https://blood-lang.org/) 0.0.28, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
-tools/dev.sh check          # a second: do the types fit?
+blood toolchain install 0.0.28
+export BLOOD_BIN_DIR="$HOME/.blood/toolchains/v0.0.28"
+tools/dev.sh check          # check types, ownership and capabilities
 tools/dev.sh build          # for trying things out, prints the path of the binary
 tools/dev.sh release        # what is published, with the prelude already run
 ```
 
 ## Finding your way
 
-Cyclops was written to learn how a browser works, so it is meant to be read. [docs/tour.md](docs/tour.md) follows a page from its address to its pixels and names the files. [docs/blood.md](docs/blood.md) collects what was learned about the language.
+Start with the [agent roadmap](docs/roadmap.md) for product priorities. [docs/tour.md](docs/tour.md) follows a page from its address to its pixels and names the files. [docs/blood.md](docs/blood.md) collects what was learned about the language.
 
-| Module | What it does | Lines |
-| --- | --- | ---: |
-| `src/url` | Addresses | 145 |
-| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread | 4,795 |
-| `src/packing` | Brotli, and the codes it shares with WebP | 589 |
-| `src/html` | Bytes to a tree | 2,077 |
-| `src/dom` | The tree | 717 |
-| `src/css` | Style sheets and selectors | 1,854 |
-| `src/layout` | The cascade, the boxes, and what is painted in which order | 8,447 |
-| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs | 5,327 |
-| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep | 2,973 |
-| `src/js` | A page's machine: what scripts can ask the browser for | 2,463 |
-| `src/js/prelude` | Web APIs, written in JavaScript | 6,698 |
-| `src/page` | Loading, history, timers | 1,909 |
-| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads | 3,267 |
-| `src/mcp` | The Model Context Protocol, for agents | 505 |
+| Module | What it does |
+| --- | --- |
+| `src/url` | Addresses |
+| `src/net` | HTTP/1.1, HTTP/2, cookies, CORS, WebSocket, in one event loop per thread |
+| `src/packing` | Brotli, and the codes it shares with WebP |
+| `src/html` | Bytes to a tree |
+| `src/dom` | The tree |
+| `src/css` | Style sheets and selectors |
+| `src/layout` | The cascade, the boxes, and what is painted in which order |
+| `src/paint` | Shapes, letters, shadows, and the files of images, fonts and PDFs |
+| `src/v8` | What we want of V8, in C: values, pages, stacks for scripts that wait, the snapshot, code to keep |
+| `src/js` | A page's machine: what scripts can ask the browser for |
+| `src/js/prelude` | Web APIs, written in JavaScript |
+| `src/page` | Loading, history, timers |
+| `src/cdp` | The DevTools protocol, and the kernel that spreads tabs over threads |
+| `src/mcp` | The Model Context Protocol, for agents |
+| `src/js/tools` | Page extraction, visible passages and agent actions |
+| `packaging` | Agent SDK, planning and release launcher |
 
 The web APIs are in `src/js/prelude/*.js`. The build makes `src/js/prelude.blood` out of them, so do not edit that one.
 
@@ -48,6 +52,7 @@ While working, `node tools/check.mjs changed --bin ./cyclops` runs only the test
 
 ```sh
 tools/dev.sh test                          # unit tests
+node --test tools/tasks/*.test.mjs         # offline agent SDK tests
 node tools/check.mjs --bin ./cyclops       # the groups below, several at a time, in about a minute
 node tools/check.mjs full --bin ./cyclops  # and the large public suites, see docs/tour.md
 ```

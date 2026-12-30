@@ -16,6 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.s
 | You want | Use |
 | --- | --- |
 | The content of one page | `cyclops fetch URL --markdown` |
+| Ranked passages on a known URL, if listed in `fetch --help` | `cyclops fetch URL --query "terms" --max-bytes 2048 --block-private-networks` |
 | Its links, or one value | `cyclops fetch URL --links`, `cyclops fetch URL --eval 'document.title'` |
 | A picture or a PDF | `cyclops fetch URL --screenshot page.png --full`, `cyclops fetch URL --pdf page.pdf` |
 | Click, fill in, log in, go on from there | the tools of `cyclops mcp`, if you have them |
@@ -45,15 +46,15 @@ For recurring lookups save only verified templates with `saveAs`, the exact star
 
 When `steps` is available, group up to eight actions you already know and are authorized to take. Use `target` with a mark, add `text` to fill it, or use `label` for a unique button or link whose exact name you know. Stop before a decision needs new information or confirmation. Put navigation last. Add `evidence: true` if both files are needed. On any failure read the current state before retrying. Earlier steps can have taken effect.
 
-Without the tools, add them to the client: command `cyclops`, argument `mcp`. For Claude Code:
+For Claude Code, register a user-wide server for public browsing.
 
 ```sh
-claude mcp add cyclops -- cyclops mcp
+claude mcp add --scope user cyclops -- cyclops mcp --block-private-networks
 ```
 
 ## Checking an app that you are building
 
-- Open it at its `http://localhost` address. Errors in the console come with the answer of the step that caused them. With `fetch`, add `--console`.
+- For a trusted local app, run `cyclops fetch http://localhost:3000 --markdown` directly. Public-only MCP blocks localhost. Errors in the console come with the answer of the step that caused them. With `fetch`, add `--console`.
 - For a page that is a file, `cyclops fetch page.html` needs its address: `cyclops fetch "file://$PWD/page.html" --screenshot page.png`. The tools read files only if the server was started with `--files DIR`.
 
 ## Know the limits

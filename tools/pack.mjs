@@ -1,6 +1,6 @@
 // Makes the packages for Homebrew and npm out of a published version. Publishes nothing.
 //
-//   node tools/pack.mjs 0.13.0 [--from DIR] [--to DIR]
+//   node tools/pack.mjs 0.14.0 [--from DIR] [--to DIR]
 //
 // DIR of --from has the three archives and SHA256SUMS; without it they come from the release.
 import { execFileSync } from "node:child_process";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const args = process.argv.slice(2), option = (name, otherwise) => { const i = args.indexOf(name); return i < 0 ? otherwise : args.splice(i, 2)[1]; };
 const here = fileURLToPath(new URL("..", import.meta.url)), given = option("--from"), to = resolve(option("--to", join(here, "tmp/pack"))), version = (args[0] ?? "").replace(/^v/, "");
 if (!/^\d+\.\d+\.\d+$/.test(version)) { console.error("usage: node tools/pack.mjs VERSION [--from DIR] [--to DIR]"); process.exit(2); }
-const RELEASE = `https://github.com/jimnguyendev/cyclops/releases/download/v${version}`, SITE = "https://jimnguyendev.github.io/cyclops/", ABOUT = "Small headless browser for AI agents, written from scratch";
+const RELEASE = `https://github.com/jimnguyendev/cyclops/releases/download/v${version}`, SITE = "https://jimnguyendev.github.io/cyclops/", ABOUT = "Headless browser for AI agents, built in Blood with V8";
 const MACHINES = [["macos-arm64", "darwin", "arm64"], ["linux-x86_64", "linux", "x64"], ["linux-arm64", "linux", "arm64"]];
 
 const from = given ? resolve(given) : mkdtempSync(join(tmpdir(), "cyclops-pack-")), files = [...MACHINES.map(([m]) => `cyclops-${m}.tar.gz`), "SHA256SUMS"];
