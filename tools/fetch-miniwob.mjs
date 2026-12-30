@@ -7,9 +7,13 @@ const root = process.argv[2]
 if (!root) throw Error('Supply a scratch directory')
 const base = 'https://raw.githubusercontent.com/Farama-Foundation/miniwob-plusplus/'+revision+'/miniwob/html/'
 const queue = new Set(['click-button',...cases].map(name=>'miniwob/'+name+'.html'))
+// Icons referenced via concatenation in the task's own JavaScript.
+for (const icon of ['dairy','gluten-free','meat','peanuts','vegan'])
+  queue.add('common/special/order-food/'+icon+'.png')
 for (const file of queue) {
   const url=base+file
   const res=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)})
+  if (res.status===404 && file==='miniwob/stripe.png') continue // absent upstream
   if (!res.ok) throw Error(file+' HTTP '+res.status)
   const data = Buffer.from(await res.arrayBuffer())
   await mkdir(join(root,dirname(file)),{recursive:true})
@@ -21,4 +25,4 @@ for (const file of queue) {
     }
   }
 }
-console.log(queue.size,'files from',revision)
+console.log('Fetched MiniWoB assets from',revision)

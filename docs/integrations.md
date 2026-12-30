@@ -78,6 +78,34 @@ Supply your own approval policy and independent result check. For a complete exa
 
 Keep the lookup function in memory within the same trust boundary. It checks the start URL, semantic observation, control marks and goal with one exact field substitution. A mismatch needs fresh review. A matching snapshot cannot establish that hidden page state is unchanged. Approve the new proposal and verify the new record independently.
 
+### Plan actions from an instruction
+
+Use the SDK and browser from main. The released 0.13.0 binary lacks the numbered action view. Give the SDK a trusted URL for the attached tab and a plain-language instruction. Review the proposed controls and the values before dispatch. This example assumes the caller supplies a CDP session, an approval policy and a result check.
+
+```js
+import { goPlanner, planPage } from './packaging/session.mjs'
+
+const send = (method, params) => session.send(method, params)
+const ask = goPlanner({ key: process.env.OPENCODE_GO_API_KEY })
+const seen = new Set() // keep only for this task
+const proposal = await planPage(send, {
+  url: 'https://portal.example/locations',
+  goal: 'Find the offices in Oslo',
+  seen,
+}, async prompt => (await ask(prompt)).answer)
+
+if (proposal && await approve(proposal)) {
+  await send('Cyclops.act', proposal)
+  await verifyLocations('Oslo')
+}
+```
+
+The model sees the goal and page text, including visible control labels. Use an approved provider for that data. The SDK never executes the proposal. It accepts at most eight actions. Typed text must appear in the goal. A numerically valid choice can still be the wrong action. Check business intent and destination before approving it.
+
+A null result means no proposal. A missing, clipped, repeated or unsupported view can stop before inference. For a large page, supply a trusted CSS selector in `target` to narrow the view, or adjust `maxTokens` (a UTF-8 byte budget from 128 to 20,000). A per-task `seen` set retains the goal and observations locally. Discard it after the task. Inspect progress before asking for another plan. A dispatch error can indicate partial execution. Never automatically replay a write.
+
+[See the end-to-end test](trials/miniwob/README.md) or run `CYCLOPS=./cyclops node tools/check-page.mjs` without a model.
+
 ### Fill a new form from a record
 
 On main, build the browser and import its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.

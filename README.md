@@ -186,6 +186,8 @@ Medians of seven rounds on an Apple M1 Max. The script checked the result of eve
 
 **16.8% less than Chrome** in a three-task trial with DeepSeek V4.1 Flash through the OpenCode CLI. Cyclops 0.13.0 finished 3/3 and Chrome finished 2/3. We counted the failed attempt and priced all inputs as fresh. On the two tasks both finished, Cyclops cost 8.5% less.
 
+**Starting with a plain-language goal?** [Plan browser actions on main](docs/integrations.md#plan-actions-from-an-instruction). In a small MiniWoB++ trial Cyclops completed 9/12 tasks and our moli agent completed 5/12. Estimated cost per success was 37.26% lower on the five both finished. [See all results and limitations](docs/trials/miniwob/README.md).
+
 **Already have the data to fill a form?** On main, [send only field descriptions and key names to the model](docs/integrations.md#fill-a-new-form-from-a-record). Cyclops filled 34 fields on eight new form excerpts with one call per form. [See the comparison and limitations](docs/agent-cost.md#direct-opencode-go-api).
 
 [Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Compare all seven browsers](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)

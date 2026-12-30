@@ -6,7 +6,7 @@
 // Run it before a change is written, with OLD twice, to see how much the numbers move by themselves,
 // and before a change is committed. The builds take turns, so both see the same machine. The scenes
 // are made up here, except for `page`, which needs the network. Exits with 1 if something got worse.
-import { planFields, semanticJob, planTogether } from "../packaging/planner.mjs";
+import { planFields, semanticJob, planTogether, planPage } from "../packaging/planner.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -74,6 +74,24 @@ const compute = {
 };
 
 const scenes = {
+  async actions(b, note) {
+    const c = await connect(b.url), p = await c.page(site);
+    await until(() => p.run("document.title === 'x'"), "the page");
+    await p.run(`document.body.innerHTML = '<input aria-label="City"><button>Find</button>'`);
+    let prompt;
+    const goal = "Find the city Oslo";
+    await planPage(p.send, {url:site,goal}, async input => { prompt = input; return "?"; });
+    if (!prompt) {
+      const r = await p.send("Cyclops.act", {do:"read", as:"semantic"});
+      await planTogether([semanticJob(site,goal,r.page.text)], async input => {
+        prompt = input;
+        return '[{"id":1,"commands":[]}]';
+      }, {compact:true});
+    }
+    note("actions: planner input bytes", Buffer.byteLength(prompt));
+    note("actions: writes", await p.run("document.querySelector('input').value.length"), true);
+    c.close();
+  },
   async fields(b, note) {
     const c = await connect(b.url), p = await c.page(site);
     await until(() => p.run("document.title === 'x'"), "the page");

@@ -67,6 +67,10 @@ Most rounds were lost because the number that counts was looked at last. So look
 - Distinguish structured inputs from free text. Include the cost of obtaining a record
   if the application lacks it. Report component savings separately from end-to-end
   savings. A field mapping audit cannot certify the overall 30% goal.
+- Compare all attempts and the intersection of verified successes. Require the same
+  initial text and goals, inspect adapter failures and preserve every first-run failure.
+  Check `node tools/check-miniwob.mjs --require-target`. If response prices differ from
+  the frozen assumptions, report both scenarios and the subscription charge separately.
 - Separate harness overhead from the page. Compare the same prompt with `--direct` before
   changing formats. For a matched planner test, use the existing shared settings. Chat Completions
   totals already include cache reads and reasoning. Check list cost against the response,

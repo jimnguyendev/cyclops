@@ -4,6 +4,14 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
+**Starting with a natural-language instruction**, the Cyclops development build completed 9 of 12 short [MiniWoB++ tasks](trials/miniwob/README.md). Our existing moli 1.1.37 agent completed 5. On the **five both finished**, Cyclops used 290 input and 24 output tokens against 461 and 45. Estimated token and browser CPU cost per success fell **37.26%** at the rates set before the run.
+
+Including all failures, the estimates were $0.02717 per 1,000 successes for Cyclops and $0.07020 for moli. Both missed search, food ordering and phone book navigation. This single-seed simulation compares two browser and SDK configurations. We have yet to verify the target across live sites.
+
+[Use planPage](integrations.md#plan-actions-from-an-instruction) · [All 24 attempts, rates and failures](trials/miniwob/README.md)
+
+### Structured form data
+
 **What does an agent save on a new form?** With a structured record in hand, the development build of Cyclops sent the model just the key names and field descriptions. The model returned field numbers. Cyclops and the existing moli agent each filled all 34 fields correctly across eight previously unseen form excerpts, using one model call per form.
 
 | Agent setup | Exact records | Input / output tokens | Estimated USD per 1,000 exact records |
