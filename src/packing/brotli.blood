@@ -298,7 +298,8 @@ fn read_block(mut b: Low, d: [u8], mut out: Vec<u8>, end: u64, window: u64, mut 
 fn add_word(mut out: Vec<u8>, len: u64, id: u64) -> Option<()> {
     if len < 4 || len > 24 { return .None }
     let start: u64 = 0
-    for n in 4..len { start += n << WORD_BITS[n].to_u64() }
+    let first = if len <= 10 { 4u64 } else { 11u64 }
+    for n in first..len { start += n << WORD_BITS[n].to_u64() }
     let bits = WORD_BITS[len].to_u64()
     let change = id >> bits
     if change > 120 { return .None }
@@ -307,7 +308,11 @@ fn add_word(mut out: Vec<u8>, len: u64, id: u64) -> Option<()> {
     add_text(mut out, before)
     let (from, to) = if how >= 3 && how <= 11 { (start + std.num.min(how.to_u64() - 2, len), start + len) } else if how >= 12 { (start, start + len - std.num.min(how.to_u64() - 11, len)) } else { (start, start + len) }
     let at = out.len()
-    for i in from..to { out.push(WORDS[i]) }
+    if len <= 10 {
+        for i in from..to { out.push(SHORT_WORDS[i]) }
+    } else {
+        for i in from..to { out.push(LONG_WORDS[i]) }
+    }
     if how is 1 | 2 {
         while at < out.len() {
             // Letters of two and three bytes get their capitals in the last of them.
@@ -332,4 +337,15 @@ fn add_word(mut out: Vec<u8>, len: u64, id: u64) -> Option<()> {
 fn add_text(mut out: Vec<u8>, text: str) {
     let bytes: [u8] = text
     for i in 0..bytes.len { out.push(bytes[i]) }
+}
+
+test "Brotli word IDs reproduce the RFC 7932 dictionary in order" {
+    let out: Vec<u8> = []
+    for len in 4..25 {
+        for id in 0..(1u64 << WORD_BITS[len].to_u64()) {
+            assert add_word(mut out, len, id).is_some()
+        }
+    }
+    assert out.len() == 122784
+    assert std.crypto.sha256(out) == b"\x20\xe4\x2e\xb1\xb5\x11\xc2\x18\x06\xd4\xd2\x27\xd0\x7e\x5d\xd0\x68\x77\xd8\xce\x7b\x3a\x81\x7f\x37\x8f\x31\x36\x53\xf3\x5c\x70"
 }
