@@ -37,6 +37,8 @@ With `open`, `read`, `click`, `type`, `steps`, `look`, `evidence`, `run` and `cl
 
 Check the server schema first. When available, use `brief: true` for an initial scan of a long page. If clipped, call `read` without brief or with `target` set to a mark or CSS selector. For later checks use `read` with `delta: true` after a whole Markdown read. If both visual and printable output are required, use `evidence` on the final page before closing it. It returns the viewport PNG and an embedded PDF.
 
+For a specific question on a long document, check for `query` in the schema. Pass it on `open` or on `read` for an existing page. Cite the relevant passage. Expand with the same query and scope using `from` set to the returned `next` rank. Use a wider read to check for omissions. An empty keyword result cannot establish absence.
+
 For a large list start with `as: "semantic", maxTokens: 512, mainOnly: true`. Use `as: "records"` with a row selector in `target` and a literal filter in `match`. Follow the supplied offset with `from`. Treat maxTokens as a conservative body byte limit.
 
 For recurring lookups save only verified templates with `saveAs`, the exact starting URL in `at`, named inputs such as `{"field":"Order number","param":"order"}`, button labels and `expect`. Reopen that URL on the same page before running `workflow`. Pass fresh `values` and `expect` each time. Never store secrets, retry a write automatically or rely on substring checks alone for irreversible actions.

@@ -406,7 +406,7 @@ const acceptsLine = (s, match) => !match || s.toLowerCase().includes(match);
 
 // No geometry, bitmap or print requests in this path. Respect computed
 // visibility, preserve native marks, and stop walking once the page is full.
-const semantic = (root, match, from, budget, actions) => {
+const semantic = (root, match, from, budget, actions, collect) => {
   if (!root || hiddenBranch(root)) return "";
   const skip = /^(script|style|template|noscript|head)$/;
   const inline = (e) => {
@@ -421,6 +421,7 @@ const semantic = (root, match, from, budget, actions) => {
   const flush = () => {
     const s = squash(line); line = "";
     if (clipped || !s || !acceptsLine(s, match)) return;
+    if (collect) { collect(s); return; }
     const start = at;
     at += s.length + 1;
     if (at <= from) return;
@@ -472,6 +473,54 @@ const semantic = (root, match, from, budget, actions) => {
   return out;
 };
 
+// Score visible semantic lines locally. Keep source numbers separate from
+// relevance order so a caller can cite a passage or expand the same query.
+const passages = (root, query, from, budget) => {
+  const words = s => s.normalize("NFKC").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  if (typeof query !== "string" || bytesIn(query) > 1024) refuse("Expected a query of at most 1024 bytes.");
+  const terms = words(query);
+  if (!terms.length || terms.length > 64) refuse("Expected 1 to 64 query terms.");
+  const counts = new Map(terms.map(t => [t, 0]));
+  const pairs = new Set(terms.slice(1).map((t, i) => terms[i] + " " + t));
+  const rows = [];
+  let size = 0, length = 0, lines = 0;
+  semantic(root, "", 0, budget, null, text => {
+    size += bytesIn(text);
+    if (++lines > 20000 || size > 1048576) refuse("Narrow the query with target or mainOnly.");
+    const tokens = words(text), hits = new Map(), phrases = new Set();
+    length += tokens.length;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (!counts.has(t)) continue;
+      hits.set(t, (hits.get(t) ?? 0) + 1);
+      const pair = tokens[i-1] + " " + t;
+      if (i && pairs.has(pair)) phrases.add(pair);
+    }
+    for (const t of hits.keys()) counts.set(t, counts.get(t) + 1);
+    if (hits.size) rows.push({ line: lines, text, hits, length: tokens.length, pairs: phrases.size });
+  });
+  // BM25 term saturation, with an extra vote for adjacent query words.
+  for (const row of rows) {
+    const norm = 1.2 * (0.5 + 0.5 * row.length * lines / length);
+    row.score = row.pairs;
+    for (const [t, n] of row.hits)
+      row.score += Math.log((lines + 1) / (counts.get(t) + 0.5)) * n * 2.2 / (n + norm);
+  }
+  rows.sort((a, b) => b.score - a.score || a.line - b.line);
+  const items = [];
+  let left = budget - 40, next = null;
+  for (let i = from; i < rows.length; i++) {
+    const { line, text } = rows[i], json = JSON.stringify({ line, text }), bytes = bytesIn(json) + 1;
+    if (bytes > left) {
+      if (!items.length) refuse("Passage exceeds maxTokens. Increase the budget or narrow target.");
+      next = i;
+      break;
+    }
+    items.push(json); left -= bytes;
+  }
+  return '{"passages":[' + items.join(",") + '],"next":' + next + '}';
+};
+
 // Page complete JSON records by source row index. Never return a partial row.
 const records = (selector, match, from, budget) => {
   if (!selector) refuse("Supply a row selector in target.");
@@ -499,18 +548,21 @@ const records = (selector, match, from, budget) => {
 
 const snapshot = (p, most) => {
   const target = p.do === "read" && p.target, from = p.from ?? 0;
-  if (p.as === "semantic" || p.as === "records" || p.maxTokens !== undefined || p.match || p.mainOnly) {
-    const budget = p.maxTokens ?? 20000, match = squash(p.match ?? "").toLowerCase();
+  if (p.query !== undefined || p.as === "semantic" || p.as === "records" || p.maxTokens !== undefined || p.match || p.mainOnly) {
+    const budget = p.maxTokens ?? (p.query === undefined ? 20000 : 13500), match = squash(p.match ?? "").toLowerCase();
     if (!Number.isInteger(budget) || budget < 128 || budget > 20000) refuse("maxTokens must be 128 to 20000.");
     if (!Number.isInteger(from) || from < 0) refuse("Invalid offset.");
     previous = null;
     forget();
+    if (p.query !== undefined && (match || (p.as && p.as !== "semantic") || p.brief || p.delta))
+      refuse("Use query alone or with semantic.");
     if (p.as === "records") return records(target, match, from, budget);
     let root = target ? find(target) : document.body ?? document.documentElement;
     if (p.mainOnly && !target) {
       const main = host.query(document, 'main,[role=main]', true).filter((e) => !hiddenBranch(e));
       if (main.length === 1) root = main[0];
     }
+    if (p.query !== undefined) return passages(root, p.query, from, budget);
     return semantic(root, match, from, budget);
   }
   const text = readAs(p.as, target);

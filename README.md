@@ -91,6 +91,8 @@ Most other clients want the same as JSON:
 | `run` | A script, for the rest |
 | `close` | Closes a page |
 
+**Find an answer on a long page.** In a development build that lists `query` in the MCP schema, include your question in `open` or `read`. Cyclops ranks visible passages locally and returns source line numbers. [Use it with MCP or the SDK](docs/integrations.md#find-and-quote-a-passage) · [Ten measured pairs](docs/trials/passages/README.md)
+
 **Try an order lookup.** Run `node tools/demo-steps.mjs ./cyclops` with Cyclops 0.13 or newer. The demo opens a local form, fills it, clicks Search, follows the tracking link when it appears and saves a PNG and a searchable PDF. It uses no model or external site.
 
 Add `brief: true` to `open`, `read`, `click` or `type` for a short reply. Expand with `read` or focus on one region with `target`. Use `read` with `delta: true` to check what changed since a complete read. See [examples and agent costs](docs/agent-cost.md).

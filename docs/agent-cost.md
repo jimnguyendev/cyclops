@@ -4,6 +4,14 @@ Cyclops 0.13 adds short reads, changes since a previous read and a single MCP ca
 
 ## Direct OpenCode Go API
 
+### Questions on long pages
+
+On ten [reconstructed articles](trials/passages/README.md), Cyclops sent 27,731 input tokens and the full-page moli configuration sent 103,344. Cyclops matched six annotated answers and moli matched four. Two of the additional misses were reasonable longer answers. **On the four shared exact answers**, estimated cost with the response prices and sampled browser CPU was $0.86 vs $3.28 per 1,000. Go billed $0 extra. The development build ranks passages locally and spent more total browser CPU. This single workflow compares against a full read and leaves the broader target open.
+
+[Use ranked reads](integrations.md#find-and-quote-a-passage) · [Ten pairs and accounting](trials/passages/README.md)
+
+### Short interactive tasks
+
 **Starting with a natural-language instruction**, the Cyclops development build completed 9 of 12 short [MiniWoB++ tasks](trials/miniwob/README.md). Our existing moli 1.1.37 agent completed 5. On the **five both finished**, Cyclops used 290 input and 24 output tokens against 461 and 45. Estimated token and browser CPU cost per success fell **37.26%** at the rates set before the run.
 
 Including all failures, the estimates were $0.02717 per 1,000 successes for Cyclops and $0.07020 for moli. Both missed search, food ordering and phone book navigation. This single-seed simulation compares two browser and SDK configurations. We have yet to verify the target across live sites.

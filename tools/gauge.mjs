@@ -74,6 +74,16 @@ const compute = {
 };
 
 const scenes = {
+  async passages(b, note) {
+    const c = await connect(b.url), p = await c.page(site);
+    await until(() => p.run("document.title === 'x'"), "the page");
+    await p.run(`document.body.innerHTML = "<p>The ordinary service schedule is subject to change.</p>".repeat(300) +
+      "<p>Overnight deliveries leave at midnight.</p>"`);
+    const { page } = await p.send("Cyclops.act", { do:"read", query:"When do overnight deliveries leave?", maxTokens:20000 });
+    if (!page.text.includes("midnight")) throw Error("lost the answer");
+    note("passages: input bytes", Buffer.byteLength(page.text));
+    c.close();
+  },
   async actions(b, note) {
     const c = await connect(b.url), p = await c.page(site);
     await until(() => p.run("document.title === 'x'"), "the page");

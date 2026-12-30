@@ -127,6 +127,31 @@ const cases = {
     has(body, "Result"); lacks(body, "Order", "Search");
     await s.use("close", { page });
   },
+  async "query ranks the whole visible page and pages by rank"(s) {
+    const query = "Hà Nội 13";
+    const first = await s.use("open", { url: at + "/records", query, maxTokens: 180 });
+    const page = first.split(":")[0], rows = [];
+    let answer = first;
+    for (let i = 0; i < 15; i++) {
+      const body = answer.split("\n\n").slice(1).join("\n\n");
+      check(Buffer.byteLength(body) <= 180, "query budget");
+      const { passages, next } = JSON.parse(body);
+      rows.push(...passages);
+      if (next === null) break;
+      same(next, rows.length, "next rank");
+      answer = await s.use("read", { page, query, maxTokens: 180, from: next });
+    }
+    same(rows[0].line, 15, "visible line");
+    has(rows[0].text, "Pick 13");
+    same(rows.length, 14, "hits");
+    same(new Set(rows.map(r => r.line)).size, 14, "distinct hits");
+    has(await s.use("read", { page, query: "Private" }), '"passages":[]');
+    await s.fails("read", { page, query: " " }, "query");
+    await s.fails("read", { page, query, delta: true }, "delta");
+    await s.fails("read", { page, query, match: "Pick" }, "query");
+    await s.fails("read", { page, query, as: "records", target: "p" }, "query");
+    await s.use("close", { page });
+  },
   async "semantic budget and structured records"(s) {
     const first = await s.use("open", { url: at + "/records", maxTokens: 128 });
     const page = first.split(":")[0], body = t => t.split("\n\n").slice(1).join("\n\n");

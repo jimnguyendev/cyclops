@@ -36,6 +36,31 @@ codex mcp add cyclops -- cyclops mcp
 
 For network-facing use review [security](security.md) and consider `--block-private-networks`. Use one process and one private profile folder per identity. Omit `--profile-dir` for short-lived jobs. Do not use valuable credentials. A persistent session needs access controls even after the browser stops.
 
+## Find and quote a passage
+
+Use a browser built from this checkout and its matching SDK. The 0.13.0 release predates this feature. When the MCP schema lists `query`, supply the question on the first `open` to avoid paying for an initial full read.
+
+```json
+{"url":"https://example.org/handbook","query":"When do overnight deliveries leave?","mainOnly":true}
+```
+
+On an open page use `read` with `page` and `query`. The body contains a ranked `passages` array of `{line,text}` and a `next` rank. To expand, repeat the same query and scope with `from` set to that rank. Stop at null. Line numbers start at one within the visible semantic text of the chosen region. A live page can change between reads.
+
+Cyclops weights uncommon words and adjacent pairs locally. The default body budget is 13,500 UTF-8 bytes of JSON. Set `maxTokens` between 128 and 20,000 to change it. A passage has to fit whole. For a page over 1 MiB of semantic text or 20,000 lines, scope `read` with a CSS `target` or use `mainOnly`. A query accepts 1–64 words up to 1,024 bytes. Exact word matching can miss synonyms. Use a full read for exhaustive checks, especially before concluding that something is absent.
+
+For a single extractive answer on an already open tab, pass the tab's CDP sender and an authorized model callback. The callback receives the question and selected page text. Inspect the data before sending private pages to a provider.
+
+```js
+import { answerPage } from './packaging/session.mjs'
+
+const result = await answerPage(send, {
+  url, question: 'When do overnight deliveries leave?', target: 'main'
+}, ask)
+if (result) console.log(result.quote, result.url, result.source.line, result.source.text)
+```
+
+The SDK makes at most one request. It returns null for no matches, an abstention or a reply outside the supplied passages. Browser and transport errors propagate. A quote shows where the words occur. Check the surrounding passage before relying on the answer. [Measured costs and misses](trials/passages/README.md)
+
 ## Playwright
 
 Install `playwright-core` in your own project and import [the session helper](../packaging/session.mjs) from a checkout or install the .tgz with npm and import from `cyclops-agent`. Put the binary on PATH or pass `bin`.
