@@ -14,7 +14,7 @@ Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [
 
 ## Next milestones
 
-1. **Find and verify a passage.** Test the [ranked reader](trials/passages/README.md) against a baseline that also selects passages. Include missing answers, repeated phrases, paraphrases and pages that change between reads. Require a supporting source line. Count every expansion and abstention.
+1. **Find and verify a passage.** The [100-page comparison](trials/retrieval/README.md) found 93 supporting paragraphs at 5,500 bytes and 95 at 13,500. Test a smaller first read with one optional expansion against the default on fresh pages. Include missing answers, repeated phrases, paraphrases and pages that change between reads. Require a supporting source line. Count every expansion and abstention.
 2. **Finish a multi-page lookup.** Use the three [missed interactive tasks](trials/miniwob/README.md#every-task) as regressions. Read again after a result list changes, reject stale actions and stop on repeated views. Verify the final record independently and check that no write runs twice.
 3. **Measure adoption.** Freeze a fresh set of independent workflows and the comparison agent before running them. Track onboarding to the first verified task against the 30-second target and ask pilot teams whether they return the following week. Apply the [cost and correctness criteria](strategy.md#what-counts-as-a-win) before claiming a general saving.
 

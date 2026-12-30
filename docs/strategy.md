@@ -12,7 +12,7 @@ The north star is **verified weekly web tasks completed by external projects**. 
 
 The [release demo](integrations.md) verifies a repeated lookup. Two development trials show what to test next.
 
-- [Long pages](trials/passages/README.md) used 27,731 input tokens across ten questions with local ranking, compared with 103,344 for full-page reads. Exact matches were 6/10 and 4/10. The next baseline needs its own retrieval step.
+- [Long pages](trials/passages/README.md) used 27,731 input tokens across ten questions with local ranking, compared with 103,344 for full-page reads. Exact matches were 6/10 and 4/10. In a [separate retrieval test](trials/retrieval/README.md) at 13,500 bytes, Cyclops found the reference paragraph in 95 of 100 articles and TF-IDF in 96. Answer accuracy with this baseline remains open.
 - [Interactive tasks](trials/miniwob/README.md) finished 9/12 versus 5/12 on the comparison agent. Search, food ordering and phone book navigation failed on both. Count these as regression cases from now on.
 
 These samples leave the adoption target open. The next evaluation follows a user instruction through navigation, selection, verification and evidence capture. Report weekly return usage separately from the local results.
