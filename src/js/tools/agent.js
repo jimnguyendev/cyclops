@@ -177,6 +177,7 @@ const stepAt = (p, index) => {
   const { steps, values } = p;
   const step = steps[index];
   try {
+    checkAction(p, index);
     checkSchema(p, index);
     checkBinding(p, index);
     checkCounter(p, index);
@@ -364,11 +365,48 @@ const checkCounter = (p, index) => {
     refuse("Counter or controls changed. Stopped before clicking.");
 };
 
+// Report the browser's own mark table separately from the page prose. A
+// lookalike mark in a label or a text node never creates an action.
+const actionInfo = (e) => {
+  const name = host.name(e);
+  const type = name === "input" ? e.type : name;
+  if (isOff(e) || (name === "input" &&
+      !/^(text|search|tel|email|url|number|button|submit|reset|radio|checkbox)$/.test(type)) ||
+      name === "select" || name === "iframe" || name === "img") return null;
+  const field = type === "textarea" || (name === "input" && /^(text|search|tel|email|url|number)$/.test(type)) ||
+    (name !== "input" && e.isContentEditable);
+  if (field && (e.readOnly || (name === "input" || name === "textarea" ? e.value : e.textContent) ||
+      /(?:^|\s)(?:cc-\S+|one-time-code|current-password|new-password)(?:\s|$)/i.test(attr(e,"autocomplete") ?? ""))) return null;
+  const label = squash(nameOf(e)) || (field ? attr(e, "placeholder") || attr(e,"name") || "" : squash(e.innerText));
+  if (label.length > 240) return null;
+  const href = name === "a" ? e.href : "";
+  const checked = type === "radio" || type === "checkbox" ? !!e.checked : null;
+  const state = ["selected","expanded","pressed","checked"].filter(k => attr(e, "aria-" + k) === "true").join(" ");
+  return { target: markOf(e), kind: field ? "field" : "click", label, type, href, checked, state };
+};
+const actionLine = (e, actions) => {
+  const info = actionInfo(e);
+  if (!info) return null;
+  const id = actions.push(info);
+  const status = info.checked === null ? info.state : info.checked ? "checked" : "unchecked";
+  return " [" + id + "]" + (info.kind === "field" ? "input " : "") + (info.label || info.type) + (status ? " (" + status + ")" : "") + " ";
+};
+const checkAction = (p, index) => {
+  if (!Object.hasOwn(p, "actions")) return;
+  const step = p.steps[index], saved = p.actions?.[index];
+  if (!p.at || p.at !== document.location.href || !Array.isArray(p.actions) ||
+      p.actions.length !== p.steps.length || !saved || !/^e[1-9]\d*$/.test(step.target) ||
+      saved.target !== step.target || (Object.hasOwn(step,"text") ? "field" : "click") !== saved.kind)
+    refuse("Invalid page action.");
+  const live = actionInfo(find(step.target));
+  if (!live || Object.keys(live).some(k => live[k] !== saved[k])) refuse("Control changed. Check the page before continuing.");
+};
+
 const acceptsLine = (s, match) => !match || s.toLowerCase().includes(match);
 
 // No geometry, bitmap or print requests in this path. Respect computed
 // visibility, preserve native marks, and stop walking once the page is full.
-const semantic = (root, match, from, budget) => {
+const semantic = (root, match, from, budget, actions) => {
   if (!root || hiddenBranch(root)) return "";
   const skip = /^(script|style|template|noscript|head)$/;
   const inline = (e) => {
@@ -412,6 +450,12 @@ const semantic = (root, match, from, budget) => {
     // A frame's document and image geometry are only needed by richer reads.
     const value = name === "iframe" ? " [frame] " : mark(n, style, inline);
     if (value !== undefined) {
+      if (actions && value && /\{e\d+\}\s*$/.test(value) && name !== "img" && name !== "iframe") {
+        const entry = actionLine(n, actions);
+        line += entry ?? " [unavailable] ";
+        if (block) flush();
+        return;
+      }
       // Preserve the action kind even on disabled controls that have no mark.
       let kind = "";
       if (value && name !== "iframe" && name !== "img") {
@@ -515,6 +559,14 @@ commands["Cyclops.end"] = (p) => {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
     out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+  } else if (p.do === "read" && p.as === "actions") {
+    forget(); previous = null;
+    const actions = [], budget = p.maxTokens ?? 4096;
+    if (!Number.isInteger(budget) || budget < 128 || budget > 20000) refuse("Invalid action view budget.");
+    const root = p.target ? find(p.target) : document.body ?? document.documentElement;
+    out.text = semantic(root, "", 0, budget, actions);
+    out.actions = !p.isLast && !told.length && p.at === document.location.href &&
+      actions.length <= 128 && !out.text.includes("(more: from=") ? actions : null;
   } else if (p.do === "read" && p.as === "fields") {
     forget(); previous = null;
     out.fields = !p.isLast && !told.length ? fieldSchema(p.at) : null;
