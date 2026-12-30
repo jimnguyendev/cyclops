@@ -43,7 +43,7 @@ pub struct Request {
     pub asks_login: bool = false
     /// Asks only whether what was kept is still good.
     is_check: bool = false
-    /// How often a server has sent it back unseen, and since when one takes no requests at all.
+    /// Retries after a refusal or a lost read, and since when the server takes no requests.
     tries: u64 = 0
     waits: u64 = 0
 }
@@ -139,18 +139,15 @@ priv struct Conn {
     ended_well: bool = false
     /// Redirects followed so far.
     hops: u64 = 0
-    /// What is said on a connection that carries many requests, how often and when something came, and
+    /// What is said on a connection that carries many requests, when something came, and
     /// since when we count what was useless.
     http2: Http2 = Http2 {}
-    heard: u64 = 0
     heard_at: u64 = 0
     forgiven: u64 = 0
     is_stepping: bool = false
-    /// For one of those requests: the token of the connection, its number there, and what `heard` was
-    /// when it began.
+    /// For one of those requests: the connection token and stream number.
     carrier: u64 = 0
     stream: u64 = 0
-    began: u64 = 0
 }
 
 pub struct Network {
@@ -652,14 +649,19 @@ fn Network.lose(mut n: Network, i: u64, why: str)
     let request = n.conns[i].request.take()
     let phase = n.conns[i].phase
     let is_carried = n.wires[i] is .Stream
-    let was_old = n.conns[i].is_used && n.conns[i].input.is_empty() && (phase == Phase.Head || phase == Phase.Preflight)
+    let unanswered = (is_carried || n.conns[i].is_used) && n.conns[i].input.is_empty() &&
+        (phase == Phase.Head || phase == Phase.Preflight) && why == "net::ERR_CONNECTION_CLOSED"
     let hops = n.conns[i].hops
     let challenge = n.conns[i].challenge.take()
     n.hang_up(i)
     let .Some(r) = move request else { return }
     if challenge is .Some(c) && r.asks_login && !r.is_socket && basic_realm(c.1) is .Some(realm) { return n.ask_login(move r, hops, true, c.0, realm) }
-    // The server closed a kept connection just as it was used again.
-    if was_old { return if is_carried { n.start_hop(move r, hops) } else { n.dial(move r, hops) } }
+    // A dropped connection cannot tell us whether the server committed a write.
+    // Retry a read once. An HTTP/2 refusal has its own rules in Network.try_again.
+    if unanswered && r.tries == 0 && (phase == Phase.Preflight || r.method is "GET" | "HEAD" | "OPTIONS") {
+        r.tries += 1
+        return if is_carried { n.start_hop(move r, hops) } else { n.dial(move r, hops) }
+    }
     n.tell(r, if phase == Phase.Socket { .Closed { code: 1006, reason: "", is_clean: false } } else { .Fail(why.clone()) })
 }
 
@@ -689,7 +691,6 @@ priv fn Network.step_on(mut n: Network, i: u64, token: u64)
         let moved = n.move_bytes(i)
         if n.conns[i].token != token { return }
         if n.conns[i].input.len() > before {
-            n.conns[i].heard += 1
             n.conns[i].heard_at = std.sys.Clock.now()
         }
         if !n.conns[i].input.is_empty() || moved == Moved.Ended { n.read_input(i, moved == Moved.Ended) }

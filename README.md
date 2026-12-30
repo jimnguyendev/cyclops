@@ -33,7 +33,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
 [Run a verified workflow](docs/integrations.md) with Node 22+ on supported platforms. Two local order lookups, one reusable plan, a PNG and a searchable PDF.
 
 ```sh
-npx -y github:jimnguyendev/cyclops#v0.14.0 demo
+npx -y github:jimnguyendev/cyclops#v0.14.1 demo
 ```
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
@@ -91,7 +91,7 @@ For clients that accept JSON, this configuration allows public web pages. Use th
 | `run` | A script, for the rest |
 | `close` | Closes a page |
 
-**Find an answer on a long page.** Ranked reads are available in Cyclops 0.14.0. Pass `query` to MCP `open` or `read`, or use the CLI on a known URL. Cyclops returns visible passages with source line numbers.
+**Find an answer on a long page.** Ranked reads are available in Cyclops 0.14.1. Pass `query` to MCP `open` or `read`, or use the CLI on a known URL. Cyclops returns visible passages with source line numbers.
 
 ```sh
 cyclops fetch https://example.com --query "documentation" --max-bytes 512 --block-private-networks

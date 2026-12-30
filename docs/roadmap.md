@@ -7,8 +7,8 @@ Updated 30 December 2026. The [strategy](strategy.md) measures the cost of a ver
 | Build | What to try | How to verify |
 | --- | --- | --- |
 | [0.13.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.13.0) | Reuse a short plan with fresh order IDs. Save a screenshot and searchable PDF. | [Run the two-order demo](integrations.md#using-npx). Check both parcel IDs and the saved files. |
-| [0.14.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.14.0) | Search visible text by relevance through MCP or `fetch --query`. Expand a bounded result by rank. | [Compare the CLI and MCP](integrations.md#find-and-quote-a-passage) on the same page. Check source lines, hidden text and pagination. |
-| 0.14.0 SDK | Map structured values to fields and bind a plan to current controls. | [Field mapping](trials/fields/README.md) and [MiniWoB++](trials/miniwob/README.md) cover different parts of the workflow. |
+| [0.14.1 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.14.1) | Search visible text by relevance through MCP or `fetch --query`. Expand by rank and recheck quoted lines with the SDK. | [Compare the CLI and MCP](integrations.md#find-and-quote-a-passage) on the same page. Run `node tools/check-citations.mjs` against the local build to test repeated text and changed pages. |
+| 0.14.1 SDK | Map structured values to fields and bind a plan to current controls. | [Field mapping](trials/fields/README.md) and [MiniWoB++](trials/miniwob/README.md) cover different parts of the workflow. |
 
 Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [build instructions](../CONTRIBUTING.md#building) use Blood 0.0.28.
 

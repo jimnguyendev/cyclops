@@ -157,6 +157,56 @@ const cases = {
     const seen = { asked: [], headers: [], closed: [] }, s = createSecureServer({ allowHTTP1: true, ...who }, (q, r) => { if (q.httpVersion === "2.0") { q.stream.on("error", () => {}); return q.stream.close(13); } answer(q, r, seen); }), url = `https://localhost:${await up(s)}/`;
     await browser([], async (c) => { const p = await c.page(); same(await go(p, url), "", "page"); same(await p.run("document.querySelector('p').textContent"), "1.1", "version"); });
   },
+  async "a fresh HTTP/2 connection closes before the first answer"() {
+    const s = await raw((f, say, c) => {
+      if (f.kind !== HEADERS) return;
+      if (!f.connection) c.destroy();
+      else say(page(f.id));
+    });
+    await browser([], async (c) => {
+      const p = await c.page();
+      same(await go(p, s.url), "", "recover a read");
+      same(await p.run("document.title"), "fine", "second connection answered");
+      same(s.sockets, 2, "one replacement connection");
+    });
+  },
+  async "a fresh HTTP/2 connection that always drops stops after one retry"() {
+    const s = await raw((f, say, c) => { if (f.kind === HEADERS) c.destroy(); });
+    await browser([], async (c) => {
+      same(await go(await c.page(), s.url), "net::ERR_CONNECTION_CLOSED", "report failure");
+      same(s.sockets, 2, "bounded retries");
+    });
+  },
+  async "an unanswered HTTP/2 POST is never replayed on disconnect"() {
+    let requests = 0;
+    const s = await raw((f, say, c) => {
+      if (f.kind !== HEADERS) return;
+      if (++requests === 2) c.destroy();
+      else say(page(f.id));
+    });
+    await browser([], async (c) => {
+      const p = await c.page();
+      same(await go(p, s.url), "", "page");
+      const result = await text(p, "/submit", '{method:"POST"}');
+      same(requests, 2, "one navigation and exactly one submission");
+      check(result.startsWith("failed"), "an uncertain write must fail");
+    });
+  },
+  async "an unanswered HTTP/1.1 POST is never replayed on disconnect"() {
+    let requests = 0;
+    const server = older(who, (q, r) => {
+      if (++requests === 2) q.socket.destroy();
+      else r.end("<title>fine</title>");
+    });
+    const url = "https://localhost:" + await up(server) + "/";
+    await browser([], async (c) => {
+      const p = await c.page();
+      same(await go(p, url), "", "page");
+      const result = await text(p, "/submit", '{method:"POST"}');
+      same(requests, 2, "one navigation and exactly one submission");
+      check(result.startsWith("failed"), "an uncertain write must fail");
+    });
+  },
   async "a kept connection that has died"() {
     const s = await raw((f, say, c) => { if (f.kind !== HEADERS) return; if (f.connection === 0 && f.id > 1) return c.destroy(); say(page(f.id)); }); await browser([], async (c) => {
       const p = await c.page(); same(await go(p, s.url), "", "page"); same(await text(p, "/x"), "<title>fine</title>fine", "as over HTTP/1.1"); same(s.sockets, 2, "connections");

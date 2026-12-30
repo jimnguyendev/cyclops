@@ -92,7 +92,6 @@ fn Network.ride(mut n: Network, k: u64, move r: Request, hops: u64) needs { tls.
 fn Network.board(mut n: Network, i: u64, headers: Vec<(str, str)>, body: Vec<u8>) {
     let k = n.carrier_of(i) ?? return
     n.conns[i].stream = n.conns[k].http2.open(i, headers, body, mut n.conns[k].out)
-    n.conns[i].began = n.conns[k].heard
 }
 
 /// A request is over, or nobody wants it any more.
@@ -144,7 +143,6 @@ priv fn Network.hear(mut n: Network, k: u64, move news: News)
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     match move news {
         .Head { place, status, headers, is_over } => {
-            n.conns[k].is_used = true
             if n.heard_head(place, status, "", headers, false) { n.read_body(place, is_over) }
         },
         .Data { place, bytes, is_over } => {
@@ -185,8 +183,6 @@ fn Network.sink(mut n: Network, k: u64, why: str)
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let token = n.conns[k].token
     let places = n.conns[k].http2.places()
-    // As with HTTP/1.1: if a kept connection says nothing at all, it was too old.
-    for i in places { n.conns[i].is_used = n.conns[k].is_used && n.conns[i].began == n.conns[k].heard }
     n.hang_up(k)
     for i in places { if n.conns[i].carrier == token { n.lose(i, why) } }
 }

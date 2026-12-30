@@ -42,7 +42,7 @@ The rest of the browser hardly knows. Such a wire is a connection without a requ
 
 Most of the lines are there for servers that mean harm. A few bytes of packed headers can unfold into megabytes. A head can go on in one more frame, for ever. A server can ask for an answer to each of a million pings and never read one. So everything that a server can make grow has a limit, and they stand together at the top of `http2.blood`.
 
-What was asked and not answered when a wire ends is a question of its own. Nobody knows whether the server has already acted on it. Only when the server says that it has not, with the last number it looked at or with `REFUSED_STREAM`, is the request sent again. One case is older than HTTP/2: a kept wire that says nothing at all has been closed in the meantime, and there we try once more, as before.
+A disconnect can happen after the server acts on a request. Cyclops therefore reports an interrupted POST without replaying it. When an HTTP/2 stream or a reused HTTP/1.1 connection closes before an answer, Cyclops can retry GET, HEAD, OPTIONS or a preflight once. Explicit HTTP/2 refusals have separate handling. A server can use `REFUSED_STREAM` or the last processed stream ID in `GOAWAY` to say which requests it never processed.
 
 Try: `node tools/http2.mjs --measure`. Then set `MOST_QUIET` to a billion and run it without `--measure`.
 
