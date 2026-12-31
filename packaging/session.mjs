@@ -1,32 +1,44 @@
 // Playwright adapter. A browser process belongs to a single job, never a pool.
 // Retry only the initial, explicitly repeatable navigation. No callback runs in this loop.
-import { spawn } from 'node:child_process'
-import { createInterface } from 'node:readline'
+import {startCyclops, dispose, browserEnv, openBrowserJob} from './browser.mjs'
+export {openBrowserJob}
 
-async function startCyclops(chromium, bin, timeout, env) {
-  const child = spawn(bin, ['serve', '--port', '0'], { stdio: ['ignore', 'ignore', 'pipe'], env })
-  const lines = createInterface({ input: child.stderr })
+// Trusted, versioned dashboards only. Return the actual protocol negotiated
+// for the main document, including when the server declines HTTP/3.
+export async function printVectorReport(chromium, {url, ready, version, ...options}) {
+  const start = new URL(url)
+  if (!['http:', 'https:'].includes(start.protocol) || start.username || start.password ||
+      typeof ready !== 'string' || !ready.trim() || typeof version !== 'string' || !version.trim() ||
+      options.engine && options.engine !== 'chromium')
+    throw Error('Expected an HTTP(S) report, readiness selector and version')
+  const job = await openBrowserJob(chromium, {...options, engine:'chromium'})
   try {
-    const endpoint = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error('Cyclops startup timeout')), timeout)
-      child.once('error', reject)
-      lines.on('line', line => {
-        const ws = line.match(/ws:\/\/127\.0\.0\.1:\d+\/\S+/)
-        if (ws) { clearTimeout(timer); resolve(ws[0]) }
-      })
-      lines.once('close', () => { clearTimeout(timer); reject(Error('Cyclops exited before connecting')) })
+    const {page} = job
+    const cdp = await page.context().newCDPSession(page)
+    const {frameTree} = await cdp.send('Page.getFrameTree')
+    let protocol
+    cdp.on('Network.responseReceived', ({type, frameId, response}) => {
+      if (frameId === frameTree.frame.id && type === 'Document' && response.url === start.href.split('#')[0]) protocol = response.protocol
     })
-    const browser = await chromium.connectOverCDP(endpoint, { timeout })
-    return { browser, child }
-  } catch (e) {
-    child.kill()
-    throw e
+    await cdp.send('Network.enable')
+    const response = await page.goto(start.href, {waitUntil:'domcontentloaded'})
+    if (!response?.ok() || page.url() !== start.href) throw Error('Unexpected report response')
+    const marker = page.locator(ready)
+    await marker.waitFor({state:'visible'})
+    await page.waitForFunction(v => window.ready === v, version)
+    await page.waitForFunction(() => document.fonts.status === 'loaded')
+    const verify = async () => {
+      if (page.url() !== start.href || !await marker.isVisible() ||
+          !await page.evaluate(v => window.ready === v, version))
+        throw Error('Report changed during print')
+    }
+    await verify()
+    const pdf = await page.pdf({printBackground:true, preferCSSPageSize:true, tagged:true})
+    await verify()
+    return {pdf, protocol, engine:job.engine}
+  } finally {
+    await job.close()
   }
-}
-
-async function dispose(session) {
-  if (!session) return
-  try { await session.browser.close().catch(() => {}) } finally { session.child?.kill() }
 }
 
 export async function withVerifiedPage(chromium, options, work) {
@@ -36,8 +48,7 @@ export async function withVerifiedPage(chromium, options, work) {
   if (!['https:', 'http:'].includes(start.protocol) || start.username || start.password ||
       typeof ready !== 'string' || !ready.trim()) throw Error('Expected an HTTP(S) URL and a readiness selector')
   if (chrome && repeatable !== true) throw Error('Chrome requires repeatable: true')
-  const env = Object.fromEntries(['PATH','HOME','LANG','TMPDIR','SystemRoot','XDG_RUNTIME_DIR']
-    .filter(key => process.env[key]).map(key => [key, process.env[key]]))
+  const env = browserEnv()
   const engines = chrome ? ['cyclops', 'chrome'] : ['cyclops']
   const failures = []
   for (const engine of engines) {
@@ -109,3 +120,4 @@ export { planTogether, semanticJob, rememberVerified, planFields, planPage, answ
 export { goPlanner } from './go.mjs'
 export { bindForm, bindCounter } from './binding.mjs'
 export { exportDashboard, createDashboardPrinter, openDashboardWorker } from './dashboard.mjs'
+export { startWebDriver } from './webdriver.mjs'

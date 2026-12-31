@@ -65,7 +65,7 @@ pack("cyclops-browser", { description: ABOUT, keywords: ["headless", "browser", 
   mkdirSync(join(dir, "docs/demo"), { recursive: true });
   mkdirSync(join(dir, "tools/tasks"), { recursive: true });
   mkdirSync(join(dir, "packaging"), { recursive: true });
-  for (const f of ["tools/export-learning.mjs", "tools/client.mjs", "tools/tasks/learning.mjs", "docs/demo/learning.json", "packaging/session.mjs", "packaging/planner.mjs", "packaging/go.mjs", "packaging/binding.mjs", "packaging/dashboard.mjs"]) copyFileSync(join(here, f), join(dir, f));
+  for (const f of ["tools/export-learning.mjs", "tools/client.mjs", "tools/tasks/learning.mjs", "docs/demo/learning.json", "packaging/session.mjs", "packaging/planner.mjs", "packaging/go.mjs", "packaging/binding.mjs", "packaging/dashboard.mjs", "packaging/webdriver.mjs", "packaging/browser.mjs"]) copyFileSync(join(here, f), join(dir, f));
   copyFileSync(join(here, "packaging/launch.js"), join(dir, "launch.js")); chmodSync(join(dir, "launch.js"), 0o755); for (const f of ["README.md", "LICENSE"]) copyFileSync(join(here, f), join(dir, f));
 });
 if (!given) rmSync(from, { recursive: true });

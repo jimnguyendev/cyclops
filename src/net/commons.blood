@@ -27,7 +27,14 @@ pub struct Setup {
     pub cookies_at: i64 = 0
 }
 
+// A short-lived queue shared by the event loops of all tabs. A ticket is
+// unique only within a document. Navigation drops all of the owner's tickets.
+pub struct DatabaseTicket {
+    pub context: u64, pub origin: str, pub name: str, pub owner: u64, pub ticket: u64
+}
+
 pub linear struct Commons {
+    pub transactions: Vec<DatabaseTicket> = []
     /// One jar for each browser context; the first is the default one.
     pub jars: Vec<Jar>
     /// Browser contexts beside the default one, by the number of their jar.

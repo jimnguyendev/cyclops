@@ -15,7 +15,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard).
+**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard). The development SDK also offers [Chromium printing](docs/integrations.md#selectable-text-and-complex-dashboards) for complex dashboards and a [local WebDriver subset](docs/integrations.md#local-webdriver).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 

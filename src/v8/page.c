@@ -213,7 +213,16 @@ static void before_collecting(X *isolate, int kind, int flags, void *page) {
   if (!start) start = own ? own : (own = thread_stack());
   stack_starts(isolate, start);
 }
-static void after_collecting(X *isolate, int kind, int flags, void *page) { stack_starts(isolate, 0); }
+/* Snapshotting also walks the embedder stack outside normal GC callbacks.
+ * Keep the calling thread's real stack bound across any nested collections. */
+static __thread X *snapshot_isolate;
+void snapshot_stack(Page *p, bool active) {
+  snapshot_isolate = active ? p->isolate : NULL;
+  stack_starts(p->isolate, active ? thread_stack() : NULL);
+}
+static void after_collecting(X *isolate, int kind, int flags, void *page) {
+  if (snapshot_isolate != isolate) stack_starts(isolate, 0);
+}
 static size_t nearly_full(void *about, size_t now, size_t first) {
   Page *p = about; (void)first;
   p->is_full = 1;

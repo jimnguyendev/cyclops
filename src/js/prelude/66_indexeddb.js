@@ -364,7 +364,26 @@ const blocked = (tx) => {
   }
   return false;
 };
-const start = (tx) => { const t = TX.get(tx); if (t.started || t.finished || blocked(tx)) return; t.started = true; later(() => step(tx)); };
+let ticket = 0;
+const start = (tx) => {
+  const t = TX.get(tx);
+  if (t.started || t.ticket || t.finished || blocked(tx)) return;
+  const run = () => { t.started = true; later(() => step(tx)); };
+  if (!host.keeps) return run();
+  t.ticket = ++ticket;
+  const acquire = () => {
+    if (t.finished) return;
+    if (t.data.isGone) return abort(tx, fault("AbortError", "Database deleted"));
+    host.ask("db.lock", { name: t.data.name, ticket: t.ticket, seen: t.data.seen }, undefined, (_, reply) => {
+      if (t.finished) return;
+      if (reply.ready) return run();
+      if (++attempts > 3000) return abort(tx, fault("TimeoutError", "Waiting for another database connection"));
+      host.setTimer(acquire, Math.min(attempts, 10), false);
+    });
+  };
+  let attempts = 0;
+  acquire();
+};
 /** Carries out one request, or commits if there is none left. */
 const step = (tx) => {
   const t = TX.get(tx);
@@ -399,6 +418,7 @@ const finish = (tx) => {
   const t = TX.get(tx), running = t.data.running;
   t.finished = true; t.active = false;
   running.splice(running.indexOf(tx), 1);
+  if (t.ticket) host.ask("db.release", { ticket: t.ticket });
   catchUp(t.data);
   for (const other of running.slice()) start(other);
   DB.get(t.db).open.delete(tx);

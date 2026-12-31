@@ -987,7 +987,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             if parsed is .Ok(url) && !tab.cage.is_sealed() { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
         },
         "storage" => tab.store(mut shared, about),
-        "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
+        "db.lock" | "db.release" | "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
         "dialog" => {
             tab.tell(.Dialog(r.text.clone()))
             if flag(about, "handled") { return tab.tell(.DialogOver(flag(about, "accept"), "")) }
@@ -1474,7 +1474,29 @@ priv fn Tab.keep(mut tab: Tab, shared: Shared, about: std.json.Cursor, key: u64,
     let origin = tab.origin()
     let name = text(about, "name")
     let version = number(about, "version")
+    let owner = tab.id
+    let ticket = number(about, "ticket")
     match how {
+        "db.lock" => {
+            let known = number(about, "seen")
+            let ready = shared.net.commons.with_mutex { mut c =>
+                let first = true
+                let found = false
+                for t in c.transactions {
+                    if t.context != context || t.origin != origin || t.name != name { continue }
+                    if t.owner == owner && t.ticket == ticket { found = true; break }
+                    first = false
+                }
+                if !found { c.transactions.push(cyclops.net.DatabaseTicket { context, origin: origin.clone(), name: name.clone(), owner, ticket }) }
+                // A commit may be visible in the profile before its change has
+                // reached this event loop. Wait for the matching notification.
+                first && c.profile.seen(context, origin, name) == known
+            }
+            tab.answer(key, "end", if ready { "{\"ready\":true}" } else { "{\"ready\":false}" }, .None)
+        },
+        "db.release" => {
+            shared.net.commons.with_mutex { mut c => c.transactions.retain { t => t.owner != owner || t.ticket != ticket } }
+        },
         "db.open" => {
             // A large one stays in its file, and all pages that have it open look at the same memory.
             // Nobody may put another file in its place before it is mapped, hence within the lock.

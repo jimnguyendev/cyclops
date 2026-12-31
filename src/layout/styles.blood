@@ -305,6 +305,36 @@ pub fn Styles.set_own(mut s: Styles, text: str, names: Vec<str>, values: Vec<str
     s.own_blocks[id.to_u64()] = block
 }
 
+/// A no-CORS style sheet. Keep selectors and declarations in the layout
+/// engine. Count inactive slots too, as switching to print reuses the index.
+pub fn Styles.closed_sheet(mut s: Styles, index: u32, first: u32, layer: u32, text: str, print: bool, active: bool, depth: u32) -> (u32, bool) {
+    let next = first
+    let matched = false
+    if depth >= 16 { return (0, false) }
+    for rule in cyclops.css.rules(text) {
+        if rule.is_statement { continue }
+        if rule.head.starts_with("@") {
+            let head = cyclops.html.lower(rule.head)
+            if head.starts_with("@media ") || head.starts_with("@layer ") || head == "@layer" {
+                let applies = if head.starts_with("@media ") {
+                    head[7..head.len()].clone().split(",").any({ item => item.trim() == "all" || item.trim() == (if print { "print" } else { "screen" }) })
+                } else { true }
+                let (count, hit) = s.closed_sheet(index, next, layer, rule.body, print, active && applies, depth + 1)
+                next += count
+                if hit { matched = true }
+            }
+            continue
+        }
+        if active {
+            let (names, values, important) = declarations(rule.body)
+            s.set_rule(next, names, values, important)
+            if s.add_rule(index, next, layer, rule.head, NONE) { matched = true }
+        }
+        next += 1
+    }
+    (next - first, matched)
+}
+
 /// Reads the style sheets and `style` attributes of an image file, where no script does it.
 fn Styles.read_alone(mut s: Styles, doc: cyclops.dom.Document) {
     let index = s.start_index(cyclops.dom.ROOT, false)

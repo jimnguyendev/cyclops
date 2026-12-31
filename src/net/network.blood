@@ -487,6 +487,7 @@ pub fn Network.stop(mut n: Network, owner: u64, id: u64) needs { tls.Tls, std.sy
 
 /// Stops everything a page asked for, but not `but`.
 pub fn Network.stop_all(mut n: Network, owner: u64, but: u64 = 0) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
+    n.commons.with_mutex { mut c => c.transactions.retain { t => t.owner != owner } }
     n.queue.retain { q => q.0.owner != owner }
     n.strangers.retain { q => q.0.owner != owner }
     n.events.retain { e => e.owner != owner || e.id == but }

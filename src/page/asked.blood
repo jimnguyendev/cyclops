@@ -198,9 +198,9 @@ fn Tab.answer_head(mut tab: Tab, key: u64, status: u64, reason: str, url: str, h
     if a.kind == "Document" && !is_shown(status, headers) { return tab.answer(key, "fail", "{\"error\":\"net::ERR_ABORTED\"}", .None) }
     let is_good = status < 400 && fits(a.kind, headers, is_closed)
     let type = cyclops.net.header(headers, "content-type") ?? ""
-    a.note = "${if is_closed { "x" } else { "o" }}${match a.kind { "Document" => "d", "Image" => "i", _ => "c" }}${type}\n${url}"
+    a.note = "${if is_closed { "x" } else { "o" }}${match a.kind { "Document" => "d", "Image" => "i", "Stylesheet" => "s", _ => "c" }}${type}\n${url}"
     a.how = if a.is_manual && status is 301 | 302 | 303 | 307 | 308 || a.kind == "Script" && !is_good { .Drop } else if !is_closed { if a.wants_seal { .Seal } else { .Give } } else {
-        match a.kind { "Script" | "Document" | "Image" => .Seal, "Stylesheet" => if is_good { .Give } else { .Drop }, _ => .Drop }
+        match a.kind { "Script" | "Document" | "Image" => .Seal, "Stylesheet" => if is_good { .Seal } else { .Drop }, _ => .Drop }
     }
     if a.kind == "Script" && status >= 400 {
         tab.vm.console.push(cyclops.js.ConsoleLine { kind: "error", text: "Failed to load resource: the server responded with a status of ${status} (${reason}) ${url}", at_ms: cyclops.net.wall_ms() })

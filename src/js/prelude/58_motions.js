@@ -1,6 +1,6 @@
 // `transitionend` and its kind.
 //
-// Styles change at once here, there are no pictures in between. The page still gets the events at
+// Layout holds the target value. Computed styles sample scalar transitions. Events fire at
 // their times. For that somebody has to notice the change: the page is looked at a moment after it
 // changed, and whenever somebody asks for a style or a place (`src/layout/motions.blood`). That
 // costs time, so it begins with the first such question, or when the page listens to such an event.
@@ -30,7 +30,7 @@ const look = (e) => {
     const start = host.now(), found = ask(host.movingAt, e === null ? undefined : e);
     if (e === null) lookedAt = now;
     if (found !== undefined) for (let i = 0; i < found.length; i += 4) compare(found[i], found[i + 1], found[i + 2], found[i + 3]);
-    if (e === null) { for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); cost = host.now() - start; }
+    if (e === null) { sampleGenerated(); for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); cost = host.now() - start; }
   } finally { isLooking = false; }
 };
 
@@ -49,9 +49,9 @@ const compare = (e, isNew, text, before) => {
   const isFirst = before !== "", old = isNew ? undefined : isFirst ? new Map(before.split(END).map((l) => l.split(BAR)).map(([n, v]) => [n, [v]])) : VALUES.get(e), now = new Map(), motions = []; let all;
   for (const line of text.split(END)) { const [n, ...rest] = line.split(BAR); if (n === "@") motions.push(rest); else if (n === "*") all = rest; else if (n !== "") now.set(n, rest); }
   VALUES.set(e, now);
-  if (isNew) for (const r of [...running]) if (r.e === e) cancel(r);
+  if (isNew) for (const r of [...running]) if (r.e === e && !r.pseudo) cancel(r);
   // Animations go by their name: one that was there already goes on.
-  const mine = [...running].filter((r) => r.e === e && r.isAnimation), known = isNew ? [] : NAMED.get(e) ?? [];
+  const mine = [...running].filter((r) => r.e === e && !r.pseudo && r.isAnimation), known = isNew ? [] : NAMED.get(e) ?? [];
   NAMED.set(e, motions.map((m) => m[0]));
   for (const r of mine) if (!motions.some((m) => m[0] === r.name)) cancel(r);
   for (const [name, last, wait, rounds, isPaused] of motions) {
@@ -69,15 +69,82 @@ const compare = (e, isNew, text, before) => {
     const from = old.has(name) ? old.get(name)[0] : isFirst || host.isInherited(name) ? to : host.initialOf(name), r = [...running].find((r) => r.e === e && !r.isAnimation && r.name === name);
     if (from === to || r !== undefined && r.to === to) continue;
     if (r !== undefined) cancel(r);
-    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from, to, last: last * 1000, wait: wait * 1000, rounds: 1 });
+    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from, to, timing: (specified(e,"transition-timing-function") || "ease").split(/,(?![^(]*\))/)[0].trim(), last: last * 1000, wait: wait * 1000, rounds: 1 });
   }
 };
 const NAMED = field(); // an element -> its animations at the last look, also those that are over
 
+// Keep pseudo-elements independent from animations of their originating element.
+// Only sheets with animation rules on generated content need an extra lookup.
+let generated = new Map();
+const sampleGenerated = () => {
+  const matches = host.generatedAnimations();
+  if (!matches.length && !generated.size) return;
+  const next = new Map();
+  for (const [e, pseudo] of matches) {
+    let byName = next.get(e);
+    if (!byName) next.set(e, byName = new Map());
+    if (byName.has(pseudo)) continue;
+    const style = window.getComputedStyle(e, pseudo);
+    if (["", "none", "normal"].includes(style.content) || style.display === "none") continue;
+    const names = style.animationName.split(",").map(x => x.trim());
+    const value = (text, i) => { const list = text.split(","); return list[i % list.length].trim(); };
+    const time = text => (parseFloat(text) || 0) * (text.endsWith("ms") ? 1 : 1000);
+    const active = new Set();
+    byName.set(pseudo, active);
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      if (!host.hasKeyframes(name)) continue;
+      active.add(name);
+      const paused = value(style.animationPlayState, i) === "paused";
+      const old = [...running].find(r => r.e === e && r.pseudo === pseudo && r.name === name);
+      if (old) {
+        if (paused !== old.isPaused) paused ? pause(old) : resume(old);
+      } else if (!generated.get(e)?.get(pseudo)?.has(name)) {
+        const count = value(style.animationIterationCount, i);
+        begin({e, pseudo, name, isAnimation:true, last:time(value(style.animationDuration,i)),
+          wait:time(value(style.animationDelay,i)), rounds:count === "infinite" ? Infinity : +(count || 1), isPaused:paused});
+      }
+    }
+  }
+  for (const r of [...running]) if (r.pseudo && !next.get(r.e)?.get(r.pseudo)?.has(r.name)) cancel(r);
+  generated = next;
+};
+
+// Sample numeric computed values without invalidating layout at every read.
+const curves = {ease:[.25,.1,.25,1], "ease-in":[.42,0,1,1], "ease-out":[0,0,.58,1], "ease-in-out":[.42,0,.58,1]};
+const progress = (timing, x) => {
+  if (x <= 0 || x >= 1 || timing === "linear") return x;
+  const curve = curves[timing] ?? (/^cubic-bezier\(/.test(timing) ? timing.slice(13,-1).split(",").map(Number) : null);
+  if (!curve || curve.length !== 4 || !curve.every(Number.isFinite)) return undefined;
+  const bezier = (a,b,t) => 3*t*(1-t)*((1-t)*a+t*b)+t*t*t;
+  let lo = 0, hi = 1;
+  for (let i=0;i<18;i++) {
+    const mid=(lo+hi)/2;
+    if (bezier(curve[0],curve[2],mid)<x) lo=mid; else hi=mid;
+  }
+  return bezier(curve[1],curve[3],(lo+hi)/2);
+};
+host.transitionSample = (e, name) => {
+  for (const r of running) {
+    if (r.e !== e || r.isAnimation || r.name !== name || r.last <= 0) continue;
+    const number = /^([+-]?(?:\d*\.)?\d+)(px)?$/;
+    const a = number.exec(r.from), b = number.exec(r.to);
+    if (!a || !b || a[2] !== b[2]) return;
+    const x = Math.max(0, Math.min(1, (host.now()-r.begun-r.wait)/r.last));
+    const fraction = progress(r.timing, x);
+    if (fraction === undefined) return;
+    let value = +a[1] + (+b[1]-a[1])*fraction;
+    if (name === "opacity") value = Math.min(1,Math.max(0,value));
+    if (name === "z-index") value = Math.round(value);
+    return String(+value.toFixed(5)) + (a[2] || "");
+  }
+};
+
 // Their times
 
 const lengthIn = (r) => r.last === 0 || r.rounds === 0 ? 0 : r.last * r.rounds;
-const say = (r, what, seconds) => { host.fire(r.e, (r.isAnimation ? "animation" : "transition") + what, { bubbles: true, elapsedTime: +seconds.toFixed(6), [r.isAnimation ? "animationName" : "propertyName"]: r.name, animation: objectOf(r) }, r.isAnimation ? window.AnimationEvent : window.TransitionEvent); };
+const say = (r, what, seconds) => { host.fire(r.e, (r.isAnimation ? "animation" : "transition") + what, { bubbles: true, pseudoElement: r.pseudo ?? "", elapsedTime: +seconds.toFixed(6), [r.isAnimation ? "animationName" : "propertyName"]: r.name, animation: objectOf(r) }, r.isAnimation ? window.AnimationEvent : window.TransitionEvent); };
 const at = (r, ms, f) => { r.timers.push(host.setTimer(f, Math.max(0, ms), false)); };
 const watchGone = () => { if (running.size > 0) host.lookSoon(); };
 const begin = (r) => { host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };

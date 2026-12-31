@@ -57,3 +57,34 @@ void cyv8_profile_text(uint64_t page, char *out, size_t n) {
   free(p->profile);
   p->profile = 0;
 }
+
+/* V8 API from the same pinned library as the CPU profiler above. The
+ * serializer writes ASCII JSON in chunks. Release the graph before returning
+ * to Blood and never publish a partial stream on cancellation or OOM. */
+X *v8_heap_profiler(X *) CXX("_ZN2v87Isolate15GetHeapProfilerEv");
+X *v8_take_heap_snapshot(X *, X *, X *, bool, bool) CXX("_ZN2v812HeapProfiler16TakeHeapSnapshotEPNS_15ActivityControlEPNS0_19ContextNameResolverEbb");
+void v8_serialize_heap(const X *, void *, int) CXX("_ZNK2v812HeapSnapshot9SerializeEPNS_12OutputStreamENS0_19SerializationFormatE");
+void v8_delete_heap(X *) CXX("_ZN2v812HeapSnapshot6DeleteEv");
+
+typedef struct { Stream stream; bool complete; } HeapStream;
+static int write_snapshot(Stream *s, char *data, int n) {
+  if (n < 0 || (size_t)n > (64u << 20) - s->len) return 1;
+  return write_text(s, data, n);
+}
+static void snapshot_done(HeapStream *s) { s->complete = true; }
+static const void *const heap_functions[] = { gone, gone, snapshot_done, chunk, write_snapshot, write_heap };
+
+uint64_t cyv8_heap_snapshot(uint64_t page) {
+  Page *p = page_in(page);
+  snapshot_stack(p, true);
+  X *snapshot = v8_take_heap_snapshot(v8_heap_profiler(p->isolate), NULL, NULL, true, false);
+  snapshot_stack(p, false);
+  if (!snapshot) return 0;
+  HeapStream output = { .stream = { heap_functions } };
+  v8_serialize_heap(snapshot, &output.stream, 0);
+  v8_delete_heap(snapshot);
+  if (!output.complete) { free(output.stream.text); return 0; }
+  free(p->profile);
+  p->profile = output.stream.text;
+  return output.stream.len;
+}

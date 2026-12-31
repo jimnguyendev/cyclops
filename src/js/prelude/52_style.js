@@ -209,7 +209,7 @@ class CSSStyleDeclaration {
   get parentRule() { return ABOUT.get(this).rule ?? null; }
 }
 const fixed = (a) => { if (a.computed) throw fault("NoModificationAllowedError", "Failed to set the property on 'CSSStyleDeclaration': These styles are computed, and therefore the property is read-only."); };
-const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) host.motionsAt?.(a.element); return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
+const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) { host.motionsAt?.(a.element); if (!a.pseudo) { const v = host.transitionSample?.(a.element, name); if (v !== undefined) return v; } } return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
@@ -298,7 +298,7 @@ class CSSStyleSheet {
   get type() { return "text/css"; } get href() { return SHEET.get(this).href ?? null; } get ownerNode() { return SHEET.get(this).owner; } get parentStyleSheet() { return null; } get ownerRule() { return null; } get title() { return null; } get media() { const t = SHEET.get(this).media; return { mediaText: t, length: t ? 1 : 0, item: () => t || null }; } get disabled() { return SHEET.get(this).disabled; } set disabled(v) { SHEET.get(this).disabled = !!v; sheetChanges++; }
   #open(how) { if (SHEET.get(this).isClosed) throw fault("SecurityError", `Failed to ${how} 'CSSStyleSheet': Cannot access rules`); return cleaned(sheetRules(this)); }
   get cssRules() { return ruleList(this.#open("read the 'cssRules' property from")); } get rules() { return this.cssRules; } insertRule(t, i = 0) { return addRule(this.#open("execute 'insertRule' on"), t, i, this, null); } deleteRule(i) { const r = this.#open("execute 'deleteRule' on"); if (i >= r.length) throw fault("IndexSizeError", `Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${r.length - 1}).`); r.splice(i, 1); sheetChanges++; }
-  addRule(s, b, i = undefined) { this.insertRule(`${s} { ${b} }`, i ?? this.#open("execute 'addRule' on").length); return -1; } removeRule(i = 0) { this.deleteRule(i); } replaceSync(t) { const s = SHEET.get(this); s.text = String(t); s.rules = undefined; sheetChanges++; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
+  addRule(s, b, i = undefined) { this.insertRule(`${s} { ${b} }`, i ?? this.#open("execute 'addRule' on").length); return -1; } removeRule(i = 0) { this.deleteRule(i); } replaceSync(t) { const s = SHEET.get(this); if (s.isClosed) throw fault("SecurityError", "Cannot replace rules"); s.text = String(t); s.rules = undefined; sheetChanges++; } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
 }
 Object.setPrototypeOf(CSSStyleSheet.prototype, StyleSheet.prototype); platform(CSSStyleSheet);
 const sheetRules = (sheet) => { const s = SHEET.get(sheet); return s.rules ??= readRules(s.text, sheet); };
@@ -414,6 +414,19 @@ const inside = (r, outer) => {
 /** What the browser says itself, below all sheets of the page. */
 let own; const ownRules = () => own ??= sheetRules(newSheet(host.OWN_SHEET_TEXT, document, null));
 /** All rules that count in one tree (a document or a shadow root), by the id, class or tag that their last part asks for. */
+const generatedRules = field();
+host.generatedAnimations = () => {
+  const matches = [];
+  for (const root of [document, ...host.shadows]) {
+    const rules = generatedRules.get(root);
+    if (!rules?.names.size) continue;
+    for (const [selector,pseudo] of rules.selectors) {
+      try { for (const e of host.query(root,selector,true)) matches.push([e,pseudo]); } catch {}
+    }
+  }
+  return matches;
+};
+host.hasKeyframes = name => generatedRules.get(document)?.names.has(name) || [...host.shadows].some(root=>generatedRules.get(root)?.names.has(name));
 const measured = new Set(), ruleIndex = (root) => {
   if (measured.has(root)) return;
   // In a frame the conditions are about its own size, and to know that, the page around it is laid out.
@@ -424,15 +437,23 @@ const measured = new Set(), ruleIndex = (root) => {
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
   if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return; }
   const id = host.startIndex(root); let order = 0;
+  const generated = {selectors:[], names:new Set()};
+  generatedRules.set(root,generated);
   const faces = [], papers = []; let base;
   const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
   const walk = (rules, layer = "", outer = null, when = undefined) => { for (const r of rules) {
     if (r instanceof CSSStyleRule) {
       const a = RULE.get(r), all = outer === null ? a.selector : split(a.selector, ",").map((s) => /&/.test(s) ? s.replace(/&/g, `:is(${outer.selector})`) : `:is(${outer.selector}) ${s}`).join(", ");
+      if (/:before|:after/i.test(all) && (a.map !== undefined ? a.map.has("animation-name") : /animation(-name)?\s*:/i.test(a.body))) {
+        for (const selector of split(all, ",")) {
+          const m = /^(.*?)(::?)(before|after)\s*$/i.exec(selector);
+          if (m) generated.selectors.push([m[1].trim() || "*","::"+m[3].toLowerCase()]);
+        }
+      }
       if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
       if (a.rules) walk(a.rules, layer, { selector: all }, when);
     }
-    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
+    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
     else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
     else if (r instanceof CSSPageRule) papers.push({ of: RULE.get(r).condition, body: RULE.get(r).body });
     else if (r instanceof CSSPropertyRule) registered(r);
@@ -449,7 +470,19 @@ const measured = new Set(), ruleIndex = (root) => {
     m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
   };
   for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
-  for (const s of sheets) { const a = SHEET.get(s); base = s.href; if (!a.disabled && mediaMatches(a.media, size)) walk(sheetRules(s)); }
+  for (const s of sheets) {
+    const a = SHEET.get(s);
+    if (a.disabled || !mediaMatches(a.media, size)) continue;
+    base = s.href;
+    if (!a.isClosed) walk(sheetRules(s));
+    else if (a.text) {
+      // Keep the bytes and the parsed rules outside the page realm. Reserve
+      // stable slots even for media groups which do not currently match.
+      const first = a.first ??= NUMBERED.length;
+      const count = host.addRule(id, first, 1e6, a.text, view.print);
+      if (first + count > NUMBERED.length) NUMBERED.length = first + count;
+    }
+  }
   if (root === document) { host.setFontRules?.(faces); host.paperRules = papers; }
   INDEX.set(root, { key, at: host.changes(), sheets });
 };

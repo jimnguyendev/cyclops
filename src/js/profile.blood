@@ -6,7 +6,15 @@ pub fn Vm.start_profile(vm: Vm) needs { Engine } { if vm.page != 0 { Engine.prof
 /// The profile as JSON, or nothing if nobody has asked for one.
 pub fn Vm.end_profile(vm: Vm) -> Option<str> needs { Engine } {
     if vm.page == 0 { return .None }
-    let n = Engine.profile_end(vm.page)
+    vm.profile_json(Engine.profile_end(vm.page))
+}
+
+pub fn Vm.heap_snapshot(vm: Vm) -> Option<str> needs { Engine } {
+    if vm.page == 0 { return .None }
+    vm.profile_json(Engine.heap_snapshot(vm.page))
+}
+
+fn Vm.profile_json(vm: Vm, n: u64) -> Option<str> needs { Engine } {
     if n == 0 { return .None }
     let bytes = std.Vec.filled(n, 0u8)
     Engine.profile_text(vm.page, mut bytes[..])

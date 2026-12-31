@@ -112,6 +112,7 @@ const X *new_context(Page *p, const X *global); /* one without the prelude */
 void close_contents(Page *p);
 void close_rest(Page *p);
 void end_profiler(Page *p);
+void snapshot_stack(Page *p, bool active);
 void weigh(Page *p, int64_t bytes);
 void watch_begin(Page *p);
 void watch_rest(Page *p);

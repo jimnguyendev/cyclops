@@ -288,7 +288,7 @@ const charsetAround = (type) => /xml/i.test(type) ? "" : info.charset ?? "";
 const isOther = (url) => /^https?:/.test(url) && !host.isOwn(url);
 /** Whether what is in a frame has scripts but not the origin of this page. Then it must not run here. */
 const isCaged = (cage) => (cage & (NOT.origin | NOT.scripts)) === NOT.origin, RUNS = /<script|[\s/"']on\w+\s*=|javascript:/i;
-/** A page that reaches into the one around it comes near at once. One whose files do that says so later, see `comeOut`. */
+/** A page that reaches into the one around it comes near at once. External scripts may access the parent before their source is known. */
 const REACHES = /(?<![\w$.'"-])(?:(?:window|self)\.)?(?:parent|top|frameElement)(?:\.(?!postMessage\b|location\b|length\b|closed\b|parent\.postMessage\b)[\w$]|\[)/;
 /** Shows another page in a frame. `options` are for forms: a method, a type and a body. */
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
@@ -305,7 +305,9 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
     else {
       // A page without scripts needs no machine, unless a debugger wants to see the frame.
       const [html, charset] = host.readPage(bytes, type, charsetAround(type));
-      if (/<script/i.test(html) && REACHES.test(html)) f.isNear = true;
+      // Decide before running any script. An external or module script can
+      // reach the parent after earlier scripts have already had side effects.
+      if (/<script/i.test(html) && (REACHES.test(html) || /<script\b[^>]*\s(?:src\s*=|type\s*=\s*["']?module\b)/i.test(html))) f.isNear = true;
       if (f.isNear || cage & NOT.scripts || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset, cage); else { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }, cage); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
     }
     release();

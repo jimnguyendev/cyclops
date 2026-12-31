@@ -94,11 +94,21 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
         // index, number of the rule, layer, selectors, the condition around it
         .AddRule => {
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
-            let selectors = vm.to_utf8(d)?
-            if vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE }) { vm.document.style_is_matched = true }
+            let result = Value.Undefined
+            if d is .Object(_) {
+                if !vm.seal_text(d, false).starts_with("xs") { return .Number(0.0) }
+                let css = std.text.from_utf8_lossy(vm.unseal(d) ?? return .Number(0.0))
+                let print = vm.truthy(vm.arg(args, 4))
+                let (count, matched) = vm.layout.styles.closed_sheet(index, rule, layer, css, print, true, 0)
+                if matched { vm.document.style_is_matched = true }
+                result = .Number(count.to_f64())
+            } else {
+                let selectors = vm.to_utf8(d)?
+                if vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE }) { vm.document.style_is_matched = true }
+            }
             vm.document.learn_places(std.mem.take(mut vm.layout.styles.by_place))
             vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
-            return .Undefined
+            return result
         },
         // name, numbers of the first and the last frame
         .AddFrames => {

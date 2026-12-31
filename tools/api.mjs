@@ -83,7 +83,12 @@ try {
   const busy = browsers(); for (const q of hangUp) q.destroy(); await rest(600); is("nobody waits, nothing runs", [busy, browsers(), readdirSync(folder, { recursive: true }).filter((n) => n.startsWith(`cyclops-api-${leavers.p.pid}-`)).length], [1, 0, 1]); is("and the next is served", (await ask(leavers.port, query({ url: page, format: "markdown" }))).status, 200); leavers.p.removeAllListeners("exit"); leavers.p.kill();
   const rude = await start(["--allow-private-networks"]); for (const s of [small, rude]) { s.p.removeAllListeners("exit"); ask(s.port, query({ url: `${page}/never`, timeout: 30 })).catch(() => {}); } await rest(700);
   const before = [browsers(), folders(small), folders(rude)]; small.p.kill("SIGTERM"); rude.p.kill("SIGKILL"); await rest(500); is("the browsers end with their server", [before, browsers(), folders(small)], [[2, 1, 1], 0, 0]);
-  const next = await start([]); is("what a dead server left is swept", folders(rude), 0); next.p.removeAllListeners("exit"); next.p.kill();
+  const next = await start([]); is("what a dead server left is swept", folders(rude), 0); next.p.removeAllListeners("exit");
+  // Wait for shutdown to remove its work directory before the recursive
+  // scan. Otherwise it can disappear between readdir and scandir.
+  const stopped = new Promise((done) => next.p.once("exit", done));
+  next.p.kill();
+  await stopped;
   const left = readdirSync(folder, { recursive: true }).filter((n) => /out\.|page\.html/.test(n)); is("nothing stays on the disk", left, []);
   for (const words of [["api", "--help"], ["serve", "-h"], ["fetch", "--help"], ["--help"]]) { const said = spawnSync(process.env.CYCLOPS ?? "./cyclops", words, { encoding: "utf8", timeout: 5000 }); is(`${words.join(" ")} tells how to use it`, [said.status, said.stdout.startsWith("cyclops fetch URL")], [0, true]); }
   is("others need a key", await start(["--host", "0.0.0.0"], { CYCLOPS_ACCESS_KEY: "" }).then((s) => (s.p.kill(), "started"), (e) => e.code), 2);

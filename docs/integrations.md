@@ -64,6 +64,55 @@ try {
 
 Run one job per worker at a time. Each worker owns one tab, closes it before opening its replacement and stops on an ambiguous result. A failed job is never replayed automatically. The worker checks the URL and revision before and after printing. Validate the exported pages separately. Use separate browser contexts across identities and close them on sign-out. A revision is a freshness check, never an authorization check.
 
+### Selectable text and complex dashboards
+
+For a trusted report URL, the SDK can launch **Chromium** for a single export. This requires Playwright Core and an installed Chrome or Chromium binary. The same SDK entry point works without the Cyclops binary. The application must clear `window.ready` before changes and set it to the expected version only after the final chart update. The helper checks the exact URL, visible marker and version before and after printing. It will not retry a navigation or switch engines.
+
+```js
+import { chromium } from 'playwright-core'
+import { writeFile } from 'node:fs/promises'
+import { printVectorReport } from './packaging/session.mjs'
+
+const { pdf, protocol } = await printVectorReport(chromium, {
+  executablePath: process.env.CHROME,
+  url: 'https://school.example/reports/week/52',
+  ready: '#revision', version: 'RUN-0482', http3: true,
+})
+await writeFile('report.pdf', pdf)
+console.log(protocol)
+```
+
+Chromium prints HTML text and vector graphics where possible. Canvas charts and embedded bitmaps can remain raster images. `http3: true` enables QUIC negotiation. The protocol for the main document can still be HTTP/1.1 or HTTP/2. To use client authentication, omit `http3` and supply `clientCertificates: [{origin: 'https://school.example', cert, key}]` with PEM buffers from a trusted secret store. Playwright's certificate proxy uses TCP. Keep credentials out of URLs, page scripts, logs and WebDriver requests.
+
+For interactive jobs, use `const job = await openBrowserJob(chromium, {engine: 'chromium', executablePath})`, work with `job.page` and call `await job.close()` in a finally block. Set `engine: 'cyclops'` and provide `bin` to use the native engine. Each call launches its own process with a fresh context. Use separate jobs for separate identities. The Chromium path requests the sandbox and site isolation. The native engine still shares one process across tabs inside a job.
+
+To assemble a portable Chromium SDK folder, run `node tools/pack-reports.mjs tmp/reports` from a checkout. Open that new directory and run `npm install --ignore-scripts`. The included CLI uses Chrome under Program Files on Windows or the executable named by `CHROME`. It writes only a new file.
+
+```sh
+node tools/print-vector.mjs "https://school.example/reports/week/52" "#revision" "RUN-0482" report.pdf
+```
+
+### Local WebDriver
+
+```js
+import { chromium } from 'playwright-core'
+import { startWebDriver } from './packaging/session.mjs'
+
+const driver = await startWebDriver(chromium, {bin: './cyclops', maxSessions: 2})
+console.log(driver.url)
+// Point a trusted local client at driver.url. Call await driver.close() at shutdown.
+```
+
+The server listens on a random IPv4 loopback port. It has no authentication. Run it only on a trusted host and never forward the port. The host selects the engine. To use Chrome pass `{engine: 'chromium', executablePath: process.env.CHROME}`. Sessions are independent browser jobs. Delete each session when finished.
+
+This WebDriver Classic subset supports status, new and delete session, HTTP(S) navigation, current URL, title, source, screenshot, CSS element lookup, element text, click and print (background and orientation). Unsupported capabilities and commands fail. It has no BiDi, actions API or general Selenium conformance guarantee.
+
+### Reproduce the checks
+
+- Run `CYCLOPS=./cyclops node tools/engine.mjs` against the native release build. Heap snapshots can contain sensitive page data. Keep them local.
+- With Node 26, Playwright Core 1.66.1 and Chrome available, set `CHROME` to its absolute path and run `node tools/compat.mjs`. Add `CYCLOPS_BIN` to exercise both engines and `CHARTS_DIR` to use the [dashboard components](trials/dashboard.md). Set `REPORT_DIR` to an existing directory to save the two PDFs. With Poppler installed, set `VERIFY_PDF=1` to check every row, version, Vietnamese title and embedded Unicode fonts. The default fixture uses a small test canvas.
+- With Python and aioquic 1.11.0 in a virtual environment, run `python tools/compat-network.py`. It creates temporary test certificates and local HTTPS and UDP servers. Only the test browser pins the temporary server key and forces the UDP origin. The production adapter has no certificate exceptions.
+
 ## MCP
 
 Install the [release](../install.sh) or [build from source](../CONTRIBUTING.md#building). Choose the command for your client. Each registers a user-wide server with an absolute path. Substitute the path to your build if necessary.

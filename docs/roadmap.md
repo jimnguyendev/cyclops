@@ -64,17 +64,21 @@ Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and
 6. **Editors and logins.** Draft.js, Lexical, ProseMirror, Slate and Quill hold the same after typing, pasting, mentions and undo as in Chrome (`tools/editors.mjs`). Signing in, sealed profiles and uploads are tried on a site of our own (`tools/signin.mjs`). No real site has been tried with an account yet. Google's sign-in script loads since the `User-Agent` has the form of Chrome's with `Cyclops` at its end; whether Google then lets somebody in is not tried. Dragging files in with `Input.dispatchDragEvent` is missing. Every key looks at the whole editor, 30 ms in one with 1,500 paragraphs.
 7. **A debugger.** V8 has one, and `Debugger` is what is missing of the protocol for it.
 
-## Later
+## Engine coverage in development
 
-- HTTP/3, certificates of clients, WebDriver, and a build for Windows.
-- A process for each site. The sandbox keeps a page away from the machine, and a tab that runs into a mistake in the Blood part falls alone, but all tabs still share one process.
-- Style sheets of other sites sealed like scripts and pictures. Their text still passes through JavaScript that a hostile page can listen to.
-- Animations of `::before` and `::after` send no events, and a style in the middle of a transition is already the one at its end.
-- A frame of the same origin whose files reach for the page around it starts again there, so what its scripts did before that is done twice. If the page itself says `parent.x`, this does not happen.
-- Some large sites render only in part, see the table in [benchmarks.md](benchmarks.md).
-- Transactions of IndexedDB lock a database within one page only. Two pages that write the same record at the same moment can each see their own value until one of them is loaded again.
-- `Tracing` and `HeapProfiler`, `Temporal`, and JSPI for WebAssembly.
-- WebGL, audio and video.
+| Area | Native Cyclops | Remaining work |
+| --- | --- | --- |
+| IndexedDB | Ordinary transactions queue across tabs by context, origin and database. A reader waits for committed changes to arrive. | Concurrent schema changes and deletes, parallel read-only transactions |
+| Same-origin frames | An external or module script selects the shared document path before the first script runs. | Dynamic access in other frames can still cause re-execution. |
+| Foreign CSS | Opaque stylesheet responses stay sealed. Layout applies ordinary rules, basic media types and layer contents. | Full shorthand expansion, URL resolution, layer priority, complex media queries, font faces and other at-rules for sealed sheets |
+| Motion | Generated content has animation events. Computed styles sample numeric and pixel transitions. | Intermediate paint and layout, colors, transforms, multiple timing functions |
+| Profiling | CDP dispatch spans via Tracing ReportEvents, V8 heap snapshots capped at 64 MiB of serialized JSON | Streaming traces, asynchronous spans, allocation tracking |
+| Automation | [Local WebDriver Classic subset](integrations.md#local-webdriver) through the Node SDK, separate process per session | Full conformance and native process isolation by site |
+| Large sites | Compare visible text with Chrome using [the site suite](benchmarks.md). | Pages with incomplete content and visual differences remain open. |
+
+## Chromium option and native gaps
+
+The [report SDK](integrations.md#selectable-text-and-complex-dashboards) can explicitly launch sandboxed Chromium for site isolation, selectable text in PDFs, WebGL, audio, video, Temporal, JSPI, HTTP/3 negotiation or client certificates. Each export selects the engine before loading. Availability depends on the installed browser and host. The Windows workflow checks the Chromium SDK path. A native Windows build and native implementations of these features remain open.
 
 ## Not planned
 

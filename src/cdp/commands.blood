@@ -49,10 +49,23 @@ priv fn Browser.context(b: Browser, params: std.json.Cursor) -> u64 fails { Refu
 pub fn Browser.run(mut b: Browser, s: u64, id: i64, method: str, params: std.json.Cursor) -> Option<str>
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine }
     fails { Refused } {
+    if method == "Tracing.start" {
+        if b.sessions[s].tracing { fail Refused { code: SERVER, message: "Trace already active" } }
+        let mode = cyclops.page.text(params, "transferMode")
+        if mode != "" && mode != "ReportEvents" { fail Refused { code: SERVER, message: "Only ReportEvents is supported" } }
+        b.sessions[s].tracing = true
+        return .Some("{}")
+    }
+    if method == "Tracing.end" {
+        if !b.sessions[s].tracing { fail Refused { code: SERVER, message: "Trace not active" } }
+        b.sessions[s].tracing = false
+        b.event(s, "Tracing.tracingComplete", "{\"dataLossOccurred\":false}")
+        return .Some("{}")
+    }
     if method.starts_with("Target.") || method.starts_with("Browser.") || method.starts_with("Storage.") { return .Some(b.run_browser(s, method, params)?) }
     if b.sessions[s].kind != Kind.Page {
         // The "tab" around a page only exists to be attached to.
-        if method is "Runtime.runIfWaitingForDebugger" | "SystemInfo.getProcessInfo" | "Security.setIgnoreCertificateErrors" | "Log.enable" | "Tracing.end" { return .Some("{}") }
+        if method is "Runtime.runIfWaitingForDebugger" | "SystemInfo.getProcessInfo" | "Security.setIgnoreCertificateErrors" | "Log.enable" { return .Some("{}") }
         fail Refused { code: NO_SUCH, message: "'${method}' wasn't found" }
     }
     let .Some(i) = b.target(b.sessions[s].tab) else { fail Refused { code: SERVER, message: "Target closed" } }
@@ -409,6 +422,19 @@ priv fn Browser.run_rest(mut b: Browser, s: u64, i: u64, id: i64, method: str, p
         },
         "Runtime.getIsolateId" => return .Yes("{\"id\":\"${b.sessions[s].tab}\"}"),
         "Runtime.getHeapUsage" => return .Yes("{\"usedSize\":${b.targets[i].tab.vm.memory()},\"totalSize\":${b.targets[i].tab.vm.memory_limit},\"embedderHeapUsedSize\":0,\"backingStorageSize\":0}"),
+        "HeapProfiler.disable" => {},
+        "HeapProfiler.takeHeapSnapshot" => {
+            let snapshot = b.targets[i].tab.vm.heap_snapshot() ?? fail Refused { code: SERVER, message: "Cannot take heap snapshot (64 MiB limit)" }
+            let at: u64 = 0
+            while at < snapshot.len() {
+                let end = std.num.min(at + 65536, snapshot.len())
+                while !snapshot.is_char_boundary(end) { end -= 1 }
+                let chunk = q(snapshot[at..end])
+                b.event(s, "HeapProfiler.addHeapSnapshotChunk", "{\"chunk\":${chunk}}")
+                at = end
+            }
+            if cyclops.page.flag(params, "reportProgress") { b.event(s, "HeapProfiler.reportHeapSnapshotProgress", "{\"done\":1,\"total\":1,\"finished\":true}") }
+        },
         "HeapProfiler.collectGarbage" => {
             for k in b.with_workers(i) { b.put_away(k) }
             let _ = std.mem.trim_heap()
