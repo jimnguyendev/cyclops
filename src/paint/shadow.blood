@@ -3,6 +3,7 @@ namespace cyclops.paint
 
 /// Paints the shadow of `r` around `hole`, the box that throws it. `blur` is how far it fades.
 pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: Rect, hole_corners: Corners, color: cyclops.css.Color, m: Matrix) {
+    c.vector.enabled = false
     let size = m.size()
     let near = 0.3 / std.f64.max(size, 0.01)
     let p = Path.new()
@@ -21,6 +22,7 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: 
 
 /// The shadow of any shape, with nothing cut out under what throws it.
 pub fn Canvas.cast(mut c: Canvas, shape: Path, blur: f64, color: cyclops.css.Color) {
+    c.vector.enabled = false
     let soft = c.softened(shape, blur) ?? return
     c.spread(soft, .Plain(color))
 }

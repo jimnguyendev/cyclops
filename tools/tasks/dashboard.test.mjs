@@ -42,7 +42,7 @@ test('discard partial exports on changes, redirects, clipped reads or a missing 
   const wrong = browser(Array(4).fill('Lớp B1.020\nTuần 5'))
   await assert.rejects(exportDashboard(wrong.send,{url,expected,timeout:1}),/requested state/)
   assert.equal(wrong.captures.length,0)
-  for (const patch of [{url:'file:///private'}, {expected:[]}, {formats:['png','png']}, {formats:['doc']}])
+  for (const patch of [{url:'file:///private'}, {expected:[]}, {vector:'false'}, {formats:['png','png']}, {formats:['doc']}])
     await assert.rejects(exportDashboard(assert.fail,{url,expected,...patch}),/Invalid/)
 })
 
@@ -64,7 +64,7 @@ test('reject impossible weekly totals, missing skills and invalid dates', () => 
 
 test('one revision at a time on a warm dashboard, with a post-print revision check', async () => {
   const {createDashboardPrinter} = await import('../../packaging/session.mjs')
-  const options = {url, rasterDpi:144}
+  const options = {url, vector:true, rasterDpi:144}
   const job = {id:22, version:'RUN-0022'}
   let prints = 0, checks = 0
   const print = createDashboardPrinter(async (method, params) => {
@@ -76,6 +76,7 @@ test('one revision at a time on a warm dashboard, with a post-print revision che
     }
     assert.equal(method,'Page.printToPDF')
     assert.equal(params.rasterDpi,144)
+    assert.equal(params.vector,true)
     prints++
     return {data:pdf.toString('base64')}
   }, options)

@@ -12,6 +12,7 @@ const ui = resolve(option('--ui', '.'))
 const recycle = Number(option('--recycle', 0))
 if (!Number.isSafeInteger(recycle) || recycle < 0) throw Error('Invalid recycle count')
 const seconds = Number(option('--seconds', 0))
+const vector = flag('--vector')
 const rasterDpi = Number(option('--dpi', 192))
 if (!Number.isSafeInteger(seconds) || seconds < 0 || ![96,144,192].includes(rasterDpi))
   throw Error('Invalid duration or resolution')
@@ -70,7 +71,9 @@ async function report(cdp, id, engine) {
   const png = pdfOnly ? null : (await send('Page.captureScreenshot', {format: 'png'})).data
   const captured = pdfOnly ? loaded : now()
   const pdf = (await send('Page.printToPDF', {
-    ...(engine === 'cyclops' ? {rasterDpi} : {}), printBackground: true, preferCSSPageSize: true, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
+    ...(engine === 'cyclops' ? {rasterDpi, vector} :
+      engine === 'old' && vector ? {rasterDpi} : {}),
+    printBackground: true, preferCSSPageSize: true, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
   })).data
   const end = now()
   return {id, load: ms(loaded-start), pngMs: ms(captured-loaded), pdfMs: ms(end-captured), total: ms(end-start), png, pdf}
@@ -124,7 +127,7 @@ async function wave(engine, n, round) {
 
 mkdirSync(dirname(out), {recursive: true})
 mkdirSync(out)
-const meta = {rounds: seconds ? 1 : rounds, levels, pdfOnly, seconds, rasterDpi, recycle, prefetch, assets: Object.fromEntries([...assets].map(([k, [,data]]) => [k, sha(data)]))}
+const meta = {rounds: seconds ? 1 : rounds, levels, pdfOnly, seconds, rasterDpi, vector, recycle, prefetch, assets: Object.fromEntries([...assets].map(([k, [,data]]) => [k, sha(data)]))}
 for (const engine of engines) {
   const name = engine === 'old' ? 'cyclops' : engine
   paths.cyclops = engine === 'old' ? old : current
@@ -135,7 +138,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 try {
   if (seconds) {
     const url = 'http://127.0.0.1:' + server.address().port + '/'
-    for (const engine of engines) await sustain({engine, url, seconds, n:levels[0], out, rasterDpi, recycle})
+    for (const engine of engines) await sustain({engine, url, seconds, n:levels[0], out, rasterDpi, vector, recycle})
   } else for (const n of levels) for (let round = 1; round <= rounds; round++)
     for (let i = 0; i < engines.length; i++) await wave(engines[(i+round-1)%engines.length], n, round)
 } finally {

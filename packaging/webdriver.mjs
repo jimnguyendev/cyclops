@@ -2,7 +2,7 @@
 // chooses the engine, never the network client. Each session owns its job.
 import {createServer} from 'node:http'
 import {randomUUID} from 'node:crypto'
-import {openBrowserJob} from './browser.mjs'
+import {openBrowserJob,checkOptions} from './browser.mjs'
 
 const fail = (status,error,message) => { throw Object.assign(Error(message), {status,error}) }
 const invalid = message => fail(400,'invalid argument',message)
@@ -46,16 +46,15 @@ async function command(session,method,path,params) {
           'background' in params && typeof params.background !== 'boolean' ||
           'orientation' in params && !['portrait','landscape'].includes(params.orientation))
         invalid('Unsupported print option')
-      return (await page.pdf({printBackground:params.background,landscape:params.orientation==='landscape'})).toString('base64')
+      return (await page.pdf({vector:true,printBackground:params.background,landscape:params.orientation==='landscape'})).toString('base64')
     }
     if (path === 'element') {
       if (params.using !== 'css selector' || typeof params.value !== 'string') invalid('Expected CSS selector')
       if (session.elements.size >= 1024) fail(500,'unknown error','Element limit exceeded')
       let handle
-      try { handle = await page.evaluateHandle(s=>document.querySelector(s),params.value) }
+      try { handle = await page.element(params.value) }
       catch { fail(400,'invalid selector','Invalid CSS selector') }
-      if (!handle.asElement()) {
-        await handle.dispose()
+      if (!handle) {
         fail(404,'no such element','Element not found')
       }
       const id = randomUUID()
@@ -75,11 +74,11 @@ async function command(session,method,path,params) {
   fail(404,'unknown command','Unsupported WebDriver command')
 }
 
-export async function startWebDriver(chromium, {maxSessions=2, ...options}={}) {
+export async function startWebDriver({maxSessions=2, ...options}={}) {
   if (!Number.isSafeInteger(maxSessions) || maxSessions<1) invalid('Invalid session limit')
-  if (options.clientCertificates?.length) invalid('Certificates are restricted to direct jobs')
+  checkOptions(options)
   const sessions = new Map()
-  const browserName = options.engine === 'chromium' ? 'chrome' : 'cyclops'
+  const browserName = 'cyclops'
   let closing = false
   async function dispatch(req) {
     if (req.headers.host !== server.address()?.address+':'+server.address()?.port ||
@@ -103,8 +102,8 @@ export async function startWebDriver(chromium, {maxSessions=2, ...options}={}) {
       const s = {elements:new Map(),tail:Promise.resolve()}
       sessions.set(sessionId,s)
       try {
-        s.job = await openBrowserJob(chromium,options)
-        return {sessionId,capabilities:{browserName,browserVersion:s.job.page.context().browser().version(),
+        s.job = await openBrowserJob(options)
+        return {sessionId,capabilities:{browserName,browserVersion:s.job.version,
           acceptInsecureCerts:false,pageLoadStrategy:'normal'}}
       } catch {
         sessions.delete(sessionId)

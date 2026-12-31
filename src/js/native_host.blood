@@ -3,14 +3,14 @@ namespace cyclops.js
 
 @derive(Copy, Eq)
 enum HostFn {
-    SetHook, SetProto, Log, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
+    SetHook, SetProto, Log, MixPcm, IsoDate, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
     SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, ConditionCss, ContainerCss, ColorParts, CssRules, BytesOf, TextOf, FromBase64, ToBase64
     EncodingName, ReadText, EncodeText, ReadPage, ReadPart
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
     [
-        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
+        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("isoDate", .IsoDate), ("mixPcm", .MixPcm), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
         ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
         ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("conditionCss", .ConditionCss), ("isContainerCss", .ContainerCss), ("colorParts", .ColorParts), ("cssRules", .CssRules)
@@ -52,6 +52,8 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
                 vm.hooks.insert(name, kept)
             } else { vm.protos.insert(name, kept) }
         },
+        .MixPcm => return vm.mix_pcm(args)?,
+        .IsoDate => return vm.iso_date(a)?,
         .Log => vm.console.push(ConsoleLine { kind: vm.to_utf8(a)?, text: vm.to_utf8(b)?, at_ms: vm.epoch_ms + vm.clock() }),
         .Now => {
             vm.looks += 1

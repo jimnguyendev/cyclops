@@ -5,6 +5,7 @@
 namespace cyclops.paint
 
 pub struct Canvas {
+    vector: Recording = Recording {}
     pub width: u64
     pub height: u64
     pub pixels: Vec<u32>
@@ -127,6 +128,7 @@ fn whole(n: f64) -> f64 { std.f64.floor(n + 0.5) }
 /// What comes until `close_layer` is painted apart, and laid on the rest as one thing. Only the
 /// area that is open to paint is set aside.
 pub fn Canvas.open_layer(mut c: Canvas, opacity: f64) {
+    c.vector.enabled = false
     let area = c.area()
     let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
     let below: Vec<u32> = Vec.with_capacity((area.width * area.height).to_u64())
@@ -180,6 +182,10 @@ pub enum Ink { Plain(cyclops.css.Color), Shade(Gradient), Picture(Pattern) }
 pub fn Canvas.fill(mut c: Canvas, p: Path, ink: Ink, even_odd: bool) {
     let cover = cover_of(p, c.area(), even_odd) ?? return
     c.spread(cover, ink)
+    if c.vector.enabled {
+        let area = Rect { x: cover.left.to_f64(), y: cover.top.to_f64(), width: cover.width.to_f64(), height: cover.height.to_f64() }
+        c.record_fill(area, ink, .Some(p.clone()), even_odd)
+    }
 }
 
 /// Paints where a cover says.
@@ -229,6 +235,7 @@ pub fn Canvas.fill_rect(mut c: Canvas, r: Rect, ink: Ink) {
             c.pixels[row + x] = laid(c.pixels[row + x], one)
         }
     }
+    if c.vector.enabled { c.record_fill(area, ink, .None, false) }
 }
 
 fn Ink.at(ink: Ink, x: f64, y: f64) -> u32 {

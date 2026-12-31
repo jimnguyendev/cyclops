@@ -77,6 +77,7 @@ fn Vm.bury(mut vm: Vm) needs { Engine } {
             let number = dead[i] >> 3
             if dead[i] & 4 == 0 { continue }
             let bytes = vm.surfaces[number.to_u64()].pixels.len() * 4
+            if vm.gl.remove(number.to_u64()) is .Some(ctx) { bytes += ctx.memory() }
             vm.pixel_bytes -= bytes
             Engine.weigh(vm.page, -bytes.to_i64())
             vm.surfaces[number.to_u64()] = cyclops.paint.Canvas.new(0, 0, cyclops.css.CLEAR)

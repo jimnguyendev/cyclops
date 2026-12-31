@@ -2,51 +2,23 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {openBrowserJob, printVectorReport, startWebDriver} from '../../packaging/session.mjs'
 
-test('browser selection and invalid TLS options fail before launch',async()=>{
-  let launches=0
-  const chromium={launch(){launches++}}
-  const origin='https://school.example'
-  for (const options of [
-    {engine:'other'},{engine:'cyclops',http3:true},{engine:'cyclops',clientCertificates:[{origin}]},
-    {engine:'chromium',clientCertificates:[{origin:origin+'/path'}]},
-    {engine:'chromium',clientCertificates:[{origin},{origin}]},
-    {engine:'chromium',clientCertificates:[{origin}],http3:true},
-  ]) await assert.rejects(openBrowserJob(chromium,options))
-  await assert.rejects(startWebDriver(chromium,{clientCertificates:[{origin}]}))
-  await assert.rejects(printVectorReport(chromium,{url:origin,version:'',ready:'main'}))
-  assert.equal(launches,0)
+test('unsupported backends and TLS options fail before launch',async()=>{
+  for(const options of [{engine:'chromium'},{chrome:'/missing'},{http3:true},{clientCertificates:[]},{executablePath:'/missing'}]) {
+    await assert.rejects(openBrowserJob(options),/Unsupported/)
+    await assert.rejects(startWebDriver(options),/Unsupported/)
+  }
+  await assert.rejects(printVectorReport({url:'https://school.example',ready:'main',version:''}),/revision/)
 })
 
-test('a failed context is disposed once without retrying in the other engine',async()=>{
-  let closed=0,launched=0
-  const chromium={async launch(options){
-    launched++
-    assert.equal(options.chromiumSandbox,true)
-    assert.ok(options.args.includes('--site-per-process'))
-    assert.ok(!options.args.includes('--no-sandbox'))
-    return {async newContext(){throw Error('context failed')},async close(){closed++}}
-  }}
-  await assert.rejects(openBrowserJob(chromium,{engine:'chromium'}),/context failed/)
-  assert.equal(launched,1)
-  assert.equal(closed,1)
+test('one missing native binary, one failed attempt and no replay',async()=>{
+  const attempts=[]
+  await assert.rejects(printVectorReport({bin:'/missing/cyclops',url:'https://school.example',
+    ready:'main',version:'seven',onAttempt:e=>attempts.push(e.engine)}),/ENOENT/)
+  assert.deepEqual(attempts,['cyclops'])
 })
 
-test('client credentials reach only the job context, close is idempotent',async()=>{
-  const clientCertificates=[{origin:'https://school.example',cert:Buffer.of(1),key:Buffer.of(2)}]
-  let closed=0
-  const chromium={async launch(opts){
-    assert.equal(opts.clientCertificates,undefined)
-    return {
-      async newContext(context){
-        assert.deepEqual(context,{clientCertificates})
-        return {setDefaultTimeout(){},async newPage(){return {}}}
-      },
-      async close(){closed++},
-    }
-  }}
-  const job=await openBrowserJob(chromium,{engine:'chromium',clientCertificates})
-  await Promise.all([job.close(),job.close()])
-  assert.equal(closed,1)
+test('invalid startup deadlines fail before launch',async()=>{
+  for(const timeout of [Infinity,-1,0,2**31]) await assert.rejects(openBrowserJob({timeout}),/timeout/)
 })
 
 test('WebDriver rejects unsupported capabilities and unknown paths',async()=>{

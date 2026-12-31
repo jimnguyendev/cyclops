@@ -1,5 +1,7 @@
 # Repeated learning reports
 
+See the [native vector benchmark](dashboard-native.md) for the newer PDF mode.
+
 The original [short runs](dashboard.md) used a fresh profile for each burst. This experiment adds persistent browser processes, revision checks, bounded tab lifetimes and three PDF resolutions. It uses the same M1 Max, Node, Chromium headless shell and local Vue components as the short runs. Data is synthetic. The print layout has one dashboard and two tables. Chart.js transitions are disabled, and each update must complete before printing.
 
 ## First load and file size

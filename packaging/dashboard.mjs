@@ -2,14 +2,14 @@
 // tenant isolation and storage. Never return a partial pair on a stale view.
 import { setTimeout as pause } from 'node:timers/promises'
 
-export async function exportDashboard(send, {url, expected, formats = ['png','pdf'], rasterDpi = 192, timeout = 5000}) {
+export async function exportDashboard(send, {url, expected, formats = ['png','pdf'], vector = false, rasterDpi = 192, timeout = 5000}) {
   const start = new URL(url)
   if (!['https:','http:'].includes(start.protocol) || start.username || start.password ||
       !Array.isArray(expected) || !expected.length || expected.length > 100 ||
       !expected.every(s => typeof s === 'string' && s.trim() && s.length <= 512 && !/[\r\n]/.test(s)) ||
       !Array.isArray(formats) || !formats.length || new Set(formats).size !== formats.length ||
       !formats.every(f => f === 'pdf' || f === 'png') ||
-      ![96,144,192].includes(rasterDpi) || !Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
+      typeof vector !== 'boolean' || ![96,144,192].includes(rasterDpi) || !Number.isInteger(timeout) || timeout < 1 || timeout > 60000)
     throw Error('Invalid dashboard request')
   const deadline = performance.now() + timeout
   async function snapshot() {
@@ -33,7 +33,7 @@ export async function exportDashboard(send, {url, expected, formats = ['png','pd
   for (const format of formats) {
     const reply = format === 'png'
       ? await send('Page.captureScreenshot', {format:'png',captureBeyondViewport:true})
-      : await send('Page.printToPDF', {rasterDpi,printBackground:true,preferCSSPageSize:true,
+      : await send('Page.printToPDF', {...(vector && {vector}), rasterDpi,printBackground:true,preferCSSPageSize:true,
           marginTop:0,marginBottom:0,marginLeft:0,marginRight:0})
     const bytes = Buffer.from(reply.data, 'base64')
     if (format === 'png' ? bytes.length < 32 || bytes.readUInt32BE(0) !== 0x89504e47 :
@@ -48,10 +48,10 @@ export async function exportDashboard(send, {url, expected, formats = ['png','pd
 // One trusted, already mounted report application per tab and tenant. The host
 // fetches by ID, resolves after the last chart update and publishes window.ready.
 // Retire the tab on an ambiguous result. Never reissue a failed request.
-export function createDashboardPrinter(send, {url, rasterDpi = 192}) {
+export function createDashboardPrinter(send, {url, vector = false, rasterDpi = 192}) {
   const page = new URL(url)
   if (!['https:', 'http:'].includes(page.protocol) || page.username || page.password ||
-      ![96, 144, 192].includes(rasterDpi)) throw Error('Invalid dashboard configuration')
+      typeof vector !== 'boolean' || ![96, 144, 192].includes(rasterDpi)) throw Error('Invalid dashboard configuration')
   let busy = false, failed = false
   async function evaluate(expression) {
     const reply = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true})
@@ -71,7 +71,7 @@ export function createDashboardPrinter(send, {url, rasterDpi = 192}) {
         ') === ' + JSON.stringify(version) + ' && (' + matches + '))()')
       if (!ready) throw Error('Unexpected dashboard revision')
       const loaded = performance.now()
-      const {data} = await send('Page.printToPDF', {rasterDpi, printBackground: true, preferCSSPageSize: true,
+      const {data} = await send('Page.printToPDF', {...(vector && {vector}), rasterDpi, printBackground: true, preferCSSPageSize: true,
         marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0})
       const pdf = Buffer.from(data, 'base64')
       if (pdf.toString('ascii', 0, 5) !== '%PDF-' || !pdf.subarray(-1024).includes('%%EOF') ||
@@ -88,7 +88,7 @@ export function createDashboardPrinter(send, {url, rasterDpi = 192}) {
 
 // One serial worker for a batch of reports under a single identity. The caller
 // supplies the application bootstrap and owns the browser context.
-export async function openDashboardWorker(open, {url, rasterDpi = 192, maxReports = 96}) {
+export async function openDashboardWorker(open, {url, vector = false, rasterDpi = 192, maxReports = 96}) {
   if (!Number.isSafeInteger(maxReports) || maxReports < 1) throw Error('Invalid tab lifetime')
   let tab, printer, busy = false, closed = false, used = 0
   async function retire() {
@@ -99,7 +99,7 @@ export async function openDashboardWorker(open, {url, rasterDpi = 192, maxReport
   async function mount() {
     tab = await open()
     try {
-      printer = createDashboardPrinter(tab.send, {url, rasterDpi})
+      printer = createDashboardPrinter(tab.send, {url, vector, rasterDpi})
       used = 0
     } catch (error) {
       await retire()

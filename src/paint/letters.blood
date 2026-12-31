@@ -251,6 +251,7 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         x += advance * line.size + spread
         if glyph == 0 { continue }
         if face == EMOJI {
+            c.vector.enabled = false
             c.stick(f, glyph, here, line.y, line.size, line.color.a, m)
             continue
         }
@@ -262,6 +263,7 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         }
         let (px, py) = m.at(here, line.y)
         if px > area.x + area.width || px + size * 2.0 < area.x { continue }
+        if c.vector.enabled { c.record_glyph(f, own, face, glyph, px, py, size, ink) }
         let quarter = std.f64.floor(px * 4.0 + 0.5)
         let whole_x = std.f64.floor(quarter / 4.0)
         let shape = f.shape(own, face, glyph, size, (quarter - whole_x * 4.0).to_u64())

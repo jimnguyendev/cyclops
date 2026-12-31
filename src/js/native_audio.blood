@@ -1,0 +1,31 @@
+/// Mix a bounded offline PCM channel, using linear sample-rate conversion.
+/// Buffers belong to V8. The mix is returned as a separate buffer.
+namespace cyclops.js
+
+priv fn sample(data: Vec<u8>, i: u64) -> f32 {
+    let j = i*4
+    std.f32.from_bits(data[j].to_u32() | data[j+1].to_u32()<<8 | data[j+2].to_u32()<<16 | data[j+3].to_u32()<<24)
+}
+
+fn Vm.mix_pcm(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
+    let dst = vm.need_bytes(vm.arg(args,0))?
+    let src = vm.need_bytes(vm.arg(args,1))?
+    let opts = vm.numbers_of(vm.arg(args,2))
+    if opts.len() != 5 || opts.any({ v => !(v >= 0.0 && v <= 1000000000.0) }) || dst.len()%4 != 0 || src.len()%4 != 0 { fail vm.type_error("Invalid audio buffer") }
+    let start = opts[0].to_u64()
+    let end = std.num.min(dst.len()/4, start + opts[1].to_u64())
+    let samples = src.len()/4
+    if start < end {
+        for pos in start..end {
+            let at = opts[2] + (pos-start).to_f64() * opts[3]
+            let i = at.to_u64()
+            if i >= samples { break }
+            let here = sample(src,i)
+            let next = sample(src,std.num.min(i+1,samples-1))
+            let value = sample(dst,pos) + opts[4].to_f32() * (here + (next-here)*(at-i.to_f64()).to_f32())
+            let bits = value.to_bits()
+            for j in 0..4 { dst[pos*4+j] = ((bits >> (j*8).to_u32()) & 255).to_u8() }
+        }
+    }
+    .Object(vm.new_buffer(dst))
+}

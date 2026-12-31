@@ -63,14 +63,17 @@ jobs:
         run: node tools/pages.mjs && node tools/hostile.mjs && node tools/houses.mjs && node tools/profiles.mjs && node tools/files.mjs && node tools/tls.mjs && node tools/sandbox.mjs && node tools/origins.mjs && node tools/images.mjs && node tools/fonts.mjs && node tools/shots.mjs && node tools/leaks.mjs && node tools/boxes.mjs && node tools/answers.mjs && node tools/hits.mjs && node tools/keys.mjs && node tools/pictures.mjs
       - name: A page over TLS
         run: test "$(./cyclops fetch https://example.com --eval location.host)" = example.com && ./cyclops fetch https://example.com --text
-      - name: Playwright session boundaries
-        if: matrix.name == 'linux-x86_64'
+      - name: Native reports and session boundaries
         run: |
-          npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-fund --no-audit playwright-core@1.66.1
-          CYCLOPS_BIN="$PWD/cyclops" node tools/session.mjs "$RUNNER_TEMP/clients/node_modules/playwright-core"
+          export CYCLOPS_BIN="$PWD/cyclops"
+          CYCLOPS="$PWD/cyclops" node tools/native-media.mjs
+          node tools/session.mjs
+          node tools/pack-reports.mjs tmp/reports
+          cd tmp/reports
+          CYCLOPS_BIN="$PWD/cyclops" node tools/compat.mjs
       - name: Pack
         run: |
-          mkdir -p tmp/cyclops && cp cyclops LICENSE LICENSES-V8 README.md tmp/cyclops/
+          mkdir -p tmp/cyclops && cp cyclops LICENSE LICENSES-V8 LICENSES-BLOOD-BROWSER README.md tmp/cyclops/
           tar -czf cyclops-${{ matrix.name }}.tar.gz -C tmp cyclops
           if [ "${{ matrix.name }}" = linux-x86_64 ]; then
             npm pack --ignore-scripts

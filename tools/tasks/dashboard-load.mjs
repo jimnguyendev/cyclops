@@ -27,7 +27,7 @@ async function mount(cdp, url) {
   throw Error('Timed out mounting dashboard')
 }
 
-export async function sustain({engine, url, seconds, n, out, rasterDpi, recycle}) {
+export async function sustain({engine, url, seconds, n, out, rasterDpi, vector = false, recycle}) {
   const browser = await startServer(engine)
   const startup = ms(Number(process.hrtime.bigint()-browser.started)/1e6)
   const start = now()
@@ -35,7 +35,7 @@ export async function sustain({engine, url, seconds, n, out, rasterDpi, recycle}
   let stopped = false
   try {
     const workers = await Promise.all(Array.from({length:n}, () => openDashboardWorker(
-      () => mount(browser.cdp, url), {url, rasterDpi, maxReports:recycle || Number.MAX_SAFE_INTEGER})))
+      () => mount(browser.cdp, url), {url, rasterDpi, vector: engine === 'cyclops' && vector, maxReports:recycle || Number.MAX_SAFE_INTEGER})))
     const from = now()
     const monitor = (async () => {
       while (!stopped) {

@@ -13,11 +13,11 @@ const MOST_SURFACE: f64 = 67_108_864.0
 const FINE: f64 = 0.2
 
 @derive(Copy, Eq)
-enum CanvasFn { NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, PictureSize, Holds, TextBounds, TextWidth, Show, MayDraw }
+enum CanvasFn { Gl, NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, PictureSize, Holds, TextBounds, TextWidth, Show, MayDraw }
 
 fn canvas_table() -> Vec<(str, CanvasFn)> {
     [
-        ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
+        ("glCall", .Gl), ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
         ("writeText", .Write), ("drawPicture", .Draw), ("readPixels", .Read), ("putPixels", .Put), ("pictureFile", .File), ("readPicture", .ReadPicture), ("pictureSize", .PictureSize)
         ("pathHolds", .Holds), ("textBounds", .TextBounds), ("textWidth", .TextWidth), ("showSurface", .Show), ("mayDraw", .MayDraw)
     ]
@@ -31,6 +31,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
     let e = vm.arg(args, 4)
     let g = vm.arg(args, 5)
     match f {
+        .Gl => vm.gl_call(args)?,
         // width, height
         .NewSurface => {
             let (width, height) = (vm.to_integer(a)?, vm.to_integer(b)?)
@@ -212,7 +213,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
 priv const MOST_PIXELS: u64 = 2_000_000_000
 
 /// Looks for canvases that nobody needs if there would be too many, and fails if they are needed.
-priv fn Vm.make_room(mut vm: Vm, bytes: u64) needs { Engine } fails { Throw } {
+fn Vm.make_room(mut vm: Vm, bytes: u64) needs { Engine } fails { Throw } {
     if vm.pixel_bytes + bytes <= MOST_PIXELS { return }
     Engine.tidy(vm.page, [])
     vm.bury()

@@ -1,86 +1,57 @@
-// Playwright adapter. A browser process belongs to a single job, never a pool.
-// Retry only the initial, explicitly repeatable navigation. No callback runs in this loop.
-import {startCyclops, dispose, browserEnv, openBrowserJob} from './browser.mjs'
+import {openBrowserJob,checkOptions} from './browser.mjs'
 export {openBrowserJob}
 
-// Trusted, versioned dashboards only. Return the actual protocol negotiated
-// for the main document, including when the server declines HTTP/3.
-export async function printVectorReport(chromium, {url, ready, version, ...options}) {
-  const start = new URL(url)
-  if (!['http:', 'https:'].includes(start.protocol) || start.username || start.password ||
-      typeof ready !== 'string' || !ready.trim() || typeof version !== 'string' || !version.trim() ||
-      options.engine && options.engine !== 'chromium')
-    throw Error('Expected an HTTP(S) report, readiness selector and version')
-  const job = await openBrowserJob(chromium, {...options, engine:'chromium'})
+function address(url,ready) {
+  const start=new URL(url)
+  if (!['http:','https:'].includes(start.protocol) || start.username || start.password ||
+      typeof ready!=='string' || !ready.trim()) throw Error('Expected an HTTP(S) URL and a readiness selector')
+  return start
+}
+
+// One navigation per process. The readiness contract belongs to the application.
+export async function withVerifiedPage(options,work) {
+  const {url,ready,onAttempt=()=>{}}=options
+  const start=address(url,ready)
+  checkOptions(options)
+  let job,response
+  const began=performance.now()
   try {
-    const {page} = job
-    const cdp = await page.context().newCDPSession(page)
-    const {frameTree} = await cdp.send('Page.getFrameTree')
-    let protocol
-    cdp.on('Network.responseReceived', ({type, frameId, response}) => {
-      if (frameId === frameTree.frame.id && type === 'Document' && response.url === start.href.split('#')[0]) protocol = response.protocol
-    })
-    await cdp.send('Network.enable')
-    const response = await page.goto(start.href, {waitUntil:'domcontentloaded'})
-    if (!response?.ok() || page.url() !== start.href) throw Error('Unexpected report response')
-    const marker = page.locator(ready)
-    await marker.waitFor({state:'visible'})
-    await page.waitForFunction(v => window.ready === v, version)
-    await page.waitForFunction(() => document.fonts.status === 'loaded')
-    const verify = async () => {
-      if (page.url() !== start.href || !await marker.isVisible() ||
-          !await page.evaluate(v => window.ready === v, version))
-        throw Error('Report changed during print')
-    }
-    await verify()
-    const pdf = await page.pdf({printBackground:true, preferCSSPageSize:true, tagged:true})
-    await verify()
-    return {pdf, protocol, engine:job.engine}
+    job=await openBrowserJob(options)
+    response=await job.page.goto(start.href)
+    if (!response || response.status>=400 || new URL(job.page.url()).origin!==start.origin)
+      throw Error('Unexpected report response')
+    await job.page.waitFor(()=>job.page.visible(ready))
+  } catch(error) {
+    await job?.close()
+    await onAttempt({engine:'cyclops',ready:false,ms:performance.now()-began})
+    throw error
+  }
+  try {
+    await onAttempt({engine:'cyclops',ready:true,ms:performance.now()-began})
+    return await work(job.page,{engine:job.engine,recover:job.newPage,protocol:response.protocol})
   } finally {
     await job.close()
   }
 }
 
-export async function withVerifiedPage(chromium, options, work) {
-  const { url, ready, repeatable = false, chrome, timeout = 5000,
-    bin = process.env.CYCLOPS_BIN || 'cyclops', onAttempt = () => {} } = options
-  const start = new URL(url)
-  if (!['https:', 'http:'].includes(start.protocol) || start.username || start.password ||
-      typeof ready !== 'string' || !ready.trim()) throw Error('Expected an HTTP(S) URL and a readiness selector')
-  if (chrome && repeatable !== true) throw Error('Chrome requires repeatable: true')
-  const env = browserEnv()
-  const engines = chrome ? ['cyclops', 'chrome'] : ['cyclops']
-  const failures = []
-  for (const engine of engines) {
-    let session, page
-    const began = performance.now()
-    try {
-      session = engine === 'cyclops'
-        ? await startCyclops(chromium, bin, timeout, env)
-        : { browser: await chromium.launch({ executablePath: chrome, chromiumSandbox: true, env, timeout }) }
-      const context = await session.browser.newContext()
-      page = await context.newPage()
-      page.setDefaultTimeout(timeout)
-      const response = await page.goto(start.href, { waitUntil: 'domcontentloaded', timeout })
-      if (response && !response.ok()) throw Error('Navigation HTTP ' + response.status())
-      await page.locator(ready).first().waitFor({ state: 'visible', timeout })
-      if (new URL(page.url()).origin !== start.origin) throw Error('Unexpected origin')
-    } catch (error) {
-      await dispose(session)
-      failures.push(error)
-      await onAttempt({ engine, ready: false, ms: performance.now() - began })
-      continue
+export async function printVectorReport(options) {
+  const {url,ready,version,rasterDpi=144}=options
+  const start=address(url,ready)
+  if (typeof version!=='string' || !version.trim() || ![96,144,192].includes(rasterDpi))
+    throw Error('Invalid report revision or resolution')
+  return withVerifiedPage(options,async(page,{protocol,engine})=>{
+    const current=()=>page.evaluate(([url,v])=>location.href===url && window.ready===v && document.fonts.status==='loaded',[start.href,version])
+    await page.waitFor(current)
+    const verify=async()=>{
+      if(!await page.visible(ready) || !await current()) throw Error('Report changed during print')
     }
-    // Even an exception immediately after a submit must escape without a second submission.
-    try {
-      await onAttempt({ engine, ready: true, ms: performance.now() - began })
-      const recover = () => page.context().newPage() // fresh blank tab, same job's cookies
-      return await work(page, { engine, recover })
-    } finally {
-      await dispose(session)
-    }
-  }
-  throw new AggregateError(failures, 'No browser reached the requested page state')
+    await verify()
+    const pdf=await page.pdf({vector:true,rasterDpi,printBackground:true,preferCSSPageSize:true,
+      marginTop:0,marginBottom:0,marginLeft:0,marginRight:0})
+    await verify()
+    if(pdf.toString('ascii',0,5)!=='%PDF-' || !pdf.subarray(-1024).includes('%%EOF')) throw Error('Incomplete PDF')
+    return {pdf,protocol,engine}
+  })
 }
 
 // Download a small, same-origin export with the active session. The caller

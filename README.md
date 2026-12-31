@@ -15,7 +15,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard). The development SDK also offers [Chromium printing](docs/integrations.md#selectable-text-and-complex-dashboards) for complex dashboards and a [local WebDriver subset](docs/integrations.md#local-webdriver).
+**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard). The development SDK also offers [native vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) for complex dashboards and a [local WebDriver subset](docs/integrations.md#local-webdriver).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
@@ -253,11 +253,11 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 ## What does not work
 
 - HTTP/3, and servers that only know ciphers from before AES-GCM.
-- WebGL, audio and video.
+- Full WebGL conformance, hardware acceleration, audio device output and compressed video playback. The development build supports software shaders, offline PCM mixing and canvas streams.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
 - A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
-- AVIF images. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and letters as shapes: a sheet is a picture with text to select and search over it.
-- `Temporal`, and WebAssembly that waits for a promise (JSPI).
+- AVIF images. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. The development build can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
+- Full `Temporal`. The development build handles a subset of ISO `PlainDate` and enables WebAssembly promise integration (JSPI) in the bundled V8.
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops names itself in its `User-Agent` and does not hide that it is automated, and will not.

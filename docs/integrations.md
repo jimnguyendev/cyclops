@@ -50,7 +50,7 @@ import { openDashboardWorker } from './packaging/session.mjs'
 // openReportTab returns {send, close} after mounting the app at this exact URL.
 // send is a CDP function bound to the new tab. close releases that tab.
 const worker = await openDashboardWorker(openReportTab, {
-  url: 'https://school.example/reports', rasterDpi: 144, maxReports: 96,
+  url: 'https://school.example/reports', rasterDpi: 144, vector: true, maxReports: 96,
 })
 try {
   for (const {id, version} of jobs) {
@@ -66,52 +66,50 @@ Run one job per worker at a time. Each worker owns one tab, closes it before ope
 
 ### Selectable text and complex dashboards
 
-For a trusted report URL, the SDK can launch **Chromium** for a single export. This requires Playwright Core and an installed Chrome or Chromium binary. The same SDK entry point works without the Cyclops binary. The application must clear `window.ready` before changes and set it to the expected version only after the final chart update. The helper checks the exact URL, visible marker and version before and after printing. It will not retry a navigation or switch engines.
+Use Node 22+ with the current Cyclops binary. Each report job starts a separate Cyclops process and uses Node's built-in WebSocket client. Pass the options directly to the SDK. The previous leading Playwright argument has been removed. Options for another browser, HTTP/3 or client certificates are rejected.
 
 ```js
-import { chromium } from 'playwright-core'
 import { writeFile } from 'node:fs/promises'
 import { printVectorReport } from './packaging/session.mjs'
 
-const { pdf, protocol } = await printVectorReport(chromium, {
-  executablePath: process.env.CHROME,
+const { pdf, protocol } = await printVectorReport({
+  bin: './cyclops',
   url: 'https://school.example/reports/week/52',
-  ready: '#revision', version: 'RUN-0482', http3: true,
+  ready: '#revision', version: 'RUN-0482', rasterDpi: 144,
 })
-await writeFile('report.pdf', pdf)
+await writeFile('report.pdf', pdf, {flag: 'wx', mode: 0o600})
 console.log(protocol)
 ```
 
-Chromium prints HTML text and vector graphics where possible. Canvas charts and embedded bitmaps can remain raster images. `http3: true` enables QUIC negotiation. The protocol for the main document can still be HTTP/1.1 or HTTP/2. To use client authentication, omit `http3` and supply `clientCertificates: [{origin: 'https://school.example', cert, key}]` with PEM buffers from a trusted secret store. Playwright's certificate proxy uses TCP. Keep credentials out of URLs, page scripts, logs and WebDriver requests.
+Clear `window.ready` before each change. Set it to the exact revision string after the final chart update. The helper checks the URL, visible marker, fonts and revision before and after printing. It discards stale output and never replays the navigation.
 
-For interactive jobs, use `const job = await openBrowserJob(chromium, {engine: 'chromium', executablePath})`, work with `job.page` and call `await job.close()` in a finally block. Set `engine: 'cyclops'` and provide `bin` to use the native engine. Each call launches its own process with a fresh context. Use separate jobs for separate identities. The Chromium path requests the sandbox and site isolation. The native engine still shares one process across tabs inside a job.
+Use `vector: true` in `exportDashboard`, `createDashboardPrinter`, `openDashboardWorker` or CDP `Page.printToPDF`. The CLI accepts `--pdf-options '{"vector":true,"rasterDpi":144}'`. This mode is enabled by `printVectorReport` and opt-in elsewhere. Cyclops draws solid shapes and reusable glyph outlines, with a separate text layer for search and copy. Charts painted to canvas and other bitmap regions remain raster. Unsupported effects or complexity limits can rasterize a whole sheet. Compare both output modes on representative reports before choosing one for file size.
 
-To assemble a portable Chromium SDK folder, run `node tools/pack-reports.mjs tmp/reports` from a checkout. Open that new directory and run `npm install --ignore-scripts`. The included CLI uses Chrome under Program Files on Windows or the executable named by `CHROME`. It writes only a new file.
+To build a standalone SDK folder, run `CYCLOPS_BIN=./cyclops node tools/pack-reports.mjs tmp/reports`. Run the following from the new folder.
 
 ```sh
+export CYCLOPS_BIN="$PWD/cyclops"
+node tools/compat.mjs
 node tools/print-vector.mjs "https://school.example/reports/week/52" "#revision" "RUN-0482" report.pdf
 ```
 
 ### Local WebDriver
 
 ```js
-import { chromium } from 'playwright-core'
 import { startWebDriver } from './packaging/session.mjs'
 
-const driver = await startWebDriver(chromium, {bin: './cyclops', maxSessions: 2})
+const driver = await startWebDriver({bin: './cyclops', maxSessions: 2})
 console.log(driver.url)
 // Point a trusted local client at driver.url. Call await driver.close() at shutdown.
 ```
 
-The server listens on a random IPv4 loopback port. It has no authentication. Run it only on a trusted host and never forward the port. The host selects the engine. To use Chrome pass `{engine: 'chromium', executablePath: process.env.CHROME}`. Sessions are independent browser jobs. Delete each session when finished.
+The server listens on a random IPv4 loopback port without authentication. Keep it on a trusted host and never forward the port. Use `browserName: 'cyclops'` and delete each session when finished. Each session owns its own Cyclops process.
 
 This WebDriver Classic subset supports status, new and delete session, HTTP(S) navigation, current URL, title, source, screenshot, CSS element lookup, element text, click and print (background and orientation). Unsupported capabilities and commands fail. It has no BiDi, actions API or general Selenium conformance guarantee.
 
 ### Reproduce the checks
 
-- Run `CYCLOPS=./cyclops node tools/engine.mjs` against the native release build. Heap snapshots can contain sensitive page data. Keep them local.
-- With Node 26, Playwright Core 1.66.1 and Chrome available, set `CHROME` to its absolute path and run `node tools/compat.mjs`. Add `CYCLOPS_BIN` to exercise both engines and `CHARTS_DIR` to use the [dashboard components](trials/dashboard.md). Set `REPORT_DIR` to an existing directory to save the two PDFs. With Poppler installed, set `VERIFY_PDF=1` to check every row, version, Vietnamese title and embedded Unicode fonts. The default fixture uses a small test canvas.
-- With Python and aioquic 1.11.0 in a virtual environment, run `python tools/compat-network.py`. It creates temporary test certificates and local HTTPS and UDP servers. Only the test browser pins the temporary server key and forces the UDP origin. The production adapter has no certificate exceptions.
+Run `CYCLOPS_BIN=./cyclops node tools/compat.mjs` for WebDriver, stale report rejection and two concurrent three-page exports. Set `VERIFY_PDF=1` to verify text and bitmap placement with Poppler. Supply `CHARTS_DIR` containing the dashboard benchmark's charts.js and charts.css to replace the small fixture. Set `REPORT_DIR` to an existing private directory to retain the files.
 
 ## MCP
 
@@ -178,23 +176,17 @@ With `cite: true`, the model must return a JSON pair such as `[17,"9 pm"]` using
 
 Omit `cite` for the original single-read behavior, which takes the first line containing the returned quote. Both modes make at most one model request. No matches, abstentions and unsupported answers return null. Browser and transport errors propagate. [Measured costs and misses](trials/passages/README.md)
 
-## Playwright
-
-Install `playwright-core` in your own project and import [the session helper](../packaging/session.mjs) from a checkout or install the .tgz with npm and import from `cyclops-agent`. Put the binary on PATH or pass `bin`.
+## Verified page sessions
 
 ```js
-import { chromium } from 'playwright-core'
-import { withVerifiedPage } from 'cyclops-agent'
+import { withVerifiedPage } from './packaging/session.mjs'
 
-const title = await withVerifiedPage(chromium, {
-  url: 'https://example.org/', ready: 'h1', onAttempt: console.log,
-}, async page => page.locator('h1').first().innerText())
-console.log(title)
+const title = await withVerifiedPage({
+  bin: './cyclops', url: 'https://school.example/reports', ready: '#revision',
+}, page => page.title())
 ```
 
-Each job gets a fresh browser process and context. After a tab closes, `await recover()` from the callback's second argument opens a blank tab in that context. Inspect the server state before deciding how to resume. A lost process requires a new job. The optional `downloadExport(page, '/receipt.csv')` reads a small same-origin GET into a Buffer, with a 1 MiB default transfer limit in the adapter. Inspect the result and choose a local filename yourself. This helper does not implement browser-wide download interception or cap the engine's own buffering.
-
-For a **trusted, public, repeatable** start page only, specify both `repeatable: true` and `chrome: '/absolute/path/to/chrome'`. If Cyclops fails to open the page or find the ready selector, the helper tries a fresh Chrome once. Even a GET can have side effects. Never opt in for sign-in links, token-bearing URLs or pages that write on load. No cookies, profile or prior actions transfer. Once your callback begins, failures propagate directly. The operator should charge both startup attempts and the entire job to its outcome. The adapter assumes trusted URLs and is separate from MCP.
+For manual lifecycle control, use `const job = await openBrowserJob({bin: './cyclops'})` and call `await job.close()` in a finally block. The page exposes `goto`, `evaluate`, `element`, `send`, `screenshot` and `pdf`. The SDK has no automatic engine switch. A separate Playwright client can [connect over CDP](../README.md#drive-it-with-puppeteer-or-playwright) if needed.
 
 ## Group independent jobs
 
@@ -328,5 +320,5 @@ This is a connection example. Clients relying on Chrome-specific CDP features ne
 ## Reliability checks
 
 - `tools/mcp.mjs` covers forms, frames, changed controls, interruption and evidence. `tools/signin.mjs` checks local login, profiles and uploads. `tools/profiles.mjs` covers persistence.
-- `CYCLOPS_BIN=./cyclops node tools/session.mjs /path/to/playwright-core /path/to/chrome` checks job isolation, recovery, export limits, missing binaries and a lost acknowledgement after a POST.
-- [Local React and Quill tasks](tasks.md) test interaction. [Public site text checks](benchmarks.md) for Next.js and Vue documentation do not establish that every hydrated app works. Record app version, selector, engine, elapsed time, fallback reason and final verification per integration. Keep private URLs and page content out of shared reports.
+- `CYCLOPS_BIN=./cyclops node tools/session.mjs` checks job isolation, recovery, export limits, missing binaries and a lost acknowledgement after a POST.
+- [Local React and Quill tasks](tasks.md) test interaction. [Public site text checks](benchmarks.md) for Next.js and Vue documentation do not establish that every hydrated app works. Record app version, selector, engine, elapsed time, failure reason and final verification per integration. Keep private URLs and page content out of shared reports.

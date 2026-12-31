@@ -164,7 +164,7 @@ def main(folder):
                         key = (n, r, i, ext)
                         if ext == "png":
                             require(controls.setdefault(key, digest) == digest, "screenshot changed")
-                        elif meta.get("rasterDpi", 192) == 192:
+                        elif not meta.get("vector") and meta.get("rasterDpi", 192) == 192:
                             if digest not in images:
                                 images[digest] = bitmap_digest(file)
                             require(controls.setdefault(key, images[digest]) == images[digest], "page pixels changed")

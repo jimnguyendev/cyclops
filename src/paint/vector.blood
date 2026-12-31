@@ -1,0 +1,105 @@
+/// Record page-space paint commands alongside the raster surface. Any operation
+/// requiring an unsupported composite abandons the recording for this sheet.
+/// Pixel patches are sampled at paint time so subsequent text stays on top.
+namespace cyclops.paint
+
+struct Recording {
+    enabled: bool = false
+    marks: Vec<str> = []
+    shapes: Vec<str> = []
+    glyphs: Map<u64, u64> = Map.new()
+    patches: Vec<(u64,u64,Vec<u8>)> = []
+    samples: u64 = 0
+    vertices: u64 = 0
+}
+
+pub fn Canvas.record(mut c: Canvas) { c.vector.enabled = true }
+
+fn rgb(ink: u32) -> str {
+    let parts: Vec<str> = []
+    for v in [ink >> 16 & 255, ink >> 8 & 255, ink & 255] {
+        let n = (v * 10000 + 127) / 255
+        let digits = "${n}"
+        parts.push(if n == 10000 { "1" } else { ".${"0".repeat(4 - digits.len())}${digits}" })
+    }
+    "${std.text.join(parts," ")} rg"
+}
+
+fn box(r: Rect) -> str { "${points(r.x)} ${points(r.y)} ${points(r.width)} ${points(r.height)} re" }
+
+fn Recording.shape(mut rec: Recording, path: Path) -> str {
+    let lines: Vec<str> = []
+    for outline in path.outlines {
+        rec.vertices += outline.len()
+        if rec.vertices > 250000 { rec.enabled = false; return "" }
+        if outline.len() < 3 { continue }
+        for i in 0..outline.len() {
+            let (x,y) = outline[i]
+            lines.push("${points(x)} ${points(y)} ${if i == 0 { "m" } else { "l" }}")
+        }
+        lines.push("h")
+    }
+    std.text.join(lines," ")
+}
+
+fn Canvas.record_glyph(mut c: Canvas, f: Fonts, own: PageFonts, face: u64, glyph: u64, x: f64, y: f64, size: f64, ink: u32) {
+    if !c.is_open() || ink >> 24 != 255 || c.vector.marks.len() > 60000 { c.vector.enabled = false; return }
+    let key = (face << 32) | glyph
+    let id = c.vector.glyphs.lookup(key) ?? c.vector.shapes.len()
+    if id == c.vector.shapes.len() {
+        let outline = Path.new()
+        f.outline(own, face, glyph, scaled(64.0,64.0), mut outline)
+        let body = c.vector.shape(outline)
+        c.vector.shapes.push(body)
+        c.vector.glyphs.insert(key,id)
+    }
+    let scale = precise(size / 64.0)
+    c.vector.marks.push("q ${box(c.area())} W n ${rgb(ink)} ${scale} 0 0 ${scale} ${points(x)} ${points(y)} cm /G${id} Do Q")
+}
+
+fn precise(n: f64) -> str {
+    let digits = "${std.f64.round_ties_even(n * 1000000.0).to_u64() % 1000000}"
+    "${std.f64.round_ties_even(n * 1000000.0).to_u64() / 1000000}.${"0".repeat(6 - digits.len())}${digits}"
+}
+
+fn Canvas.record_fill(mut c: Canvas, area: Rect, ink: Ink, path: Option<Path>, even_odd: bool) {
+    if c.vector.marks.len() > 60000 { c.vector.enabled = false; return }
+    if ink is .Plain(color) && color.a >= 1.0 && c.is_open() {
+        let op = if path is .Some(p) { "${box(c.area())} W n ${c.vector.shape(p)}" } else { box(area) }
+        c.vector.marks.push("q ${rgb(packed(color))} ${op} ${if even_odd { "f*" } else { "f" }} Q")
+        return
+    }
+    let r = meet(c.area(), area)
+    let (x,y) = (r.x.to_u64(), r.y.to_u64())
+    let (w,h) = (r.width.to_u64(),r.height.to_u64())
+    if w == 0 || h == 0 { return }
+    c.vector.samples += w*h
+    if c.vector.samples > 24000000 || c.vector.patches.len() >= 512 { c.vector.enabled = false; return }
+    let bytes: Vec<u8> = Vec.with_capacity(w*h*3)
+    for row in y..y+h {
+        for col in x..x+w {
+            let pixel = c.pixels[row*c.width+col]
+            bytes.push((pixel >> 16 & 255).to_u8())
+            bytes.push((pixel >> 8 & 255).to_u8())
+            bytes.push((pixel & 255).to_u8())
+        }
+    }
+    c.vector.marks.push("q ${w} 0 0 -${h} ${x} ${y+h} cm /B${c.vector.patches.len()} Do Q")
+    c.vector.patches.push((w,h,std.compress.deflate.deflate_zlib_level(bytes,4)))
+}
+
+fn Pdf.vectors(mut p: Pdf, rec: Recording) -> str {
+    let refs: Vec<str> = []
+    for i in 0..rec.shapes.len() {
+        let id = p.fresh()
+        p.put_stream("/Type /XObject /Subtype /Form /BBox [-512 -512 512 512] /Resources << >>", "${rec.shapes[i]} f")
+        refs.push("/G${i} ${id} 0 R")
+    }
+    for i in 0..rec.patches.len() {
+        let id = p.fresh()
+        let (w,h,packed) = rec.patches[i]
+        p.put_packed("/Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", packed.clone())
+        refs.push("/B${i} ${id} 0 R")
+    }
+    std.text.join(refs," ")
+}

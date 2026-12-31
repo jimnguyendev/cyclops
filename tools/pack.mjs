@@ -58,14 +58,14 @@ end
 
 const about = { version, license: "MIT", homepage: SITE, repository: { type: "git", url: "git+https://github.com/jimnguyendev/cyclops.git" } };
 const pack = (name, more, fill) => { const dir = join(to, "npm", name); mkdirSync(dir, { recursive: true }); fill(dir); writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name, ...about, ...more }, null, 2)}\n`); };
-for (const [machine, os, cpu] of MACHINES) pack(`cyclops-browser-${os}-${cpu}`, { description: `The program of cyclops-browser for ${os} on ${cpu}`, os: [os], cpu: [cpu], ...(os === "linux" && { libc: ["glibc"] }), files: ["cyclops", "LICENSE", "LICENSES-V8"], preferUnplugged: true }, (dir) => {
-  execFileSync("tar", ["-xzf", join(from, `cyclops-${machine}.tar.gz`), "-C", dir, "--strip-components", "1"]); chmodSync(join(dir, "cyclops"), 0o755); if (!existsSync(join(dir, "LICENSES-V8"))) throw new Error(`the archive of ${machine} lacks the licenses`);
+for (const [machine, os, cpu] of MACHINES) pack(`cyclops-browser-${os}-${cpu}`, { description: `The program of cyclops-browser for ${os} on ${cpu}`, os: [os], cpu: [cpu], ...(os === "linux" && { libc: ["glibc"] }), files: ["cyclops", "LICENSE", "LICENSES-V8", "LICENSES-BLOOD-BROWSER"], preferUnplugged: true }, (dir) => {
+  execFileSync("tar", ["-xzf", join(from, `cyclops-${machine}.tar.gz`), "-C", dir, "--strip-components", "1"]); chmodSync(join(dir, "cyclops"), 0o755); if (!existsSync(join(dir, "LICENSES-V8")) || !existsSync(join(dir, "LICENSES-BLOOD-BROWSER"))) throw new Error(`the archive of ${machine} lacks the licenses`);
 });
-pack("cyclops-browser", { description: ABOUT, keywords: ["headless", "browser", "mcp", "agent", "screenshot", "puppeteer", "playwright"], bin: { cyclops: "launch.js", "cyclops-browser": "launch.js" }, exports: "./packaging/session.mjs", files: ["launch.js", "tools", "packaging", "docs/demo/learning.json"], engines: { node: ">=18" }, optionalDependencies: Object.fromEntries(MACHINES.map(([, os, cpu]) => [`cyclops-browser-${os}-${cpu}`, version])) }, (dir) => {
+pack("cyclops-browser", { description: ABOUT, keywords: ["headless", "browser", "mcp", "agent", "screenshot", "puppeteer", "playwright"], bin: { cyclops: "launch.js", "cyclops-browser": "launch.js" }, exports: "./packaging/session.mjs", files: ["launch.js", "tools", "packaging", "docs/demo/learning.json"], engines: { node: ">=22" }, optionalDependencies: Object.fromEntries(MACHINES.map(([, os, cpu]) => [`cyclops-browser-${os}-${cpu}`, version])) }, (dir) => {
   mkdirSync(join(dir, "docs/demo"), { recursive: true });
   mkdirSync(join(dir, "tools/tasks"), { recursive: true });
   mkdirSync(join(dir, "packaging"), { recursive: true });
-  for (const f of ["tools/export-learning.mjs", "tools/client.mjs", "tools/tasks/learning.mjs", "docs/demo/learning.json", "packaging/session.mjs", "packaging/planner.mjs", "packaging/go.mjs", "packaging/binding.mjs", "packaging/dashboard.mjs", "packaging/webdriver.mjs", "packaging/browser.mjs"]) copyFileSync(join(here, f), join(dir, f));
+  for (const f of ["tools/export-learning.mjs", "tools/print-vector.mjs", "tools/client.mjs", "tools/tasks/learning.mjs", "docs/demo/learning.json", "packaging/session.mjs", "packaging/planner.mjs", "packaging/go.mjs", "packaging/binding.mjs", "packaging/dashboard.mjs", "packaging/webdriver.mjs", "packaging/browser.mjs"]) copyFileSync(join(here, f), join(dir, f));
   copyFileSync(join(here, "packaging/launch.js"), join(dir, "launch.js")); chmodSync(join(dir, "launch.js"), 0o755); for (const f of ["README.md", "LICENSE"]) copyFileSync(join(here, f), join(dir, f));
 });
 if (!given) rmSync(from, { recursive: true });

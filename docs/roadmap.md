@@ -36,7 +36,7 @@ The dates below are relative to the start of a pilot cycle. The targets are prop
 
 **Read less and still cite the right record.** The [100-page comparison](trials/retrieval/README.md) found 93 supporting paragraphs at 5,500 bytes and 95 at 13,500. On fresh pages, compare one 13,500-byte read with 5,500 bytes followed by at most one expansion of up to 8,000 bytes if the first read lacks support. Keep the same tab, query and scope. This is a proposed experiment. [`answerPage`](integrations.md#find-and-quote-a-passage) currently makes at most one model request. Include paraphrases, repeated phrases, missing answers and changing pages. Recheck the cited line and grade whether it supports the answer. Report correct abstentions separately. Keep 13,500 as the default unless the smaller start lowers cost without losing a verified answer or adding an unsupported one.
 
-**Finish the lookup safely.** Turn the [three MiniWoB++ misses](trials/miniwob/README.md#every-task) into regression checks. For search, wait for the new list before selecting a result. For food ordering, check that the required control is available before proposing it. For the phone book, stop before paying for the same view twice. Reject stale controls and ambiguous matches. A [reused plan](integrations.md#group-independent-jobs) still needs fresh approval and an independent result check. Limit [Chrome fallback](integrations.md#playwright) to explicitly repeatable starts. Never replay an uncertain write.
+**Finish the lookup safely.** Turn the [three MiniWoB++ misses](trials/miniwob/README.md#every-task) into regression checks. For search, wait for the new list before selecting a result. For food ordering, check that the required control is available before proposing it. For the phone book, stop before paying for the same view twice. Reject stale controls and ambiguous matches. A [reused plan](integrations.md#group-independent-jobs) still needs fresh approval and an independent result check. Stop on failed navigation or missing readiness checks. Never replay an uncertain write.
 
 **Measure the browser's contribution.** Run the same jobs with and without plan reuse, then with and without deferred rendering. Compare text, interaction results and required visual evidence at each step. Give the competing browser a tuned planner that can batch actions too. If both save the same amount from batching, report that saving as a planner improvement.
 
@@ -48,7 +48,7 @@ Aim for **10 external projects** to verify a real task by day 47. For each proje
 
 ### Days 61–90 · Do savings persist at normal volume?
 
-Aim for **30 distinct external projects** with a verified real task in the final seven days. Report new and returning projects, the distribution of tasks per project and integrations built independently by users. Repeat the cost comparison at the teams' usual concurrency. Break out jobs that needed Chrome or visual evidence so their cost stays visible.
+Aim for **30 distinct external projects** with a verified real task in the final seven days. Report new and returning projects, the distribution of tasks per project and integrations built independently by users. Repeat the cost comparison at the teams' usual concurrency. Break out jobs that needed visual evidence so their cost stays visible.
 
 Each week, count distinct verified tasks from opt-in projects. Count a retried job once and charge every attempt. Exclude demos, synthetic tests and CI. Operators keep identifiers and page content locally and share aggregate counts. Expand distribution when savings, correctness and repeat usage hold together. If only evidence capture retains users, test that job separately. If repeated fair trials erase the cost advantage, drop the lowest-cost claim.
 
@@ -58,7 +58,7 @@ Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and
 
 1. **Distribution.** The [installer](../install.sh), [MCP setup](integrations.md#mcp), [agent skill](../skills/cyclops/SKILL.md) and [Dockerfile](../packaging/Dockerfile) are available. The npm launcher is distributed through GitHub releases. Verify each platform and the agent examples before tagging the next release.
 2. **The shared tests for CSS.** Those for encodings pass almost completely. Of `dom` 96% pass. Conditions such as those of `@supports` are read properly now; keyword sizes such as `stretch` and `max-content`, `all`, `revert-layer` and spaces that are kept at the end of a line work since. Of the tests for cascade, lists and sizes 44% pass (38% before that); with nine more folders of CSS (flexbox, fonts, grid, position, pseudo, tables, text, values and cssom-view) it is 36%. Next there are `subgrid`, the static position in flex boxes, animating more values, choosing a font by `font-stretch`, and margins of `auto`, which `getComputedStyle` should give in pixels.
-3. **The rest of painting.** Test delayed chart updates, labels in rasterized images and print fidelity. External SVG images are rasterized, so their labels remain pixels. AVIF images, vector PDF text and named pages are still open.
+3. **The rest of painting.** Test delayed chart updates, labels in rasterized images and print fidelity. External SVG images are rasterized, so their labels remain pixels. AVIF images, embedded PDF fonts and named pages are still open.
 4. **Layout of what changed.** Blocks that did not change are kept from one layout to the next, so a new message costs a quarter of what it did in a made-up chat. In a real one most of the time goes to its own scripts, and the gain was about a tenth. Counters are counted again, and a changed number in `::before` or `::after` makes its box and the boxes around it change too. Nothing is kept with counters in list markers or with container queries, nor after a style sheet, a font or the size of the window has changed. `Performance.getMetrics` tells how many layouts a page asked for and how long they took.
 5. **Smaller pages.** Lightpanda holds ten large pages in about half the memory. Of the 9 MB that one more large page takes here, 4 are there before it has any content: every tab has a V8 of its own, so that one that hangs or runs out of memory does not take the others along. Lightpanda has one for all pages of a client. Scripts that touch every element take 2.6 MB, the tree 2.1, styles 0.2. Tabs of the same site could share a V8 if somebody asks for it. This waits for a page that needs it.
 6. **Editors and logins.** Draft.js, Lexical, ProseMirror, Slate and Quill hold the same after typing, pasting, mentions and undo as in Chrome (`tools/editors.mjs`). Signing in, sealed profiles and uploads are tried on a site of our own (`tools/signin.mjs`). No real site has been tried with an account yet. Google's sign-in script loads since the `User-Agent` has the form of Chrome's with `Cyclops` at its end; whether Google then lets somebody in is not tried. Dragging files in with `Input.dispatchDragEvent` is missing. Every key looks at the whole editor, 30 ms in one with 1,500 paragraphs.
@@ -76,9 +76,17 @@ Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and
 | Automation | [Local WebDriver Classic subset](integrations.md#local-webdriver) through the Node SDK, separate process per session | Full conformance and native process isolation by site |
 | Large sites | Compare visible text with Chrome using [the site suite](benchmarks.md). | Pages with incomplete content and visual differences remain open. |
 
-## Chromium option and native gaps
+## Native reports and engine limits
 
-The [report SDK](integrations.md#selectable-text-and-complex-dashboards) can explicitly launch sandboxed Chromium for site isolation, selectable text in PDFs, WebGL, audio, video, Temporal, JSPI, HTTP/3 negotiation or client certificates. Each export selects the engine before loading. Availability depends on the installed browser and host. The Windows workflow checks the Chromium SDK path. A native Windows build and native implementations of these features remain open.
+The [report SDK](integrations.md#selectable-text-and-complex-dashboards) launches Cyclops. Chromium is a benchmark reference. Each job gets its own process. Tabs within a job still share a process.
+
+| Area | Implemented and tested | Remaining work |
+| --- | --- | --- |
+| PDF | [Native vector reports](trials/dashboard-native.md) with glyph outlines, solid fills, bitmap regions and searchable Unicode text. | Embedded fonts, vector support for composites and filters. |
+| WebGL | CPU rendering in Blood with a GLSL compiler, buffers, drawing and pixel readback. Adapted from [Blood Browser](https://github.com/context-dot-dev/blood-browser/tree/9c506754218e68f97ae8f6f254641bc4c00d6dac/pkg/webgl) under [MIT](../LICENSES-BLOOD-BROWSER). | Complete WebGL API coverage, broader shader compatibility and conformance testing. |
+| Audio and video | Offline PCM buffers, resampling, channel mixing and canvas streams displayed through video elements. | Device playback, codecs, network streams and full Web Audio graphs. |
+| JavaScript | ISO PlainDate subset, WebAssembly JSPI on bundled V8. | Other Temporal types, time zones, JSPI coverage across platforms. |
+| Transport and builds | HTTP/1.1 and HTTP/2, Linux and macOS targets. | HTTP/3, TLS client certificates and native Windows builds. |
 
 ## Not planned
 

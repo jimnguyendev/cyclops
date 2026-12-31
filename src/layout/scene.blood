@@ -182,13 +182,14 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
 }
 
 /// Paints a part of the page, `scale` pixels for each of its own.
-pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, area: Rect, scale: f64, ground: cyclops.css.Color) -> cyclops.paint.Canvas {
+pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, area: Rect, scale: f64, ground: cyclops.css.Color, vector: bool = false) -> cyclops.paint.Canvas {
     l.rest()
     let (width, height) = (std.f64.max(1.0, std.f64.ceil(area.width * scale - 0.01)).to_u64(), std.f64.max(1.0, std.f64.ceil(area.height * scale - 0.01)).to_u64())
     let s = Scene {
         canvas: cyclops.paint.Canvas.new(width, height, ground), fonts: std.mem.replace(mut fonts, cyclops.paint.Fonts.new())
         m: cyclops.paint.scaled(scale, scale).after(cyclops.paint.moved(0.0 - area.x, 0.0 - area.y)), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
+    if vector { s.canvas.record() }
     if l.only is .Some(node) { l.paint_whole(doc, mut s, node) } else if doc.page_of(l.styles.tree) is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.paint_ground(doc, mut s, root)
         l.paint_whole(doc, mut s, root)

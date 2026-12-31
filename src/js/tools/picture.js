@@ -35,7 +35,7 @@ const gather = (area, scale, patience, then, d = document) => {
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(d, "canvas", true)) { const surface = host.surfaceOf(e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  for (const e of host.query(d, "canvas,video", true)) { const surface = host.surfaceOf(host.videoSource(e) ?? e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
   const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
@@ -224,7 +224,7 @@ host.printPage = (want, ticket) => {
         fix(false);
         if (corner !== undefined) parts.push({ sheet: i, x: corner[0], y: corner[1] + i * height, width, height, toX: 0, toY: 0, scale: 1, isOver: true });
       });
-      ask("print", { width, height, rasterDpi, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); turnBack(); host.fire(window, "afterprint", {}); });
+      ask("print", { width, height, rasterDpi, vector: want.vector === true, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); turnBack(); host.fire(window, "afterprint", {}); });
     };
     // Pictures in the margins are brought like those of the page.
     if (holder === undefined) send(); else bring(send);

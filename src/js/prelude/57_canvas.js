@@ -81,6 +81,7 @@ const sourceOf = (v, what) => {
   const kind = host.isNode(v) && host.space(v) === 0 ? host.name(v) : "";
   if (kind === "canvas" || OFF.has(v)) { const hold = holdOf(v); if (!hold.w || !hold.h) broken(`The image argument is a canvas element with a width or height of 0.`); return surfaceOf(hold) === undefined ? null : hold; }
   if (kind === "img") { const own = host.images.get(v); if (own?.done && !own.width) broken("The HTMLImageElement provided is in the 'broken' state."); return pictureOf(v); }
+  if (kind === "video" && host.videoSource(v)) return sourceOf(host.videoSource(v), what);
   if (kind === "video" || host.isNode(v) && host.name(v) === "image") return null;
   throw new TypeError(`${what}: The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
 };
@@ -409,11 +410,19 @@ platform(ImageBitmapRenderingContext);
 
 // Canvases
 
-/** The one context of a canvas. There is no WebGL here, so pages take their other way. */
+/** The one context of a canvas. */
 const OWN = field();
-const contextOf = (canvas, type, C) => {
+const contextOf = (canvas, type, C, options) => {
   type = String(type); const known = OWN.get(canvas);
   if (known !== undefined) return known.type === type ? known.context : null;
+  if (type==="webgl" || type==="webgl2" || type==="experimental-webgl") {
+    const hold=holdOf(canvas);
+    if (hold.isGone) throw fault("InvalidStateError", "Canvas already transferred");
+    const gl=host.glContext(canvas,hold,surfaceOf,type==="webgl2",options);
+    if (!gl) return null;
+    OWN.set(canvas,{type,...gl}); host.draws=true;
+    return gl.context;
+  }
   if (type !== "2d" && type !== "bitmaprenderer") return null;
   if (holdOf(canvas).isGone) throw fault("InvalidStateError", "Failed to execute 'getContext' on 'HTMLCanvasElement': Cannot get context from a canvas that has transferred its control to offscreen.");
   const context = host.create((type === "2d" ? C : ImageBitmapRenderingContext).prototype), c = { canvas, hold: holdOf(canvas) };
@@ -425,7 +434,7 @@ const holdOf = (canvas) => { let hold = HOLD.get(canvas); if (hold === undefined
 resized = (canvas) => {
   const hold = HOLD.get(canvas); if (hold === undefined || hold.isGone) return;
   hold.surface = undefined; hold.w = canvas.width; hold.h = canvas.height;
-  const own = OWN.get(canvas); if (own !== undefined) clear(CONTEXT.get(own.context));
+  const own = OWN.get(canvas); if (own?.resize) own.resize(); else if (own !== undefined) clear(CONTEXT.get(own.context));
 };
 host.surfaceOf = (canvas) => HOLD.get(canvas)?.surface;
 /** The canvas as a file: [type, bytes]. */
@@ -439,13 +448,14 @@ class OffscreenCanvas extends window.EventTarget {
   constructor(width, height) { need(2, arguments.length, "OffscreenCanvas"); super(); OFF.set(this, [side(width), side(height)]); }
   get width() { return OFF.get(this)[0]; } set width(v) { OFF.get(this)[0] = side(v); resized(this); }
   get height() { return OFF.get(this)[1]; } set height(v) { OFF.get(this)[1] = side(v); resized(this); }
-  getContext(type, options = undefined) { need(1, arguments.length, "getContext"); return contextOf(this, type, OffscreenCanvasRenderingContext2D); }
+  getContext(type, options = undefined) { need(1, arguments.length, "getContext"); return contextOf(this, type, OffscreenCanvasRenderingContext2D, options); }
   async convertToBlob(options = undefined) { const hold = holdOf(this); if (!hold.w || !hold.h) throw fault("IndexSizeError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': The size of the OffscreenCanvas is zero."); secret(hold, "convertToBlob' on 'OffscreenCanvas"); return blobOf(fileOf(hold, options?.type, options?.quality)); }
   transferToImageBitmap() { if (!OWN.has(this)) throw fault("InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context"); const hold = holdOf(this), b = bitmap({ surface: surfaceOf(hold), w: hold.w, h: hold.h, tainted: hold.tainted }); hold.surface = undefined; return b; }
 }
 host.handlers(OffscreenCanvas.prototype, ["oncontextlost", "oncontextrestored"]); platform(OffscreenCanvas);
 return {
-  getContext: (canvas, type) => contextOf(canvas, type, CanvasRenderingContext2D),
+  check: canvas => secret(holdOf(canvas), "captureStream"),
+  getContext: (canvas, type, options) => contextOf(canvas, type, CanvasRenderingContext2D, options),
   toBlob: (canvas, callback, type, quality) => { const hold = holdOf(canvas); secret(hold, "toBlob' on 'HTMLCanvasElement"); const blob = blobOf(fileOf(hold, type, quality)); host.setTimer(() => call(callback, undefined, blob), 0, false); },
   url: (canvas, type, quality) => { const hold = holdOf(canvas); secret(hold, "toDataURL' on 'HTMLCanvasElement"); const file = fileOf(hold, type, quality); return file === null ? "data:," : `data:${file[0]};base64,${host.base64Of(file[1].buffer, 0, file[1].length)}`; },
   /** The element shows from now on what is painted on the other one. */
@@ -456,10 +466,10 @@ const canvas = host.lazy("ImageData ImageBitmap createImageBitmap Path2D CanvasG
 for (const name of ["width", "height"]) { const old = host.attrHooks.get(name); host.attrHooks.set(name, (e, ...rest) => { old?.(e, ...rest); if (host.isHtml(e, "canvas")) resized(e); }); }
 // The element's methods are there from the start, so that a page can wrap them before first use.
 mix(window.HTMLCanvasElement, {
-  getContext(type, options = undefined) { need(1, arguments.length, "getContext"); return canvas().getContext(this, type); },
+  getContext(type, options = undefined) { need(1, arguments.length, "getContext"); return canvas().getContext(this, type, options); },
   toDataURL(type = undefined, quality = undefined) { return canvas().url(this, type, quality); },
   toBlob(callback, type = undefined, quality = undefined) { if (typeof callback !== "function") throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'."); canvas().toBlob(this, callback, type, quality); },
-  captureStream() { return {}; },
+  captureStream(rate) { canvas().check(this); return host.canvasStream(this,rate); },
   transferControlToOffscreen() { return canvas().offscreen(this); },
 });
 })

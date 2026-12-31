@@ -1,0 +1,95 @@
+/// Bridge from canvas handles to the software renderer. All calls run on the
+/// owning VM, and all pixel data stays in the ordinary Cyclops surface.
+namespace cyclops.js
+
+fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
+    let s = vm.surface(vm.arg(args, 0))?
+    let name = vm.to_utf8(vm.arg(args, 1))?
+    let nums = vm.numbers_of(vm.arg(args, 2))
+    if name == "init" || name == "resize" {
+        let (w, h) = (vm.surfaces[s].width, vm.surfaces[s].height)
+        if w > 16384 || h > 16384 || w*h > 16777216 || vm.gl.contains(s) { return .Bool(false) }
+        // Changing the size discards only the default drawing buffer. The old
+        // surface may outlive the canvas, so transfer the context and its charge.
+        if name == "resize" {
+            let old = vm.surface(vm.arg(args, 3))?
+            let prior = vm.surfaces[old].pixels.len()
+            if w*h > prior { vm.make_room((w*h-prior)*9)? }
+            let ctx = vm.gl.remove(old) ?? return .Bool(false)
+            let before = ctx.memory()
+            ctx.resize(w.to_u32(),h.to_u32())
+            vm.pixel_bytes = vm.pixel_bytes - before + ctx.memory()
+            Engine.weigh(vm.page, ctx.memory().to_i64() - before.to_i64())
+            vm.gl.insert(s, move ctx)
+            return .Bool(true)
+        }
+        if nums.len() != 6 { return .Bool(false) }
+        vm.make_room(w*h*9)?
+        let settings = cyclops.webgl.Attributes { two: nums[0] != 0.0, alpha: nums[1] != 0.0, depth: nums[2] != 0.0, stencil: nums[3] != 0.0, premultiplied: nums[4] != 0.0, preserve: nums[5] != 0.0 }
+        let ctx = cyclops.webgl.Context.new(settings, w.to_u32(), h.to_u32())
+        vm.pixel_bytes += ctx.memory()
+        Engine.weigh(vm.page, ctx.memory().to_i64())
+        vm.gl.insert(s, move ctx)
+        return .Bool(true)
+    }
+    if nums.len() != 21 { return .Undefined }
+    let a = cyclops.webgl.Args {}
+    for i in 0..12 {
+        a.u[i] = nums[i].to_i64().to_u32()
+        a.f[i] = nums[i].to_f32()
+    }
+    for i in 0..3 { a.id[i] = nums[i+12].to_u32() }
+    a.parent = nums[15].to_u32()
+    a.count = nums[16].to_u32()
+    a.storage = nums[17] != 0.0
+    a.transpose = nums[18] != 0.0
+    a.attachment = nums[19].to_u32()
+    a.text = vm.to_utf8(vm.arg(args, 3))?
+    a.values = vm.numbers_of(vm.arg(args, 4))
+    a.bytes = vm.bytes_of(vm.arg(args, 5)) ?? []
+    let ctx = vm.gl.remove(s) ?? return .Undefined
+    let before = ctx.memory()
+    let result = cyclops.webgl.execute(mut ctx, name, a)
+    let after = ctx.memory()
+    if ctx.dirty() {
+        let bytes = std.Vec.filled(vm.surfaces[s].pixels.len() * 4, 0u8)
+        ctx.present(mut bytes[..])
+        for i in 0..bytes.len()/4 {
+            let k = i*4
+            vm.surfaces[s].pixels[i] = (bytes[k+3].to_u32()<<24) | (bytes[k].to_u32()<<16) | (bytes[k+1].to_u32()<<8) | bytes[k+2].to_u32()
+        }
+        ctx.presented()
+    }
+    vm.gl.insert(s, move ctx)
+    if before != after {
+        vm.pixel_bytes = vm.pixel_bytes - before + after
+        Engine.weigh(vm.page, after.to_i64() - before.to_i64())
+        vm.make_room(0)?
+    }
+    match result {
+        .Void => .Undefined, .Null => .Null, .Bool(b) => .Bool(b),
+        .Int(i) => .Number(i.to_f64()), .UInt(i) => .Number(i.to_f64()), .Float(n) => .Number(n.to_f64()),
+        .Text(t) => vm.str_(t),
+        .New(k, id) => vm.array([.Number(1.0), .Number(k.to_f64()), .Number(id.to_f64())]),
+        .Bound(k, id) => vm.array([.Number(2.0), .Number(k.to_f64()), .Number(id.to_f64())]),
+        .Info(t,k,n) => {
+            let text = vm.str_(t)
+            vm.array([.Number(3.0),text,.Number(k.to_f64()),.Number(n.to_f64())])
+        },
+        .Bytes(data) => .Object(vm.new_buffer(data)),
+        .Shaders(i,j) => vm.array([.Number(4.0),.Number(i.to_f64()),.Number(j.to_f64())]),
+        .Formats => vm.array([.Number(5.0)]),
+        .Ints(list) => vm.gl_list(6.0,[Value.Number(v.to_f64()) for v in list]),
+        .Floats(list) => vm.gl_list(7.0,[Value.Number(v.to_f64()) for v in list]),
+        .Flags(list) => vm.gl_list(8.0,[Value.Bool(v) for v in list]),
+        .Truths(list) => vm.gl_list(8.0,[Value.Bool(v) for v in list]),
+        .Indices(list) => vm.gl_list(5.0,[Value.Number(v.to_f64()) for v in list]),
+        .List(list, _) => vm.gl_list(6.0,[Value.Number(v.to_f64()) for v in list]),
+        .Copy(_, _) => .Undefined,
+    }
+}
+
+fn Vm.gl_list(mut vm: Vm, tag: f64, values: Vec<Value>) -> Value needs { Engine } {
+    let data = vm.array(values)
+    vm.array([.Number(tag),data])
+}

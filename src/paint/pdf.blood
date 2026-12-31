@@ -1,8 +1,8 @@
 /// Writes PDF files.
 ///
-/// A PDF is a list of numbered objects and a table at the end that says where each begins. Every
-/// sheet here is a picture, painted like any other, under text that is not shown: a reader can
-/// search, select and copy it. The letters of that text have no shapes, so the file needs no font.
+/// A PDF is a list of numbered objects and a table at the end that says where each begins. A
+/// sheet has either recorded vector commands or a raster image, with text that a reader can
+/// search, select and copy. The letters of that text have no shapes, so the file needs no font.
 namespace cyclops.paint
 
 pub struct Pdf {
@@ -116,16 +116,26 @@ fn packed_paper(c: Canvas) -> Vec<u8> {
 
 /// Adds a sheet of `size` with `picture` in `place`.
 pub fn Pdf.add(mut p: Pdf, size: (f64, f64), picture: Canvas, place: Rect, words: Vec<Words>, links: Vec<Link>) {
-    let image = p.fresh()
-    let packed = packed_paper(picture)
-    let about = "/Type /XObject /Subtype /Image /Width ${picture.width} /Height ${picture.height} /ColorSpace /DeviceRGB /BitsPerComponent 8"
-    // Photographs take less room as a JPEG.
-    let photo: Vec<u8> = if packed.len() > 500_000 { write_jpeg(picture, 88) } else { [] }
-    if photo.is_empty() || photo.len() > packed.len() / 2 {
-        p.put_packed("${about} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${picture.width} >>", move packed)
-    } else { p.put_packed("${about} /Filter /DCTDecode", move photo) }
     let marks: Vec<str> = []
-    marks.push("q ${points(place.width)} 0 0 ${points(place.height)} ${points(place.x)} ${points(size.1 - place.y - place.height)} cm /I Do Q\nBT 3 Tr\n")
+    let resources = if picture.vector.enabled {
+        let sx = precise(place.width / picture.width.to_f64())
+        let sy = precise(place.height / picture.height.to_f64())
+        marks.push("q ${sx} 0 0 -${sy} ${points(place.x)} ${points(size.1 - place.y)} cm\n")
+        marks.push(std.text.join(picture.vector.marks, "\n"))
+        marks.push("\nQ\nBT 3 Tr\n")
+        p.vectors(picture.vector)
+    } else {
+        let image = p.fresh()
+        let packed = packed_paper(picture)
+        let about = "/Type /XObject /Subtype /Image /Width ${picture.width} /Height ${picture.height} /ColorSpace /DeviceRGB /BitsPerComponent 8"
+        // Photographs take less room as a JPEG.
+        let photo: Vec<u8> = if packed.len() > 500_000 { write_jpeg(picture, 88) } else { [] }
+        if photo.is_empty() || photo.len() > packed.len() / 2 {
+            p.put_packed("${about} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${picture.width} >>", move packed)
+        } else { p.put_packed("${about} /Filter /DCTDecode", move photo) }
+        marks.push("q ${points(place.width)} 0 0 ${points(place.height)} ${points(place.x)} ${points(size.1 - place.y - place.height)} cm /I Do Q\nBT 3 Tr\n")
+        "/I ${image} 0 R"
+    }
     for w in words {
         let codes: Vec<u32> = []
         for c in w.letters { codes.push(p.code_of(c)) }
@@ -142,7 +152,7 @@ pub fn Pdf.add(mut p: Pdf, size: (f64, f64), picture: Canvas, place: Rect, words
     let content = p.fresh()
     p.put_stream("", std.text.join(marks, ""))
     let sheet = p.fresh()
-    p.put("<< /Type /Page /Parent ${SHEETS} 0 R /MediaBox [0 0 ${points(size.0)} ${points(size.1)}] /Contents ${content} 0 R /Resources << /XObject << /I ${image} 0 R >> /Font << /F ${FONT} 0 R >> >> /Annots [")
+    p.put("<< /Type /Page /Parent ${SHEETS} 0 R /MediaBox [0 0 ${points(size.0)} ${points(size.1)}] /Contents ${content} 0 R /Resources << /XObject << ${resources} >> /Font << /F ${FONT} 0 R >> >> /Annots [")
     for link in links {
         let r = link.place
         let url: [u8] = link.url

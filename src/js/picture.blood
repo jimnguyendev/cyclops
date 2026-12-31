@@ -26,7 +26,7 @@ pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout
 pub struct Part { pub sheet: u64, pub from: cyclops.layout.Rect, pub x: f64, pub y: f64, pub scale: f64, pub is_over: bool, pub node: Option<u64> }
 
 /// How a page goes on paper: the size of a sheet in CSS pixels, and what is on every sheet.
-pub struct Paper { pub dpi: u64, pub width: f64, pub height: f64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
+pub struct Paper { pub vector: bool, pub dpi: u64, pub width: f64, pub height: f64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
 
 /// And how many a sheet has at most.
 const SHEET_PIXELS: f64 = 24000000.0
@@ -65,7 +65,7 @@ fn Vm.print_sheet(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut 
     for i in first..end {
         let part = paper.parts[i]
         vm.layout.begin_print(paper.is_bare || part.is_over)
-        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, part.from, fine * part.scale) } else { vm.layout.paint(vm.document, mut fonts, part.from, fine * part.scale, if is_single { cyclops.css.WHITE } else { cyclops.css.CLEAR }) }
+        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, part.from, fine * part.scale) } else { vm.layout.paint(vm.document, mut fonts, part.from, fine * part.scale, if is_single { cyclops.css.WHITE } else { cyclops.css.CLEAR }, is_single && paper.vector) }
         // From pixels of the picture, and from the page, to points on the sheet.
         let (small, k) = (POINTS / fine, part.scale * POINTS)
         let (x, y) = (part.x * POINTS, part.y * POINTS)

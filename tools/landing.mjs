@@ -1,12 +1,15 @@
-// node tools/landing.mjs http://127.0.0.1:8000/ [playwright-core directory] [headless shell]
+// node tools/landing.mjs http://127.0.0.1:8000/ [playwright-core directory]
 // Start a static server in docs/ first. Test the same bytes that GitHub Pages serves.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-const { chromium } = createRequire(import.meta.url)(process.argv[3] || 'playwright-core')
+const { chromium: client } = createRequire(import.meta.url)(process.argv[3] || 'playwright-core')
 const root = new URL(process.argv[2])
 if (!['localhost','127.0.0.1','[::1]','jimnguyendev.github.io'].includes(root.hostname)) throw Error('Expected the local site or GitHub Pages')
-const browser = await chromium.launch({ executablePath: process.argv[4], chromiumSandbox: true })
+import {openBrowserJob} from '../packaging/browser.mjs'
+const job = await openBrowserJob()
+let browser
 try {
+  browser=await client.connectOverCDP(job.endpoint)
   const page = await browser.newPage({ reducedMotion: 'reduce' })
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
@@ -96,4 +99,4 @@ try {
   }
   assert.deepEqual(errors, [])
   console.log('Landing page checks passed')
-} finally { await browser.close() }
+} finally { await browser?.close().catch(()=>{}); await job.close() }

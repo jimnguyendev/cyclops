@@ -7,8 +7,6 @@
 const { def } = host;
 // V8 puts a new WebAssembly into every page, also into one that is a copy.
 host.setHook("wasm", () => {
-// These run code on a stack of their own, and V8 already runs on one of ours.
-for (const name of ["promising", "Suspending", "SuspendError"]) delete WebAssembly[name];
 const { Module, CompileError } = WebAssembly;
 host.moduleFrom = (bytes) => new Module(bytes);
 // V8 does not count these memories among what may be garbage, and would wait far too long to look.
