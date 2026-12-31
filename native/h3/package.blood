@@ -1,0 +1,16 @@
+/// Optional HTTPS report transport. Kept out of the main binary's link set.
+Package {
+    name: "cyclopsh3"
+    entry: "cyclopsh3.main"
+    toolchain: "0.0.28"
+    deps: [
+        Dep { name: "quic", source: .Blood, allow_ffi: true, caps: [.Net, .Clock, .Fs] }
+        Dep { name: "http.h3", source: .Blood, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http.h3", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["http.h3", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["quic", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http.h3", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

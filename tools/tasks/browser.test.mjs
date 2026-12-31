@@ -36,3 +36,26 @@ test('WebDriver rejects unsupported capabilities and unknown paths',async()=>{
     await check('/unknown',{},404,'unknown command')
   } finally { await driver.close() }
 })
+
+test('report transports pin one HTTPS origin and reject writes before connecting', async()=>{
+  const {transportFor,interceptReads}=await import('../../packaging/transport.mjs')
+  const url='https://reports.example/course'
+  const cert={origin:new URL(url).origin,cert:Buffer.from('fixture'),key:Buffer.from('fixture')}
+  const clientCertificates=[cert]
+  for (const change of [{url:'http://reports.example/course'},{url:'https://other.example/course'},
+    {clientCertificates:[cert,cert]},{http3:{bin:'/nonexistent'}},{clientCertificates:[{...cert,key:null}]}])
+    assert.throws(()=>transportFor({url,clientCertificates,...change}),/Unsupported/)
+  for(const opts of [{clientCertificates},{http3:{bin:'/nonexistent'}}]){
+    const get=transportFor({url,...opts})
+    for(const request of [{url,method:'POST'},{url,method:'GET',hasPostData:true},
+      {url:'https://reports.example:8443/course',method:'GET'},{url:'https://other.example/',method:'GET'}]){
+      await assert.rejects(get(request),/same-origin/)
+    }
+  }
+  const calls=[]
+  // Test the actual rejection path separately from the network client.
+  const pinned=interceptReads(transportFor({url,clientCertificates}),async(method,params)=>calls.push([method,params.requestId]))
+  pinned.pause({requestId:'blocked',request:{url:'https://other.example/',method:'GET'}})
+  await assert.rejects(pinned.verify(),/transport failed/)
+  assert.deepEqual(calls,[['Fetch.failRequest','blocked']])
+})

@@ -2,9 +2,14 @@
 (function (host, window) {
 "use strict";
 const types = ["WebGLObject","WebGLBuffer","WebGLShader","WebGLProgram","WebGLUniformLocation","WebGLVertexArrayObject","WebGLTexture","WebGLFramebuffer","WebGLRenderbuffer"];
-const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContext"], () => {
+// Object tags 9 to 12 are reserved by the renderer.
+types[13]="WebGLQuery";
+types[14]="WebGLSampler";
+types[15]="WebGLSync";
+types[16]="WebGLTransformFeedback";
+const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL2RenderingContext"], () => {
   const ctx = host.field(), handles = host.field(), classes = {};
-  for (const name of types) {
+  for (const name of types.filter(Boolean)) {
     const C = { [name]:class { constructor() { throw new TypeError("Illegal constructor"); } } }[name];
     if (name !== "WebGLObject") Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
     classes[name] = C;
@@ -592,15 +597,36 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
   ];
   const methods = ["getContextAttributes", "isContextLost", "getSupportedExtensions", "getExtension", "drawingBufferStorage", "activeTexture", "attachShader", "bindAttribLocation", "bindBuffer", "bindFramebuffer", "bindRenderbuffer", "bindTexture", "blendColor", "blendEquation", "blendEquationSeparate", "blendFunc", "blendFuncSeparate", "checkFramebufferStatus", "clear", "clearColor", "clearDepth", "clearStencil", "colorMask", "compileShader", "copyTexImage2D", "copyTexSubImage2D", "createBuffer", "createFramebuffer", "createProgram", "createRenderbuffer", "createShader", "createTexture", "cullFace", "deleteBuffer", "deleteFramebuffer", "deleteProgram", "deleteRenderbuffer", "deleteShader", "deleteTexture", "depthFunc", "depthMask", "depthRange", "detachShader", "disable", "disableVertexAttribArray", "drawArrays", "drawElements", "enable", "enableVertexAttribArray", "finish", "flush", "framebufferRenderbuffer", "framebufferTexture2D", "frontFace", "generateMipmap", "getActiveAttrib", "getActiveUniform", "getAttachedShaders", "getAttribLocation", "getBufferParameter", "getParameter", "getError", "getFramebufferAttachmentParameter", "getProgramParameter", "getProgramInfoLog", "getRenderbufferParameter", "getShaderParameter", "getShaderPrecisionFormat", "getShaderInfoLog", "getShaderSource", "getTexParameter", "getUniform", "getUniformLocation", "getVertexAttrib", "getVertexAttribOffset", "hint", "isBuffer", "isEnabled", "isFramebuffer", "isProgram", "isRenderbuffer", "isShader", "isTexture", "lineWidth", "linkProgram", "pixelStorei", "polygonOffset", "renderbufferStorage", "sampleCoverage", "scissor", "shaderSource", "stencilFunc", "stencilFuncSeparate", "stencilMask", "stencilMaskSeparate", "stencilOp", "stencilOpSeparate", "texParameterf", "texParameteri", "uniform1f", "uniform2f", "uniform3f", "uniform4f", "uniform1i", "uniform2i", "uniform3i", "uniform4i", "useProgram", "validateProgram", "vertexAttrib1f", "vertexAttrib2f", "vertexAttrib3f", "vertexAttrib4f", "vertexAttrib1fv", "vertexAttrib2fv", "vertexAttrib3fv", "vertexAttrib4fv", "vertexAttribPointer", "viewport", "bufferData", "bufferSubData", "compressedTexImage2D", "compressedTexSubImage2D", "readPixels", "texImage2D", "texSubImage2D", "uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv", "uniform1iv", "uniform2iv", "uniform3iv", "uniform4iv", "uniformMatrix2fv", "uniformMatrix3fv", "uniformMatrix4fv", "copyBufferSubData", "getBufferSubData", "blitFramebuffer", "framebufferTextureLayer", "invalidateFramebuffer", "invalidateSubFramebuffer", "readBuffer", "getInternalformatParameter", "renderbufferStorageMultisample", "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D", "compressedTexImage3D", "compressedTexSubImage3D", "getFragDataLocation", "uniform1ui", "uniform2ui", "uniform3ui", "uniform4ui", "uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv", "uniformMatrix3x2fv", "uniformMatrix4x2fv", "uniformMatrix2x3fv", "uniformMatrix4x3fv", "uniformMatrix2x4fv", "uniformMatrix3x4fv", "vertexAttribI4i", "vertexAttribI4iv", "vertexAttribI4ui", "vertexAttribI4uiv", "vertexAttribIPointer", "vertexAttribDivisor", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements", "drawBuffers", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "createQuery", "deleteQuery", "isQuery", "beginQuery", "endQuery", "getQuery", "getQueryParameter", "createSampler", "deleteSampler", "isSampler", "bindSampler", "samplerParameteri", "samplerParameterf", "getSamplerParameter", "fenceSync", "isSync", "deleteSync", "clientWaitSync", "waitSync", "getSyncParameter", "createTransformFeedback", "deleteTransformFeedback", "isTransformFeedback", "bindTransformFeedback", "beginTransformFeedback", "endTransformFeedback", "transformFeedbackVaryings", "getTransformFeedbackVarying", "pauseTransformFeedback", "resumeTransformFeedback", "bindBufferBase", "bindBufferRange", "getIndexedParameter", "getUniformIndices", "getActiveUniforms", "getUniformBlockIndex", "getActiveUniformBlockParameter", "getActiveUniformBlockName", "uniformBlockBinding", "createVertexArray", "deleteVertexArray", "isVertexArray", "bindVertexArray"];
   const extensions = ["OES_element_index_uint","OES_standard_derivatives","WEBGL_debug_renderer_info"];
+  const extensionMethods = {
+    ANGLE_instanced_arrays:["ANGLE",["drawArraysInstanced","drawElementsInstanced","vertexAttribDivisor"],"VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE",35070],
+    OES_vertex_array_object:["OES",["createVertexArray","deleteVertexArray","isVertexArray","bindVertexArray"],"VERTEX_ARRAY_BINDING_OES",34229],
+  };
+  function span(v, offset, count) {
+    const width=v.BYTES_PER_ELEMENT || 1;
+    const off=(offset>>>0)*width, n=count===undefined || +count===0?v.byteLength-off:(count>>>0)*width;
+    if (off>v.byteLength || n>v.byteLength-off || n>134217728) throw new RangeError("Invalid buffer range");
+    return new Uint8Array(v.buffer||v,(v.byteOffset||0)+off,n);
+  }
   function run(c,name,args) {
     if (!c.hold.surface) return name === "isContextLost" ? true : null;
     if (name === "getContextAttributes") return {...c.options};
     if (name === "isContextLost") return false;
-    if (name === "getSupportedExtensions") return extensions.slice();
+    if (name === "getSupportedExtensions") return c.supported.slice();
     if (name === "getExtension") {
-      if (!extensions.includes(args[0])) return null;
+      const key=String(args[0]);
+      if (!c.supported.includes(key)) return null;
+      if (c.extensions.has(key)) return c.extensions.get(key);
+      const ext={};
+      c.extensions.set(key,ext);
+      if (Object.hasOwn(extensionMethods,key)) {
+        const [suffix,methods,constant,value]=extensionMethods[key];
+        ext[constant]=value;
+        for (const method of methods) ext[method+suffix]=(...a)=>run(c,method,a);
+        return ext;
+      }
       if (args[0] === "OES_element_index_uint") run(c,"indices32",[]);
-      return args[0] === "WEBGL_debug_renderer_info" ? {UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446} : {};
+      if (key==="WEBGL_debug_renderer_info") Object.assign(ext,{UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446});
+      return ext;
     }
     if (name === "getShaderPrecisionFormat") return {rangeMin:127,rangeMax:127,precision:23};
     if (/^is(?!Enabled)/.test(name)) {
@@ -609,18 +635,40 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     }
     const n = new Array(21).fill(0);
     let text="", values=[], bytes, target;
+    if ((name==="texImage2D" && args.length===6) || (name==="texSubImage2D" && args.length===7)) {
+      const image=host.textureSource(args.pop());
+      n[20]=image.bitmap?2:1;
+      bytes=image.bytes;
+      const [format,type]=args.splice(-2);
+      args.push(image.w,image.h);
+      if (name==="texImage2D") args.push(0);
+      args.push(format,type);
+    }
     n[16]=args.length;
-    const list = name.startsWith("uniform") || /^vertexAttrib[1234]/.test(name);
+    const list = /^uniform(Matrix|[1234])/.test(name) || /^vertexAttrib[1234]/.test(name);
+    const names = name==="transformFeedbackVaryings" || name==="getUniformIndices";
     for (let i=0;i<Math.min(12,args.length);i++) {
       const v=args[i], h=handles.get(v);
       if (h) {
         if (h.ctx!==c || h.deleted || i>3) return run(c,"invalidOperation",[]);
         if (i===3) n[19]=h.id; else n[12+i]=h.id;
         if (h.kind===4) n[15]=h.parent;
-        if (name.startsWith("delete")) h.deleted=true;
+        if (name.startsWith("delete")) {
+          h.deleted=true;
+          c.objects.delete(h.kind+":"+h.id);
+        }
+      } else if (i===1 && (names || name==="getActiveUniforms")) {
+        const length=v?.length;
+        if (!Number.isSafeInteger(length) || length>16384 || length<0) throw new TypeError("Expected a bounded list");
+        for (let j=0;j<length;j++) values.push(names?String(v[j]):Number(v[j]));
+      } else if (name==="getBufferSubData" && i===2) {
+        if (!ArrayBuffer.isView(v)) throw new TypeError("Expected destination view");
+        target=span(v,args[3],args[4]);
+        n[4]=target.byteLength;
+        break;
       } else if (name==="readPixels" && i===6) {
         if (!ArrayBuffer.isView(v)) throw new TypeError("Expected a pixel view");
-        target=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+        target=span(v,args[7]);
         n[16]=target.length;
       } else if (typeof v==="string") text=v;
       else if (name.startsWith("uniformMatrix") && i===1) n[18]=+!!v;
@@ -631,7 +679,9 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
         } else values.push(+v);
       } else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
         if (v.byteLength>134217728) throw new RangeError("Buffer too large");
-        bytes=v instanceof ArrayBuffer ? v : v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength);
+        const ranged=name==="bufferData" || name==="bufferSubData";
+        const view=ranged?span(v,args[3],args[4]):span(v);
+        bytes=view.buffer.slice(view.byteOffset,view.byteOffset+view.byteLength);
       } else {
         if (v && typeof v==="object") throw new TypeError("Unsupported WebGL argument");
         if (name==="bufferData" && i===1 || name.startsWith("texImage") && v===null) n[17]=1;
@@ -647,7 +697,7 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     if (tag===5) return new Uint32Array(k??[]);
     if (tag===6) return new Int32Array(k);
     if (tag===7) return new Float32Array(k);
-    if (tag===8) return k;
+    if (tag===8) return name==="getUniformIndices"?k.map(x=>x>>>0):k;
     if (!id || !types[k]) return null;
     const key=k+":"+id;
     if (tag===2) return c.objects.get(key)??null;
@@ -669,7 +719,7 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
       Object.defineProperty(C,key,{value,enumerable:true});
     }
     for (const key of methods.slice(0,two?undefined:137)) {
-      if (/Query|Sampler|Sync|Feedback|UniformBlock|drawingBufferStorage|^getBufferSubData/.test(key)) continue;
+      if (key==="drawingBufferStorage") continue;
       C.prototype[key]=function(...args){return run(ctx.get(this),key,args);};
     }
     host.platform(C); classes[name]=C;
@@ -679,7 +729,8 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     const attrs={alpha:options?.alpha!==false,depth:options?.depth!==false,stencil:!!options?.stencil,
       premultipliedAlpha:options?.premultipliedAlpha!==false,preserveDrawingBuffer:!!options?.preserveDrawingBuffer,antialias:false};
     const o=host.create(classes[two?"WebGL2RenderingContext":"WebGLRenderingContext"].prototype);
-    const c={canvas,hold,options:attrs,objects:new Map()};
+    const c={canvas,hold,options:attrs,objects:new Map(),extensions:new Map(),
+      supported:two?extensions:extensions.concat(Object.keys(extensionMethods))};
     const surface=surfaceOf(hold);
     if (!surface || !host.glCall(surface,"init",[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer])) return null;
     c.surface=surface;

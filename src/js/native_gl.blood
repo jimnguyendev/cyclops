@@ -44,8 +44,12 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
     a.storage = nums[17] != 0.0
     a.transpose = nums[18] != 0.0
     a.attachment = nums[19].to_u32()
+    a.source = nums[20] != 0.0
+    a.bitmap = nums[20] == 2.0
     a.text = vm.to_utf8(vm.arg(args, 3))?
-    a.values = vm.numbers_of(vm.arg(args, 4))
+    if name == "getUniformIndices" || name == "transformFeedbackVaryings" {
+        for item in vm.list_of(vm.arg(args, 4)) { a.names.push(vm.to_utf8(item)?) }
+    } else { a.values = vm.numbers_of(vm.arg(args, 4)) }
     a.bytes = vm.bytes_of(vm.arg(args, 5)) ?? []
     let ctx = vm.gl.remove(s) ?? return .Undefined
     let before = ctx.memory()
@@ -84,8 +88,8 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
         .Flags(list) => vm.gl_list(8.0,[Value.Bool(v) for v in list]),
         .Truths(list) => vm.gl_list(8.0,[Value.Bool(v) for v in list]),
         .Indices(list) => vm.gl_list(5.0,[Value.Number(v.to_f64()) for v in list]),
-        .List(list, _) => vm.gl_list(6.0,[Value.Number(v.to_f64()) for v in list]),
-        .Copy(_, _) => .Undefined,
+        .List(list, flags) => vm.gl_list(8.0,[if flags { Value.Bool(v != 0) } else { Value.Number(v.to_f64()) } for v in list]),
+        .Copy(data, _) => .Object(vm.new_buffer(data)),
     }
 }
 

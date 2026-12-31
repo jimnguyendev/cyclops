@@ -77,6 +77,7 @@ const pictureOf = (e) => {
 /** Anything that can be drawn as { surface, w, h, tainted }; `null` if there is nothing to see yet. */
 const sourceOf = (v, what) => {
   const broken = (why) => { throw fault("InvalidStateError", `${what}: ${why}`); };
+  const frame = host.frameSource?.(v); if (frame) return frame;
   if (BITMAP.has(v)) { const b = BITMAP.get(v); return b.w ? b : broken("The image source is detached."); }
   const kind = host.isNode(v) && host.space(v) === 0 ? host.name(v) : "";
   if (kind === "canvas" || OFF.has(v)) { const hold = holdOf(v); if (!hold.w || !hold.h) broken(`The image argument is a canvas element with a width or height of 0.`); return surfaceOf(hold) === undefined ? null : hold; }
@@ -84,6 +85,18 @@ const sourceOf = (v, what) => {
   if (kind === "video" && host.videoSource(v)) return sourceOf(host.videoSource(v), what);
   if (kind === "video" || host.isNode(v) && host.name(v) === "image") return null;
   throw new TypeError(`${what}: The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
+};
+host.textureSource = v => {
+  if (IMAGE.has(v)) {
+    const {data,width:w,height:h}=v;
+    return {w,h,bitmap:false,bytes:data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)};
+  }
+  const source=sourceOf(v,"texImage2D");
+  if (!source?.surface) throw fault("InvalidStateError","Missing texture source");
+  secret(source,"texImage2D");
+  const {w,h,surface}=source;
+  if (w*h>16777216) throw new RangeError("Texture too large");
+  return {w,h,bitmap:BITMAP.has(v),bytes:host.readPixels(surface,0,0,w,h)};
 };
 const STILL = [1, 0, 0, 1, 0, 0], PLAIN = [1, "source-over", 0, 0, 0, "transparent", true];
 /** A new surface with a part of a picture on it. */

@@ -66,7 +66,7 @@ Run one job per worker at a time. Each worker owns one tab, closes it before ope
 
 ### Selectable text and complex dashboards
 
-Use Node 22+ with the current Cyclops binary. Each report job starts a separate Cyclops process and uses Node's built-in WebSocket client. Pass the options directly to the SDK. The previous leading Playwright argument has been removed. Options for another browser, HTTP/3 or client certificates are rejected.
+Use Node 22+ with the current Cyclops binary. Each report job starts a separate Cyclops process and uses Node's built-in WebSocket client. Pass the options directly to the SDK. The previous leading Playwright argument has been removed. The SDK rejects options for another browser. See [restricted report transports](#restricted-report-transports) for HTTP/3 and client certificates.
 
 ```js
 import { writeFile } from 'node:fs/promises'
@@ -92,6 +92,39 @@ export CYCLOPS_BIN="$PWD/cyclops"
 node tools/compat.mjs
 node tools/print-vector.mjs "https://school.example/reports/week/52" "#revision" "RUN-0482" report.pdf
 ```
+
+### Separate report processes
+
+Use one process per configured application origin for a batch that spans multiple sites. Each application must provide the same `window.renderReport(id)` and `window.ready` contract described above. Use separate pools for different identities on one origin.
+
+```js
+import { openDashboardSites } from './packaging/session.mjs'
+
+const sites = await openDashboardSites([
+  {url: 'https://school.example/reports', maxReports: 96},
+  {url: 'https://training.example/dashboard'},
+], {bin: './cyclops'})
+try {
+  const outputs = await Promise.all([
+    sites.print('https://school.example', {id: 7, version: 'RUN-0007'}),
+    sites.print('https://training.example', {id: 8, version: 'RUN-0008'}),
+  ])
+  // Verify the contents of outputs[0].pdf and outputs[1].pdf before release.
+} finally {
+  await sites.close()
+}
+```
+
+The pool supports up to eight distinct origins, one in-flight job per origin. Each defaults to vector output with 144 dpi raster regions. A stale revision retires that process. Other origins can continue. After the configured number of reports, the next request starts a fresh process. Frames and popups opened by an app can still share its process. This API provides separation between jobs, with no browser-wide isolation of cross-site frames.
+
+### Restricted report transports
+
+For trusted, self-contained HTTPS report applications, pass **one** of the following options to `printVectorReport` or `withVerifiedPage`. These paths are limited to same-origin GET requests, uncompressed 2xx responses up to 16 MiB each, and eight concurrent requests. The SDK intercepts requests on the report tab. It does not forward cookies, authorization headers, POSTs or redirects. Do not rely on this as a network sandbox for untrusted content or popups.
+
+- `http3: {bin: '/absolute/path/to/cyclops-h3', caFile: '/path/to/ca.pem'}` selects the optional [Blood HTTP/3 reader](../native/h3/README.md) over IPv4. Omit the CA file for default trust. The SDK gets the negotiated protocol from the reader. There is no Alt-Svc discovery or TCP retry.
+- `clientCertificates: [{origin: 'https://school.example', cert, key, ca}]` uses the Node SDK's built-in HTTPS client for TLS with client authentication over HTTP/1.1. Supply PEM buffers loaded by the trusted host. The CA is optional. Keep keys out of URLs, command lines and the page. The certificate applies only to the exact configured origin, including the port.
+
+The ordinary Cyclops network stack remains HTTP/1.1 and HTTP/2. The optional transports are separate from the CLI, the reusable site pool and normal browser networking.
 
 ### Local WebDriver
 

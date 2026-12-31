@@ -4,7 +4,7 @@ import {createServer} from 'node:http'
 import {execFileSync} from 'node:child_process'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {openBrowserJob, printVectorReport, startWebDriver} from '../packaging/session.mjs'
+import {openBrowserJob, openDashboardSites, printVectorReport, startWebDriver} from '../packaging/session.mjs'
 import {dashboardHTML, reportData} from './tasks/dashboard.mjs'
 
 const ui = process.env.CHARTS_DIR
@@ -39,6 +39,29 @@ await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
 const url = 'http://127.0.0.1:'+server.address().port
 try {
   const engine='cyclops'
+  const mirror=createServer(server.listeners('request')[0])
+  await new Promise(resolve=>mirror.listen(0,'127.0.0.1',resolve))
+  const other='http://127.0.0.1:'+mirror.address().port
+  try {
+    const jobs=await openDashboardSites([{url,maxReports:1},{url:other}])
+    try {
+      const initial=jobs.processes()
+      assert.equal(initial.size,2)
+      assert.notEqual(initial.get(url),initial.get(other))
+      const revision=id=>({id,version:reportData(id).version})
+      const reports=await Promise.all([jobs.print(url,revision(1)),jobs.print(other,revision(2))])
+      assert.ok(reports.every(r=>r.pdf.includes('/Subtype /Form')))
+      await jobs.print(url,revision(3))
+      assert.notEqual(initial.get(url),jobs.processes().get(url))
+      assert.equal(initial.get(other),jobs.processes().get(other))
+      await assert.rejects(jobs.print(other,{id:4,version:'stale'}),/revision/)
+      assert.equal(jobs.processes().has(other),false)
+      await jobs.print(url,revision(5))
+    } finally {await jobs.close()}
+    assert.equal(jobs.processes().size,0)
+    console.log('ok   distinct site processes, rotation and failure isolation')
+  } finally {mirror.close()}
+
   await assert.rejects(openBrowserJob({engine:'chromium'}),/Unsupported/)
   {
     const driver=await startWebDriver({maxSessions:1})

@@ -29,3 +29,66 @@ fn Vm.mix_pcm(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
     }
     .Object(vm.new_buffer(dst))
 }
+
+/// WAVE integers are unsigned at 8 bits. Normalize that case to signed PCM
+/// before sharing the conversion and sample-rate path with FLAC.
+priv fn wave_word(b: [u8], k: u64) -> u64 { b[k].to_u64() | b[k+1].to_u64()<<8 }
+priv fn wave_long(b: [u8], k: u64) -> u64 { wave_word(b,k) | wave_word(b,k+2)<<16 }
+
+priv fn wave_pcm(b: [u8]) -> Option<flac.Audio> {
+    if b.len() < 12 || wave_long(b,0) != 0x46464952 || wave_long(b,8) != 0x45564157 { return .None }
+    let last = wave_long(b,4)+8
+    if last > b.len() { return .None }
+    let k = 12u64
+    let fmt = 0u64
+    while k+8 <= last {
+        let tag = wave_long(b,k)
+        let len = wave_long(b,k+4)
+        k += 8
+        if k+len > last { return .None }
+        if tag == 0x20746d66 {
+            if len < 16 || wave_word(b,k) != 1 || fmt != 0 { return .None }
+            fmt = k
+        } else if tag == 0x61746164 && fmt != 0 {
+            let channels = wave_word(b,fmt+2)
+            let rate = wave_long(b,fmt+4)
+            let bits = wave_word(b,fmt+14)
+            if channels == 0 || channels > 8 || !(bits is 8 | 16 | 24 | 32) { return .None }
+            let step = channels*bits/8
+            if len == 0 || len%step != 0 || wave_word(b,fmt+12) != step || wave_long(b,fmt+8) != rate*step { return .None }
+            let data = b[k..k+len].to_vec()
+            if bits == 8 { for j in 0..len { data[j] = data[j] ^ 128 } }
+            return .Some(flac.Audio { format: flac.Format { channels:channels.to_u8(), sample_rate:rate.to_u32(), bits_per_sample:bits.to_u8() }, pcm_le:move data })
+        }
+        k += len + len%2
+    }
+    .None
+}
+
+fn Vm.decode_pcm(mut vm: Vm, input: Value) -> Value needs { Engine } fails { Throw } {
+    let bytes = vm.need_bytes(input)?
+    if bytes.len() < 12 || bytes.len() > 33554432 { return .Undefined }
+    let audio = if wave_long(bytes,0) == 0x43614c66 {
+        let result = try flac.decode(bytes,33554432)
+        result.ok() ?? return .Undefined
+    } else { wave_pcm(bytes) ?? return .Undefined }
+    let fmt = audio.format
+    let width = (fmt.bits_per_sample.to_u64()+7)/8
+    let count = audio.pcm_le.len()/width
+    if count == 0 || count > 16777216 || fmt.sample_rate < 8000 || fmt.sample_rate > 192000 { return .Undefined }
+    let scale = (1i64 << (fmt.bits_per_sample-1).to_i64()).to_f32()
+    let channels = fmt.channels.to_u64()
+    let out: Vec<Value> = [.Number(fmt.sample_rate.to_f64())]
+    for ch in 0..channels {
+        let data: Vec<u8> = Vec.with_capacity(4*(count/channels))
+        for i in 0..count/channels {
+            let k = (i*channels+ch)*width
+            let raw = audio.pcm_le[k+width-1].to_i8().to_i64()
+            for j in 1..width { raw = raw*256 + audio.pcm_le[k+width-1-j].to_i64() }
+            let bits = (raw.to_f32()/scale).to_bits()
+            for j in 0u32..4 { data.push((bits>>(j*8)).to_u8()) }
+        }
+        out.push(.Object(vm.new_buffer(data)))
+    }
+    vm.array(out)
+}

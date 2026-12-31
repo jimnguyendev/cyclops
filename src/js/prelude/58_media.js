@@ -48,6 +48,26 @@ class OfflineAudioContext extends window.EventTarget {
   get length(){return jobs.get(this).output.length;}
   createBuffer(n,length,sampleRate){return new AudioBuffer({numberOfChannels:n,length,sampleRate});}
   createBufferSource(){return new AudioBufferSourceNode(this);}
+  async decodeAudioData(data,success,error){
+    try {
+      if(!(data instanceof ArrayBuffer)) throw new TypeError("Expected encoded audio");
+      const decoded=host.decodePcm(data);
+      if(!decoded) throw fault("EncodingError","Unsupported or invalid audio file");
+      const [rate,...channels]=decoded;
+      const length=Math.round(channels[0].byteLength/4*this.sampleRate/rate);
+      const result=this.createBuffer(channels.length,length,this.sampleRate);
+      for(const [i,channel] of channels.entries()){
+        const samples=result.getChannelData(i);
+        const signal=rate===this.sampleRate?channel:host.mixPcm(samples.buffer,channel,[0,length,0,rate/this.sampleRate,1]);
+        samples.set(new Float32Array(signal));
+      }
+      if(success) Promise.resolve().then(()=>success(result));
+      return result;
+    } catch(e) {
+      if(error) Promise.resolve().then(()=>error(e));
+      throw e;
+    }
+  }
   async startRendering(){
     const job=jobs.get(this);
     if(job.rendered) throw fault("InvalidStateError","Already rendered");

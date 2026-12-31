@@ -1,5 +1,6 @@
 // Capture an already open, trusted report tab. The caller owns navigation,
 // tenant isolation and storage. Never return a partial pair on a stale view.
+import {openBrowserJob} from './browser.mjs'
 import { setTimeout as pause } from 'node:timers/promises'
 
 export async function exportDashboard(send, {url, expected, formats = ['png','pdf'], vector = false, rasterDpi = 192, timeout = 5000}) {
@@ -132,5 +133,61 @@ export async function openDashboardWorker(open, {url, vector = false, rasterDpi 
       closed = true
       await retire()
     },
+  }
+}
+
+// One native process per configured application origin. Retiring a worker
+// terminates its whole process, including other targets the app may have opened.
+// This is a job boundary. It does not separate iframes in one document.
+export async function openDashboardSites(sites, {bin,timeout}={}) {
+  if (!Array.isArray(sites) || !sites.length || sites.length>8) throw Error('Expected 1 to 8 report sites')
+  const configs=new Map()
+  for (const {url,vector=true,rasterDpi=144,maxReports=96} of sites) {
+    const target=new URL(url)
+    if(!['http:','https:'].includes(target.protocol) || target.username || target.password ||
+       configs.has(target.origin)) throw Error('Expected distinct report origins')
+    configs.set(target.origin,{url:target.href,vector,rasterDpi,maxReports})
+  }
+  const workers=new Map(),processes=new Map(),pending=new Set()
+  let closed=false
+  async function close(){
+    closed=true
+    await Promise.allSettled([...pending])
+    await Promise.all([...workers.values()].map(worker=>worker.close()))
+  }
+  try {
+    for (const [origin,config] of configs) {
+      const worker=await openDashboardWorker(async()=>{
+        const job=await openBrowserJob({bin,timeout})
+        try {
+          const response=await job.page.goto(config.url)
+          if(!response || response.status>=400 || job.page.url()!==config.url)
+            throw Error('Unexpected dashboard navigation')
+          await job.page.waitFor(()=>job.page.evaluate(()=>typeof window.renderReport==='function' && !!window.ready))
+          processes.set(origin,job.pid)
+          return {send:job.page.send,close:async()=>{
+            processes.delete(origin)
+            await job.close()
+          }}
+        } catch(error) {
+          await job.close()
+          throw error
+        }
+      },config)
+      workers.set(origin,worker)
+    }
+  } catch(error) {
+    await close()
+    throw error
+  }
+  return {
+    processes:()=>new Map(processes),
+    async print(origin,revision){
+      if(closed || !workers.has(origin)) throw Error('Unknown or closed report site')
+      const job=workers.get(origin).print(revision)
+      pending.add(job)
+      try{return await job}finally{pending.delete(job)}
+    },
+    close
   }
 }

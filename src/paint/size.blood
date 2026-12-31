@@ -16,18 +16,21 @@ pub fn size_in(d: Vec<u8>) -> Option<(f64, f64)> {
     size_of_svg(std.text.from_utf8_lossy(d[0..std.num.min(n, 4000u64)].to_vec()))
 }
 
-/// The largest of the sizes that the parts of it have.
+/// Resolve primary items, grids, aperture and orientation exactly as at decode.
 priv fn size_of_avif(d: Vec<u8>) -> Option<(f64, f64)> {
-    let (width, height): (u64, u64) = (0, 0)
-    for i in 4..std.num.min(d.len(), 4000u64) {
-        if d[i] != 'i' || i + 16 > d.len() || !says(d, i, "ispe") { continue }
-        let (w, h) = (big(d, i + 8, 4), big(d, i + 12, 4))
-        if w * h > width * height {
-            width = w
-            height = h
-        }
+    let info = cyclops.avif.probe_web(d[..])?
+    sized(info.w.to_u64(), info.h.to_u64())
+}
+
+pub fn read_avif(d: Vec<u8>) -> Option<Picture> {
+    let img = cyclops.avif.decode_web(d[..])?
+    let (width, height) = (img.w.to_u64(), img.h.to_u64())
+    let pixels: Vec<u32> = Vec.with_capacity(width * height)
+    for i in 0..width * height {
+        let k = i * 4
+        pixels.push(multiplied(img.pixels[k].to_u32(), img.pixels[k+1].to_u32(), img.pixels[k+2].to_u32(), img.pixels[k+3].to_u32()))
     }
-    if width == 0 { .None } else { sized(width, height) }
+    .Some(Picture {width, height, pixels})
 }
 
 /// What the first tag says. Without a width or a height, the shape of the `viewBox` decides.

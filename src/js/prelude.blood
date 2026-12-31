@@ -3161,7 +3161,7 @@ priv const JS_54_SOURCES: str = r#"// Which picture an `<img>` shows: `srcset`, 
 "use strict";
 const { attr, hasAttr: has, isHtml, view } = host;
 
-const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
+const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|avif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
 
 /** `a.png 1x, b.png 2x` as `[{ url, w, x }]`. What cannot be read is left out. */
 const candidates = (text) => {
@@ -4112,6 +4112,7 @@ const pictureOf = (e) => {
 /** Anything that can be drawn as { surface, w, h, tainted }; `null` if there is nothing to see yet. */
 const sourceOf = (v, what) => {
   const broken = (why) => { throw fault("InvalidStateError", `${what}: ${why}`); };
+  const frame = host.frameSource?.(v); if (frame) return frame;
   if (BITMAP.has(v)) { const b = BITMAP.get(v); return b.w ? b : broken("The image source is detached."); }
   const kind = host.isNode(v) && host.space(v) === 0 ? host.name(v) : "";
   if (kind === "canvas" || OFF.has(v)) { const hold = holdOf(v); if (!hold.w || !hold.h) broken(`The image argument is a canvas element with a width or height of 0.`); return surfaceOf(hold) === undefined ? null : hold; }
@@ -4119,6 +4120,18 @@ const sourceOf = (v, what) => {
   if (kind === "video" && host.videoSource(v)) return sourceOf(host.videoSource(v), what);
   if (kind === "video" || host.isNode(v) && host.name(v) === "image") return null;
   throw new TypeError(`${what}: The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
+};
+host.textureSource = v => {
+  if (IMAGE.has(v)) {
+    const {data,width:w,height:h}=v;
+    return {w,h,bitmap:false,bytes:data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)};
+  }
+  const source=sourceOf(v,"texImage2D");
+  if (!source?.surface) throw fault("InvalidStateError","Missing texture source");
+  secret(source,"texImage2D");
+  const {w,h,surface}=source;
+  if (w*h>16777216) throw new RangeError("Texture too large");
+  return {w,h,bitmap:BITMAP.has(v),bytes:host.readPixels(surface,0,0,w,h)};
 };
 const STILL = [1, 0, 0, 1, 0, 0], PLAIN = [1, "source-over", 0, 0, 0, "transparent", true];
 /** A new surface with a part of a picture on it. */
@@ -4945,9 +4958,14 @@ priv const JS_57_WEBGL: str = r#"// Canvas owns the pixels. Blood owns each GL c
 (function (host, window) {
 "use strict";
 const types = ["WebGLObject","WebGLBuffer","WebGLShader","WebGLProgram","WebGLUniformLocation","WebGLVertexArrayObject","WebGLTexture","WebGLFramebuffer","WebGLRenderbuffer"];
-const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContext"], () => {
+// Object tags 9 to 12 are reserved by the renderer.
+types[13]="WebGLQuery";
+types[14]="WebGLSampler";
+types[15]="WebGLSync";
+types[16]="WebGLTransformFeedback";
+const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL2RenderingContext"], () => {
   const ctx = host.field(), handles = host.field(), classes = {};
-  for (const name of types) {
+  for (const name of types.filter(Boolean)) {
     const C = { [name]:class { constructor() { throw new TypeError("Illegal constructor"); } } }[name];
     if (name !== "WebGLObject") Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
     classes[name] = C;
@@ -5535,15 +5553,36 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
   ];
   const methods = ["getContextAttributes", "isContextLost", "getSupportedExtensions", "getExtension", "drawingBufferStorage", "activeTexture", "attachShader", "bindAttribLocation", "bindBuffer", "bindFramebuffer", "bindRenderbuffer", "bindTexture", "blendColor", "blendEquation", "blendEquationSeparate", "blendFunc", "blendFuncSeparate", "checkFramebufferStatus", "clear", "clearColor", "clearDepth", "clearStencil", "colorMask", "compileShader", "copyTexImage2D", "copyTexSubImage2D", "createBuffer", "createFramebuffer", "createProgram", "createRenderbuffer", "createShader", "createTexture", "cullFace", "deleteBuffer", "deleteFramebuffer", "deleteProgram", "deleteRenderbuffer", "deleteShader", "deleteTexture", "depthFunc", "depthMask", "depthRange", "detachShader", "disable", "disableVertexAttribArray", "drawArrays", "drawElements", "enable", "enableVertexAttribArray", "finish", "flush", "framebufferRenderbuffer", "framebufferTexture2D", "frontFace", "generateMipmap", "getActiveAttrib", "getActiveUniform", "getAttachedShaders", "getAttribLocation", "getBufferParameter", "getParameter", "getError", "getFramebufferAttachmentParameter", "getProgramParameter", "getProgramInfoLog", "getRenderbufferParameter", "getShaderParameter", "getShaderPrecisionFormat", "getShaderInfoLog", "getShaderSource", "getTexParameter", "getUniform", "getUniformLocation", "getVertexAttrib", "getVertexAttribOffset", "hint", "isBuffer", "isEnabled", "isFramebuffer", "isProgram", "isRenderbuffer", "isShader", "isTexture", "lineWidth", "linkProgram", "pixelStorei", "polygonOffset", "renderbufferStorage", "sampleCoverage", "scissor", "shaderSource", "stencilFunc", "stencilFuncSeparate", "stencilMask", "stencilMaskSeparate", "stencilOp", "stencilOpSeparate", "texParameterf", "texParameteri", "uniform1f", "uniform2f", "uniform3f", "uniform4f", "uniform1i", "uniform2i", "uniform3i", "uniform4i", "useProgram", "validateProgram", "vertexAttrib1f", "vertexAttrib2f", "vertexAttrib3f", "vertexAttrib4f", "vertexAttrib1fv", "vertexAttrib2fv", "vertexAttrib3fv", "vertexAttrib4fv", "vertexAttribPointer", "viewport", "bufferData", "bufferSubData", "compressedTexImage2D", "compressedTexSubImage2D", "readPixels", "texImage2D", "texSubImage2D", "uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv", "uniform1iv", "uniform2iv", "uniform3iv", "uniform4iv", "uniformMatrix2fv", "uniformMatrix3fv", "uniformMatrix4fv", "copyBufferSubData", "getBufferSubData", "blitFramebuffer", "framebufferTextureLayer", "invalidateFramebuffer", "invalidateSubFramebuffer", "readBuffer", "getInternalformatParameter", "renderbufferStorageMultisample", "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D", "compressedTexImage3D", "compressedTexSubImage3D", "getFragDataLocation", "uniform1ui", "uniform2ui", "uniform3ui", "uniform4ui", "uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv", "uniformMatrix3x2fv", "uniformMatrix4x2fv", "uniformMatrix2x3fv", "uniformMatrix4x3fv", "uniformMatrix2x4fv", "uniformMatrix3x4fv", "vertexAttribI4i", "vertexAttribI4iv", "vertexAttribI4ui", "vertexAttribI4uiv", "vertexAttribIPointer", "vertexAttribDivisor", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements", "drawBuffers", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "createQuery", "deleteQuery", "isQuery", "beginQuery", "endQuery", "getQuery", "getQueryParameter", "createSampler", "deleteSampler", "isSampler", "bindSampler", "samplerParameteri", "samplerParameterf", "getSamplerParameter", "fenceSync", "isSync", "deleteSync", "clientWaitSync", "waitSync", "getSyncParameter", "createTransformFeedback", "deleteTransformFeedback", "isTransformFeedback", "bindTransformFeedback", "beginTransformFeedback", "endTransformFeedback", "transformFeedbackVaryings", "getTransformFeedbackVarying", "pauseTransformFeedback", "resumeTransformFeedback", "bindBufferBase", "bindBufferRange", "getIndexedParameter", "getUniformIndices", "getActiveUniforms", "getUniformBlockIndex", "getActiveUniformBlockParameter", "getActiveUniformBlockName", "uniformBlockBinding", "createVertexArray", "deleteVertexArray", "isVertexArray", "bindVertexArray"];
   const extensions = ["OES_element_index_uint","OES_standard_derivatives","WEBGL_debug_renderer_info"];
+  const extensionMethods = {
+    ANGLE_instanced_arrays:["ANGLE",["drawArraysInstanced","drawElementsInstanced","vertexAttribDivisor"],"VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE",35070],
+    OES_vertex_array_object:["OES",["createVertexArray","deleteVertexArray","isVertexArray","bindVertexArray"],"VERTEX_ARRAY_BINDING_OES",34229],
+  };
+  function span(v, offset, count) {
+    const width=v.BYTES_PER_ELEMENT || 1;
+    const off=(offset>>>0)*width, n=count===undefined || +count===0?v.byteLength-off:(count>>>0)*width;
+    if (off>v.byteLength || n>v.byteLength-off || n>134217728) throw new RangeError("Invalid buffer range");
+    return new Uint8Array(v.buffer||v,(v.byteOffset||0)+off,n);
+  }
   function run(c,name,args) {
     if (!c.hold.surface) return name === "isContextLost" ? true : null;
     if (name === "getContextAttributes") return {...c.options};
     if (name === "isContextLost") return false;
-    if (name === "getSupportedExtensions") return extensions.slice();
+    if (name === "getSupportedExtensions") return c.supported.slice();
     if (name === "getExtension") {
-      if (!extensions.includes(args[0])) return null;
+      const key=String(args[0]);
+      if (!c.supported.includes(key)) return null;
+      if (c.extensions.has(key)) return c.extensions.get(key);
+      const ext={};
+      c.extensions.set(key,ext);
+      if (Object.hasOwn(extensionMethods,key)) {
+        const [suffix,methods,constant,value]=extensionMethods[key];
+        ext[constant]=value;
+        for (const method of methods) ext[method+suffix]=(...a)=>run(c,method,a);
+        return ext;
+      }
       if (args[0] === "OES_element_index_uint") run(c,"indices32",[]);
-      return args[0] === "WEBGL_debug_renderer_info" ? {UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446} : {};
+      if (key==="WEBGL_debug_renderer_info") Object.assign(ext,{UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446});
+      return ext;
     }
     if (name === "getShaderPrecisionFormat") return {rangeMin:127,rangeMax:127,precision:23};
     if (/^is(?!Enabled)/.test(name)) {
@@ -5552,18 +5591,40 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     }
     const n = new Array(21).fill(0);
     let text="", values=[], bytes, target;
+    if ((name==="texImage2D" && args.length===6) || (name==="texSubImage2D" && args.length===7)) {
+      const image=host.textureSource(args.pop());
+      n[20]=image.bitmap?2:1;
+      bytes=image.bytes;
+      const [format,type]=args.splice(-2);
+      args.push(image.w,image.h);
+      if (name==="texImage2D") args.push(0);
+      args.push(format,type);
+    }
     n[16]=args.length;
-    const list = name.startsWith("uniform") || /^vertexAttrib[1234]/.test(name);
+    const list = /^uniform(Matrix|[1234])/.test(name) || /^vertexAttrib[1234]/.test(name);
+    const names = name==="transformFeedbackVaryings" || name==="getUniformIndices";
     for (let i=0;i<Math.min(12,args.length);i++) {
       const v=args[i], h=handles.get(v);
       if (h) {
         if (h.ctx!==c || h.deleted || i>3) return run(c,"invalidOperation",[]);
         if (i===3) n[19]=h.id; else n[12+i]=h.id;
         if (h.kind===4) n[15]=h.parent;
-        if (name.startsWith("delete")) h.deleted=true;
+        if (name.startsWith("delete")) {
+          h.deleted=true;
+          c.objects.delete(h.kind+":"+h.id);
+        }
+      } else if (i===1 && (names || name==="getActiveUniforms")) {
+        const length=v?.length;
+        if (!Number.isSafeInteger(length) || length>16384 || length<0) throw new TypeError("Expected a bounded list");
+        for (let j=0;j<length;j++) values.push(names?String(v[j]):Number(v[j]));
+      } else if (name==="getBufferSubData" && i===2) {
+        if (!ArrayBuffer.isView(v)) throw new TypeError("Expected destination view");
+        target=span(v,args[3],args[4]);
+        n[4]=target.byteLength;
+        break;
       } else if (name==="readPixels" && i===6) {
         if (!ArrayBuffer.isView(v)) throw new TypeError("Expected a pixel view");
-        target=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+        target=span(v,args[7]);
         n[16]=target.length;
       } else if (typeof v==="string") text=v;
       else if (name.startsWith("uniformMatrix") && i===1) n[18]=+!!v;
@@ -5574,7 +5635,9 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
         } else values.push(+v);
       } else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
         if (v.byteLength>134217728) throw new RangeError("Buffer too large");
-        bytes=v instanceof ArrayBuffer ? v : v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength);
+        const ranged=name==="bufferData" || name==="bufferSubData";
+        const view=ranged?span(v,args[3],args[4]):span(v);
+        bytes=view.buffer.slice(view.byteOffset,view.byteOffset+view.byteLength);
       } else {
         if (v && typeof v==="object") throw new TypeError("Unsupported WebGL argument");
         if (name==="bufferData" && i===1 || name.startsWith("texImage") && v===null) n[17]=1;
@@ -5590,7 +5653,7 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     if (tag===5) return new Uint32Array(k??[]);
     if (tag===6) return new Int32Array(k);
     if (tag===7) return new Float32Array(k);
-    if (tag===8) return k;
+    if (tag===8) return name==="getUniformIndices"?k.map(x=>x>>>0):k;
     if (!id || !types[k]) return null;
     const key=k+":"+id;
     if (tag===2) return c.objects.get(key)??null;
@@ -5612,7 +5675,7 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
       Object.defineProperty(C,key,{value,enumerable:true});
     }
     for (const key of methods.slice(0,two?undefined:137)) {
-      if (/Query|Sampler|Sync|Feedback|UniformBlock|drawingBufferStorage|^getBufferSubData/.test(key)) continue;
+      if (key==="drawingBufferStorage") continue;
       C.prototype[key]=function(...args){return run(ctx.get(this),key,args);};
     }
     host.platform(C); classes[name]=C;
@@ -5622,7 +5685,8 @@ const build = host.lazy([...types,"WebGLRenderingContext","WebGL2RenderingContex
     const attrs={alpha:options?.alpha!==false,depth:options?.depth!==false,stencil:!!options?.stencil,
       premultipliedAlpha:options?.premultipliedAlpha!==false,preserveDrawingBuffer:!!options?.preserveDrawingBuffer,antialias:false};
     const o=host.create(classes[two?"WebGL2RenderingContext":"WebGLRenderingContext"].prototype);
-    const c={canvas,hold,options:attrs,objects:new Map()};
+    const c={canvas,hold,options:attrs,objects:new Map(),extensions:new Map(),
+      supported:two?extensions:extensions.concat(Object.keys(extensionMethods))};
     const surface=surfaceOf(hold);
     if (!surface || !host.glCall(surface,"init",[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer])) return null;
     c.surface=surface;
@@ -6021,8 +6085,137 @@ function shift(date,value,sign,options) {
   const out=host.isoDate([date.year,date.month,date.day,sign*(12*y+m),sign*(7*w+d),overflow(options)]);
   return new PlainDate(out[0],out[1],out[2]);
 }
-Object.defineProperty(PlainDate.prototype,Symbol.toStringTag,{value:"Temporal.PlainDate",configurable:true});
-host.expose({Temporal:{PlainDate}});
+
+// Keep fractional milliseconds separate from the signed day count.
+const second=1000000000n, minute=60n*second, million=1000000n;
+const floorMs=ns=>Number(ns/million-(ns%million<0n?1n:0n));
+const timestamp=host.field(),zones=host.field(),times=host.field();
+const keys=["hour","minute","second","millisecond","microsecond","nanosecond"];
+function toClock(v){
+  if(v instanceof PlainTime) return v;
+  if(typeof v!=="string") return new PlainTime(...keys.map(k=>v[k]??0));
+  const m=/^(\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?$/.exec(v);
+  if(!m) throw new RangeError("Invalid ISO time");
+  const digits=(m[4]??"").padEnd(9,"0");
+  return new PlainTime(+m[1],+m[2],+(m[3]??0),+digits.slice(0,3),+digits.slice(3,6),+digits.slice(6));
+}
+function showTime(v) {
+  const fraction=keys.slice(3).map(k=>pad(v[k],3)).join("").replace(/0+$/,"");
+  return [v.hour,v.minute,v.second].map(k=>pad(k)).join(":")+(fraction?"."+fraction:"");
+}
+function timeNs(t){
+  return BigInt(t.hour*3600+t.minute*60+t.second)*second+BigInt(t.millisecond*1e6+t.microsecond*1000+t.nanosecond);
+}
+function elapsed(d){
+  if(!d || typeof d!=="object" || d.days || d.weeks || d.months || d.years) throw new RangeError("Expected elapsed time");
+  let n=0n;
+  for (const [i,key] of keys.entries()) n+=BigInt(integer(d[key+"s"]??0))*[60n*minute,minute,second,million,1000n,1n][i];
+  return n;
+}
+class PlainTime {
+  constructor(hour=0,minute=0,second=0,millisecond=0,microsecond=0,nanosecond=0){
+    const values=[hour,minute,second,millisecond,microsecond,nanosecond].map(integer);
+    if(values.some((v,i)=>v<0||v>=[24,60,60,1000,1000,1000][i])) throw new RangeError("Invalid time");
+    times.set(this,values);
+  }
+  static from(v){return toClock(v);}
+  static compare(a,b){return Math.sign(Number(timeNs(toClock(a))-timeNs(toClock(b))));}
+  toString(){return showTime(this);}
+  toJSON(){return this.toString();}
+  valueOf(){throw new TypeError("Use Temporal.PlainTime.compare");}
+}
+for(const [i,k] of keys.entries()) Object.defineProperty(PlainTime.prototype,k,{get(){return times.get(this)[i]},configurable:true});
+function offsetText(value){
+  const m=Math.abs(value);
+  return (value<0?"-":"+")+pad(Math.floor(m/60))+":"+pad(m%60);
+}
+function fixed(s){
+  if (s==="Z" || s==="UTC") return 0;
+  const m=/^([+-])(\d\d):?(\d\d)$/.exec(s);
+  if(!m || +m[2]>23 || +m[3]>59) throw new RangeError("Invalid UTC offset");
+  return (m[1]==="-"?-1:1)*(60*+m[2]+ +m[3]);
+}
+function zoneRecord(zone){
+  if(typeof zone!=="string") throw new TypeError("Expected time zone");
+  if(/^[+-]/.test(zone)){
+    const offset=fixed(zone);
+    return {name:offsetText(offset),offset};
+  }
+  const [name,id]=host.zoneData(zone);
+  return {name,id};
+}
+function at(zone,ns){return zone.offset??host.zoneData(zone.id,floorMs(ns));}
+function epoch(ns){
+  if(typeof ns!=="bigint") throw new TypeError("Expected bigint nanoseconds");
+  if(ns < -8640000000000000000000n || ns>8640000000000000000000n) throw new RangeError("Invalid instant");
+  return ns;
+}
+function local(ns){
+  const ms=floorMs(ns);
+  const date=new Date(ms);
+  const sub=Number(ns-BigInt(ms)*million);
+  return [new PlainDate(date.getUTCFullYear(),date.getUTCMonth()+1,date.getUTCDate()),
+    new PlainTime(date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds(),date.getUTCMilliseconds(),Math.floor(sub/1000),sub%1000)];
+}
+function parseInstant(raw){
+  const m=/^(.+?)[Tt ](\d\d:\d\d(?::\d\d(?:[.,]\d{1,9})?)?)(Z|[+-]\d\d:?\d\d)$/.exec(raw);
+  if(!m) throw new RangeError("Expected ISO date and time with offset");
+  const days=slot.get(PlainDate.from(m[1]))[3];
+  return BigInt(days*1440-fixed(m[3]))*minute+timeNs(toClock(m[2]));
+}
+class Instant {
+  constructor(ns){timestamp.set(this,epoch(ns));}
+  static from(v){return new Instant(v instanceof Instant?v.epochNanoseconds:parseInstant(v));}
+  static fromEpochMilliseconds(ms){return new Instant(BigInt(integer(ms))*million);}
+  static fromEpochNanoseconds(ns){return new Instant(ns);}
+  static compare(a,b){return Math.sign(Number(Instant.from(a).epochNanoseconds-Instant.from(b).epochNanoseconds));}
+  get epochMilliseconds(){return floorMs(timestamp.get(this));}
+  get epochNanoseconds(){return timestamp.get(this);}
+  add(d){return new Instant(this.epochNanoseconds+elapsed(d));}
+  subtract(d){return new Instant(this.epochNanoseconds-elapsed(d));}
+  equals(v){return Instant.compare(this,v)===0;}
+  toString(){const [d,t]=local(this.epochNanoseconds);return d.toString()+"T"+t.toString()+"Z";}
+  toJSON(){return this.toString();}
+  toZonedDateTimeISO(zone){return new ZonedDateTime(this.epochNanoseconds,zone);}
+  valueOf(){throw new TypeError("Use Temporal.Instant.compare");}
+}
+class ZonedDateTime {
+  constructor(ns,zone,calendar="iso8601"){
+    if(calendar!=="iso8601") throw new RangeError("Expected ISO calendar");
+    timestamp.set(this,epoch(ns));
+    const z=zoneRecord(zone),offset=at(z,ns);
+    const [date,time]=local(ns+BigInt(offset)*minute);
+    zones.set(this,{id:z.name,offset,date,time});
+  }
+  static from(v){
+    if(v instanceof ZonedDateTime) return new ZonedDateTime(v.epochNanoseconds,v.timeZoneId);
+    const m=/^(.+)\[([^\]]+)\]$/.exec(v);
+    if(!m) throw new RangeError("Expected ISO instant and zone");
+    const z=new ZonedDateTime(parseInstant(m[1]),m[2]);
+    if(!m[1].endsWith("Z") && !m[1].endsWith(z.offset)) throw new RangeError("Offset does not match zone");
+    return z;
+  }
+  get epochMilliseconds(){return floorMs(timestamp.get(this));}
+  get epochNanoseconds(){return timestamp.get(this);}
+  get timeZoneId(){return zones.get(this).id;}
+  get offset(){return offsetText(zones.get(this).offset);}
+  get offsetNanoseconds(){return zones.get(this).offset*60000000000;}
+  toInstant(){return new Instant(this.epochNanoseconds);}
+  withTimeZone(zone){return new ZonedDateTime(this.epochNanoseconds,zone);}
+  toPlainDate(){return zones.get(this).date;}
+  toPlainTime(){return zones.get(this).time;}
+  toString(){return this.toPlainDate().toString()+"T"+this.toPlainTime().toString()+this.offset+"["+this.timeZoneId+"]";}
+  toJSON(){return this.toString();}
+  valueOf(){throw new TypeError("Compare instants explicitly");}
+}
+for(const k of [...keys,"year","month","day","dayOfWeek","dayOfYear","daysInMonth","calendarId"])
+  Object.defineProperty(ZonedDateTime.prototype,k,{get(){return zones.get(this)[keys.includes(k)?"time":"date"][k]},configurable:true});
+for(const C of [PlainDate,PlainTime,Instant,ZonedDateTime])
+  Object.defineProperty(C.prototype,Symbol.toStringTag,{value:"Temporal."+C.name,configurable:true});
+const now=()=>Instant.fromEpochMilliseconds(host.wallTime());
+const Now={instant:now,timeZoneId:()=>"UTC",zonedDateTimeISO:(z="UTC")=>now().toZonedDateTimeISO(z),
+  plainDateISO:(z="UTC")=>now().toZonedDateTimeISO(z).toPlainDate(),plainTimeISO:(z="UTC")=>now().toZonedDateTimeISO(z).toPlainTime()};
+host.expose({Temporal:{PlainDate,PlainTime,Instant,ZonedDateTime,Now}});
 })
 "#
 
@@ -6208,6 +6401,26 @@ class OfflineAudioContext extends window.EventTarget {
   get length(){return jobs.get(this).output.length;}
   createBuffer(n,length,sampleRate){return new AudioBuffer({numberOfChannels:n,length,sampleRate});}
   createBufferSource(){return new AudioBufferSourceNode(this);}
+  async decodeAudioData(data,success,error){
+    try {
+      if(!(data instanceof ArrayBuffer)) throw new TypeError("Expected encoded audio");
+      const decoded=host.decodePcm(data);
+      if(!decoded) throw fault("EncodingError","Unsupported or invalid audio file");
+      const [rate,...channels]=decoded;
+      const length=Math.round(channels[0].byteLength/4*this.sampleRate/rate);
+      const result=this.createBuffer(channels.length,length,this.sampleRate);
+      for(const [i,channel] of channels.entries()){
+        const samples=result.getChannelData(i);
+        const signal=rate===this.sampleRate?channel:host.mixPcm(samples.buffer,channel,[0,length,0,rate/this.sampleRate,1]);
+        samples.set(new Float32Array(signal));
+      }
+      if(success) Promise.resolve().then(()=>success(result));
+      return result;
+    } catch(e) {
+      if(error) Promise.resolve().then(()=>error(e));
+      throw e;
+    }
+  }
   async startRendering(){
     const job=jobs.get(this);
     if(job.rendered) throw fault("InvalidStateError","Already rendered");
@@ -6480,6 +6693,127 @@ const moving = () => { host.motionsAt(null); return [...running].map(objectOf); 
 const scripted = { element: window.Element.prototype.getAnimations, page: window.Document.prototype.getAnimations };
 def(window.Element.prototype, { getAnimations(options) { const isDeep = !!options?.subtree; return [...moving().filter((a) => { const e = a.effect.target; return e === this || isDeep && host.holds(this, e); }), ...(isDeep ? host.call(scripted.page, document).filter((a) => a.effect?.target && host.holds(this, a.effect.target)) : host.call(scripted.element, this))]; } });
 def(window.Document.prototype, { getAnimations() { return [...moving(), ...host.call(scripted.page, document)]; } });
+})
+"#
+
+priv const JS_58_VIDEO: str = r#"// A bounded WebCodecs path for independent VP8 frames. The decoder shares
+// Cyclops' VP8 pixel reader with WebP. Frames retain native canvas handles.
+(function(host,window){
+"use strict";
+const {field,fault,expose,platform}=host;
+const chunks=field(),frames=field(),decoders=field();
+function bytes(data) {
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  throw new TypeError("Expected a byte buffer");
+}
+class EncodedVideoChunk {
+  constructor({type,timestamp,duration=null,data}){
+    if (!["key","delta"].includes(type) || !Number.isSafeInteger(timestamp) ||
+        duration!==null && !(Number.isSafeInteger(duration)&&duration>=0)) throw new TypeError("Invalid chunk");
+    const raw=bytes(data);
+    if (raw.length>16777216) throw new RangeError("VP8 chunk too large");
+    chunks.set(this,{type,timestamp,duration,data:raw.slice()});
+  }
+  get type(){return chunks.get(this).type;}
+  get byteLength(){return chunks.get(this).data.length;}
+  get timestamp(){return chunks.get(this).timestamp;}
+  get duration(){return chunks.get(this).duration;}
+  copyTo(out){bytes(out).set(chunks.get(this).data);}
+}
+function live(frame) {
+  const record=frames.get(frame);
+  if (!record?.surface) throw fault("InvalidStateError","Frame is closed");
+  return record;
+}
+host.frameSource=v=>frames.has(v)?live(v):null;
+function frameFrom(record){
+  const frame=host.create(VideoFrame.prototype);
+  frames.set(frame,record);
+  return frame;
+}
+class VideoFrame {
+  constructor(){throw fault("NotSupportedError","Use VideoDecoder for VP8 frames");}
+  get displayWidth(){return frames.get(this).w;}
+  get displayHeight(){return frames.get(this).h;}
+  get codedWidth(){return this.displayWidth;}
+  get codedHeight(){return this.displayHeight;}
+  get timestamp(){return frames.get(this).timestamp;}
+  get duration(){return frames.get(this).duration;}
+  get format(){return frames.get(this).surface?"RGBA":null;}
+  allocationSize(options={}){
+    if(options.rect||options.layout||options.format && options.format!=="RGBA") throw fault("NotSupportedError","Only packed RGBA is supported");
+    const {w,h}=live(this);
+    return w*h*4;
+  }
+  async copyTo(out,options){
+    const target=bytes(out);
+    if(target.byteLength<this.allocationSize(options)) throw new TypeError("Output too small");
+    const {surface,w,h}=live(this);
+    target.set(new Uint8Array(host.readPixels(surface,0,0,w,h)));
+    return [{offset:0,stride:w*4}];
+  }
+  clone(){return frameFrom(live(this));}
+  close(){
+    const {timestamp,duration}=frames.get(this);
+    frames.set(this,{timestamp,duration,w:0,h:0});
+  }
+}
+function configured(decoder){
+  const d=decoders.get(decoder);
+  if (d.state!=="configured") throw fault("InvalidStateError","Decoder is not configured");
+  return d;
+}
+function reset(d,state){
+  if (d.state==="closed") throw fault("InvalidStateError","Decoder is closed");
+  d.state=state;
+  d.generation++;
+  d.count=d.bytes=0;
+}
+class VideoDecoder extends window.EventTarget {
+  constructor({output,error}){
+    super();
+    if(typeof output!=="function"||typeof error!=="function") throw new TypeError("Expected callbacks");
+    decoders.set(this,{state:"unconfigured",generation:0,count:0,bytes:0,output,error});
+  }
+  static async isConfigSupported(config){return {supported:config.codec==="vp8",config:{...config}};}
+  get state(){return decoders.get(this).state;}
+  get decodeQueueSize(){return decoders.get(this).count;}
+  configure(config){
+    if(config.codec!=="vp8") throw fault("NotSupportedError","Only VP8 keyframes are supported");
+    reset(decoders.get(this),"configured");
+  }
+  reset(){reset(decoders.get(this),"unconfigured");}
+  close(){reset(decoders.get(this),"closed");}
+  decode(chunk){
+    const d=configured(this), c=chunks.get(chunk);
+    if(!c) throw new TypeError("Expected EncodedVideoChunk");
+    if(c.type!=="key") throw fault("DataError","A VP8 keyframe is required");
+    if(d.count>=32 || d.bytes+c.data.length>33554432) throw fault("QuotaExceededError","Too many queued frames");
+    const generation=d.generation;
+    d.count++; d.bytes+=c.data.length;
+    Promise.resolve().then(()=>{
+      if(generation!==d.generation) return;
+      d.count--; d.bytes-=c.data.length;
+      let pic;
+      try { pic=host.vp8(c.data.buffer); } catch {}
+      if(!pic){
+        reset(d,"closed");
+        d.error(fault("EncodingError","Invalid VP8 keyframe"));
+        return;
+      }
+      const [surface,w,h]=pic;
+      d.output(frameFrom({surface,w,h,tainted:false,timestamp:c.timestamp,duration:c.duration}));
+    });
+  }
+  async flush(){
+    const d=configured(this), generation=d.generation;
+    await Promise.resolve();
+    if(generation!==d.generation) throw fault("AbortError","Decode interrupted");
+  }
+}
+for (const C of [VideoFrame,VideoDecoder,EncodedVideoChunk]) platform(C);
+expose({VideoFrame,VideoDecoder,EncodedVideoChunk});
 })
 "#
 
@@ -8325,7 +8659,7 @@ const loadImage = (e, isAsked = false) => {
     if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, isNear: !isFresh(old) && attr(e, "loading") !== "lazy", token });
     const cors = attr(e, "crossorigin"); let head;
     pendingLoad(1);
-    host.send({ url, method: "GET", headers: [["Accept", "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
+    host.send({ url, method: "GET", headers: [["Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
       if (what === "head") { head = about; return; }
       if (what !== "end" && what !== "fail") return;
       if (!isOver()) {
@@ -9167,7 +9501,7 @@ host.gone = [...host.LANGUAGE].filter((k) => !Object.hasOwn(window, k));
 "#
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 30] = [
+const PRELUDE: [(str, str); 31] = [
     ("00_core.js", JS_00_CORE),
     ("30_events.js", JS_30_EVENTS),
     ("35_crypto.js", JS_35_CRYPTO),
@@ -9189,6 +9523,7 @@ const PRELUDE: [(str, str); 30] = [
     ("58_fonts.js", JS_58_FONTS),
     ("58_media.js", JS_58_MEDIA),
     ("58_motions.js", JS_58_MOTIONS),
+    ("58_video.js", JS_58_VIDEO),
     ("58_wasm.js", JS_58_WASM),
     ("59_packing.js", JS_59_PACKING),
     ("60_net.js", JS_60_NET),
@@ -9299,7 +9634,7 @@ const { document } = window;
 const PATIENCE = 5000;
 /** No side of a picture is longer than this. */
 const LONGEST = 16384;
-const ACCEPT = "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
+const ACCEPT = "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5";
 
 const failed = new Set();
 const load = (url, then) => {

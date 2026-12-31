@@ -1,13 +1,15 @@
 // A job owns a single Cyclops process. No alternate executable or replay.
+import {transportFor,interceptReads} from './transport.mjs'
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
 import {setTimeout as pause} from 'node:timers/promises'
 
 export function checkOptions(options) {
   const {engine='cyclops',timeout=15000}=options
-  if (engine!=='cyclops' || ['chrome','executablePath','clientCertificates','http3'].some(k=>options[k]!==undefined))
+  if (engine!=='cyclops' || ['chrome','executablePath'].some(k=>options[k]!==undefined))
     throw Error('Unsupported option for native Cyclops')
   if (!Number.isSafeInteger(timeout) || timeout<1 || timeout>2**31-1) throw Error('Invalid timeout')
+  return transportFor(options)
 }
 
 function connect(endpoint,timeout) {
@@ -50,12 +52,14 @@ function connect(endpoint,timeout) {
   })
 }
 
-async function openPage(client,timeout) {
+async function openPage(client,timeout,transport,signal) {
   const {targetId}=await client.send('Target.createTarget',{url:'about:blank'})
   const {sessionId}=await client.send('Target.attachToTarget',{targetId,flatten:true})
   const send=(method,args)=>client.send(method,args,sessionId)
+  const reads=transport && interceptReads(transport,send,signal)
   let current='about:blank',response,loaded=false
   client.listeners.set(sessionId,(method,p)=>{
+    if (method==='Fetch.requestPaused' && reads) return reads.pause(p)
     if (method==='Page.frameNavigated' && !p.frame.parentId) current=p.frame.url
     if (method==='Page.navigatedWithinDocument') {current=p.url;loaded=true}
     if (method==='Network.responseReceived' && p.type==='Document') response=p.response
@@ -63,6 +67,7 @@ async function openPage(client,timeout) {
   })
   await send('Page.enable')
   await send('Network.enable')
+  if(reads) await send('Fetch.enable')
   async function evaluate(fn,arg) {
     const expression=typeof fn==='function'? '('+fn+')('+JSON.stringify(arg)+')' : fn
     const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
@@ -111,22 +116,30 @@ async function openPage(client,timeout) {
       if (nav.errorText) throw Error(nav.errorText)
       await waitFor(()=>loaded)
       current=await evaluate(()=>location.href)
+      if(reads) return {...response,protocol:await reads.verify()}
       return response
     },
     title:()=>evaluate(()=>document.title),content:()=>evaluate(()=>document.documentElement.outerHTML),
     async screenshot(){return Buffer.from((await send('Page.captureScreenshot',{format:'png'})).data,'base64')},
-    async pdf(options){return Buffer.from((await send('Page.printToPDF',options)).data,'base64')},
+    async pdf(options){
+      if(reads) await reads.verify()
+      const result=await send('Page.printToPDF',options)
+      if(reads) await reads.verify()
+      return Buffer.from(result.data,'base64')
+    },
     async close(){client.listeners.delete(sessionId);await client.send('Target.closeTarget',{targetId})},
   }
 }
 
 export async function openBrowserJob(options={}) {
-  checkOptions(options)
+  const transport=checkOptions(options)
+  const controller=new AbortController()
   const {bin=process.env.CYCLOPS_BIN || 'cyclops',timeout=15000}=options
   const env=Object.fromEntries(['PATH','HOME','LANG','TMPDIR','XDG_RUNTIME_DIR'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]))
   const child=spawn(bin,['serve','--port','0'],{stdio:['ignore','ignore','pipe'],env})
   let client,closing
   const close=()=>closing??=(async()=>{
+    controller.abort()
     client?.close()
     if (child.pid && child.exitCode===null && child.signalCode===null) {
       const exited=new Promise(resolve=>child.once('exit',resolve))
@@ -151,8 +164,8 @@ export async function openBrowserJob(options={}) {
     const {product}=await client.send('Browser.getVersion')
     const version=product.match(/Cyclops\/(\S+)/)?.[1]
     if(!version) throw Error('Expected a native Cyclops server')
-    const newPage=()=>openPage(client,timeout)
-    return {engine:'cyclops',version,endpoint,page:await newPage(),newPage,close}
+    const newPage=()=>openPage(client,timeout,transport,controller.signal)
+    return {engine:'cyclops',pid:child.pid,version,endpoint,page:await newPage(),newPage,close}
   } catch(error) {
     await close()
     throw error

@@ -1,0 +1,40 @@
+/// One verified, read-only HTTP/3 transaction for the trusted report host.
+/// The SDK sends the path on stdin to keep query parameters out of argv.
+/// No redirects, retries, credentials or protocol downgrade.
+namespace cyclopsh3
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, quic.Native } {
+        let args = std.os.args()
+        if args.len() != 4 { return 2 }
+        let port = std.num.parse_u64(args[1]) ?? return 2
+        if port == 0 || port > 65535 { return 2 }
+        let ip = std.sys.Ipv4Addr.parse(args[2]) ?? return 2
+        let input = std.bytes.Bytes.new()
+        loop {
+            let got = std.sys.Stdio.read_in(mut input) ?? return 2
+            if input.len() > 16384 { return 2 }
+            if got == 0 { break }
+        }
+        let path = std.text.from_utf8_lossy(input.view_of())
+        if !path.starts_with("/") || path.contains("\n") || path.contains("\r") { return 2 }
+        let authority = if port == 443 { args[0].clone() } else { "${args[0]}:${port}" }
+        let tls = quic.ClientConfig { server_name:args[0].clone(), ca_file:if args[3].is_empty() { .None } else { .Some(args[3].clone()) } }
+        let address = std.sys.SocketAddr.v4(ip,port.to_u16())
+        let cli = http.h3.Client.connect(address,tls,http.h3.Config { max_body_size:16777216 }) ?? return 3
+        let req = http.h3.Request.get(authority,path)
+        let result: Result<http.h3.Response,http.h3.Error> = try cli.request(req,10000)
+        cli.close(0,"")
+        let response = result.ok() ?? return 4
+        let head = "${response.status}\n"
+        for h in response.headers {
+            if h.name.starts_with(":") { continue }
+            if h.name.contains("\n") || h.value.contains("\n") || h.value.contains("\r") { return 5 }
+            head = "${head}${h.name}:${h.value}\n"
+            if head.len() > 65536 { return 5 }
+        }
+        if (try std.sys.Stdio.write_out("${head}\n")).is_err() { return 6 }
+        if (try std.sys.Stdio.write_out(response.body.view_of())).is_err() { return 6 }
+        0
+    }
+}

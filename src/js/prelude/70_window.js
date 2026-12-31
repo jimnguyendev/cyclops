@@ -257,7 +257,7 @@ const loadImage = (e, isAsked = false) => {
     if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, isNear: !isFresh(old) && attr(e, "loading") !== "lazy", token });
     const cors = attr(e, "crossorigin"); let head;
     pendingLoad(1);
-    host.send({ url, method: "GET", headers: [["Accept", "image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
+    host.send({ url, method: "GET", headers: [["Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
       if (what === "head") { head = about; return; }
       if (what !== "end" && what !== "fail") return;
       if (!isOver()) {

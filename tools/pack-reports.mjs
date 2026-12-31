@@ -7,8 +7,8 @@ const dest=resolve(process.argv[2])
 const root=fileURLToPath(new URL('../',import.meta.url))
 mkdirSync(dirname(dest),{recursive:true})
 mkdirSync(dest)
-for (const file of ['LICENSE','LICENSES-BLOOD-BROWSER','LICENSES-V8','docs/integrations.md','docs/roadmap.md','tools/print-vector.mjs',
-  'tools/compat.mjs','tools/native-media.mjs','tools/session.mjs','tools/tasks/dashboard.mjs','packaging/browser.mjs','packaging/webdriver.mjs',
+for (const file of ['LICENSE','LICENSES-BLOOD-BROWSER','LICENSES-V8','docs/integrations.md','docs/roadmap.md','native/h3/README.md','tools/print-vector.mjs',
+  'tools/compat.mjs','tools/native-media.mjs','tools/session.mjs','tools/tasks/dashboard.mjs','packaging/transport.mjs', 'packaging/browser.mjs','packaging/webdriver.mjs',
   'packaging/session.mjs','packaging/binding.mjs','packaging/dashboard.mjs','packaging/planner.mjs','packaging/go.mjs']) {
   const output=join(dest,file)
   mkdirSync(dirname(output),{recursive:true})
@@ -32,6 +32,8 @@ the build host. The SDK uses only Node standard modules. Run from this folder.
 
 Use the trusted application URL, ready selector and version. Set window.ready
 to the requested version after all charts settle. Choose a new output file.
-See docs/integrations.md for other options. Never put credentials in arguments.
+See docs/integrations.md for the site pool and optional report transports.
+The HTTP/3 reader is built separately. The standard kit can run without it.
+Never put credentials in arguments.
 `)
 console.log(dest)

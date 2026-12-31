@@ -88,6 +88,103 @@ try {
   })
   assert.deepEqual(frame,[8,8,0,127,255,255])
   console.log('ok   canvas stream to video and 2D readback')
+  assert.deepEqual(await page.evaluate(()=>{
+    const gl=document.createElement('canvas').getContext('webgl2')
+    const b=gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER,b)
+    gl.bufferData(gl.ARRAY_BUFFER,new Uint16Array([1,21,31,4]),gl.STATIC_DRAW,1,2)
+    const out=new Uint16Array([7,7,7,7])
+    gl.getBufferSubData(gl.ARRAY_BUFFER,0,out,1,2)
+    const s=gl.createSampler()
+    gl.samplerParameteri(s,gl.TEXTURE_MIN_FILTER,gl.NEAREST)
+    const f=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
+    const q=gl.createQuery()
+    gl.beginQuery(gl.ANY_SAMPLES_PASSED,q)
+    gl.endQuery(gl.ANY_SAMPLES_PASSED)
+    return [[...out],gl.getSamplerParameter(s,gl.TEXTURE_MIN_FILTER),gl.clientWaitSync(f,0,0),
+      gl.getQueryParameter(q,gl.QUERY_RESULT_AVAILABLE),gl.getQueryParameter(q,gl.QUERY_RESULT),gl.getError()]
+  }),[[7,21,31,7],9728,37146,true,false,0])
+  console.log('ok   WebGL2 buffer offsets, sampler, fence and query')
+  assert.deepEqual(await page.evaluate(()=>{
+    const when=Temporal.Instant.from('2024-03-10T06:59:59.123456789Z')
+    return [when.toZonedDateTimeISO('America/New_York').toString(),
+      when.add({seconds:1}).toZonedDateTimeISO('America/New_York').toString(),
+      Temporal.Instant.from('2026-12-31T19:00:00Z').toZonedDateTimeISO('Asia/Ho_Chi_Minh').toString(),
+      new Temporal.Instant(-1n).toString(),Temporal.PlainTime.from('16:15:00.123').toString()]
+  }),['2024-03-10T01:59:59.123456789-05:00[America/New_York]',
+      '2024-03-10T03:00:00.123456789-04:00[America/New_York]',
+      '2027-01-01T02:00:00+07:00[Asia/Ho_Chi_Minh]','1969-12-31T23:59:59.999999999Z','16:15:00.123'])
+  console.log('ok   named zones, DST transition and nanosecond timestamps')
+  assert.deepEqual(await page.evaluate(async()=>{
+    const audio=new OfflineAudioContext(1,4,8000)
+    const decode=async s=>[...(await audio.decodeAudioData(Uint8Array.from(atob(s),c=>c.charCodeAt(0)).buffer)).getChannelData(0)]
+    let bad
+    try{await audio.decodeAudioData(new ArrayBuffer(16))}catch(e){bad=e.name}
+    return [await decode('UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAAAABAAMAAAA=='),await decode('ZkxhQ4AAACICQAJAAAANAAANAfQA8AAAAAShwsqBRk8ZXZqvvMBg5Qr6//hkCAAD6gMABHCO6A=='),bad]
+  }),[[0,0.5,-0.5,0],[0,0.5,-0.5,0],'EncodingError'])
+  console.log('ok   WAV and FLAC integer PCM decode and malformed input')
+  const vp8=await page.evaluate(async()=>{
+    const data=Uint8Array.from(atob('8AIAnQEqEAAQAABHCIWFiJmEiAICAnWqA/gD+gINTe4A/v1u8//kb+PnRv/I4//8Sp7jieP//EaA'),c=>c.charCodeAt(0))
+    let frame
+    const decoder=new VideoDecoder({output:f=>frame=f,error:e=>{throw e}})
+    decoder.configure({codec:'vp8'})
+    decoder.decode(new EncodedVideoChunk({data,type:'key',timestamp:300}))
+    await decoder.flush()
+    const out=document.createElement('canvas').getContext('2d')
+    out.drawImage(frame,0,0)
+    const copy=frame.clone()
+    frame.close()
+    const bytes=new Uint8Array(copy.allocationSize())
+    await copy.copyTo(bytes)
+    const result=[copy.displayWidth,copy.displayHeight,copy.timestamp,...out.getImageData(8,8,1,1).data,...bytes.slice(0,4)]
+    copy.close()
+    decoder.close()
+    return result
+  })
+  assert.deepEqual(vp8.slice(0,3),[16,16,300])
+  assert.deepEqual(vp8.slice(3,7),vp8.slice(7))
+  assert.ok(vp8[3]>245 && vp8[4]<8 && vp8[5]<8 && vp8[6]===255)
+  console.log('ok   VP8 keyframe, VideoFrame, canvas output and RGBA readback')
+  // Rotated translucent 16x12 swatch from the Blood Browser AVIF tests.
+  const avif=await page.evaluate(async s=>{
+    const bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+    const img=await createImageBitmap(new Blob([bytes],{type:'image/avif'}))
+    const ctx=document.createElement('canvas').getContext('2d')
+    ctx.drawImage(img,0,0)
+    return [img.width,img.height,...ctx.getImageData(4,4,1,1).data]
+  },'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAAHKbWV0YQAAAAAAAAAoaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAGxpYmF2aWYAAAAADnBpdG0AAAAAAAEAAAAsaWxvYwAAAABEAAACAAEAAAABAAACAAAAAB4AAgAAAAEAAAHyAAAADgAAAEJpaW5mAAAAAAACAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAAAaaW5mZQIAAAAAAgAAYXYwMUFscGhhAAAAABppcmVmAAAAAAAAAA5hdXhsAAIAAQABAAABAGlwcnAAAADXaXBjbwAAABRpc3BlAAAAAAAAABAAAAAMAAAAEHBpeGkAAAAAAwgICAAAAAxhdjFDgSAAAAAAABNjb2xybmNseAABAAIAAIAAAAAoY2xhcAAAAAwAAAABAAAABgAAAAEAAAAAAAAAAf////8AAAABAAAACWlyb3QBAAAACWltaXIBAAAADnBpeGkAAAAAAQgAAAAMYXYxQ4EAHAAAAAA4YXV4QwAAAAB1cm46bXBlZzptcGVnQjpjaWNwOnN5c3RlbXM6YXV4aWxpYXJ5OmFscGhhAAAAACFpcG1hAAAAAAAAAAIAAQcBAoMEhYaHAAIEAQiJCgAAADRtZGF0EgAKBRgM/thUMgMQABMSAAoIOAz+2EBAgCQyEBAAAAAUubjA4xdzJ7F+lsA=')
+  // The shared canvas stores premultiplied 8-bit channels. Compare to a
+  // PNG round trip at the same alpha rather than straight source bytes.
+  const png=await page.evaluate(async()=>{
+    const c=document.createElement('canvas')
+    const ctx=c.getContext('2d')
+    ctx.fillStyle='rgba(255,0,128,0.502)'
+    ctx.fillRect(0,0,8,8)
+    const bitmap=await createImageBitmap(await new Promise(resolve=>c.toBlob(resolve)))
+    ctx.clearRect(0,0,8,8)
+    ctx.drawImage(bitmap,0,0)
+    return [...ctx.getImageData(4,4,1,1).data]
+  })
+  assert.deepEqual(png,[255,0,127,128])
+  assert.deepEqual(avif,[12,16,...png])
+  console.log('ok   rotated AVIF, alpha and image bitmap')
+  assert.deepEqual(await page.evaluate(()=>{
+    const c=document.createElement('canvas')
+    c.width=c.height=2
+    const ctx=c.getContext('2d')
+    ctx.fillStyle='#36ab71'
+    ctx.fillRect(0,0,2,2)
+    const g=document.createElement('canvas').getContext('webgl2')
+    const texture=g.createTexture()
+    g.bindTexture(g.TEXTURE_2D,texture)
+    g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,c)
+    g.bindFramebuffer(g.FRAMEBUFFER,g.createFramebuffer())
+    g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,texture,0)
+    const pixel=new Uint8Array(4)
+    g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,pixel)
+    return [...pixel,g.getError()]
+  }),[54,171,113,255,0])
+  console.log('ok   canvas texture upload and framebuffer readback')
   const tabs=[page,await job.newPage()]
   await Promise.all(tabs.map(async tab=>{
     await tab.evaluate(async()=>{

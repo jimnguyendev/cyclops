@@ -13,11 +13,11 @@ const MOST_SURFACE: f64 = 67_108_864.0
 const FINE: f64 = 0.2
 
 @derive(Copy, Eq)
-enum CanvasFn { Gl, NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, PictureSize, Holds, TextBounds, TextWidth, Show, MayDraw }
+enum CanvasFn { Vp8, Gl, NewSurface, Wipe, Fill, Stroke, Rect, Clip, Unclip, Write, Draw, Read, Put, File, ReadPicture, PictureSize, Holds, TextBounds, TextWidth, Show, MayDraw }
 
 fn canvas_table() -> Vec<(str, CanvasFn)> {
     [
-        ("glCall", .Gl), ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
+        ("vp8", .Vp8), ("glCall", .Gl), ("newSurface", .NewSurface), ("wipeSurface", .Wipe), ("fillPath", .Fill), ("strokePath", .Stroke), ("paintRect", .Rect), ("clipPath", .Clip), ("unclip", .Unclip)
         ("writeText", .Write), ("drawPicture", .Draw), ("readPixels", .Read), ("putPixels", .Put), ("pictureFile", .File), ("readPicture", .ReadPicture), ("pictureSize", .PictureSize)
         ("pathHolds", .Holds), ("textBounds", .TextBounds), ("textWidth", .TextWidth), ("showSurface", .Show), ("mayDraw", .MayDraw)
     ]
@@ -31,6 +31,14 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
     let e = vm.arg(args, 4)
     let g = vm.arg(args, 5)
     match f {
+        .Vp8 => {
+            let bytes = vm.need_bytes(a)?
+            let pic = cyclops.paint.vp8_keyframe(bytes) ?? return .Undefined
+            let (w,h) = (pic.width,pic.height)
+            vm.make_room(w*h*4)?
+            let surface = vm.new_surface(pic.to_canvas())
+            vm.array([surface,.Number(w.to_f64()),.Number(h.to_f64())])
+        },
         .Gl => vm.gl_call(args)?,
         // width, height
         .NewSurface => {

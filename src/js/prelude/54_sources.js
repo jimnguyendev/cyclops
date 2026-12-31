@@ -3,7 +3,7 @@
 "use strict";
 const { attr, hasAttr: has, isHtml, view } = host;
 
-const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
+const PICTURES = /^image\/(png|x-png|apng|jpe?g|gif|avif|webp|svg\+xml|bmp|x-icon|vnd\.microsoft\.icon)$/i, SPACE = /[\t\n\f\r ]/;
 
 /** `a.png 1x, b.png 2x` as `[{ url, w, x }]`. What cannot be read is left out. */
 const candidates = (text) => {

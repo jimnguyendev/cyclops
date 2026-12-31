@@ -90,5 +90,5 @@ export async function downloadExport(page, href, { maxBytes = 1024 * 1024, timeo
 export { planTogether, semanticJob, rememberVerified, planFields, planPage, answerPage } from './planner.mjs'
 export { goPlanner } from './go.mjs'
 export { bindForm, bindCounter } from './binding.mjs'
-export { exportDashboard, createDashboardPrinter, openDashboardWorker } from './dashboard.mjs'
+export { exportDashboard, createDashboardPrinter, openDashboardWorker, openDashboardSites } from './dashboard.mjs'
 export { startWebDriver } from './webdriver.mjs'

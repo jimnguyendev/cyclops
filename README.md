@@ -252,12 +252,12 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 
 ## What does not work
 
-- HTTP/3, and servers that only know ciphers from before AES-GCM.
-- Full WebGL conformance, hardware acceleration, audio device output and compressed video playback. The development build supports software shaders, offline PCM mixing and canvas streams.
+- Automatic HTTP/3 negotiation in the browser and servers that only know ciphers from before AES-GCM. The report SDK supports [explicit HTTP/3 and client certificates](docs/integrations.md#restricted-report-transports) on separate read-only paths.
+- Full WebGL conformance, hardware acceleration, audio device output and compressed video playback. The development build supports software shaders, WebGL 2 queries and buffer reads, WAV and FLAC decoding, offline PCM mixing, canvas streams and VP8 keyframes.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
 - A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
-- AVIF images. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. The development build can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
-- Full `Temporal`. The development build handles a subset of ISO `PlainDate` and enables WebAssembly promise integration (JSPI) in the bundled V8.
+- AVIF animation beyond the initial independent frame. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. The development build can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
+- Full `Temporal`. The development build handles ISO date and time subsets, nanosecond instants and selected zoned date operations for 1970–2040 and enables WebAssembly promise integration (JSPI) in the bundled V8.
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops names itself in its `User-Agent` and does not hide that it is automated, and will not.

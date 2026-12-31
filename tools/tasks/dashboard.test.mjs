@@ -128,3 +128,10 @@ test('a batch rotates tabs at its limit, closes on failure and never replays a j
   await worker.close()
   assert.deepEqual([opens,closes,prints],[2,2,4])
 })
+
+test('reject duplicate origins and non-HTTP process assignments before opening sites',async()=>{
+  const {openDashboardSites}=await import('../../packaging/session.mjs')
+  await assert.rejects(openDashboardSites([{url},{url:url+'/second'}]),/distinct/)
+  await assert.rejects(openDashboardSites([{url:'file:///report'}]),/distinct/)
+  await assert.rejects(openDashboardSites([]),/1 to 8/)
+})
