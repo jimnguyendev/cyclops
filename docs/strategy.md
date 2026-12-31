@@ -4,7 +4,7 @@
 
 Make Cyclops the default browser developers embed in AI agents. Start with a narrower decision. Can a team run its recurring web work at least **30% cheaper per verified success** while preserving correctness and the ability to inspect the result?
 
-Our first users are developers who operate browser agents. A useful starting job is looking up a shipment, receipt or support record in an interactive application and optionally retaining a screenshot and searchable PDF of the result. They already have scripts, session management and browser tooling. Switching must pay for integration, failures and support.
+Our first pilot is for developers who render dashboards and print reports from web applications. A verified export preserves the requested report revision, chart values, labels and page breaks in the requested formats. They already have scripts, session management and browser tooling. Switching must pay for integration, failures and support.
 
 The north star is **verified weekly web tasks completed by external projects**. Count distinct retained projects and report volume per project alongside the total. Keep synthetic tests, CI runs, downloads and stars separate. Collect usage only from opt-in pilots. Keep identifiers and content with the operator.
 
@@ -24,7 +24,7 @@ Before a run, fix the workload, required outputs, oracle, model, retry cap, cach
 - For engineering, compare the same Cyclops build with one decision per action and with the P0 features enabled. Report uncached and observed-cache scenarios plus the CLI's reported charge. Preserve success on each paired task. A sample of local forms only tests a mechanism.
 - For a competitive claim, compare against the least expensive alternative that meets the same requirements, including a well-tuned planner capable of batching actions on other browsers. Match session lifetime, concurrency, network, cache state, data and output quality. Rotate order and repeat measurements. Include model, browser compute and memory, storage, traffic, fallback and amortized integration costs. Report uncertainty and break down results by workflow.
 - Freeze the comparison binary, adapter commit and settings before changing Cyclops. Keep the alternative’s existing features enabled. If the routing differs, describe both agent configurations. A hypothetical port belongs in a separate experiment.
-- For adoption, require at least 100 independent held-out tasks from relevant workflows, a cost reduction of at least 30% and no more than a two percentage point loss in completion rate. Require comparable output quality and no critical wrong actions. Expand the sample if the result is inconclusive. A hundred order IDs on the same form are one workflow.
+- For adoption, require at least 100 independent held-out tasks from relevant workflows, a cost reduction of at least 30% and no more than a two percentage point loss in completion rate. Require comparable output quality and no critical wrong actions. Expand the sample if the result is inconclusive. A hundred class IDs on the same report template are one workflow.
 
 ### How to test new tasks
 
@@ -36,6 +36,7 @@ The [field mapping experiment](trials/fields/README.md) measures one step. Weigh
 
 | Priority | Work | Test |
 |---|---|---|
+| P0 | Render dashboards and export reports | Compare screen and print output with the source. Check SVG labels, canvas charts, tables, fonts and pagination before counting an export. |
 | P0 | Fewer decisions through short plans, settling, exact label resolution and verified parameterized workflows | Count decisions and retries per success. Stop at ambiguity, confirmation or a new decision. |
 | P0 | Use the minimum browser work for each request | Read semantically first, perform real interactions as needed and render only for visual work. Check DOM, layout, image and print behavior. |
 | P0 | Reduce context | Measure bounded reads, filtered records, deltas, repeated content and regional screenshots. Count every expansion and model call. |

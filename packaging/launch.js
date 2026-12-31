@@ -10,7 +10,8 @@ try { program = require.resolve(`${name}/cyclops`); } catch {
 }
 const args = process.argv.slice(2);
 if (args[0] === "demo") {
-  args.splice(0, 1, require.resolve("./tools/demo-steps.mjs"), program);
+  process.env.CYCLOPS = program;
+  args.splice(0, 1, require.resolve("./tools/export-learning.mjs"));
   program = process.execPath;
 }
 // Newer versions of Node can hand over the process, and then nothing of Node stays in memory.

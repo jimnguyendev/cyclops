@@ -10,7 +10,7 @@ struct Nib { x: f64, y: f64, is_spaced: bool, begins: bool }
 fn is_drawn_text(doc: cyclops.dom.Document, node: u64) -> bool { doc.nodes[node].space == cyclops.dom.Space.Svg && (doc.nodes[node].name is "text" | "tspan" | "textPath" | "a") }
 
 fn Layout.paint_words(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, node: u64, pen: Pen) {
-    // A file with a drawing is read where no fonts are at hand.
+    // A synchronous canvas decode can run before any font is available.
     if s.fonts.is_empty() { return }
     for (label, back) in l.labels_of(doc, node, pen) { l.paint_letters(doc, mut s, label, 0.0 - back) }
 }
@@ -112,6 +112,12 @@ fn Layout.gather_words(mut l: Layout, doc: cyclops.dom.Document, node: u64, pen:
     nib.x = from + asked
 }
 
+fn Styles.drawing_face(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Type) -> u64 {
+    let style = s.specified(doc, node, P_FONT_STYLE)
+    let slanted = style == V_ITALIC || s.is_word(style, "oblique")
+    type.face.number() + (if slanted && !(type.face is .Page(_)) { 1 } else { 0 })
+}
+
 fn Layout.paint_letters(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, label: Label, by: f64) {
     if l.trait_around(doc, label.node, "visibility") == "hidden" { return }
     let (up, down, _) = label.type.reach
@@ -123,9 +129,7 @@ fn Layout.paint_letters(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, 
         "text-after-edge" | "text-bottom" | "ideographic" => 0.0 - down * size,
         _ => 0.0,
     }
-    let style = l.styles.specified(doc, label.node, P_FONT_STYLE)
-    let is_slanted = style == V_ITALIC || l.styles.is_word(style, "oblique")
-    let face = label.type.face.number() + (if is_slanted && !(label.type.face is .Page(_)) { 1 } else { 0 })
+    let face = l.styles.drawing_face(doc, label.node, label.type)
     let (x, y) = (label.x + by, label.y + line)
     let m = s.m
     let width = label.width
@@ -142,11 +146,29 @@ fn Layout.paint_letters(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, 
     let traced = s.fonts.trace(mut l.styles.fonts, cyclops.paint.Line { letters: label.letters.clone(), face, joins: label.type.spacing == 0.0, size, x, y, width, color: pen.color }, m)
     if traced.outlines.is_empty() { return }
     let p = traced.mapped(back)
-    if l.ink_of(doc, mut s, pen.fill, pen, pen.fill_strength, p) is .Some(ink) { l.fill_shape(mut s, traced, move ink, false) }
+    let painted = false
+    if l.ink_of(doc, mut s, pen.fill, pen, pen.fill_strength, p) is .Some(ink) {
+        l.fill_shape(mut s, traced, move ink, false)
+        painted = true
+    }
     if pen.width > 0.0 { if l.ink_of(doc, mut s, pen.stroke, pen, pen.stroke_strength, p) is .Some(ink) {
         let closes = [true for _ in p.outlines]
         let near = 0.2 / std.f64.max(s.m.size(), 0.0001)
         let line = p.stroked(cyclops.paint.Pencil { width: pen.width, joint: pen.joint, tip: pen.tip }, closes, near)
         l.fill_shape(mut s, line.mapped(s.m), move ink, false)
+        painted = true
     } }
+    // Store one selectable run for the visible label, even if both its fill and
+    // stroke were painted. A pattern tile has its own coordinates, off the sheet.
+    if !l.is_heard || !painted || !s.weaving.is_empty() { return }
+    let r = traced.bounds() ?? return
+    let clip = s.canvas.area()
+    if clip.width <= 0.0 || clip.height <= 0.0 || r.x >= clip.x + clip.width || r.x + r.width <= clip.x ||
+        r.y >= clip.y + clip.height || r.y + r.height <= clip.y { return }
+    let (left, base) = m.at(x, y)
+    let across = std.f64.sqrt(m.a * m.a + m.b * m.b)
+    let down = std.f64.sqrt(m.c * m.c + m.d * m.d)
+    if across <= 0.0 || down <= 0.0 { return }
+    let axes = cyclops.paint.Matrix { a: m.a / across, b: m.b / across, c: m.c / down, d: m.d / down, e: 0.0, f: 0.0 }
+    l.said.push(Said { letters: label.letters.clone(), x: left, y: base, width: width * across, size: size * down, axes })
 }

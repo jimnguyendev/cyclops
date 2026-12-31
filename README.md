@@ -15,11 +15,11 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**Track an order and save the proof.** In a local benchmark, Cyclops 0.12.0 verified the shipment, captured a screenshot and printed a searchable PDF in **86.5 ms**. Chrome took 636.6 ms. [See the seven-run comparison](#benchmarks).
+**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
-- **Repeat a verified workflow.** Reuse a plan with a different order number and check the result before you save it.
+- **Repeat a verified workflow.** Reuse a plan with a different input and check the result before you save it.
 - **It paints.** Real screenshots and PDFs, with fonts, images, gradients and shadows, and no Chrome installed.
 - **Speaks to agents.** `cyclops mcp` gives Claude Code, Codex, Cursor and others a browser with nine tools.
 - **Works with what you have.** Puppeteer and Playwright connect to it as they do to Chrome.
@@ -30,10 +30,10 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
 
 ## Quick start
 
-[Run a verified workflow](docs/integrations.md) with Node 22+ on supported platforms. Two local order lookups, one reusable plan, a PNG and a searchable PDF.
+From a checkout, run the dashboard demo with Node 22+ on a supported platform. It prints the directory containing the HTML, PNG and PDF. For the latest SVG rendering changes, point `CYCLOPS_BIN` at a [local build](CONTRIBUTING.md#building).
 
 ```sh
-npx -y github:jimnguyendev/cyclops#v0.14.1 demo
+packaging/agent.sh demo
 ```
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
@@ -98,8 +98,6 @@ cyclops fetch https://example.com --query "documentation" --max-bytes 512 --bloc
 ```
 
 [Use it with MCP or the SDK](docs/integrations.md#find-and-quote-a-passage) · [Ten measured pairs](docs/trials/passages/README.md)
-
-**Try an order lookup.** Run `node tools/demo-steps.mjs ./cyclops` with Cyclops 0.13 or newer. The demo opens a local form, fills it, clicks Search, follows the tracking link when it appears and saves a PNG and a searchable PDF. It uses no model or external site.
 
 Add `brief: true` to `open`, `read`, `click` or `type` for a short reply. Expand with `read` or focus on one region with `target`. Use `read` with `delta: true` to check what changed since a complete read. See [examples and agent costs](docs/agent-cost.md).
 
@@ -258,7 +256,7 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 - WebGL, audio and video.
 - Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
 - A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
-- In screenshots, AVIF images and the text in SVG files. In a PDF, named pages, `:left` and `:right`, and letters as shapes: a sheet is a picture with text to select and search over it.
+- AVIF images. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and letters as shapes: a sheet is a picture with text to select and search over it.
 - `Temporal`, and WebAssembly that waits for a promise (JSPI).
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.

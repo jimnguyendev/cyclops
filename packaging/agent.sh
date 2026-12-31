@@ -9,6 +9,7 @@ if [ -z "${CYCLOPS_BIN:-}" ] && [ ! -x "$bin" ]; then
   CYCLOPS_VERSION=v"$version" CYCLOPS_DIR="$dir" sh "$root/install.sh" >&2
 fi
 if [ "${1:-}" = demo ]; then
-  exec node "$root/tools/demo-steps.mjs" "$bin"
+  shift
+  CYCLOPS="$bin" exec node "$root/tools/export-learning.mjs" "$@"
 fi
 exec "$bin" "$@"

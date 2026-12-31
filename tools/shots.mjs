@@ -6,6 +6,9 @@ import { inflateSync } from "node:zlib";
 import { connect, start, until } from "./client.mjs";
 
 const pages = {
+  "/chart": `<body style="margin:0"><img width="200" height="70" src="/labels.svg">`,
+  "/labels.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="70">
+    <rect width="200" height="70" fill="#fff"/><text x="10" y="46" fill="#0033bb" font-family="Arial" font-size="32">Điểm 85</text></svg>`,
   // Frames of another origin, one of them with a frame of its own.
   "/around": `<body style="margin:0;background:#fff"><iframe src="http://localhost:PORT/red" style="position:absolute;left:20px;top:10px;width:100px;height:50px;border:5px solid #00f"></iframe><iframe src="http://localhost:PORT/clear" style="position:absolute;left:200px;top:10px;width:100px;height:100px;border:0;background:#ff0"></iframe><iframe src="http://localhost:PORT/deep" style="position:absolute;left:20px;top:200px;width:200px;height:100px;border:0"></iframe>`,
   "/red": `<body style="margin:0;background:#f00"><p style="margin:0;width:20px;height:20px;background:#0f0"></p>`,
@@ -18,7 +21,7 @@ const pages = {
     <div style="position:absolute;top:200px;display:inline-flex;width:100px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a style="background:#888">More words than there is room for</a></span></div>`,
   "/paper": `<title>Đơn 😀</title><style>body { margin: 0; font: 20px/50px Arial } div { height: 50px } p { margin: 0 } @media print { .no { display: none } } .new { break-before: page } .keep { page-break-inside: avoid; height: 300px; background: #f00; color: #fff } .exact { print-color-adjust: exact; background: #0f0 }</style><p class=no>only on screen</p>${Array.from({ length: 10 }, (_, i) => `<div>line ${i}</div>`).join("")}<p class=new>Tiếng Việt 😀 <a href="https://example.com/a?b=(1)">away</a></p><p class=exact>&nbsp;</p><div class=keep>kept</div>`,
 };
-const server = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end((pages[q.url] ?? "").replaceAll("PORT", server.address().port)); }).listen(0);
+const server = createServer((q, r) => { r.setHeader("content-type", q.url.endsWith(".svg") ? "image/svg+xml" : "text/html"); r.end((pages[q.url] ?? "").replaceAll("PORT", server.address().port)); }).listen(0);
 await new Promise((d) => server.on("listening", d));
 const at = `http://127.0.0.1:${server.address().port}`, b = await start(), c = await connect(b.url);
 let bad = 0;
@@ -29,6 +32,24 @@ const colours = (p, data, places) => p.run(`(async () => { const i = await creat
 
 const p = await c.page(`${at}/around`);
 await until(() => p.run("document.readyState === 'complete'"), "the page");
+// Exercise Sub, Up, black rows, repeated rows and per-channel wraparound.
+for (const clear of [false, true]) {
+  const stripe = ["fa0101", "02ff01", "0201fe", "020102", "ffffff"];
+  const black = stripe.map(() => "000000");
+  const pixels = [black, stripe, stripe, black, stripe.toReversed(), black].flat();
+  const data = await p.run(`(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 5; canvas.height = 6;
+    const g = canvas.getContext("2d");
+    ${JSON.stringify(pixels)}.forEach((rgb, i) => {
+      if (${clear} && i === 0) return;
+      g.fillStyle = "#" + rgb; g.fillRect(i%5, Math.floor(i/5), 1, 1);
+    });
+    return canvas.toDataURL().split(",")[1];
+  })()`);
+  check("PNG colour type", Buffer.from(data, "base64")[25], clear ? 6 : 2);
+  check("PNG filters preserve every pixel", await colours(p, data, pixels.map((_, i) => [i%5, Math.floor(i/5)])), pixels);
+}
 const places = [[22, 30], [30, 20], [100, 50], [250, 20], [250, 90], [30, 250], [125, 205], [145, 225], [400, 400]];
 const want = ["0000ff", "00ff00", "ff0000", "ffff00", "000000", "00ffff", "ff0000", "ff0000", "ffffff"]; want[6] = "00ff00";
 const one = await p.send("Page.captureScreenshot", { format: "png" });
@@ -56,8 +77,16 @@ const read = (file) => {
   return { title: utf16(/Title <feff(\w*)>/.exec(all)[1]), sheets };
 };
 /** The colour of one pixel of a sheet, whose rows are kept as steps from their neighbours. */
-const pixel = ({ rows, columns }, x, y) => { const wide = columns * 3 + 1, line = Buffer.alloc(wide - 1); for (let r = 0; r <= y; r++) { const by = rows[r * wide]; for (let i = 0; i < wide - 1; i++) line[i] = rows[r * wide + 1 + i] + (by === 2 ? line[i] : i > 2 ? line[i - 3] : 0); } return line.subarray(x * 3, x * 3 + 3).toString("hex"); };
+const pixel = ({ rows, columns }, x, y) => { const wide = columns * 3 + 1, line = Buffer.alloc(wide - 1); for (let r = 0; r <= y; r++) { const by = rows[r * wide]; for (let i = 0; i < wide - 1; i++) line[i] = rows[r * wide + 1 + i] + (by === 2 ? line[i] : by === 1 && i > 2 ? line[i - 3] : 0); } return line.subarray(x * 3, x * 3 + 3).toString("hex"); };
 const paper = { paperWidth: 4, paperHeight: 4, marginTop: 0, marginLeft: 0, marginRight: 0, marginBottom: 0 }, q = await c.page(`${at}/paper`);
+const chart = await c.page(`${at}/chart`);
+await until(() => chart.run("document.readyState === 'complete'"), "external chart");
+const labelPixels = Array.from({length: 40 * 13}, (_, i) => [10 + (i % 40) * 3, 12 + Math.floor(i / 40) * 3]);
+const blue = colours => colours.filter(rgb => parseInt(rgb.slice(4), 16) - parseInt(rgb.slice(0, 2), 16) > 60).length > 15;
+const png = await chart.send("Page.captureScreenshot", {format: "png", clip: {x: 0, y: 0, width: 200, height: 70, scale: 1}});
+check("SVG image labels in a screenshot", blue(await colours(chart, png.data, labelPixels)), true);
+const [chartSheet] = read(Buffer.from((await chart.send("Page.printToPDF", paper)).data, "base64")).sheets;
+check("SVG image labels on paper", blue(labelPixels.map(([x,y]) => pixel(chartSheet, x*2, y*2))), true);
 await until(() => q.run("document.readyState === 'complete'"), "the page");
 await q.run("window.told = []; onbeforeprint = () => told.push('before'); onafterprint = () => told.push('after', innerWidth); 1");
 const first = read(Buffer.from((await q.send("Page.printToPDF", paper)).data, "base64"));
@@ -74,6 +103,14 @@ const second = read(Buffer.concat(parts));
 check("some sheets, with backgrounds, in pieces", [second.sheets.map((s) => s.words[0]), pixel(second.sheets[1], 600, 300)], [["line 7", "kept"], "ff0000"]);
 // Paper as Chrome 159 does it. Every sheet as its size and its words.
 const printed = async (html, want = {}) => { const d = await c.page(`${at}/paper`); await until(() => d.run("document.readyState === 'complete'"), "the page"); await d.send("Page.setDocumentContent", { frameId: (await d.send("Page.getFrameTree")).frameTree.frame.id, html }); const r = read(Buffer.from((await d.send("Page.printToPDF", want)).data, "base64")); await c.send("Target.closeTarget", { targetId: d.targetId }); return r.sheets; };
+const axes = `<style>body{margin:0}svg{display:block}</style><div style="height:310px">Report</div>
+  <svg width="300" height="150" viewBox="0 0 150 75">
+  <g font-family="Arial" font-size="10"><text text-anchor="middle" x="75" y="16">Điểm <tspan>85%</tspan></text>
+  <text transform="translate(14 65) rotate(-90)">Kỹ năng</text>
+  <text x="35" y="50" fill="none" stroke="blue">Nói</text><text x="110" y="50" fill="red" stroke="blue">Đọc</text>
+  <text x="40" y="64" opacity="0">Hidden</text><text x="40" y="61" fill="none">Empty</text>
+  <text x="160" y="20">Outside</text></g></svg>`;
+check("only painted SVG labels on their own sheet", (await printed(axes, paper)).map(s => s.words), [["Report"], ["Điểm", "85%", "Kỹ năng", "Nói", "Đọc"]]);
 const A = "<style>@page{size:A5 landscape;margin:10mm;@bottom-center{content:'Trang ' counter(page) ' / ' counter(pages)}}@page :first{@bottom-center{content:none}}</style><p>one<p style='break-before:page'>two";
 check("the size and the margins that a page asks for", (await printed(A, { preferCSSPageSize: true })).map((s) => [s.box, s.words.join("|")]), [["0 0 595.28 419.53", "one"], ["0 0 595.28 419.53", "two|Trang 2 / 2"]]);
 check("without asking for it the paper only turns", (await printed(A)).map((s) => s.box), ["0 0 792.00 612.00", "0 0 792.00 612.00"]);
@@ -83,5 +120,12 @@ const [H] = await printed("<title>Hoá đơn</title><body><i id=x>x</i><script>n
 check("templates for the margins", H.words.join("|"), "x|Hoá đơn|1|of|1");
 check("the page afterwards", await q.run("[told.join(), innerWidth, matchMedia('print').matches]"), ["before,after,1280,before,after,1280", 1280, false]);
 check("wrong wishes", [(await q.raw("Page.printToPDF", { pageRanges: "3-1" })).error?.message, (await q.raw("Page.printToPDF", { marginLeft: 9 })).error?.message, (await q.raw("IO.read", { handle: stream })).error?.message], ["Page range syntax error", "invalid print parameters: content area is empty", "Invalid stream handle"]);
+
+for (const rasterDpi of [96, 144, 192]) {
+  const compact = read(Buffer.from((await q.send("Page.printToPDF", {...paper, rasterDpi})).data, "base64"));
+  check("same paper and selectable text at " + rasterDpi + " dpi", compact.sheets.map(s => [s.columns, s.box, s.words, s.links]),
+    first.sheets.map(s => [rasterDpi * 4, s.box, s.words, s.links]));
+}
+check("reject unsupported resolution", (await q.raw("Page.printToPDF", {rasterDpi: 95})).error?.message, "rasterDpi must be 96, 144 or 192");
 
 c.raw("Browser.close"); await b.ended; server.close(); process.exit(bad ? 1 : 0);

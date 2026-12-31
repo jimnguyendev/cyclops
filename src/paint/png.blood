@@ -32,12 +32,58 @@ fn put_chunk(mut out: Vec<u8>, table: Vec<u32>, name: str, body: Vec<u8>) {
     put_full(mut out, sum)
 }
 
-/// A canvas as a PNG file. Three bytes for a pixel, or four if some of it is clear.
+// Opaque images need no alpha conversion. Count changed channels directly
+// on packed pixels and write only the differences to the zeroed output.
+fn changed(a: u32, b: u32) -> u64 {
+    let bits = a ^ b
+    let n: u64 = 0
+    if bits & 0xff0000 != 0 { n += 1 }
+    if bits & 0xff00 != 0 { n += 1 }
+    if bits & 0xff != 0 { n += 1 }
+    n
+}
+
+fn opaque_rows(c: Canvas) -> Vec<u8> {
+    let stride = 1 + c.width * 3
+    let raw: Vec<u8> = std.Vec.filled(stride * c.height, 0)
+    for y in 0..c.height {
+        let start = y * c.width
+        let (up, side): (u64, u64) = (0, 0)
+        let left: u32 = 0
+        for i in start..start + c.width {
+            let p = c.pixels[i]
+            let above = if y > 0 { c.pixels[i - c.width] } else { 0u32 }
+            if p != above { up += changed(p, above) }
+            if p != left { side += changed(p, left) }
+            left = p
+        }
+        let is_up = up <= side
+        let at = y * stride
+        raw[at] = if is_up { 2 } else { 1 }
+        if up == 0 || side == 0 { continue }
+        at += 1
+        left = 0
+        for i in start..start + c.width {
+            let p = c.pixels[i]
+            let base = if !is_up { left } else if y > 0 { c.pixels[i - c.width] } else { 0u32 }
+            if p != base {
+                raw[at] = minus((p >> 16 & 255).to_u8(), (base >> 16 & 255).to_u8())
+                raw[at + 1] = minus((p >> 8 & 255).to_u8(), (base >> 8 & 255).to_u8())
+                raw[at + 2] = minus((p & 255).to_u8(), (base & 255).to_u8())
+            }
+            left = p
+            at += 3
+        }
+    }
+    raw
+}
+
 /// The pixels packed as PNG and PDF have them, and whether some are clear.
 fn packed_rows(c: Canvas) -> (Vec<u8>, bool) {
     let is_clear = false
-    for p in c.pixels { if p < 0xff000000 { is_clear = true } }
-    let depth: u64 = if is_clear { 4 } else { 3 }
+    for p in c.pixels { if p < 0xff000000 { is_clear = true; break } }
+    if !is_clear { return (std.compress.deflate.deflate_zlib_level(opaque_rows(c), 4), false) }
+    let depth: u64 = 4
     let raw: Vec<u8> = Vec.with_capacity((c.width * depth + 1) * c.height)
     let now: Vec<u8> = std.Vec.filled(c.width * depth, 0)
     let above: Vec<u8> = std.Vec.filled(c.width * depth, 0)
@@ -48,7 +94,7 @@ fn packed_rows(c: Canvas) -> (Vec<u8>, bool) {
             now[at] = r
             now[at + 1] = g
             now[at + 2] = b
-            if is_clear { now[at + 3] = a }
+            now[at + 3] = a
             at += depth
         }
         // Lines like the one above become zeros, others are written as steps from pixel to pixel.
@@ -60,7 +106,7 @@ fn packed_rows(c: Canvas) -> (Vec<u8>, bool) {
         let is_up = up <= side
         raw.push(if is_up { 2 } else { 1 })
         for i in 0..now.len() { raw.push(minus(now[i], if is_up { above[i] } else if i >= depth { now[i - depth] } else { 0 })) }
-        let old = std.mem.replace(mut above, now.clone())
+        let old = std.mem.replace(mut above, move now)
         now = move old
     }
     (std.compress.deflate.deflate_zlib_level(raw, 4), is_clear)

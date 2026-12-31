@@ -163,7 +163,7 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
         // bytes; answers a surface and the natural size
         .ReadPicture => {
             let (data, is_foreign) = vm.any_bytes(a) ?? return .Undefined
-            let read = cyclops.layout.read_photo(data)
+            let read = cyclops.layout.read_photo(data, mut vm.fonts)
             let .Some(photo) = move read else { return .Undefined }
             let (width, height) = photo.size
             let cyclops.layout.Photo { picture, .. } = move photo

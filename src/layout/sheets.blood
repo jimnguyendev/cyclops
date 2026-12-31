@@ -2,7 +2,7 @@
 namespace cyclops.layout
 
 /// Text that was painted, and where on the canvas its line stands.
-pub struct Said { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64 }
+pub struct Said { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64, pub axes: cyclops.paint.Matrix = cyclops.paint.STILL }
 
 /// No more sheets than this come out of one page.
 const MOST_SHEETS: u64 = 2000
@@ -157,7 +157,7 @@ fn Layout.say(mut l: Layout, s: Scene, letters: Vec<u32>, x: f64, base: f64, wid
     if !l.is_heard || !s.m.is_upright() || letters.is_empty() { return }
     let (left, y) = s.m.at(x, base)
     let area = s.canvas.area()
-    if y < 0.0 || y > area.height || left > area.width { return }
+    if y < area.y || y > area.y + area.height || left > area.x + area.width || left + width * s.m.a < area.x { return }
     l.said.push(Said { letters: letters.clone(), x: left, y, width: width * s.m.a, size: size * s.m.d })
 }
 

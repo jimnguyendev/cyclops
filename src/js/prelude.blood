@@ -8425,6 +8425,8 @@ const marginalia = (want, sheets, papers, below) => {
 
 /** `want` is what `Page.printToPDF` takes: lengths in inches. Answers what is wrong with it. */
 host.printPage = (want, ticket) => {
+  const rasterDpi = want.rasterDpi ?? 192;
+  if (![96, 144, 192].includes(rasterDpi)) return "rasterDpi must be 96, 144 or 192";
   const inches = (v, usual) => (typeof v === "number" ? v : usual) * 96, ranges = rangesOf(want.pageRanges ?? "");
   const { width: oldWidth, height: oldHeight, print } = host.view; let scale = want.scale ?? 1;
   const turnBack = () => host.setView({ width: oldWidth, height: oldHeight, print });
@@ -8474,7 +8476,7 @@ host.printPage = (want, ticket) => {
         fix(false);
         if (corner !== undefined) parts.push({ sheet: i, x: corner[0], y: corner[1] + i * height, width, height, toX: 0, toY: 0, scale: 1, isOver: true });
       });
-      ask("print", { width, height, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); turnBack(); host.fire(window, "afterprint", {}); });
+      ask("print", { width, height, rasterDpi, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); turnBack(); host.fire(window, "afterprint", {}); });
     };
     // Pictures in the margins are brought like those of the page.
     if (holder === undefined) send(); else bring(send);

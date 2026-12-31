@@ -6,6 +6,7 @@
 // Run it before a change is written, with OLD twice, to see how much the numbers move by themselves,
 // and before a change is committed. The builds take turns, so both see the same machine. The scenes
 // are made up here, except for `page`, which needs the network. Exits with 1 if something got worse.
+import { learningReport } from "./tasks/learning.mjs";
 import { planFields, semanticJob, planTogether, planPage } from "../packaging/planner.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -74,6 +75,21 @@ const compute = {
 };
 
 const scenes = {
+  async dashboard(b, note) {
+    const c = await connect(b.url), p = await c.page();
+    const data = JSON.parse(readFileSync(new URL("../docs/demo/learning.json", import.meta.url)));
+    const { html } = learningReport(data);
+    const main = html.match(/<main>[\s\S]*?<\/main>/)[0];
+    const report = html.replace(main, () => '<style>main+main{break-before:page}</style>' + main.repeat(3));
+    await p.send("Page.setDocumentContent", { frameId:(await p.send("Page.getFrameTree")).frameTree.frame.id, html:report });
+    const from = performance.now();
+    const { data: file } = await p.send("Page.printToPDF", { printBackground:true, preferCSSPageSize:true });
+    note("dashboard: PDF ms", performance.now() - from);
+    const pdf = Buffer.from(file, "base64");
+    if (!pdf.includes("/Count 3 ")) throw Error("expected three pages");
+    note("dashboard: PDF bytes", pdf.length);
+    c.close();
+  },
   async passages(b, note) {
     const c = await connect(b.url), p = await c.page(site);
     await until(() => p.run("document.title === 'x'"), "the page");

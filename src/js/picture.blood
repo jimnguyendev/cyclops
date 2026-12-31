@@ -26,10 +26,8 @@ pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout
 pub struct Part { pub sheet: u64, pub from: cyclops.layout.Rect, pub x: f64, pub y: f64, pub scale: f64, pub is_over: bool, pub node: Option<u64> }
 
 /// How a page goes on paper: the size of a sheet in CSS pixels, and what is on every sheet.
-pub struct Paper { pub width: f64, pub height: f64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
+pub struct Paper { pub dpi: u64, pub width: f64, pub height: f64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
 
-/// How many pixels a CSS pixel gets on paper.
-const FINENESS: f64 = 2.0
 /// And how many a sheet has at most.
 const SHEET_PIXELS: f64 = 24000000.0
 /// CSS pixels to points.
@@ -60,7 +58,9 @@ fn Vm.print_sheet(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut 
     let is_single = end == first + 1
     // A single part is a picture of its own, several go onto one that is as large as the sheet.
     let (wide, high) = if is_single { (paper.parts[first].from.width * paper.parts[first].scale, paper.parts[first].from.height * paper.parts[first].scale) } else { (paper.width, paper.height) }
-    let fine = std.f64.min(FINENESS, std.f64.sqrt(SHEET_PIXELS / (wide * high)))
+    // Resolution affects paint only. CSS dimensions and pagination stay unchanged.
+    let resolution = if paper.dpi == 96 || paper.dpi == 144 { paper.dpi.to_f64() / 96.0 } else { 2.0 }
+    let fine = std.f64.min(resolution, std.f64.sqrt(SHEET_PIXELS / (wide * high)))
     let sheet = if is_single { cyclops.paint.Canvas.new(1, 1, cyclops.css.WHITE) } else { cyclops.paint.Canvas.new(std.f64.ceil(wide * fine).to_u64(), std.f64.ceil(high * fine).to_u64(), cyclops.css.WHITE) }
     for i in first..end {
         let part = paper.parts[i]
@@ -69,7 +69,7 @@ fn Vm.print_sheet(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut 
         // From pixels of the picture, and from the page, to points on the sheet.
         let (small, k) = (POINTS / fine, part.scale * POINTS)
         let (x, y) = (part.x * POINTS, part.y * POINTS)
-        for s in vm.layout.take_said() { words.push(cyclops.paint.Words { letters: s.letters.clone(), x: x + s.x * small, y: y + s.y * small, width: s.width * small, size: s.size * small }) }
+        for s in vm.layout.take_said() { words.push(cyclops.paint.Words { letters: s.letters.clone(), x: x + s.x * small, y: y + s.y * small, width: s.width * small, size: s.size * small, axes: s.axes }) }
         for link in paper.links {
             let r = link.1
             if part.is_over || part.node.is_some() || r.y + r.height * 0.5 < part.from.y || r.y + r.height * 0.5 >= part.from.y + part.from.height { continue }

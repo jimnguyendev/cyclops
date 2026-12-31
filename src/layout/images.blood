@@ -31,13 +31,33 @@ pub fn Layout.wanted_images(mut l: Layout, doc: cyclops.dom.Document) -> Vec<str
 
 /// Takes the bytes of a picture. Answers its size, or nothing if it cannot be read.
 pub fn Layout.add_photo(mut l: Layout, url: str, data: Vec<u8>) -> Option<(f64, f64)> {
-    let photo = read_photo(data)?
+    let source = read_image(data)?
+    let _ = l.drawings.remove(url)
+    let photo = match move source {
+        .Bitmap(p) => p,
+        .Svg(drawing) => {
+            // A chart has an intrinsic size now, but the renderer has the fonts
+            // it needs for painting. Ordinary icons do not need to wait.
+            if drawing.doc.first_by_tag("text").is_some() {
+                let size = drawing.size
+                let _ = l.photos.remove(url)
+                l.drawings.insert(url.clone(), move drawing)
+                return .Some(size)
+            }
+            let fonts = cyclops.paint.Fonts.new()
+            drawing.render(mut fonts)
+        },
+    }
     let size = photo.size
-    l.photos.insert(url.clone(), photo)
+    l.photos.insert(url.clone(), move photo)
     .Some(size)
 }
 
-pub fn Layout.photo_size(l: Layout, url: str) -> Option<(f64, f64)> { if l.photos.get_view(url) is .Some(p) { .Some(p.size) } else { .None } }
+pub fn Layout.photo_size(l: Layout, url: str) -> Option<(f64, f64)> {
+    if l.photos.get_view(url) is .Some(p) { return .Some(p.size) }
+    if l.drawings.get_view(url) is .Some(d) { return .Some(d.size) }
+    .None
+}
 
 /// Which picture an `img` shows.
 pub fn Layout.show_photo(mut l: Layout, node: u64, url: str) { l.shown_photos.insert(node, url.clone()) }
@@ -62,32 +82,71 @@ pub fn Layout.tidy_photos(mut l: Layout) {
     if sum > KEPT_PIXELS { l.photos = Map.new() }
 }
 
-pub fn read_photo(d: Vec<u8>) -> Option<Photo> {
-    if d.len() < 8 { return .None }
-    let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else if d.len() > 16 && d[0] == 'R' && d[8] == 'W' && d[9] == 'E' { cyclops.paint.read_webp(d)? } else { return read_drawing(d) }
-    let size = (picture.width.to_f64(), picture.height.to_f64())
-    .Some(Photo { picture, size })
+struct Drawing { doc: cyclops.dom.Document, root: u64, styles: Styles, size: (f64, f64) }
+enum ImageSource { Bitmap(Photo), Svg(Drawing) }
+
+/// Finish each deferred image once, with the fonts of the renderer. No file
+/// access is needed in the synchronous image decoder used by canvas.
+fn Layout.finish_drawings(mut l: Layout, mut fonts: cyclops.paint.Fonts) needs { std.sys.Fs } {
+    for url in l.drawings.keys() {
+        let drawing = l.drawings.remove(url) ?? continue
+        for node in drawing.doc.descendants(drawing.root) {
+            if !is_drawn_text(drawing.doc, node) { continue }
+            let size = drawing.styles.font_size(drawing.doc, node)
+            let type = drawing.styles.type_of(drawing.doc, node, size)
+            let face = drawing.styles.drawing_face(drawing.doc, node, type)
+            fonts.load(face)
+            for child in drawing.doc.children(node) {
+                if drawing.doc.nodes[child].kind != cyclops.dom.Kind.Text { continue }
+                for c: u32 in drawing.doc.nodes[child].text.chars() {
+                    if c > 0x24f && !is_mark(c) && !fonts.has(face, c) { fonts.load_last_resort(); break }
+                }
+            }
+        }
+        l.photos.insert(url.clone(), drawing.render(mut fonts))
+    }
 }
 
-/// An SVG file, painted finely enough to be shown at twice its size.
-fn read_drawing(d: Vec<u8>) -> Option<Photo> {
-    let text = std.text.from_utf8_lossy(d)
+pub fn read_photo(d: Vec<u8>, mut fonts: cyclops.paint.Fonts) -> Option<Photo> {
+    let source = read_image(d)?
+    .Some(match move source { .Bitmap(photo) => photo, .Svg(drawing) => drawing.render(mut fonts) })
+}
+
+fn read_image(d: Vec<u8>) -> Option<ImageSource> {
+    if d.len() < 8 { return .None }
+    let picture = if d[0] == 0x89 && d[1] == 'P' { cyclops.paint.read_png(d)? } else if d[0] == 0xff && d[1] == 0xd8 { cyclops.paint.read_jpeg(d)? } else if d[0] == 'G' && d[1] == 'I' { cyclops.paint.read_gif(d)? } else if d.len() > 16 && d[0] == 'R' && d[8] == 'W' && d[9] == 'E' { cyclops.paint.read_webp(d)? } else { return .Some(.Svg(read_drawing(std.text.from_utf8_lossy(d))?)) }
+    let size = (picture.width.to_f64(), picture.height.to_f64())
+    .Some(.Bitmap(Photo { picture, size }))
+}
+
+fn read_drawing(text: str) -> Option<Drawing> {
     if !text.contains("<svg") { return .None }
     let start = text.find("<svg") ?? return .None
     let doc = cyclops.html.parse("<!doctype html><body style=\"margin:0\">${text[start..text.len()]}")
     let root = doc.first_by_tag("svg")?
-    let l = Layout.new()
-    l.styles.read_alone(doc)
-    let (width, height) = l.styles.svg_size(doc, root, l.styles.font_size(doc, root))
+    let styles = Styles.new()
+    styles.read_alone(doc)
+    let (width, height) = styles.svg_size(doc, root, styles.font_size(doc, root))
     if width <= 0.0 || height <= 0.0 { return .None }
-    l.styles.view = (width, height)
+    styles.view = (width, height)
+    .Some(Drawing { doc, root, styles, size: (width, height) })
+}
+
+/// Paint an SVG file finely enough to be shown at twice its size.
+fn Drawing.render(move drawing: Drawing, mut fonts: cyclops.paint.Fonts) -> Photo {
+    let Drawing { doc, root, styles, size } = move drawing
+    let (width, height) = size
+    let l = Layout.new()
+    l.styles = styles
     let k = std.f64.min(std.f64.max(2.0, 256.0 / std.f64.max(width, height)), 2048.0 / std.f64.max(width, height))
     let s = Scene {
         canvas: cyclops.paint.Canvas.new(std.f64.max(1.0, std.f64.ceil(width * k)).to_u64(), std.f64.max(1.0, std.f64.ceil(height * k)).to_u64(), cyclops.css.CLEAR)
-        fonts: cyclops.paint.Fonts.new(), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
+        fonts: std.mem.replace(mut fonts, cyclops.paint.Fonts.new()), m: cyclops.paint.scaled(k, k), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
     l.paint_drawing(doc, mut s, root, Rect { x: 0.0, y: 0.0, width, height }, false)
-    .Some(Photo { picture: cyclops.paint.Picture { width: s.canvas.width, height: s.canvas.height, pixels: s.canvas.pixels.clone() }, size: (width, height), room: if l.styles.has_length(doc, root, "width") || l.styles.has_length(doc, root, "height") { "" } else if numbers_in(doc.attr(root, "viewBox") ?? "").len() == 4 { "contain" } else { "100% 100%" } })
+    let Scene { canvas, fonts: used, .. } = move s
+    fonts = used
+    Photo { picture: cyclops.paint.Picture { width: canvas.width, height: canvas.height, pixels: std.mem.take(mut canvas.pixels) }, size, room: if l.styles.has_length(doc, root, "width") || l.styles.has_length(doc, root, "height") { "" } else if numbers_in(doc.attr(root, "viewBox") ?? "").len() == 4 { "contain" } else { "100% 100%" } }
 }
 
 /// The layers of `background-image`. The shorthand leaves only spaces between them.

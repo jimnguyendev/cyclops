@@ -1,17 +1,68 @@
-# From install to a verified lookup
+# Dashboard exports and agent integrations
 
-On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.14.1` by default. The demo checks two shipments and prints the temporary folder containing parcel.png and parcel.pdf. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
+On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.14.1` by default. The development demo prints the directory containing the weekly dashboard and report. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
 
-## Using npx
-
-The public GitHub release works without an npm registry account. The first command downloads the small launcher and the binary for your platform. The second uses the tagged repository.
+## Using the local launcher
 
 ```sh
-npx -y https://github.com/jimnguyendev/cyclops/releases/download/v0.14.1/cyclops-agent.tgz demo
-npx -y github:jimnguyendev/cyclops#v0.14.1 demo
+packaging/agent.sh demo
 ```
 
-On one Apple M1 Max, the 0.13.0 launcher verified two orders and wrote the PNG and PDF in 6.17 seconds with a fresh binary cache and 1.31 seconds on reuse. Node and npm were installed beforehand. Network time will vary.
+The default launcher downloads the tagged engine. For the SVG fixes described in the [roadmap](roadmap.md), use `CYCLOPS_BIN=/absolute/path/to/your/build packaging/agent.sh demo`.
+
+## Export a learning dashboard
+
+These helpers are in the development checkout. Use Node 22+ and a Cyclops 0.14.1 binary or a current build. The tagged 0.14.1 SDK predates these helpers.
+
+```sh
+export CYCLOPS="$(command -v cyclops)"  # or the absolute path to a build
+node tools/export-learning.mjs docs/demo/learning.json
+```
+
+The command prints a new private directory containing `dashboard.png`, `report.pdf` and the standalone `report.html`. Pass an output parent as the second argument to keep the directory outside temporary storage. Keep real reports outside the checkout. The example uses one local page, one browser process and no model.
+
+Replace the [sample JSON](demo/learning.json) with weekly aggregates. Use a Monday in `YYYY-MM-DD` for `weekOf`, distinct enrolled and weekly active counts, seven daily active counts from Monday to Sunday, completed and assigned task counts, and four skill names with integer scores from 0 to 100. The single-page template accepts a nonempty class. With no assigned work the completion rate is shown as a dash. Use a separate export for each class.
+
+For an existing dashboard, open a dedicated report view in the authorized Cyclops tab. Supply the tab's CDP sender and exact visible lines from the application's requested report. Have the app show a unique revision line only after data, charts and fonts are ready. Freeze that revision through export.
+
+```js
+import { exportDashboard } from './packaging/session.mjs'
+
+const {png, pdf} = await exportDashboard((method, params) => session.send(method, params), {
+  url: 'https://school.example/reports/week/52',
+  expected: ['Lớp B1.02', '21/12/2026 – 27/12/2026', 'Bản báo cáo 4821'],
+})
+```
+
+The results are Node buffers. Use `formats: ['pdf']` or `['png']` for a single output. PNG covers the full page. PDF honors print CSS and `@page`. The helper polls for matching lines for up to 5 seconds by default, excluding transport delays. It rejects a changed URL, an interrupted or clipped semantic view (20,000 bytes) and text changes detected after either capture. No files are returned on failure. An unchanged text snapshot cannot detect canvas-only changes, check the contents of the printed file or establish tenant identity. Verify the output against the source data and enforce authorization in the application. Keep separate sessions and private output directories for each identity.
+
+For the sample, check that the PNG is 1240 × 876 and that the PDF has one page. With Poppler, run `pdftotext -layout report.pdf -` in the output directory. Look for the correct week, class, 136 of 160 assignments, 85% completion and the four skill scores. Inspect the bars in both formats.
+
+### Smaller PDFs and repeated exports
+
+The current development binary accepts `rasterDpi` in `Page.printToPDF`, `--pdf-options` and the dashboard helpers. Use 192 for the original resolution, 144 for a smaller file or 96 for a low-resolution preview. The CLI and SDK default to 192. The learning demo defaults to 144 and reads `CYCLOPS_PDF_DPI`. Resolution affects raster detail, including the visible edges of letters. The paper size, CSS layout and selectable text use the original coordinate system. Older builds may ignore this field.
+
+For a batch within one trusted application, mount the charts once. Fetch independent datasets alongside the JS bundle where possible. The host implements `window.renderReport(id)`, clears its previous ready signal, updates all charts and tables, waits for fonts and paint, verifies the revision on every page, sets `window.ready` and resolves with that same revision string. Use a new revision for each job. The [benchmark host](../tools/tasks/dashboard.mjs) demonstrates this contract.
+
+```js
+import { openDashboardWorker } from './packaging/session.mjs'
+
+// openReportTab returns {send, close} after mounting the app at this exact URL.
+// send is a CDP function bound to the new tab. close releases that tab.
+const worker = await openDashboardWorker(openReportTab, {
+  url: 'https://school.example/reports', rasterDpi: 144, maxReports: 96,
+})
+try {
+  for (const {id, version} of jobs) {
+    const {pdf} = await worker.print({id, version})
+    await verifyAndSave(pdf, id, version)
+  }
+} finally {
+  await worker.close()
+}
+```
+
+Run one job per worker at a time. Each worker owns one tab, closes it before opening its replacement and stops on an ambiguous result. A failed job is never replayed automatically. The worker checks the URL and revision before and after printing. Validate the exported pages separately. Use separate browser contexts across identities and close them on sign-out. A revision is a freshness check, never an authorization check.
 
 ## MCP
 
@@ -109,9 +160,9 @@ const proposals = await planTogether(jobs, ask) // ask(prompt) returns a JSON st
 const first = proposals[0]
 if (!first || !await approve(jobs[0], first)) throw Error('Needs review')
 await entries[0].send('Cyclops.act', first)
-const verified = await checkShipment(entries[0], 'AB-420')
-const lookup = rememberVerified(jobs[0], first, { verified, value: 'AB-420' })
-const nextProposal = lookup(nextJob, 'AB-421')
+const verified = await checkReport(entries[0], 'Class-01')
+const lookup = rememberVerified(jobs[0], first, { verified, value: 'Class-01' })
+const nextProposal = lookup(nextJob, 'Class-02')
 ```
 
 Supply your own approval policy and independent result check. For a complete example using synthetic pages and a recorded response, run `CYCLOPS=./cyclops node tools/check-planner.mjs "$work"` after [preparing the fixtures](tasks.md#reproduce).
@@ -182,8 +233,8 @@ import { bindForm, bindCounter } from './packaging/session.mjs'
 // Use a CDP session attached to the tab. Supply the trusted starting URL.
 const send = (method, params) => session.send(method, params)
 const proposal = await bindForm(send, {
-  url: 'https://shop.example/orders', field: 'Order number',
-  value: 'AB-521', button: 'Search', follow: 'Track parcel',
+  url: 'https://school.example/reports', field: 'Class',
+  value: 'Class-01', button: 'Search', follow: 'Open report',
 })
 if (proposal && await approve(proposal)) {
   await send('Cyclops.act', proposal)

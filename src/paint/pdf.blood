@@ -15,7 +15,7 @@ pub struct Pdf {
 }
 
 /// Text on a sheet. Everything here is in points, from the top left corner.
-pub struct Words { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64 }
+pub struct Words { pub letters: Vec<u32>, pub x: f64, pub y: f64, pub width: f64, pub size: f64, pub axes: Matrix = STILL }
 
 pub struct Link { pub url: str, pub place: Rect }
 
@@ -84,10 +84,40 @@ fn Pdf.put_packed(mut p: Pdf, about: str, move bytes: Vec<u8>) {
     p.put("\nendstream\nendobj\n")
 }
 
+// Paper is opaque. Keep repeated glyphs in their original RGB form so
+// DEFLATE can match them across lines independent of surrounding pixels.
+fn packed_paper(c: Canvas) -> Vec<u8> {
+    // Preserve the adaptive PNG predictors for photos and smooth gradients.
+    // Sample adjacent pixels before allocating the RGB buffer.
+    let changes: u64 = 0
+    let i: u64 = 1
+    while i < c.pixels.len() {
+        if c.pixels[i] != c.pixels[i - 1] { changes += 1 }
+        i += 67
+    }
+    if changes * 67 * 5 > c.pixels.len() { return packed_rows(c).0 }
+    let stride = c.width * 3 + 1
+    let raw: Vec<u8> = std.Vec.filled(stride * c.height, 0)
+    for y in 0..c.height {
+        let at = y * stride + 1
+        for i in y * c.width..(y + 1) * c.width {
+            let p = c.pixels[i]
+            raw[at] = (p >> 16 & 255).to_u8()
+            raw[at + 1] = (p >> 8 & 255).to_u8()
+            raw[at + 2] = (p & 255).to_u8()
+            at += 3
+        }
+    }
+    let packed = std.compress.deflate.deflate_zlib_level(raw, 4)
+    // Only the original predictor may decide whether to switch to lossy JPEG.
+    if packed.len() > 500_000 { return packed_rows(c).0 }
+    packed
+}
+
 /// Adds a sheet of `size` with `picture` in `place`.
 pub fn Pdf.add(mut p: Pdf, size: (f64, f64), picture: Canvas, place: Rect, words: Vec<Words>, links: Vec<Link>) {
     let image = p.fresh()
-    let (packed, _) = packed_rows(picture)
+    let packed = packed_paper(picture)
     let about = "/Type /XObject /Subtype /Image /Width ${picture.width} /Height ${picture.height} /ColorSpace /DeviceRGB /BitsPerComponent 8"
     // Photographs take less room as a JPEG.
     let photo: Vec<u8> = if packed.len() > 500_000 { write_jpeg(picture, 88) } else { [] }
@@ -102,7 +132,11 @@ pub fn Pdf.add(mut p: Pdf, size: (f64, f64), picture: Canvas, place: Rect, words
         if w.size <= 0.0 || w.width <= 0.0 || codes.is_empty() { continue }
         // Every letter is half as wide as high, and stretched until the line fits.
         let stretch = w.width / (codes.len().to_f64() * 0.5 * w.size) * 100.0
-        marks.push("/F ${points(w.size)} Tf ${points(stretch)} Tz 1 0 0 1 ${points(w.x)} ${points(size.1 - w.y)} Tm <${in_hex(codes)}> Tj\n")
+        // Canvas coordinates run downwards, PDF coordinates upwards. Reflect both
+        // axes of the text matrix around the baseline when converting between them.
+        let m = w.axes
+        let axes = if m.is_upright() { "1 0 0 1" } else { "${points(m.a)} ${points(0.0 - m.b)} ${points(0.0 - m.c)} ${points(m.d)}" }
+        marks.push("/F ${points(w.size)} Tf ${points(stretch)} Tz ${axes} ${points(w.x)} ${points(size.1 - w.y)} Tm <${in_hex(codes)}> Tj\n")
     }
     marks.push("ET")
     let content = p.fresh()
