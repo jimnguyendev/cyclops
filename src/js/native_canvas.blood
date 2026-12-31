@@ -33,11 +33,24 @@ fn Vm.canvas_native(mut vm: Vm, f: CanvasFn, args: Args) -> Value needs { Engine
     match f {
         .Vp8 => {
             let bytes = vm.need_bytes(a)?
-            let pic = cyclops.paint.vp8_keyframe(bytes) ?? return .Undefined
-            let (w,h) = (pic.width,pic.height)
-            vm.make_room(w*h*4)?
-            let surface = vm.new_surface(pic.to_canvas())
-            vm.array([surface,.Number(w.to_f64()),.Number(h.to_f64())])
+            let id = vm.to_integer(b)?
+            if !(id >= 0.0 && id <= 4.0) { return .Undefined }
+            let meta = Engine.video(vm.page,id.to_u64(),bytes[..])
+            if meta == 0 { return .Undefined }
+            let (slot,w,h) = (meta>>32,meta&65535,(meta>>16)&65535)
+            if w == 0 { return vm.array([.Number(slot.to_f64())]) }
+            if vm.pixel_bytes + w*h*4 > MOST_PIXELS {
+                Engine.tidy(vm.page, [])
+                vm.bury()
+                if vm.pixel_bytes + w*h*4 > MOST_PIXELS {
+                    let _ = Engine.video(vm.page,slot,bytes[0..0])
+                    return .Undefined
+                }
+            }
+            let canvas = cyclops.paint.Canvas.new(w,h,cyclops.css.CLEAR)
+            if !Engine.video_pixels(vm.page,slot,mut canvas.pixels[..]) { return .Undefined }
+            let surface = vm.new_surface(move canvas)
+            vm.array([.Number(slot.to_f64()),surface,.Number(w.to_f64()),.Number(h.to_f64())])
         },
         .Gl => vm.gl_call(args)?,
         // width, height

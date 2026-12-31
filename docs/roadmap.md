@@ -68,10 +68,10 @@ Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and
 
 | Area | Native Cyclops | Remaining work |
 | --- | --- | --- |
-| IndexedDB | Ordinary transactions queue across tabs by context, origin and database. A reader waits for committed changes to arrive. | Concurrent schema changes and deletes, parallel read-only transactions |
-| Same-origin frames | An external or module script selects the shared document path before the first script runs. | Dynamic access in other frames can still cause re-execution. |
+| IndexedDB | Tabs share a queue for open and delete requests. Version changes wait for live connections, readers can run together and writers keep their place in the queue. | Crash recovery under concurrent schema migrations and broader WPT coverage |
+| Same-origin frames | Same-origin HTTP documents join the parent before any script runs, including computed parent access. | Navigation from a foreign origin back to the parent and redirects across origins |
 | Foreign CSS | Opaque stylesheet responses stay sealed. Layout applies ordinary rules, basic media types and layer contents. | Full shorthand expansion, URL resolution, layer priority, complex media queries, font faces and other at-rules for sealed sheets |
-| Motion | Generated content has animation events. Computed styles sample numeric and pixel transitions. | Intermediate paint and layout, colors, transforms, multiple timing functions |
+| Motion | Generated content has animation events. CSS transitions sample numbers, lengths, colors and 2D transforms during layout, with per-property timing and steps. | General keyframe animation, mixed units, 3D transforms and exact CSS interpolation rules |
 | Profiling | CDP dispatch spans via Tracing ReportEvents, V8 heap snapshots capped at 64 MiB of serialized JSON | Streaming traces, asynchronous spans, allocation tracking |
 | Automation | [Local WebDriver Classic subset](integrations.md#local-webdriver) through the Node SDK, separate process per session | Full conformance and native process isolation by site |
 | Large sites | Compare visible text with Chrome using [the site suite](benchmarks.md). | Pages with incomplete content and visual differences remain open. |
@@ -84,10 +84,10 @@ The [report SDK](integrations.md#selectable-text-and-complex-dashboards) launche
 | --- | --- | --- |
 | PDF | [Native vector reports](trials/dashboard-native.md) with glyph outlines, solid fills, bitmap regions and searchable Unicode text. | Embedded fonts, vector support for composites and filters. |
 | Images | AVIF decoder in Blood with orientation, alpha and primary image selection. | AVIF inter-frame playback, progressive layers and gain maps. |
-| WebGL | CPU rendering in Blood with a GLSL compiler, texture uploads, framebuffer readback, buffer slices, samplers, fences, queries and transform feedback bindings. Adapted from [Blood Browser](https://github.com/context-dot-dev/blood-browser/tree/9c506754218e68f97ae8f6f254641bc4c00d6dac/pkg/webgl) under [MIT](../LICENSES-BLOOD-BROWSER). | Complete WebGL API coverage, broader shader compatibility and conformance testing. |
-| Audio and video | Offline WAV and FLAC to PCM, resampling, mixing, canvas streams and VP8 keyframes through VideoDecoder. | Device playback, VP8 inter frames, video containers, network streams and full Web Audio graphs. |
-| JavaScript | ISO PlainDate, PlainTime, Instant, ZonedDateTime and Now subsets. Named zones use Blood Browser’s 1970–2040 data. JSPI runs on bundled V8. | Full Temporal coverage, other calendars, wider historical offsets and cross-platform JSPI testing. |
-| Transport and builds | HTTP/1.1 and HTTP/2 in Cyclops, [optional Blood HTTP/3 reader and Node TLS client certificates](integrations.md#restricted-report-transports) for SDK reports. Linux and macOS targets. | General in-engine HTTP/3 and mTLS, client certificates on QUIC and native Windows builds. |
+| WebGL | CPU rendering in Blood with a GLSL compiler, texture uploads, framebuffer readback, buffer slices, samplers, fences, queries, context loss and restoration, float texture extensions and transform feedback bindings. Adapted from [Blood Browser](https://github.com/context-dot-dev/blood-browser/tree/9c506754218e68f97ae8f6f254641bc4c00d6dac/pkg/webgl) under [MIT](../LICENSES-BLOOD-BROWSER). | Complete WebGL API coverage, broader shader compatibility and conformance testing. |
+| Audio and video | Offline WAV and FLAC to PCM, resampling, mixing, canvas streams and VP8 key and delta frames through VideoDecoder. | Device playback, video containers, network streams and full Web Audio graphs. |
+| JavaScript | Bundled V8 links temporal_capi 0.2.3. The test262 runner includes Temporal. JSPI runs on bundled V8. | Remaining Temporal test262 failures and cross-platform JSPI testing. |
+| Transport and builds | HTTP/1.1 and HTTP/2 by default. [Opt-in HTTP/3, mTLS or both](integrations.md#native-fetch) inside the fetch process for one HTTPS origin. | Automatic protocol negotiation, asynchronous multiplexing, general browser sessions and native Windows binaries. |
 
 ## Not planned
 

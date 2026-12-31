@@ -23,7 +23,7 @@ const QUICK = [
   ["signin", ["signin.mjs"], 5], ["writing", ["writing.mjs"], 2],
 ];
 const FULL = [
-  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 67, 40368], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 1, 1875],
+  ["test262", ["test262.mjs", join(DEV, "ref/test262")], 100, 44958], ["html spec", ["html_spec.mjs", join(DEV, "ref/wpt")], 1, 1875],
   ["wasm spec", ["wasm_spec.mjs", join(DEV, "ref/wasm-testsuite"), join(DEV, "wabt")], 4, 36379], ["sites", ["sites.mjs", join(DEV, "wabt")], 45, 20], ["editors", ["editors.mjs", join(DEV, "editors")], 20, 105],
 ];
 

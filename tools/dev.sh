@@ -11,6 +11,23 @@ export BLOOD_JOBS="${BLOOD_JOBS:-3}"
 node "$here/tools/embed_prelude.mjs"
 mkdir -p "$work" && cp "$here/package.blood" "$here/package.lock" "$work/" && rm -rf "$work/src" && cp -R "$here/src" "$work/src"
 sh "$here/tools/v8.sh" "$work/vendor/lib"
+# Link the Temporal ABI expected by rusty_v8. Cargo.lock pins the matching data crates.
+# A local rustup toolchain can be kept in the build cache without changing PATH.
+if ! command -v cargo >/dev/null && [ -x "$HOME/.cache/cyclops-v8/rust/cargo/bin/cargo" ]; then
+  export CARGO_HOME="$HOME/.cache/cyclops-v8/rust/cargo" RUSTUP_HOME="$HOME/.cache/cyclops-v8/rust/rustup" PATH="$HOME/.cache/cyclops-v8/rust/cargo/bin:$PATH"
+fi
+cargo build --locked --release --quiet --manifest-path "$here/native/temporal/Cargo.toml" --target-dir "$work/temporal"
+cp "$work/temporal/release/libcytemporal.a" "$work/vendor/lib/"
+# Prefer a static decoder so the binary can be copied without runtime libraries.
+if [ "$(uname -s)" = Darwin ]; then
+  vpx=${VPX_PREFIX:-$(brew --prefix libvpx)}
+  vpxtree="$vpx/lib"
+else
+  vpx=${VPX_PREFIX:-$(pkg-config --variable=prefix vpx)}
+  vpxtree=${VPX_LIB_DIR:-$(pkg-config --variable=libdir vpx)}
+fi
+cp -R "$vpx/include/vpx" "$work/src/v8/"
+cp -f "$vpxtree/libvpx.a" "$work/vendor/lib/libcyvpx.a"
 cd "$work"
 # Blood's TLS package comes from its repository, once for each machine.
 blood pkg fetch --offline </dev/null >log.txt 2>&1 || blood pkg fetch </dev/null >log.txt 2>&1 || { cat log.txt; exit 1; }

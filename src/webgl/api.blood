@@ -252,6 +252,13 @@ priv fn attrib_call(mut g: Context, name: str, a: Args) -> Reply {
         g.vaos.push(Vao {})
         return .New(VAO,g.vaos.len().to_u32()-1)
     }
+    if name == "deleteVertexArray" {
+        if a.id[0] > 0 && a.id[0] < g.vaos.len() {
+            if g.vao == a.id[0] { g.vao = 0 }
+            g.vaos[a.id[0]] = Vao {}
+        }
+        return .Void
+    }
     if name == "bindVertexArray" {
         if a.id[0] >= g.vaos.len() { return error(mut g,1282) }
         g.vao = a.id[0]

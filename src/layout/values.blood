@@ -72,6 +72,9 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
     let at = node
     let from_table = false
     while true {
+        if !s.motions.samples.is_empty() && !s.motions.reading_targets {
+            for entry in s.motions.samples { if entry.0 == at && entry.1 == name { return entry.2 } }
+        }
         let v = s.declared(doc, at, name)
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
         // What attributes say counts as said by the page, below its layers.

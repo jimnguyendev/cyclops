@@ -117,6 +117,20 @@ try {
 
 The pool supports up to eight distinct origins, one in-flight job per origin. Each defaults to vector output with 144 dpi raster regions. A stale revision retires that process. Other origins can continue. After the configured number of reports, the next request starts a fresh process. Frames and popups opened by an app can still share its process. This API provides separation between jobs, with no browser-wide isolation of cross-site frames.
 
+### Native fetch
+
+For a trusted, self-contained report, the standalone executable can use HTTP/3, client authentication or both. The following invocation sends the certificate over QUIC. Omit `--http3` to use the certificate over HTTP/1.1. Omit both client files for ordinary verified HTTP/3.
+
+```sh
+cyclops fetch https://reports.example.org/weekly --http3 \
+  --client-cert client-chain.pem --client-key client-key.pem \
+  --ca-file reports-ca.pem --timeout 15000 --pdf weekly.pdf
+```
+
+Use an unencrypted PEM private key and limit local access to its owner. The CLI reads the files before entering its sandbox. The optional CA bundle supplies the trust roots for this transport. Without a bundle, libcurl uses its default roots. Use a direct network route. The host must have an OpenSSL build of libcurl with the requested features. On Apple Silicon install Homebrew `curl`. On Linux the loader uses `libcurl.so.4`. HTTP/3 requires libcurl 7.88 or later with HTTP/3 enabled. The build tested on macOS used curl 8.24.0.
+
+The network loop checks the origin and applies `--block-private-networks` when requested. Each read pins an IPv4 peer, checks the TLS server name and certificate, and accepts only same-origin GETs with uncompressed 2xx responses of at most 16 MiB each. Resources load sequentially in this mode. No cookies, custom request headers, redirects, proxy or protocol fallback. Requests outside the selected origin fail. Check readiness before relying on report content, since a missing subresource need not stop a page from printing.
+
 ### Restricted report transports
 
 For trusted, self-contained HTTPS report applications, pass **one** of the following options to `printVectorReport` or `withVerifiedPage`. These paths are limited to same-origin GET requests, uncompressed 2xx responses up to 16 MiB each, and eight concurrent requests. The SDK intercepts requests on the report tab. It does not forward cookies, authorization headers, POSTs or redirects. Do not rely on this as a network sandbox for untrusted content or popups.
@@ -124,7 +138,7 @@ For trusted, self-contained HTTPS report applications, pass **one** of the follo
 - `http3: {bin: '/absolute/path/to/cyclops-h3', caFile: '/path/to/ca.pem'}` selects the optional [Blood HTTP/3 reader](../native/h3/README.md) over IPv4. Omit the CA file for default trust. The SDK gets the negotiated protocol from the reader. There is no Alt-Svc discovery or TCP retry.
 - `clientCertificates: [{origin: 'https://school.example', cert, key, ca}]` uses the Node SDK's built-in HTTPS client for TLS with client authentication over HTTP/1.1. Supply PEM buffers loaded by the trusted host. The CA is optional. Keep keys out of URLs, command lines and the page. The certificate applies only to the exact configured origin, including the port.
 
-The ordinary Cyclops network stack remains HTTP/1.1 and HTTP/2. The optional transports are separate from the CLI, the reusable site pool and normal browser networking.
+These SDK options remain separate from the in-process CLI flags. Normal browser sessions and the reusable site pool continue to use HTTP/1.1 and HTTP/2.
 
 ### Local WebDriver
 

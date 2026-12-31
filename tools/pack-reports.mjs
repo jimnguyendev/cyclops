@@ -7,7 +7,7 @@ const dest=resolve(process.argv[2])
 const root=fileURLToPath(new URL('../',import.meta.url))
 mkdirSync(dirname(dest),{recursive:true})
 mkdirSync(dest)
-for (const file of ['LICENSE','LICENSES-BLOOD-BROWSER','LICENSES-V8','docs/integrations.md','docs/roadmap.md','native/h3/README.md','tools/print-vector.mjs',
+for (const file of ['LICENSE','LICENSES-BLOOD-BROWSER','LICENSES-NATIVE','LICENSES-V8','docs/integrations.md','docs/roadmap.md','native/h3/README.md','tools/print-vector.mjs',
   'tools/compat.mjs','tools/native-media.mjs','tools/session.mjs','tools/tasks/dashboard.mjs','packaging/transport.mjs', 'packaging/browser.mjs','packaging/webdriver.mjs',
   'packaging/session.mjs','packaging/binding.mjs','packaging/dashboard.mjs','packaging/planner.mjs','packaging/go.mjs']) {
   const output=join(dest,file)

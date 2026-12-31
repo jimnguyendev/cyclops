@@ -281,6 +281,7 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
         .Focused => b.pass_focus(i),
         .Download { url, name } => b.emit(tab, .Page, "Page.downloadWillBegin", "{\"frameId\":${frame},\"guid\":\"\",\"url\":${q(url)},\"suggestedFilename\":${q(name)}}"),
         .Stored { origin, key, old, value } => b.share(i, origin, .Pair { key, old, value }),
+        .SchemaRequested { origin, name, version } => b.share(i, origin, .Schema { name, version }),
         .Written { origin, name, count, change } => b.share(i, origin, .Database { name, count, change }),
         .SocketCreated { id, url, headers } => {
             b.emit(tab, .Network, "Network.webSocketCreated", "{\"requestId\":${q(id)},\"url\":${q(url)}}")
@@ -305,7 +306,7 @@ pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) needs { cycl
     for k in 0..b.targets.len() {
         if b.targets[k].tab.id == tab || b.targets[k].tab.is_bare || b.targets[k].tab.context != news.context || b.targets[k].tab.origin() != news.origin { continue }
         // To tell somebody who does not listen would wake a worker for nothing, see `js/attic.blood`.
-        let is_heard = match news.what { .Broadcast { .. } => b.targets[k].tab.vm.has_hook("broadcast"), .Pair { .. } => !b.targets[k].tab.is_worker(), .Database { .. } => b.targets[k].tab.vm.has_hook("database") }
+        let is_heard = match news.what { .Broadcast { .. } => b.targets[k].tab.vm.has_hook("broadcast"), .Pair { .. } => !b.targets[k].tab.is_worker(), .Database { .. } | .Schema { .. } => b.targets[k].tab.vm.has_hook("database") }
         if !is_heard { continue }
         let args: Vec<cyclops.js.Value> = []
         match news.what {
@@ -317,6 +318,12 @@ pub fn Browser.pass_storage(mut b: Browser, tab: u64, news: Stored) needs { cycl
             .Pair { key, old, value } => {
                 for part in [key.clone(), old.clone(), value.clone()] { args.push(match part { .Some(t) => b.targets[k].tab.vm.str_(t), .None => .Null }) }
                 b.targets[k].tab.vm.run_hook("storage", args)
+            },
+            .Schema { name, version } => {
+                args.push(b.targets[k].tab.vm.str_(name))
+                args.push(.Number(version.to_f64()))
+                args.push(.Null)
+                b.targets[k].tab.vm.run_hook("database", args)
             },
             .Database { name, count, change } => {
                 args.push(b.targets[k].tab.vm.str_(name))

@@ -5,14 +5,14 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
+enum StyleFn { WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MotionValue, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
         ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addCondition", .AddCondition), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("wordsIn", .WordsIn), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
-        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
+        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("motionValue", .MotionValue), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor), ("sheetsOf", .Sheets), ("fixedOnes", .FixedOnes)
     ]
 }
@@ -252,6 +252,12 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
     }
     let node = vm.need_node(a)?
     match f {
+        .MotionValue => {
+            let name = vm.to_utf8(b)?
+            let value = vm.to_utf8(c)?
+            vm.layout.styles.motion_value(node,name,value)
+            .Undefined
+        },
         .SetShadow => {
             if b is .Null { vm.document.drop_shadow(node) } else {
                 let root = vm.need_node(b)?

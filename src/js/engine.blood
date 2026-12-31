@@ -11,6 +11,8 @@ namespace cyclops.js
 
 pub shareable extern service Engine {
     fn start(flags: std.ffi.CStr) = "cyv8_start"
+    fn video(page: u64, slot: u64, data: [u8]) -> u64 = "cyv8_video"
+    fn video_pixels(page: u64, slot: u64, mut pixels: [u32]) -> bool = "cyv8_video_pixels"
     fn time() -> u64 = "cyv8_time"
 
     fn open(most_memory: u64, is_model: bool) -> u64 = "cyv8_open"
@@ -31,6 +33,8 @@ pub shareable extern service Engine {
     fn try_it(what: u8, path: [u8]) -> bool = "cyv8_try"
     fn interfaces(mut out: [u8]) -> u64 = "cy_interfaces"
     // Whom to trust, asked by a helper: see `src/net/trust.c`
+    fn report_read(ip: u32, path: [u8], timeout: u64) -> u64 = "cy_report_read"
+    fn report_take(mut headers: [u8], mut body: [u8]) -> bool = "cy_report_take"
     fn trust_ask() = "cy_trust_ask"
     fn trust_asked() = "cy_trust_asked"
     fn trust_heard(mut out: [u8]) -> u64 = "cy_trust_heard"
@@ -138,7 +142,7 @@ pub fn prepare_page() needs { Engine } { Engine.prepare(PAGE_MEMORY) }
 /// Has to be called once, before the first page. Unrolling loops goes together with leaving out the
 /// place where a loop finds out that it should stop, and V8 also does that where the loop has no end.
 pub fn start_engine() needs { Engine } {
-    Engine.start(c"--no-harmony-temporal --no-turboshaft-loop-unrolling")
+    Engine.start(c"--harmony-temporal --no-turboshaft-loop-unrolling")
     // Always in this order: a copy of a page knows them by their numbers.
     for (_, text) in PRELUDE { Engine.share(text) }
     for (_, text) in EXTRACT_TOOLS { Engine.share(text) }

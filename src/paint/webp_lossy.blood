@@ -339,14 +339,6 @@ priv fn Sheet.smooth_block(mut s: Sheet, x: u64, y: u64, size: u64, seam: Seam, 
 
 priv fn bounded(n: i32, most: i32) -> u64 { if n < 0 { 0 } else if n > most { most.to_u64() } else { n.to_u64() } }
 
-/// Independent VP8 frames have the same payload as lossy WebP.
-pub fn vp8_keyframe(d: Vec<u8>) -> Option<Picture> {
-    if d.len() < 10 || d.len() > 16777216 || d[0] & 17 != 16 { return .None }
-    let (w,h) = (low_half(d,6) & 0x3fff,low_half(d,8) & 0x3fff)
-    if w*h > 8388608 { return .None }
-    read_lossy(d,0,d.len())
-}
-
 fn read_lossy(d: Vec<u8>, from: u64, to: u64) -> Option<Picture> {
     if to < from + 10 { return .None }
     let about = three(d, from)

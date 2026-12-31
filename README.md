@@ -175,7 +175,8 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 | `--with-key` | Only who knows the address of the port can connect |
 | `--files ./uploads` | Files for pages come only from `./uploads` |
 | `--proxy http://name:password@host:3128` | Reaches the web through a proxy, `socks5://` works too. `--no-proxy .company.com,10.0.0.5` names what is reached without |
-| `--ca-file company.pem` | Also trusts the certificates in this file |
+| `--ca-file company.pem` | Supplies the trust bundle for explicit report transports. Adds trust in normal sessions. |
+| `--http3`, `--client-cert FILE --client-key FILE` | [Native HTTPS report reads](docs/integrations.md#native-fetch) with QUIC or mutual TLS, or both |
 
 ## Benchmarks
 
@@ -240,7 +241,7 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 
 ## What works
 
-- **JavaScript and WebAssembly:** [V8](https://v8.dev/) 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (40,368 of 40,660; 7,335 were skipped, and `tools/test262.mjs` says why).
+- **JavaScript and WebAssembly:** [V8](https://v8.dev/) 15.8. 99.3% of the [test262](https://github.com/tc39/test262) tests that were run pass (44,958 of 45,296, including Temporal. The runner skipped 2,699 tests and `tools/test262.mjs` says why).
 - **Pages:** DOM, events, forms, shadow DOM (also the kind written in HTML), custom elements, workers, `fetch`, streams, WebSocket, cookies, storage, IndexedDB, `caches`, and iframes with a world of their own.
 - **Forms and editors:** signing in, choosing and sending pictures and videos, and writing in Draft.js, Lexical, ProseMirror, Slate and Quill, with undo, bold, lists, pasting and mentions, as in Chrome.
 - **HTML:** 1,875 of 1,973 trees of the [tests that browsers share](https://github.com/web-platform-tests/wpt) come out right.
@@ -252,12 +253,12 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 
 ## What does not work
 
-- Automatic HTTP/3 negotiation in the browser and servers that only know ciphers from before AES-GCM. The report SDK supports [explicit HTTP/3 and client certificates](docs/integrations.md#restricted-report-transports) on separate read-only paths.
-- Full WebGL conformance, hardware acceleration, audio device output and compressed video playback. The development build supports software shaders, WebGL 2 queries and buffer reads, WAV and FLAC decoding, offline PCM mixing, canvas streams and VP8 keyframes.
-- Animations do not move. An element is shown as it is when its animation is over. `animationend` and `transitionend` come at their time.
+- Automatic HTTP/3 negotiation. [Native fetch](docs/integrations.md#native-fetch) supports explicit HTTP/3 and client certificates for same-origin report reads. The [SDK](docs/integrations.md#restricted-report-transports) has separate transport options.
+- Full WebGL conformance, hardware acceleration, audio device output and video container playback. The engine supports software shaders, context restoration, WebGL 2 queries, WAV and FLAC decoding, offline PCM mixing, canvas streams and VP8 key and delta frames.
+- Full keyframe animation. CSS transitions can update layout, color, opacity and 2D transforms. Complex transforms and mixed units still have gaps.
 - A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
 - AVIF animation beyond the initial independent frame. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. The development build can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
-- Full `Temporal`. The development build handles ISO date and time subsets, nanosecond instants and selected zoned date operations for 1970–2040 and enables WebAssembly promise integration (JSPI) in the bundled V8.
+- Some Temporal edge cases. V8 now uses its native calendar and zone provider. Test262 runs the Temporal suite, including non-ISO calendars.
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops names itself in its `User-Agent` and does not hide that it is automated, and will not.
@@ -287,4 +288,4 @@ The [roadmap](docs/roadmap.md) tracks the goal of lowering the cost per verified
 
 ## License
 
-[MIT](LICENSE). The programs also contain V8 and its libraries, whose licenses are in [LICENSES-V8](LICENSES-V8). Not affiliated with Marvel or Disney.
+[MIT](LICENSE). The programs also contain V8 and its libraries, whose licenses are in [LICENSES-V8](LICENSES-V8). See [LICENSES-NATIVE](LICENSES-NATIVE) for libvpx and Rust Temporal dependencies and [LICENSES-BLOOD-BROWSER](LICENSES-BLOOD-BROWSER) for adapted Blood Browser code. Not affiliated with Marvel or Disney.

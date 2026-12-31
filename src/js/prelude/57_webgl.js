@@ -2,7 +2,8 @@
 (function (host, window) {
 "use strict";
 const types = ["WebGLObject","WebGLBuffer","WebGLShader","WebGLProgram","WebGLUniformLocation","WebGLVertexArrayObject","WebGLTexture","WebGLFramebuffer","WebGLRenderbuffer"];
-// Object tags 9 to 12 are reserved by the renderer.
+types[11]="WebGLActiveInfo";
+types[12]="WebGLShaderPrecisionFormat";
 types[13]="WebGLQuery";
 types[14]="WebGLSampler";
 types[15]="WebGLSync";
@@ -11,7 +12,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
   const ctx = host.field(), handles = host.field(), classes = {};
   for (const name of types.filter(Boolean)) {
     const C = { [name]:class { constructor() { throw new TypeError("Illegal constructor"); } } }[name];
-    if (name !== "WebGLObject") Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
+    if (!["WebGLObject","WebGLUniformLocation","WebGLActiveInfo","WebGLShaderPrecisionFormat"].includes(name)) Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
     classes[name] = C;
     host.platform(C);
   }
@@ -596,7 +597,31 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     ["MAX_CLIENT_WAIT_TIMEOUT_WEBGL", 37447]
   ];
   const methods = ["getContextAttributes", "isContextLost", "getSupportedExtensions", "getExtension", "drawingBufferStorage", "activeTexture", "attachShader", "bindAttribLocation", "bindBuffer", "bindFramebuffer", "bindRenderbuffer", "bindTexture", "blendColor", "blendEquation", "blendEquationSeparate", "blendFunc", "blendFuncSeparate", "checkFramebufferStatus", "clear", "clearColor", "clearDepth", "clearStencil", "colorMask", "compileShader", "copyTexImage2D", "copyTexSubImage2D", "createBuffer", "createFramebuffer", "createProgram", "createRenderbuffer", "createShader", "createTexture", "cullFace", "deleteBuffer", "deleteFramebuffer", "deleteProgram", "deleteRenderbuffer", "deleteShader", "deleteTexture", "depthFunc", "depthMask", "depthRange", "detachShader", "disable", "disableVertexAttribArray", "drawArrays", "drawElements", "enable", "enableVertexAttribArray", "finish", "flush", "framebufferRenderbuffer", "framebufferTexture2D", "frontFace", "generateMipmap", "getActiveAttrib", "getActiveUniform", "getAttachedShaders", "getAttribLocation", "getBufferParameter", "getParameter", "getError", "getFramebufferAttachmentParameter", "getProgramParameter", "getProgramInfoLog", "getRenderbufferParameter", "getShaderParameter", "getShaderPrecisionFormat", "getShaderInfoLog", "getShaderSource", "getTexParameter", "getUniform", "getUniformLocation", "getVertexAttrib", "getVertexAttribOffset", "hint", "isBuffer", "isEnabled", "isFramebuffer", "isProgram", "isRenderbuffer", "isShader", "isTexture", "lineWidth", "linkProgram", "pixelStorei", "polygonOffset", "renderbufferStorage", "sampleCoverage", "scissor", "shaderSource", "stencilFunc", "stencilFuncSeparate", "stencilMask", "stencilMaskSeparate", "stencilOp", "stencilOpSeparate", "texParameterf", "texParameteri", "uniform1f", "uniform2f", "uniform3f", "uniform4f", "uniform1i", "uniform2i", "uniform3i", "uniform4i", "useProgram", "validateProgram", "vertexAttrib1f", "vertexAttrib2f", "vertexAttrib3f", "vertexAttrib4f", "vertexAttrib1fv", "vertexAttrib2fv", "vertexAttrib3fv", "vertexAttrib4fv", "vertexAttribPointer", "viewport", "bufferData", "bufferSubData", "compressedTexImage2D", "compressedTexSubImage2D", "readPixels", "texImage2D", "texSubImage2D", "uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv", "uniform1iv", "uniform2iv", "uniform3iv", "uniform4iv", "uniformMatrix2fv", "uniformMatrix3fv", "uniformMatrix4fv", "copyBufferSubData", "getBufferSubData", "blitFramebuffer", "framebufferTextureLayer", "invalidateFramebuffer", "invalidateSubFramebuffer", "readBuffer", "getInternalformatParameter", "renderbufferStorageMultisample", "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D", "compressedTexImage3D", "compressedTexSubImage3D", "getFragDataLocation", "uniform1ui", "uniform2ui", "uniform3ui", "uniform4ui", "uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv", "uniformMatrix3x2fv", "uniformMatrix4x2fv", "uniformMatrix2x3fv", "uniformMatrix4x3fv", "uniformMatrix2x4fv", "uniformMatrix3x4fv", "vertexAttribI4i", "vertexAttribI4iv", "vertexAttribI4ui", "vertexAttribI4uiv", "vertexAttribIPointer", "vertexAttribDivisor", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements", "drawBuffers", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "createQuery", "deleteQuery", "isQuery", "beginQuery", "endQuery", "getQuery", "getQueryParameter", "createSampler", "deleteSampler", "isSampler", "bindSampler", "samplerParameteri", "samplerParameterf", "getSamplerParameter", "fenceSync", "isSync", "deleteSync", "clientWaitSync", "waitSync", "getSyncParameter", "createTransformFeedback", "deleteTransformFeedback", "isTransformFeedback", "bindTransformFeedback", "beginTransformFeedback", "endTransformFeedback", "transformFeedbackVaryings", "getTransformFeedbackVarying", "pauseTransformFeedback", "resumeTransformFeedback", "bindBufferBase", "bindBufferRange", "getIndexedParameter", "getUniformIndices", "getActiveUniforms", "getUniformBlockIndex", "getActiveUniformBlockParameter", "getActiveUniformBlockName", "uniformBlockBinding", "createVertexArray", "deleteVertexArray", "isVertexArray", "bindVertexArray"];
-  const extensions = ["OES_element_index_uint","OES_standard_derivatives","WEBGL_debug_renderer_info"];
+  // Match the float texture and framebuffer switches in Blood Browser.
+  const common = ["WEBGL_debug_renderer_info","WEBGL_lose_context","OES_texture_float_linear","EXT_color_buffer_half_float"];
+  const extensions = ["OES_element_index_uint","OES_standard_derivatives","OES_texture_float",
+    "OES_texture_half_float","OES_texture_half_float_linear","WEBGL_color_buffer_float","WEBGL_depth_texture","EXT_blend_minmax"];
+  const extValues = {
+    OES_texture_half_float:{HALF_FLOAT_OES:36193},
+    OES_standard_derivatives:{FRAGMENT_SHADER_DERIVATIVE_HINT_OES:35723},
+    WEBGL_depth_texture:{UNSIGNED_INT_24_8_WEBGL:34042},
+    EXT_blend_minmax:{MIN_EXT:32775,MAX_EXT:32776},
+    WEBGL_color_buffer_float:{RGBA32F_EXT:34836,FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT:33297,UNSIGNED_NORMALIZED_EXT:35863},
+    EXT_color_buffer_half_float:{RGBA16F_EXT:34842,RGB16F_EXT:34843,FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT:33297,UNSIGNED_NORMALIZED_EXT:35863}
+  };
+  const record=(kind,fields)=>{
+    const v=host.create(classes[types[kind]].prototype);
+    for(const [key,value] of Object.entries(fields)) Object.defineProperty(v,key,{enumerable:true,value});
+    return v;
+  };
+  const expected = {
+    bindBuffer:[,1],bindBufferBase:[,,1],bindBufferRange:[,,1],bindTexture:[,6],bindFramebuffer:[,7],
+    bindRenderbuffer:[,8],framebufferTexture2D:[,,,6],framebufferTextureLayer:[,,6],framebufferRenderbuffer:[,,,8],
+    attachShader:[3,2],detachShader:[3,2],getUniform:[3,4],useProgram:[3],bindVertexArray:[5],
+    beginQuery:[,13],bindSampler:[,14],bindTransformFeedback:[,16],shaderSource:[2],compileShader:[2],
+    getShaderInfoLog:[2],getShaderSource:[2],getShaderParameter:[2],clientWaitSync:[15],waitSync:[15],getSyncParameter:[15]
+  };
+  for(let i=1;i<types.length;i++) if(types[i]) expected["delete"+types[i].slice(5).replace(/VertexArrayObject$/,"VertexArray")]=[i];
   const extensionMethods = {
     ANGLE_instanced_arrays:["ANGLE",["drawArraysInstanced","drawElementsInstanced","vertexAttribDivisor"],"VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE",35070],
     OES_vertex_array_object:["OES",["createVertexArray","deleteVertexArray","isVertexArray","bindVertexArray"],"VERTEX_ARRAY_BINDING_OES",34229],
@@ -609,12 +634,19 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
   }
   function run(c,name,args) {
     if (!c.hold.surface) return name === "isContextLost" ? true : null;
+    if (name === "isContextLost") return !!c.lost;
+    if (c.lost && name!=="getError") {
+      if (name.startsWith("is")) return false;
+      if (name.startsWith("get") || name.startsWith("create")) return null;
+      return;
+    }
     if (name === "getContextAttributes") return {...c.options};
-    if (name === "isContextLost") return false;
+
     if (name === "getSupportedExtensions") return c.supported.slice();
     if (name === "getExtension") {
-      const key=String(args[0]);
-      if (!c.supported.includes(key)) return null;
+      const request=String(args[0]).toLowerCase();
+      const key=c.supported.find(k=>k.toLowerCase()===request);
+      if (!key) return null;
       if (c.extensions.has(key)) return c.extensions.get(key);
       const ext={};
       c.extensions.set(key,ext);
@@ -624,14 +656,44 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         for (const method of methods) ext[method+suffix]=(...a)=>run(c,method,a);
         return ext;
       }
-      if (args[0] === "OES_element_index_uint") run(c,"indices32",[]);
+      if (extValues[key]) Object.assign(ext,extValues[key]);
+      if (key==="OES_texture_float_linear") run(c,"float_linear",[]);
+      if (key.includes("color_buffer")) run(c,"float_color",[]);
+      if (key==="WEBGL_lose_context") {
+        ext.loseContext=()=>{
+          if(c.lost) return;
+          run(c,"loseContext",[]);
+          c.lost=true;
+          host.setTimer(()=>{
+            const e=new window.Event("webglcontextlost",{cancelable:true});
+            c.canvas.dispatchEvent(e);
+            c.restorable=e.defaultPrevented;
+          },0,false);
+        };
+        ext.restoreContext=()=>host.setTimer(()=>{
+          if(!c.lost || !c.restorable || !host.glCall(c.hold.surface,"restore",c.init)) return;
+          c.generation++;
+          c.objects.clear();
+          c.extensions.clear();
+          c.lost=c.restorable=false;
+          c.canvas.dispatchEvent(new window.Event("webglcontextrestored"));
+        },0,false);
+      }
+      if (key === "OES_element_index_uint") run(c,"indices32",[]);
       if (key==="WEBGL_debug_renderer_info") Object.assign(ext,{UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446});
       return ext;
     }
-    if (name === "getShaderPrecisionFormat") return {rangeMin:127,rangeMax:127,precision:23};
+    if (name === "getShaderPrecisionFormat") {
+      const stage=args[0]>>>0, precision=args[1]>>>0;
+      if ((stage!==35632 && stage!==35633) || precision<36336 || precision>36341) {
+        run(c,"invalidEnum",[]);
+        return null;
+      }
+      return record(12,precision<=36338 ? {rangeMin:127,rangeMax:127,precision:23} : {rangeMin:31,rangeMax:30,precision:0});
+    }
     if (/^is(?!Enabled)/.test(name)) {
       const h = handles.get(args[0]);
-      return !!h && !h.deleted && h.ctx === c && types[h.kind] === "WebGL"+name.slice(2)+(name==="isVertexArray"?"Object":"");
+      return !!h && h.generation===c.generation && !h.deleted && h.ctx === c && types[h.kind] === "WebGL"+name.slice(2)+(name==="isVertexArray"?"Object":"");
     }
     const n = new Array(21).fill(0);
     let text="", values=[], bytes, target;
@@ -645,12 +707,19 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
       args.push(format,type);
     }
     n[16]=args.length;
-    const list = /^uniform(Matrix|[1234])/.test(name) || /^vertexAttrib[1234]/.test(name);
+    const clearList=/^clearBuffer.*v$/.test(name);
+    const uniform=/^uniform(Matrix|[1234])/.test(name);
+    const list = uniform || /^vertexAttribI?[1234]/.test(name) || clearList;
+    const dataAt=clearList || name.startsWith("uniformMatrix") ? 2 : 1;
+    const kind=expected[name] ?? (uniform ? [4] : null);
+    if(kind) for(let i=0;i<kind.length;i++) if(kind[i] && args[i]!=null && handles.get(args[i])?.kind!==kind[i])
+      throw new TypeError("Expected "+types[kind[i]]);
     const names = name==="transformFeedbackVaryings" || name==="getUniformIndices";
     for (let i=0;i<Math.min(12,args.length);i++) {
       const v=args[i], h=handles.get(v);
       if (h) {
-        if (h.ctx!==c || h.deleted || i>3) return run(c,"invalidOperation",[]);
+        if(h.deleted && h.ctx===c && name.startsWith("delete")) return;
+        if (h.ctx!==c || h.generation!==c.generation || h.deleted || i>3) return run(c,"invalidOperation",[]);
         if (i===3) n[19]=h.id; else n[12+i]=h.id;
         if (h.kind===4) n[15]=h.parent;
         if (name.startsWith("delete")) {
@@ -672,10 +741,13 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         n[16]=target.length;
       } else if (typeof v==="string") text=v;
       else if (name.startsWith("uniformMatrix") && i===1) n[18]=+!!v;
-      else if (list && i>0) {
+      else if (list && i>=dataAt) {
         if (typeof v==="object" && v) {
-          if (v.length>16384) throw new RangeError("Uniform array too large");
-          values=Array.from(v,Number);
+          const offset=args[i+1]>>>0, count=args[i+2]>>>0 || v.length-offset;
+          if (!Number.isSafeInteger(count) || count<0 || offset+count>v.length || count>16384)
+            return run(c,"invalidValue",[]);
+          for(let j=0;j<count;j++) values.push(Number(v[offset+j]));
+          break;
         } else values.push(+v);
       } else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
         if (v.byteLength>134217728) throw new RangeError("Buffer too large");
@@ -692,7 +764,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     if (target) { if (r) target.set(new Uint8Array(r)); return; }
     if (!Array.isArray(r)) return r;
     const [tag,k,id,size]=r;
-    if (tag===3) return {name:k,type:id,size};
+    if (tag===3) return record(11,{name:k,type:id,size});
     if (tag===4) return [k,id].filter(Boolean).map(i=>c.objects.get("2:"+i));
     if (tag===5) return new Uint32Array(k??[]);
     if (tag===6) return new Int32Array(k);
@@ -702,7 +774,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     const key=k+":"+id;
     if (tag===2) return c.objects.get(key)??null;
     const o=host.create(classes[types[k]].prototype);
-    handles.set(o,{ctx:c,kind:k,id,parent:n[12]});
+    handles.set(o,{ctx:c,generation:c.generation,kind:k,id,parent:n[12]});
     if (k!==4) c.objects.set(key,o);
     return o;
   }
@@ -730,9 +802,10 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
       premultipliedAlpha:options?.premultipliedAlpha!==false,preserveDrawingBuffer:!!options?.preserveDrawingBuffer,antialias:false};
     const o=host.create(classes[two?"WebGL2RenderingContext":"WebGLRenderingContext"].prototype);
     const c={canvas,hold,options:attrs,objects:new Map(),extensions:new Map(),
-      supported:two?extensions:extensions.concat(Object.keys(extensionMethods))};
+      generation:0,supported:common.concat(two?["EXT_color_buffer_float"]:extensions.concat(Object.keys(extensionMethods)))};
     const surface=surfaceOf(hold);
-    if (!surface || !host.glCall(surface,"init",[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer])) return null;
+    c.init=[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer];
+    if (!surface || !host.glCall(surface,"init",c.init)) return null;
     c.surface=surface;
     ctx.set(o,c);
     return {context:o,resize(){

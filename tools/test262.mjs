@@ -13,7 +13,7 @@ if (!checkout) { console.error("usage: node tools/test262.mjs <checkout> [part o
 const command = [process.env.CYCLOPS ?? "./cyclops", "js"];
 
 /** Parts of the language cyclops says it does not have. They are counted, not hidden. */
-const MISSING = new Set(["Temporal", "tail-call-optimization", "ShadowRealm", "decorators", "import-defer", "source-phase-imports", "source-phase-imports-module-source", "import-text", "import-bytes", "dynamic-import", "cross-realm", "nonextensible-applies-to-private", "immutable-arraybuffer", "await-dictionary", "IsHTMLDDA", "host-gc-required", "error-stack-accessor"]);
+const MISSING = new Set(["tail-call-optimization", "ShadowRealm", "decorators", "import-defer", "source-phase-imports", "source-phase-imports-module-source", "import-text", "import-bytes", "dynamic-import", "cross-realm", "nonextensible-applies-to-private", "immutable-arraybuffer", "await-dictionary", "IsHTMLDDA", "host-gc-required", "error-stack-accessor"]);
 const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(dir, e.name)) : e.name.endsWith(".js") && !e.name.includes("_FIXTURE") ? [join(dir, e.name)] : []);
 const harness = new Map();
 const include = (name) => { if (!harness.has(name)) harness.set(name, readFileSync(join(checkout, "harness", name), "utf8")); return harness.get(name); };

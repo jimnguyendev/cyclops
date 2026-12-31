@@ -17,6 +17,7 @@ priv const MAX_PARKED: u64 = 64
 
 /// What the command line says about the network and what to keep.
 pub struct Setup {
+    pub report: Option<ReportSite> = .None
     pub profile: Profile
     pub is_walled: bool
     /// Certificates to trust beside those of the system.
@@ -29,11 +30,16 @@ pub struct Setup {
 
 // A short-lived queue shared by the event loops of all tabs. A ticket is
 // unique only within a document. Navigation drops all of the owner's tickets.
+@derive(Copy, Eq)
+pub enum DatabaseUse { Reader, Writer, Opening, Connected }
+
 pub struct DatabaseTicket {
+    pub kind: DatabaseUse,
     pub context: u64, pub origin: str, pub name: str, pub owner: u64, pub ticket: u64
 }
 
 pub linear struct Commons {
+    report: Option<ReportSite>
     pub transactions: Vec<DatabaseTicket> = []
     /// One jar for each browser context; the first is the default one.
     pub jars: Vec<Jar>
@@ -66,7 +72,7 @@ pub linear struct Commons {
 }
 
 pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>> needs { std.sys.Fs, std.sys.Clock } {
-    let Setup { profile, is_walled, trusted, route, cookies, cookies_at } = setup
+    let Setup { report, profile, is_walled, trusted, route, cookies, cookies_at } = setup
     let now = wall_ms()
     let jar = profile.jar(now)
     // A site may have given a new one since the file was written. Then that of the profile stays.
@@ -75,7 +81,7 @@ pub fn new_commons(move setup: Setup) -> std.sync.Shared<std.sync.Mutex<Commons>
         if (c.expires ?? now + 1.0) <= now || !is_newer && jar.cookies.any({ x => x.name == c.name && x.domain == c.domain && x.path == c.path }) { continue }
         jar.put(c.clone(), now, false)
     }
-    std.sync.Shared.new_mutex(Commons { jars: [jar], contexts: [], stores: [], route, routes: Map.new(), logins: Map.new(), profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new(), new_servers: Set.new(), plain_servers: Set.new() })
+    std.sync.Shared.new_mutex(Commons { report, jars: [jar], contexts: [], stores: [], route, routes: Map.new(), logins: Map.new(), profile, is_walled, own: [], own_port: 0, parked: std.Vec.new_linear(), names: Map.new(), roots: .None, trusted, old_servers: Set.new(), new_servers: Set.new(), plain_servers: Set.new() })
 }
 
 /// Whom to believe. Reading that takes a while, so it is done once, when the first server asks.

@@ -58,6 +58,42 @@ try {
     return [d.add({days:1}).toString(),d.subtract({months:2}).toString(),d.dayOfWeek,d.daysInMonth]
   }),['2024-02-29','2023-12-28',3,29])
   console.log('ok   ISO PlainDate')
+  const details=await page.evaluate(async()=>{
+    const canvas=document.createElement('canvas')
+    const g=canvas.getContext('webgl2')
+    const fmt=g.getShaderPrecisionFormat(g.VERTEX_SHADER,g.HIGH_INT)
+    const result=[fmt instanceof WebGLShaderPrecisionFormat,fmt.rangeMin,fmt.rangeMax,fmt.precision,
+      g.getShaderPrecisionFormat(0,g.HIGH_FLOAT),g.getError()]
+    const buffer=g.createBuffer()
+    const vertex=g.createVertexArray()
+    g.bindVertexArray(vertex)
+    g.deleteVertexArray(vertex)
+    result.push(g.getParameter(g.VERTEX_ARRAY_BINDING),g.isVertexArray(vertex))
+    const linear=g.getExtension("oes_texture_float_linear")
+    result.push(!!linear,linear===g.getExtension("OES_texture_float_linear"))
+    g.clearBufferfv(g.COLOR,0,new Float32Array([1,0,1,0,1]),1)
+    const rgba=new Uint8Array(4)
+    g.readPixels(0,0,1,1,g.RGBA,g.UNSIGNED_BYTE,rgba)
+    result.push([...rgba],g.getError())
+    const ext=g.getExtension('WEBGL_lose_context')
+    await new Promise((resolve,reject)=>{
+      const timeout=setTimeout(()=>reject(Error("restore timed out")),1200)
+      canvas.addEventListener('webglcontextlost',e=>{
+        result.push(g.isContextLost(),g.getError())
+        e.preventDefault()
+        ext.restoreContext()
+      })
+      canvas.addEventListener('webglcontextrestored',()=>{
+        clearTimeout(timeout)
+        result.push(g.isContextLost(),g.isBuffer(buffer),g.getError())
+        resolve()
+      })
+      ext.loseContext()
+    })
+    return result
+  })
+  assert.deepEqual(details,[true,31,30,0,null,1280,null,false,true,true,[0,255,0,255],0,true,37442,false,false,0])
+  console.log('ok   WebGL precision, typed clear offset, vertex array deletion and context restoration')
   const signal=await page.evaluate(async()=>{
     const audio=new OfflineAudioContext(1,16,8000)
     const buf=audio.createBuffer(2,4,8000)
@@ -145,6 +181,49 @@ try {
   assert.deepEqual(vp8.slice(3,7),vp8.slice(7))
   assert.ok(vp8[3]>245 && vp8[4]<8 && vp8[5]<8 && vp8[6]===255)
   console.log('ok   VP8 keyframe, VideoFrame, canvas output and RGBA readback')
+  // A two-frame libvpx stream. Only the left half changes on the second frame.
+  const sequence=await page.evaluate(async()=>{
+    const pixels=[], failures=[]
+    const ctx=document.createElement('canvas').getContext('2d')
+    const d=new VideoDecoder({output(frame){
+      ctx.drawImage(frame,0,0)
+      pixels.push([frame.timestamp,...ctx.getImageData(3,8,1,1).data,...ctx.getImageData(13,8,1,1).data])
+      frame.close()
+    },error:e=>failures.push(e.name)})
+    const make=(type,timestamp,body)=>new EncodedVideoChunk({type,timestamp,
+      data:Uint8Array.from(atob(body),x=>x.charCodeAt(0))})
+    const key=make('key',0,'8AIAnQEqEAAQAABHCIWFiJmEiAICAnWqA/gD+gINTe4A/v1u8//kb+PnRv/I4//8Sp7jieP//EaA')
+    const delta=make('delta',1000000,'sQEABRCsABgAMD/0DADvAP7wQn/4fX/rfyPPwX9wFeOtNf2/kPxvzUA=')
+    d.configure({codec:'vp8'})
+    try { d.decode(delta) } catch(e) { failures.push(e.name) }
+    d.decode(key)
+    d.decode(delta)
+    await d.flush()
+    try { d.decode(delta) } catch(e) { failures.push(e.name) }
+    d.reset()
+    d.configure({codec:'vp8'})
+    d.decode(key)
+    await d.flush()
+    d.close()
+    return {pixels,failures}
+  })
+  assert.deepEqual(sequence.failures,['DataError','DataError'])
+  assert.equal(sequence.pixels.length,3)
+  const [red,mixed,again]=sequence.pixels
+  assert.deepEqual(red,again)
+  assert.equal(mixed[0],1000000)
+  assert.ok(red[1]>245 && mixed[1]<10 && mixed[3]>245 && mixed[5]>245,JSON.stringify(sequence))
+  console.log('ok   decoded inter-frame VP8, reference pixels, flush and reset')
+  assert.deepEqual(await page.evaluate(()=>{
+    const gap=Temporal.ZonedDateTime.from('2024-03-10T01:30-05:00[America/New_York]')
+    return [Temporal.Duration.from('P1D').total({unit:'hours',relativeTo:gap}),
+      Temporal.PlainMonthDay.from('02-29').toString(),
+      Temporal.PlainYearMonth.from('2024-12').add({months:1}).toString(),
+      Temporal.PlainDateTime.from('2042-01-01T12:30').toZonedDateTime('Asia/Tokyo').offset,
+      Temporal.PlainDate.from('2024-02-10').withCalendar('hebrew').calendarId,
+      new Date(5).toTemporalInstant().epochNanoseconds.toString()]
+  }),[23,'02-29','2025-01','+09:00','hebrew','5000000'])
+  console.log('ok   Temporal duration across DST, calendars, Date interop and dates beyond 2040')
   // Rotated translucent 16x12 swatch from the Blood Browser AVIF tests.
   const avif=await page.evaluate(async s=>{
     const bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0))

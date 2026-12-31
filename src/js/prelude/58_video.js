@@ -1,5 +1,4 @@
-// A bounded WebCodecs path for independent VP8 frames. The decoder shares
-// Cyclops' VP8 pixel reader with WebP. Frames retain native canvas handles.
+// Native VP8 reference frames are isolated by page and decoder.
 (function(host,window){
 "use strict";
 const {field,fault,expose,platform}=host;
@@ -68,6 +67,9 @@ function configured(decoder){
 }
 function reset(d,state){
   if (d.state==="closed") throw fault("InvalidStateError","Decoder is closed");
+  if(d.slot) host.vp8(new ArrayBuffer(0),d.slot);
+  d.slot=0;
+  d.needsKey=true;
   d.state=state;
   d.generation++;
   d.count=d.bytes=0;
@@ -82,7 +84,7 @@ class VideoDecoder extends window.EventTarget {
   get state(){return decoders.get(this).state;}
   get decodeQueueSize(){return decoders.get(this).count;}
   configure(config){
-    if(config.codec!=="vp8") throw fault("NotSupportedError","Only VP8 keyframes are supported");
+    if(config.codec!=="vp8") throw fault("NotSupportedError","Only VP8 is supported");
     reset(decoders.get(this),"configured");
   }
   reset(){reset(decoders.get(this),"unconfigured");}
@@ -90,26 +92,30 @@ class VideoDecoder extends window.EventTarget {
   decode(chunk){
     const d=configured(this), c=chunks.get(chunk);
     if(!c) throw new TypeError("Expected EncodedVideoChunk");
-    if(c.type!=="key") throw fault("DataError","A VP8 keyframe is required");
+    if((d.needsKey && c.type!=="key") || !c.data.length || (c.type==="key")!==!(c.data[0]&1)) throw fault("DataError","A VP8 keyframe is required");
     if(d.count>=32 || d.bytes+c.data.length>33554432) throw fault("QuotaExceededError","Too many queued frames");
     const generation=d.generation;
+    d.needsKey=false;
     d.count++; d.bytes+=c.data.length;
     Promise.resolve().then(()=>{
       if(generation!==d.generation) return;
       d.count--; d.bytes-=c.data.length;
       let pic;
-      try { pic=host.vp8(c.data.buffer); } catch {}
+      try { pic=host.vp8(c.data.buffer,d.slot); } catch {}
       if(!pic){
         reset(d,"closed");
-        d.error(fault("EncodingError","Invalid VP8 keyframe"));
+        d.error(fault("EncodingError","Invalid VP8 frame"));
         return;
       }
-      const [surface,w,h]=pic;
+      const [slot,surface,w,h]=pic;
+      d.slot=slot;
+      if(!surface) return;
       d.output(frameFrom({surface,w,h,tainted:false,timestamp:c.timestamp,duration:c.duration}));
     });
   }
   async flush(){
     const d=configured(this), generation=d.generation;
+    d.needsKey=true;
     await Promise.resolve();
     if(generation!==d.generation) throw fault("AbortError","Decode interrupted");
   }

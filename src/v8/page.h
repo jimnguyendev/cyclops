@@ -65,7 +65,9 @@ typedef struct Page {
   /* For whom code is kept, and where, see code.c. */
   char owner[OWNER]; uint64_t context_number; bool is_named;
   Waiting *waiting; uint32_t waiting_len;
+  void *video[4];
 } Page;
+void release_video(Page *p, unsigned index);
 
 /* An id with this bit is of `globals`, and stays good until it is dropped. */
 #define KEPT 0x80000000u

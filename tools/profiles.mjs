@@ -62,6 +62,42 @@ const WANT = [3, ["loose", "things"], "id", true, ["name", "tag"],
   [1, 2], 3, ["one", "date", "bytes", "list"], '[1,"1970-01-01T00:00:00.007Z",["bytes",9],[1,"z",[null]]]'];
 
 const cases = {
+  async "schema operations wait across tabs"(dir) {
+    await session(dir, async c => {
+      const a=await visit(c), b=await visit(c)
+      const create=`let upgraded=0
+        const db=await open('race',1,db=>{ upgraded++; db.createObjectStore('rows') })
+        db.close()
+        return upgraded`
+      const results=await Promise.all([run(a,create),run(b,create)])
+      same(results.sort(),[0,1],"one creating transaction")
+      await run(a,`window.held=await open('race')
+        held.onversionchange=e=>window.asked=[e.oldVersion,e.newVersion]`)
+      await b.run(`window.trace=[]
+        const r=indexedDB.open('race',2)
+        r.onblocked=()=>trace.push('blocked')
+        r.onupgradeneeded=()=>{trace.push('upgrade'); r.result.createObjectStore('extra')}
+        r.onsuccess=()=>{window.fresh=r.result;trace.push('success')}`)
+      await until(()=>b.run("trace.length>0"),"blocked while another tab has the database open")
+      same(await b.run("trace"),["blocked"],"no early upgrade")
+      same(await a.run("asked"),[1,2],"old connection notified")
+      await a.run("held.close()")
+      await until(()=>b.run("trace.includes('success')"),"upgrade committed")
+      same(await b.run("trace"),["blocked","upgrade","success"],"upgrade event order")
+      await b.run("fresh.onversionchange=e=>window.deleting=[e.oldVersion,e.newVersion]")
+      await a.run(`window.outcome=[]
+        const d=indexedDB.deleteDatabase('race')
+        d.onblocked=()=>outcome.push('blocked')
+        d.onsuccess=()=>outcome.push('success')`)
+      await until(()=>a.run("outcome.length>0"),"blocked delete")
+      same(await b.run("deleting"),[2,null],"deletion request")
+      same(await a.run("outcome"),["blocked"],"delete not committed")
+      await b.run("fresh.close()")
+      await until(()=>a.run("outcome.includes('success')"),"delete committed")
+      same(await run(b,"return indexedDB.databases()"),[],"no stale schema")
+    })
+  },
+
   async "a database is there after a reload"(dir) {
     const b = await start(), c = await connect(b.url), p = await visit(c);
     await run(p, FILL); same(await run(p, LOOK), WANT, "before"); await reload(p); same(await run(p, LOOK), WANT, "after");

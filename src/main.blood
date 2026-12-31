@@ -12,6 +12,7 @@ priv const USAGE: str = """
 cyclops fetch URL [--markdown | --text | --links | --html | --eval SCRIPT
                | --query WORDS [--max-bytes N] [--from RANK]
                | --screenshot FILE [--full] | --pdf FILE [--pdf-options JSON]] [--console]
+              [--http3] [--client-cert PEM --client-key PEM]
               [--wait MS] [--timeout MS] [--profile-dir DIR] [--block-private-networks]
               [--size WIDTHxHEIGHT[xSCALE]] [--max-memory MB] [--files DIR]...
               [--proxy URL] [--no-proxy HOSTS] [--ca-file FILE] [--cookies FILE] [--no-sandbox]
@@ -58,7 +59,7 @@ priv extern service AllocatorStartup {
 
 pub fn main() -> u8 {
     // A pooled connection can move between workers. They must share one TLS provider.
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, cyclops.js.Engine, Witness } {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, cyclops.js.Engine, Witness, ReportStartup } {
         let args = std.os.args()
         let command = if args.is_empty() { "" } else { args[0].clone() }
         // Before anything is started that does not come back.
@@ -96,6 +97,10 @@ fn option(args: Vec<str>, name: str) -> Option<str> {
 
 /// What `fetch` and `serve` have in common, or none if the profile cannot be had.
 fn setup_of(args: Vec<str>) -> Option<cyclops.net.Setup> needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random } {
+    if args[0] != "fetch" && args.any({ a => a is "--http3" | "--client-cert" | "--client-key" }) {
+        std.sys.Stdio.eprintln("cyclops: native report transports require fetch")
+        return .None
+    }
     let is_walled = args.contains("--block-private-networks")
     let trusted: Vec<Vec<u8>> = []
     if option(args, "--ca-file") is .Some(path) {
@@ -193,10 +198,40 @@ priv fn place_for(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?) } catch { std.sys.IoError { .. } => .None }
 }
 
+priv extern service ReportStartup {
+    fn configure(host: [u8], port: u64, quic: bool, cert: [u8], key: [u8], roots: [u8]) -> bool = "cy_report_config"
+}
+
+priv fn report_file(args: Vec<str>, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if !args.contains(name) { return .Some([]) }
+    let path = option(args,name) ?? return .None
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let bytes = std.sys.Fs.read_regular_bounded_fd(fd,4194304)?
+        if bytes.is_empty() { return .None }
+        .Some(bytes.view_of().to_vec())
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn report_site(args: Vec<str>) -> Option<cyclops.net.ReportSite> needs { std.sys.Fs, std.sys.Clock, ReportStartup } {
+    let parsed: Result<cyclops.url.Url, cyclops.url.BadUrl> = try cyclops.url.parse(args[1])
+    let .Ok(url) = parsed else { return .None }
+    if url.scheme != "https" { return .None }
+    let cert = report_file(args,"--client-cert") ?? return .None
+    let key = report_file(args,"--client-key") ?? return .None
+    let ca = report_file(args,"--ca-file") ?? return .None
+    let quic = args.contains("--http3")
+    if !ReportStartup.configure(url.host,url.port.to_u64(),quic,cert[..],key[..],ca[..]) { return .None }
+    let ms = std.num.parse_u64(option(args,"--timeout") ?? "") ?? 30000
+    let until = std.sys.Clock.now() + std.num.min(ms,600000)*1_000_000
+    .Some(cyclops.net.ReportSite { origin: cyclops.net.origin_of(url), quic, until })
+}
+
 priv struct Search { query: str, budget: u64, rank: u64 }
 
 priv fn fetch(args: Vec<str>) -> u8
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
+    needs { ReportStartup, tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Env, cyclops.js.Engine } {
     let search: Option<Search> = .None
     if args.contains("--query") || args.contains("--max-bytes") || args.contains("--from") {
         let query = option(args, "--query") ?? ""
@@ -212,6 +247,13 @@ priv fn fetch(args: Vec<str>) -> u8
     }
     let .Some(found) = setup_of(args) else { return 1 }
     let setup = found
+    if args.any({ a => a is "--http3" | "--client-cert" | "--client-key" }) {
+        setup.report = report_site(args)
+        if setup.report.is_none() {
+            std.sys.Stdio.eprintln("cyclops: expected an HTTPS report with a supported OpenSSL libcurl and matching certificate options")
+            return 2
+        }
+    }
     // Behind the fence nothing can be made here any more, so the file is opened now.
     let wanted = option(args, "--screenshot")
     if wanted.is_none() { wanted = option(args, "--pdf") }

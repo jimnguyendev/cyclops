@@ -1,0 +1,18 @@
+[package]
+name = "cytemporal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+# Match the C ABI and ICU zone data of the archive in tools/v8.sh.
+[dependencies]
+temporal_capi = { version = "=0.2.3", features = ["zoneinfo64"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1

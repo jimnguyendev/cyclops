@@ -1,0 +1,33 @@
+/// Opt-in, single-origin GETs for a short-lived fetch job. No shared cache,
+/// redirects, ambient credentials, proxy or automatic protocol downgrade.
+namespace cyclops.net
+
+pub struct ReportSite { pub origin: str, pub quic: bool, pub until: u64 }
+
+fn Network.report(mut n: Network, r: Request, site: ReportSite, addresses: Vec<std.sys.SocketAddr>)
+    needs { std.sys.Clock, cyclops.js.Engine } {
+    let now = std.sys.Clock.now()
+    if now >= site.until { return n.tell(r, .Fail("net::ERR_TIMED_OUT")) }
+    let addr = 0u32
+    for a in addresses { if a is .V4 { ip, .. } { addr = ip.bits(); break } }
+    if addr == 0 { return n.tell(r, .Fail("net::ERR_ADDRESS_UNREACHABLE")) }
+    let timeout = (site.until - now)/1_000_000 + 1
+    let size = cyclops.js.Engine.report_read(addr, r.url.path, timeout)
+    if size == 0 { return n.tell(r, .Fail("net::ERR_REPORT_TRANSPORT")) }
+    let status = size >> 48
+    let raw: Vec<u8> = std.Vec.filled((size>>28)&0xfffff,0)
+    let data: Vec<u8> = std.Vec.filled(size&0xfffffff,0)
+    if !cyclops.js.Engine.report_take(mut raw[..],mut data[..]) { return n.tell(r, .Fail("net::ERR_INVALID_RESPONSE")) }
+    let text = std.text.from_utf8_lossy(raw[..])
+    if !text.ends_with("\r\n\r\n") || (text.find("\r\n\r\n") ?? text.len()) != text.len()-4 {
+        return n.tell(r, .Fail("net::ERR_INVALID_RESPONSE"))
+    }
+    let headers = parse_headers(text)
+    if headers.any({ h => h.0=="content-encoding" && h.1!="identity" }) {
+        return n.tell(r, .Fail("net::ERR_CONTENT_DECODING_FAILED"))
+    }
+    headers.retain { h => !(h.0 is "set-cookie" | "connection" | "keep-alive" | "transfer-encoding") }
+    let protocol = if site.quic { "h3" } else { "http/1.1" }
+    n.tell(r, .Head { status, reason: "", headers, url: r.url.to_text(), is_redirected: false, is_kept: false, is_opaque: false, protocol })
+    n.tell(r, .End { body: move data, packed: .None, place: "" })
+}

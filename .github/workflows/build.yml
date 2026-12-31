@@ -32,8 +32,11 @@ jobs:
           sudo install -d /etc/apt/keyrings
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
           echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update -q && sudo apt-get install -qy clang-18 lld-18
+          sudo apt-get update -q && sudo apt-get install -qy clang-18 lld-18 libvpx-dev libcurl4-openssl-dev pkg-config
           for tool in clang clang++ lld ld.lld; do sudo ln -sf /usr/bin/$tool-18 /usr/local/bin/$tool; done
+      - name: Install static video decoder
+        if: runner.os == 'macOS'
+        run: brew list --versions libvpx || brew install libvpx
       - name: Install Blood
         run: |
           file=blood-$BLOOD-${{ matrix.name }}.tar.gz
@@ -67,13 +70,14 @@ jobs:
         run: |
           export CYCLOPS_BIN="$PWD/cyclops"
           CYCLOPS="$PWD/cyclops" node tools/native-media.mjs
+          CYCLOPS="$PWD/cyclops" node tools/engine.mjs
           node tools/session.mjs
           node tools/pack-reports.mjs tmp/reports
           cd tmp/reports
           CYCLOPS_BIN="$PWD/cyclops" node tools/compat.mjs
       - name: Pack
         run: |
-          mkdir -p tmp/cyclops && cp cyclops LICENSE LICENSES-V8 LICENSES-BLOOD-BROWSER README.md tmp/cyclops/
+          mkdir -p tmp/cyclops && cp cyclops LICENSE LICENSES-V8 LICENSES-BLOOD-BROWSER LICENSES-NATIVE README.md tmp/cyclops/
           tar -czf cyclops-${{ matrix.name }}.tar.gz -C tmp cyclops
           if [ "${{ matrix.name }}" = linux-x86_64 ]; then
             npm pack --ignore-scripts

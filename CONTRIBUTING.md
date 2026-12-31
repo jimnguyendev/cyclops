@@ -6,16 +6,23 @@ The most useful thing you can send is a page that comes out wrong: [open an issu
 
 ## Building
 
-You need [Blood](https://blood-lang.org/) 0.0.28, a C compiler, and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
+You need [Blood](https://blood-lang.org/) 0.0.28, a C compiler, stable Rust with Cargo, libvpx headers and a static archive, curl headers and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
+# Apple Silicon with Rust installed
+brew install libvpx curl
+# On Debian or Ubuntu use libvpx-dev, libcurl4-openssl-dev and pkg-config.
 blood toolchain install 0.0.28
 export BLOOD_BIN_DIR="$HOME/.blood/toolchains/v0.0.28"
 tools/dev.sh check          # check types, ownership and capabilities
 tools/dev.sh build          # for trying things out, prints the path of the binary
 tools/dev.sh release        # what is published, with the prelude already run
 ```
+
+Cargo builds a static Temporal bridge from `native/temporal/Cargo.lock`. Keep its C ABI in sync with the V8 release in `tools/v8.sh`. The first build needs access to crates.io. The executable embeds Temporal and the VP8 decoder. Only explicit report transports load libcurl at runtime.
+
+Run `CYCLOPS="$WORK/cyclops" node tools/native-media.mjs` and `CYCLOPS="$WORK/cyclops" node tools/engine.mjs` against the built executable. The local network fixture also requires Python with aioquic and the [optional SDK reader](native/h3/README.md). Set `CYCLOPS_BIN` and `CYCLOPS_H3_BIN` to the two executable paths and run `python3 tools/compat-network.py`.
 
 ## Finding your way
 

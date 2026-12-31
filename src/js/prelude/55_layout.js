@@ -35,7 +35,7 @@ const laidOut = (d) => {
     const run = () => { host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); };
     // What `@container` changes is known only after a layout. It is no change that a transition starts from.
     host.indexStyles(); if (host.asksContainers) run();
-    host.motionsAt?.(null); const now = run(); if (now !== runs) { runs = now; host.onLayout(); } return;
+    host.motionsAt?.(null); host.sampleLayout?.(); const now = run(); if (now !== runs) { runs = now; host.onLayout(); } return;
   }
   const w = windowAt(d), s = scrollOf(d); host.indexStyles(d); return host.askStyle(host.runLayout, w.width, w.height, s.x, s.y, d);
 };

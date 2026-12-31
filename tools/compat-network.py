@@ -15,13 +15,26 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
 class Report(QuicConnectionProtocol):
+    expected_client = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.http = H3Connection(self._quic)
+        if self.expected_client:
+            # aioquic exposes CertificateRequest only through its test hook.
+            initialize = self._quic._initialize
+            def request_identity(connection_id):
+                initialize(connection_id)
+                self._quic.tls._request_client_certificate = True
+            self._quic._initialize = request_identity
 
     def quic_event_received(self, event):
         for request in self.http.handle_event(event):
             if isinstance(request, HeadersReceived):
+                if self.expected_client and self._quic.tls.peer_certificates[:1] != [self.expected_client]:
+                    self.http.send_headers(request.stream_id, [(b':status', b'403')], end_stream=True)
+                    self.transmit()
+                    continue
                 self.http.send_headers(request.stream_id, [
                     (b':status', b'200'), (b'content-type', b'text/html')])
                 self.http.send_data(request.stream_id,
@@ -57,17 +70,22 @@ async def main():
         directory = Path(tmp)
         ca = issue(directory, 'test-ca')
         issue(directory, 'localhost', ca)
-        issue(directory, 'client', ca)
+        client_cert, _ = issue(directory, 'client', ca)
+        class Authenticated(Report):
+            expected_client = client_cert
         config = QuicConfiguration(is_client=False, alpn_protocols=H3_ALPN)
         config.load_cert_chain(directory/'localhost.crt', directory/'localhost.key')
         server = await serve('127.0.0.1', 0, configuration=config, create_protocol=Report)
+        secure = await serve('127.0.0.1', 0, configuration=config, create_protocol=Authenticated)
         try:
             port = server._transport.get_extra_info('sockname')[1]
             client = await asyncio.create_subprocess_exec(
-                'node', Path(__file__).with_suffix('.mjs'), tmp, str(port))
+                'node', Path(__file__).with_suffix('.mjs'), tmp, str(port),
+                str(secure._transport.get_extra_info('sockname')[1]))
             return await client.wait()
         finally:
             server.close()
+            secure.close()
 
 
 if __name__ == '__main__':

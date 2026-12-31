@@ -276,6 +276,7 @@ void close_contents(Page *p) {
   code_write(p, true);
   end_profiler(p); free(p->profile);
   let_go(&p->globals); let_go(&p->things[0]); let_go(&p->things[1]); let_go(&p->unhandled);
+  for (unsigned i = 0; i < 4; ++i) release_video(p, i);
   forget_modules(p); forget_memories(p);
   v8__Global__Reset(p->template);
   if (p->envelope) v8__Global__Reset(p->envelope);

@@ -264,6 +264,7 @@ pub enum Notice {
     Close
     Stored { origin: str, key: Option<str>, old: Option<str>, value: Option<str> }
     /// A transaction has changed a database. Without a change the database is gone.
+    SchemaRequested { origin: str, name: str, version: u64 }
     Written { origin: str, name: str, count: u64, change: Vec<u8> }
     /// What a page says on a `BroadcastChannel`.
     Broadcast { json: str, body: Vec<u8> }
@@ -987,7 +988,7 @@ priv fn Tab.act(mut tab: Tab, mut shared: Shared, move r: cyclops.js.Request)
             if parsed is .Ok(url) && !tab.cage.is_sealed() { shared.net.commons.with_mutex { mut c => c.jars[context].set(url, line, now_ms, true) } }
         },
         "storage" => tab.store(mut shared, about),
-        "db.lock" | "db.release" | "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
+        "db.enter" | "db.connected" | "db.wait" | "db.lock" | "db.release" | "db.open" | "db.write" | "db.renew" | "db.drop" | "db.list" => tab.keep(shared, about, key, r.kind, r.body),
         "dialog" => {
             tab.tell(.Dialog(r.text.clone()))
             if flag(about, "handled") { return tab.tell(.DialogOver(flag(about, "accept"), "")) }
@@ -1137,7 +1138,7 @@ priv fn Tab.release(mut tab: Tab, id: str) -> Option<Held> {
 
 /// Lets it go on, changed or not.
 pub fn Tab.let_go(mut tab: Tab, mut shared: Shared, id: str, url: Option<str>, move method: Option<str>, move headers: Option<Vec<(str, str)>>, move body: Option<Vec<u8>>) -> bool
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let .Some(held) = tab.release(id) else { return false }
     let Held { request, .. } = held
     if url is .Some(text) {
@@ -1203,7 +1204,7 @@ pub fn Tab.log_in(mut tab: Tab, mut shared: Shared, id: str, login: Option<str>)
 
 /// Nobody decides about requests any more, so those that wait go on.
 pub fn Tab.set_free(mut tab: Tab, mut shared: Shared)
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     tab.traps.clear()
     tab.asks_login = false
     let names: Vec<str> = [h.id.clone() for h in tab.held]
@@ -1477,22 +1478,38 @@ priv fn Tab.keep(mut tab: Tab, shared: Shared, about: std.json.Cursor, key: u64,
     let owner = tab.id
     let ticket = number(about, "ticket")
     match how {
-        "db.lock" => {
+        "db.wait" => {
+            let busy = shared.net.commons.with_mutex { mut c =>
+                c.transactions.any({ t => t.context == context && t.origin == origin && t.name == name &&
+                    t.owner != owner && t.kind == cyclops.net.DatabaseUse.Connected })
+            }
+            if busy && number(about,"notify") == 1 {
+                tab.notices.push(.SchemaRequested { origin, name, version })
+            }
+            tab.answer(key, "end", if busy { "{\"ready\":false}" } else { "{\"ready\":true}" }, .None)
+        },
+        "db.connected" | "db.enter" | "db.lock" => {
             let known = number(about, "seen")
+            let kind: cyclops.net.DatabaseUse = match how {
+                "db.connected" => .Connected, "db.enter" => .Opening,
+                _ => if number(about,"reader") == 1 { .Reader } else { .Writer },
+            }
             let ready = shared.net.commons.with_mutex { mut c =>
                 let first = true
                 let found = false
                 for t in c.transactions {
                     if t.context != context || t.origin != origin || t.name != name { continue }
                     if t.owner == owner && t.ticket == ticket { found = true; break }
-                    first = false
+                    // Connections can finish their work while an upgrade waits.
+                    // A queued writer stops newer readers from overtaking it.
+                    if kind == .Opening && t.kind == .Opening { first = false }
+                    if (kind == .Writer || kind == .Reader) &&
+                        (t.kind == .Writer || (kind == .Writer && t.kind == .Reader)) { first = false }
                 }
-                if !found { c.transactions.push(cyclops.net.DatabaseTicket { context, origin: origin.clone(), name: name.clone(), owner, ticket }) }
-                // A commit may be visible in the profile before its change has
-                // reached this event loop. Wait for the matching notification.
-                first && c.profile.seen(context, origin, name) == known
+                if !found { c.transactions.push(cyclops.net.DatabaseTicket { kind, context, origin: origin.clone(), name: name.clone(), owner, ticket }) }
+                first && (kind == .Connected || kind == .Opening || c.profile.seen(context, origin, name) == known)
             }
-            tab.answer(key, "end", if ready { "{\"ready\":true}" } else { "{\"ready\":false}" }, .None)
+            if kind != .Connected { tab.answer(key, "end", if ready { "{\"ready\":true}" } else { "{\"ready\":false}" }, .None) }
         },
         "db.release" => {
             shared.net.commons.with_mutex { mut c => c.transactions.retain { t => t.owner != owner || t.ticket != ticket } }

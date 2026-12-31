@@ -6,7 +6,13 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
     let s = vm.surface(vm.arg(args, 0))?
     let name = vm.to_utf8(vm.arg(args, 1))?
     let nums = vm.numbers_of(vm.arg(args, 2))
-    if name == "init" || name == "resize" {
+    if name == "restore" {
+        let prior = vm.gl.remove(s) ?? return .Bool(false)
+        vm.pixel_bytes -= prior.memory()
+        Engine.weigh(vm.page,0i64-prior.memory().to_i64())
+        for i in 0..vm.surfaces[s].pixels.len() { vm.surfaces[s].pixels[i] = 0 }
+    }
+    if name == "init" || name == "resize" || name == "restore" {
         let (w, h) = (vm.surfaces[s].width, vm.surfaces[s].height)
         if w > 16384 || h > 16384 || w*h > 16777216 || vm.gl.contains(s) { return .Bool(false) }
         // Changing the size discards only the default drawing buffer. The old

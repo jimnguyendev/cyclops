@@ -98,6 +98,7 @@ pub const SERVER: i64 = -32000
 pub struct Stored { pub context: u64, pub origin: str, pub what: Change }
 pub enum Change {
     Pair { key: Option<str>, old: Option<str>, value: Option<str> }
+    Schema { name: str, version: u64 }
     Database { name: str, count: u64, change: Vec<u8> }
     /// Something said on a `BroadcastChannel`, which nobody keeps.
     Broadcast { json: str, body: Vec<u8> }
@@ -135,7 +136,7 @@ pub fn Browser.welcome(mut b: Browser, client: u64, tab: u64) needs { cyclops.js
 }
 
 pub fn Browser.goodbye(mut b: Browser, client: u64)
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     b.sessions.retain { s => s.client != client }
     b.tickets.retain { t => t.client != client }
     b.journeys.retain { j => j.client != client }
@@ -145,7 +146,7 @@ pub fn Browser.goodbye(mut b: Browser, client: u64)
 
 /// A tab that nobody watches any more must not wait for anybody.
 priv fn Browser.unwatch(mut b: Browser)
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     for i in 0..b.targets.len() {
         let id = b.targets[i].tab.id
         if b.sessions.any({ s => s.tab == id }) { continue }
@@ -380,7 +381,7 @@ pub fn Browser.attach(mut b: Browser, s: u64, tab: u64, kind: Kind, waits: bool)
 }
 
 pub fn Browser.detach(mut b: Browser, client: u64, id: str)
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let .Some(s) = b.session(client, id) else { return }
     if b.sessions[s].id.is_empty() { return }
     let parent = b.sessions[s].parent.clone()

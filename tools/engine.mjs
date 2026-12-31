@@ -13,6 +13,8 @@ const server = createServer((req,res) => {
   if (req.url === '/effect') effects++
   res.setHeader('content-type',req.url === '/reach.js' ? 'text/javascript' : 'text/html')
   res.end(({
+    '/dynamic-host':'<body><iframe src="/dynamic-child"></iframe>',
+    '/dynamic-child':'<script>fetch("/effect");setTimeout(()=>window["par"+"ent"].dynamicReady=1,5)</script>',
     '/host':'<body><iframe src="/child"></iframe>',
     '/child':'<script>fetch("/effect")</script><script src="/reach.js"></script>',
     '/reach.js':'parent.loaded = (parent.loaded || 0) + 1',
@@ -88,11 +90,34 @@ try {
   await until(()=>first.run('eventsSeen.length>=4'),'pseudo-element events')
   assert.deepEqual((await first.run('eventsSeen')).sort(),[['animationend','::after'],['animationend','::before'],['animationstart','::after'],['animationstart','::before']])
   console.log('ok   interpolated style and pseudo-element events')
+  const sample=await first.run(`(()=>{
+    const v=document.createElement("div")
+    v.style.cssText="width:20px;height:20px;background-color:red;transform:translateX(0px);opacity:0;transition:width 100s linear -50s,background-color 100s linear -50s,transform 100s linear -50s,opacity 100s steps(4, end) -30s"
+    document.body.append(v)
+    const left=v.getBoundingClientRect().left
+    Object.assign(v.style,{width:'120px',backgroundColor:'blue',transform:'translateX(80px)',opacity:'1'})
+    const s=getComputedStyle(v)
+    const values=[v.offsetWidth,v.getBoundingClientRect().left-left,s.backgroundColor,s.opacity]
+    for(const a of v.getAnimations()) a.finish()
+    values.push(v.offsetWidth,v.getBoundingClientRect().left-left)
+    return values
+  })()`)
+  assert.equal(sample[0],70)
+  assert.ok(Math.abs(sample[1]-40)<1,JSON.stringify(sample))
+  assert.match(sample[2],/^rgb\(12[78], 0, 12[78]\)$/)
+  assert.deepEqual(sample.slice(3),["0.25",120,80])
+  console.log('ok   color, transform, steps and intermediate layout, then final layout')
   const host=await c.page(url+'/host')
   await until(()=>host.run('window.loaded===1'),'parent access')
   await pause(100)
   assert.equal(effects,1)
   console.log('ok   external frame script, one side effect')
+  const dynamic=await c.page(url+'/dynamic-host')
+  await until(()=>dynamic.run('window.dynamicReady===1'),'computed parent access')
+  assert.equal(await dynamic.run('document.querySelector("iframe").contentDocument.URL'),url+'/dynamic-child')
+  await pause(100)
+  assert.equal(effects,2)
+  console.log('ok   computed parent and contentDocument access without replay')
 } finally {
   clearTimeout(timer)
   c.close()

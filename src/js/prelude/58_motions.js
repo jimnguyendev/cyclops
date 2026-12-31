@@ -1,6 +1,6 @@
 // `transitionend` and its kind.
 //
-// Layout holds the target value. Computed styles sample scalar transitions. Events fire at
+// Layout holds the target value. Computed styles and layout sample transitions. Events fire at
 // their times. For that somebody has to notice the change: the page is looked at a moment after it
 // changed, and whenever somebody asks for a style or a place (`src/layout/motions.blood`). That
 // costs time, so it begins with the first such question, or when the page listens to such an event.
@@ -65,11 +65,12 @@ const compare = (e, isNew, text, before) => {
   if (old === undefined) return;
   for (const name of names) {
     // What has gone out of the rules or come into them went to or came from what it is without them.
-    const [to, last, wait] = now.get(name) ?? (all === undefined ? [] : [specified(e, name), ...all]); if (to === undefined) continue;
+    const [to, last, wait, curve] = now.get(name) ?? (all === undefined ? [] : [specified(e, name), ...all]); if (to === undefined) continue;
     const from = old.has(name) ? old.get(name)[0] : isFirst || host.isInherited(name) ? to : host.initialOf(name), r = [...running].find((r) => r.e === e && !r.isAnimation && r.name === name);
     if (from === to || r !== undefined && r.to === to) continue;
+    const current = r && sample(r, host.now());
     if (r !== undefined) cancel(r);
-    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from, to, timing: (specified(e,"transition-timing-function") || "ease").split(/,(?![^(]*\))/)[0].trim(), last: last * 1000, wait: wait * 1000, rounds: 1 });
+    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from:current ?? from, to, timing:curve || "ease", last: last * 1000, wait: wait * 1000, rounds: 1 });
   }
 };
 const NAMED = field(); // an element -> its animations at the last look, also those that are over
@@ -114,7 +115,16 @@ const sampleGenerated = () => {
 // Sample numeric computed values without invalidating layout at every read.
 const curves = {ease:[.25,.1,.25,1], "ease-in":[.42,0,1,1], "ease-out":[0,0,.58,1], "ease-in-out":[.42,0,.58,1]};
 const progress = (timing, x) => {
-  if (x <= 0 || x >= 1 || timing === "linear") return x;
+  if (x >= 1 || timing === "linear") return x;
+  const steps = /^steps\(\s*(\d+)\s*(?:,\s*((?:jump-)?(?:start|end|none|both)))?\s*\)$/.exec(timing);
+  if (steps || timing==="step-start" || timing==="step-end") {
+    const count = +(steps?.[1] ?? 1), where=steps?.[2] ?? timing;
+    const jumps=count+(where==="jump-both"?1:where==="jump-none"?-1:0);
+    if (count<1 || jumps<1) return;
+    const at=Math.floor(x*count)+ +(where.endsWith("start") || where==="jump-both");
+    return Math.min(1,at/jumps);
+  }
+  if (x<=0) return 0;
   const curve = curves[timing] ?? (/^cubic-bezier\(/.test(timing) ? timing.slice(13,-1).split(",").map(Number) : null);
   if (!curve || curve.length !== 4 || !curve.every(Number.isFinite)) return undefined;
   const bezier = (a,b,t) => 3*t*(1-t)*((1-t)*a+t*b)+t*t*t;
@@ -125,29 +135,78 @@ const progress = (timing, x) => {
   }
   return bezier(curve[1],curve[3],(lo+hi)/2);
 };
-host.transitionSample = (e, name) => {
-  for (const r of running) {
-    if (r.e !== e || r.isAnimation || r.name !== name || r.last <= 0) continue;
-    const number = /^([+-]?(?:\d*\.)?\d+)(px)?$/;
-    const a = number.exec(r.from), b = number.exec(r.to);
-    if (!a || !b || a[2] !== b[2]) return;
-    const x = Math.max(0, Math.min(1, (host.now()-r.begun-r.wait)/r.last));
-    const fraction = progress(r.timing, x);
-    if (fraction === undefined) return;
-    let value = +a[1] + (+b[1]-a[1])*fraction;
-    if (name === "opacity") value = Math.min(1,Math.max(0,value));
-    if (name === "z-index") value = Math.round(value);
-    return String(+value.toFixed(5)) + (a[2] || "");
+// Resolve both endpoints once. A layout samples every transition at one instant.
+const mix = (a,b,t) => a+(b-a)*t;
+const rounded = x => +x.toFixed(5);
+const rgba = text => {
+  const m = /^rgba?\(([^)]+)\)$/.exec(colorOf(text));
+  if (!m) return;
+  const v = m[1].split(",").map(Number);
+  if (v.length===3) v.push(1);
+  if (v.every(Number.isFinite)) return v;
+};
+const components = value => {
+  if (/%|\d(?:em|rem|vw|vh)\b/i.test(value)) return;
+  try {
+    const m = new window.DOMMatrix(value);
+    const sx = Math.hypot(m.a,m.b);
+    if (!sx || !m.is2D) return;
+    return [m.e,m.f,Math.atan2(m.b,m.a),sx,(m.a*m.d-m.b*m.c)/sx,(m.a*m.c+m.b*m.d)/sx];
+  } catch {}
+};
+const interpolator = ({name,from,to}) => {
+  if (/color$|^(fill|stroke)$/.test(name)) {
+    const a=rgba(from), b=rgba(to);
+    if (!a || !b) return;
+    return t=>{
+      const alpha=Math.max(0,Math.min(1,mix(a[3],b[3],t)));
+      const rgb=[0,1,2].map(i=>alpha ? Math.max(0,Math.min(255,Math.round(mix(a[i]*a[3],b[i]*b[3],t)/alpha))) : 0);
+      return alpha===1 ? "rgb("+rgb.join(", ")+")" : "rgba("+rgb.join(", ")+", "+rounded(alpha)+")";
+    };
+  }
+  if (name==="transform") {
+    const a=components(from), b=components(to);
+    if (!a || !b) return;
+    if (Math.abs(b[2]-a[2])>Math.PI) b[2]+=Math.sign(a[2]-b[2])*2*Math.PI;
+    return t=>{
+      const [x,y,r,sx,sy,k]=a.map((v,i)=>mix(v,b[i],t)), c=Math.cos(r), s=Math.sin(r);
+      return "matrix("+[c*sx,s*sx,c*k-s*sy,s*k+c*sy,x,y].map(rounded).join(", ")+")";
+    };
+  }
+  const number=/^([+-]?(?:\d*\.)?\d+)(px|%)?$/;
+  const a=number.exec(from), b=number.exec(to);
+  if (!a || !b || a[2]!==b[2]) return;
+  return t=>{
+    let value=mix(+a[1],+b[1],t);
+    if (name==="opacity") value=Math.min(1,Math.max(0,value));
+    if (name==="z-index") value=Math.round(value);
+    return String(rounded(value))+(a[2]||"");
+  };
+};
+const sample = (r,now) => {
+  if (!r.interpolate) return;
+  const x=Math.max(0,Math.min(1,((r.isPaused?r.passed:now-r.begun)-r.wait)/r.last));
+  const fraction=progress(r.timing,x);
+  if (fraction!==undefined) return r.interpolate(fraction);
+};
+host.transitionSample = (e,name) => {
+  for (const r of running) if (r.e===e && !r.isAnimation && r.name===name) return sample(r,host.now());
+};
+host.sampleLayout = () => {
+  if (!running.size) return;
+  const now=host.now();
+  for (const r of running) if (r.interpolate) {
+    const value=sample(r,now);
+    if (value!==undefined && value!==r.sampled) host.motionValue(r.e,r.name,r.sampled=value);
   }
 };
-
 // Their times
 
 const lengthIn = (r) => r.last === 0 || r.rounds === 0 ? 0 : r.last * r.rounds;
 const say = (r, what, seconds) => { host.fire(r.e, (r.isAnimation ? "animation" : "transition") + what, { bubbles: true, pseudoElement: r.pseudo ?? "", elapsedTime: +seconds.toFixed(6), [r.isAnimation ? "animationName" : "propertyName"]: r.name, animation: objectOf(r) }, r.isAnimation ? window.AnimationEvent : window.TransitionEvent); };
 const at = (r, ms, f) => { r.timers.push(host.setTimer(f, Math.max(0, ms), false)); };
 const watchGone = () => { if (running.size > 0) host.lookSoon(); };
-const begin = (r) => { host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };
+const begin = (r) => { if (!r.isAnimation && r.last>0) r.interpolate=interpolator(r); host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };
 /** Sets the timers for what is still to come. `passed` is how much of the whole is over. */
 const go = (r) => {
   r.begun = host.now() - r.passed; const end = r.wait + lengthIn(r), early = Math.min(Math.max(0, -r.wait), lengthIn(r)) / 1000;
@@ -156,7 +215,7 @@ const go = (r) => {
   if (end !== Infinity) at(r, end - r.passed, () => { stop(r); say(r, "end", lengthIn(r) / 1000); r.shown?.finish(); });
 };
 const round = (r, n) => { if (n < r.rounds) at(r, r.wait + n * r.last - (host.now() - r.begun), () => { round(r, n + 1); say(r, "iteration", n * r.last / 1000); }); };
-const stop = (r) => { for (const t of r.timers) host.clearTimer(t); r.timers = []; running.delete(r); };
+const stop = (r) => { for (const t of r.timers) host.clearTimer(t); r.timers = []; if (r.sampled!==undefined) host.motionValue(r.e,r.name,""); running.delete(r); };
 const cancel = (r) => { if (!running.has(r)) return; stop(r); const passed = Math.min(lengthIn(r), Math.max(0, (r.isPaused ? r.passed : host.now() - r.begun) - r.wait)) / 1000; host.setTimer(() => say(r, "cancel", passed), 0, false); r.shown?.cancel(); };
 const pause = (r) => { r.passed = host.now() - r.begun; r.isPaused = true; for (const t of r.timers) host.clearTimer(t); r.timers = []; if (r.shown) r.shown.playState = "paused"; };
 const resume = (r) => { r.isPaused = false; go(r); if (r.shown) r.shown.playState = "running"; };

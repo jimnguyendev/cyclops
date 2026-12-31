@@ -385,6 +385,7 @@ priv fn bound(mut g: Context, name: str, a: Args, schedule: (mut Context, move D
         "loseContext" => { g.lost = true; return error(mut g,37442) }
         "indices32" => g.indices32 = true
         "compressedTexImage2D" | "compressedTexSubImage2D" | "compressedTexImage3D" | "compressedTexSubImage3D" => return error(mut g,1280)
+        "invalidValue" => return error(mut g,1281)
         "invalidEnum" => return error(mut g,1280)
         "invalidOperation" => return error(mut g,1282)
         "enable" | "disable" => return cap(mut g,k,name == "enable")
@@ -404,7 +405,7 @@ priv fn bound(mut g: Context, name: str, a: Args, schedule: (mut Context, move D
             "getProgramInfoLog" | "getProgramParameter" | "useProgram" | "getActiveAttrib" | "getActiveUniform" |
             "getAttribLocation" | "getUniformLocation" | "getUniform" => return program_call(mut g,name,a)
         "createBuffer" | "bindBuffer" | "deleteBuffer" | "bufferData" | "bufferSubData" | "getBufferParameter" => return buffer_call(mut g,name,a)
-        "createVertexArray" | "bindVertexArray" | "enableVertexAttribArray" | "disableVertexAttribArray" |
+        "createVertexArray" | "deleteVertexArray" | "bindVertexArray" | "enableVertexAttribArray" | "disableVertexAttribArray" |
             "getVertexAttrib" | "getVertexAttribOffset" => return attrib_call(mut g,name,a)
         "viewport" | "scissor" => {
             if u[2].to_i32() < 0 || u[3].to_i32() < 0 { return error(mut g,1281) }

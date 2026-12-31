@@ -151,6 +151,7 @@ priv struct Conn {
 }
 
 pub struct Network {
+    report_site: Option<ReportSite>
     pub poller: std.sys.Poller
     pub commons: std.sync.Shared<std.sync.Mutex<Commons>>
     pub user_agent: str
@@ -178,7 +179,7 @@ pub struct Network {
 pub fn Network.new(user_agent: str, move poller: std.sys.Poller, move commons: std.sync.Shared<std.sync.Mutex<Commons>>) -> Network {
     let (cache, files) = commons.with_mutex { mut c => (c.profile.cache.clone(), c.profile.files.clone()) }
     Network {
-        cache, files
+        cache, files, report_site: commons.with_mutex { mut c => c.report.clone() }
         poller: move poller, commons: move commons, user_agent: user_agent.clone()
         conns: [], wires: std.Vec.new_linear(), queue: [], strangers: [], events: [], allowed: Map.new(), next: FIRST_TOKEN, slept: 0, worked: 0, heard_at: 0
     }
@@ -190,7 +191,24 @@ fn Network.tell(mut n: Network, r: Request, move kind: EventKind) { n.events.pus
 
 /// Begins a request. What comes of it is told by `poll`.
 pub fn Network.start(mut n: Network, move r: Request)
-    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } { n.start_hop(move r, 0) }
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
+    if n.report_site is .Some(site) {
+        if r.method != "GET" || !r.body.is_empty() || r.url.scheme != "https" ||
+            origin_of(r.url) != site.origin || r.is_socket || r.is_opaque || !r.cors.is_empty() ||
+            r.needs_preflight || (!(r.is_visit && r.asker == "null") && !r.asker.is_empty() && home_of(r.asker) != site.origin) {
+            return n.tell(r, .Fail("net::ERR_BLOCKED_BY_CLIENT"))
+        }
+        if n.proxy_for(r).is_some() { return n.tell(r, .Fail("net::ERR_PROXY_CONNECTION_FAILED")) }
+        let filter: Option<Vec<u8>> = n.commons.with_mutex { mut c => if c.is_walled { .Some(c.own.clone()) } else { .None } }
+        let addresses = n.lookup(r.url.host, r.url.port)
+        if filter is .Some(own) {
+            addresses.retain { a => is_open(a,own) }
+            if addresses.is_empty() { return n.tell(r, .Fail("net::ERR_BLOCKED_BY_PRIVATE_NETWORK_ACCESS_CHECKS")) }
+        }
+        return n.report(r,site.clone(),addresses)
+    }
+    n.start_hop(move r, 0)
+}
 
 fn Network.start_hop(mut n: Network, move r: Request, hops: u64)
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {

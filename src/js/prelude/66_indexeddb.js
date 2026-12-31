@@ -265,7 +265,13 @@ const catchUp = (data) => {
 /** Another page has changed a database. Nobody tells a page that has never opened one. */
 const hearOthers = (name, count, buffer) => {
   const data = databases.get(name);
-  if (data === undefined || (buffer !== undefined && count <= data.first)) return;
+  if (data === undefined) return;
+  if (buffer === null) {
+    for (const db of [...data.connections]) if (!DB.get(db).closing)
+      fire(db, "versionchange", { oldVersion: data.version, newVersion: count || null }, IDBVersionChangeEvent);
+    return;
+  }
+  if (buffer !== undefined && count <= data.first) return;
   if (buffer !== undefined) { data.news.push(new Uint8Array(buffer)); return catchUp(data); }
   data.isGone = true;
   databases.delete(name);
@@ -374,7 +380,7 @@ const start = (tx) => {
   const acquire = () => {
     if (t.finished) return;
     if (t.data.isGone) return abort(tx, fault("AbortError", "Database deleted"));
-    host.ask("db.lock", { name: t.data.name, ticket: t.ticket, seen: t.data.seen }, undefined, (_, reply) => {
+    host.ask("db.lock", { name: t.data.name, ticket: t.ticket, reader: +(t.mode==="readonly"), seen: t.data.seen }, undefined, (_, reply) => {
       if (t.finished) return;
       if (reply.ready) return run();
       if (++attempts > 3000) return abort(tx, fault("TimeoutError", "Waiting for another database connection"));
@@ -726,11 +732,19 @@ const upgradeOf = (db, what) => {
 const closed = (db) => {
   const d = DB.get(db), data = d.data;
   if (!d.closing || d.open.size || !data.connections.delete(db)) return;
+  if (!data.connections.size && host.keeps) {
+    host.ask("db.release", { ticket: data.connectionTicket });
+    data.connectionTicket = 0;
+  }
   if (!data.connections.size) { const then = data.waiting; data.waiting = null; then?.(); }
 };
 const connect = (data) => {
   const db = host.create(IDBDatabase.prototype);
   DB.set(db, { data, version: data.version, closing: false, open: new Set(), upgrade: null });
+  if (!data.connections.size && host.keeps) {
+    data.connectionTicket = ++ticket;
+    host.ask("db.connected", { name: data.name, ticket: data.connectionTicket });
+  }
   data.connections.add(db);
   return db;
 };
@@ -741,16 +755,52 @@ const lines = new Map();
 const inLine = (name, job) => {
   const line = lines.get(name);
   if (line !== undefined) return void line.push(job);
-  const jobs = [job], next = () => { jobs.shift(); if (jobs.length) later(() => jobs[0](next)); else lines.delete(name); };
+  const jobs = [job];
   lines.set(name, jobs);
-  later(() => job(next));
+  const next = () => {
+    jobs.shift();
+    if (jobs.length) later(begin);
+    else lines.delete(name);
+  };
+  const begin = () => {
+    if (!host.keeps) return jobs[0](next);
+    const id = ++ticket;
+    const acquire = () => host.ask("db.enter", {name, ticket:id}, undefined, (_, reply) => {
+      if (!reply.ready) return host.setTimer(acquire, 5, false);
+      // Reopen from the committed log after another tab upgraded or deleted.
+      if (!databases.get(name)?.connections.size) databases.delete(name);
+      jobs[0](() => { host.ask("db.release", {ticket:id}); next(); });
+    });
+    acquire();
+  };
+  later(begin);
 };
-/** Asks the other connections to close and goes on once they have. */
+/** Ask all connections to close before changing the committed schema. */
 const alone = (data, request, oldVersion, newVersion, then) => {
-  for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion, newVersion }, IDBVersionChangeEvent);
-  if (!data.connections.size) return then();
-  data.waiting = () => later(then);
-  if ([...data.connections].some((db) => !DB.get(db).closing)) fire(request, "blocked", { oldVersion, newVersion }, IDBVersionChangeEvent);
+  const event = {oldVersion, newVersion};
+  for (const db of [...data.connections]) if (!DB.get(db).closing)
+    fire(db, "versionchange", event, IDBVersionChangeEvent);
+  let sent = false, blocked = false;
+  const notifyBlocked = () => {
+    if (!blocked) fire(request, "blocked", event, IDBVersionChangeEvent);
+    blocked = true;
+  };
+  const check = () => {
+    if (!host.keeps) return local();
+    const notify = +!sent;
+    sent = true;
+    host.ask("db.wait", { name:data.name, version:newVersion ?? 0, notify }, undefined, (_, reply) => {
+      if (reply.ready) return local();
+      if (!notify) notifyBlocked();
+      host.setTimer(check, 8, false);
+    });
+  };
+  const local = () => {
+    if (!data.connections.size) return then();
+    data.waiting = () => later(then);
+    if ([...data.connections].some(db => !DB.get(db).closing)) notifyBlocked();
+  };
+  check();
 };
 const openNow = (name, wanted, request, done) => load(name, (found, trouble) => {
   const data = found ?? newDatabase(name);

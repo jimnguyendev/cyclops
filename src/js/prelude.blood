@@ -3271,7 +3271,7 @@ const laidOut = (d) => {
     const run = () => { host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); };
     // What `@container` changes is known only after a layout. It is no change that a transition starts from.
     host.indexStyles(); if (host.asksContainers) run();
-    host.motionsAt?.(null); const now = run(); if (now !== runs) { runs = now; host.onLayout(); } return;
+    host.motionsAt?.(null); host.sampleLayout?.(); const now = run(); if (now !== runs) { runs = now; host.onLayout(); } return;
   }
   const w = windowAt(d), s = scrollOf(d); host.indexStyles(d); return host.askStyle(host.runLayout, w.width, w.height, s.x, s.y, d);
 };
@@ -4958,7 +4958,8 @@ priv const JS_57_WEBGL: str = r#"// Canvas owns the pixels. Blood owns each GL c
 (function (host, window) {
 "use strict";
 const types = ["WebGLObject","WebGLBuffer","WebGLShader","WebGLProgram","WebGLUniformLocation","WebGLVertexArrayObject","WebGLTexture","WebGLFramebuffer","WebGLRenderbuffer"];
-// Object tags 9 to 12 are reserved by the renderer.
+types[11]="WebGLActiveInfo";
+types[12]="WebGLShaderPrecisionFormat";
 types[13]="WebGLQuery";
 types[14]="WebGLSampler";
 types[15]="WebGLSync";
@@ -4967,7 +4968,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
   const ctx = host.field(), handles = host.field(), classes = {};
   for (const name of types.filter(Boolean)) {
     const C = { [name]:class { constructor() { throw new TypeError("Illegal constructor"); } } }[name];
-    if (name !== "WebGLObject") Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
+    if (!["WebGLObject","WebGLUniformLocation","WebGLActiveInfo","WebGLShaderPrecisionFormat"].includes(name)) Object.setPrototypeOf(C.prototype,classes.WebGLObject.prototype);
     classes[name] = C;
     host.platform(C);
   }
@@ -5552,7 +5553,31 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     ["MAX_CLIENT_WAIT_TIMEOUT_WEBGL", 37447]
   ];
   const methods = ["getContextAttributes", "isContextLost", "getSupportedExtensions", "getExtension", "drawingBufferStorage", "activeTexture", "attachShader", "bindAttribLocation", "bindBuffer", "bindFramebuffer", "bindRenderbuffer", "bindTexture", "blendColor", "blendEquation", "blendEquationSeparate", "blendFunc", "blendFuncSeparate", "checkFramebufferStatus", "clear", "clearColor", "clearDepth", "clearStencil", "colorMask", "compileShader", "copyTexImage2D", "copyTexSubImage2D", "createBuffer", "createFramebuffer", "createProgram", "createRenderbuffer", "createShader", "createTexture", "cullFace", "deleteBuffer", "deleteFramebuffer", "deleteProgram", "deleteRenderbuffer", "deleteShader", "deleteTexture", "depthFunc", "depthMask", "depthRange", "detachShader", "disable", "disableVertexAttribArray", "drawArrays", "drawElements", "enable", "enableVertexAttribArray", "finish", "flush", "framebufferRenderbuffer", "framebufferTexture2D", "frontFace", "generateMipmap", "getActiveAttrib", "getActiveUniform", "getAttachedShaders", "getAttribLocation", "getBufferParameter", "getParameter", "getError", "getFramebufferAttachmentParameter", "getProgramParameter", "getProgramInfoLog", "getRenderbufferParameter", "getShaderParameter", "getShaderPrecisionFormat", "getShaderInfoLog", "getShaderSource", "getTexParameter", "getUniform", "getUniformLocation", "getVertexAttrib", "getVertexAttribOffset", "hint", "isBuffer", "isEnabled", "isFramebuffer", "isProgram", "isRenderbuffer", "isShader", "isTexture", "lineWidth", "linkProgram", "pixelStorei", "polygonOffset", "renderbufferStorage", "sampleCoverage", "scissor", "shaderSource", "stencilFunc", "stencilFuncSeparate", "stencilMask", "stencilMaskSeparate", "stencilOp", "stencilOpSeparate", "texParameterf", "texParameteri", "uniform1f", "uniform2f", "uniform3f", "uniform4f", "uniform1i", "uniform2i", "uniform3i", "uniform4i", "useProgram", "validateProgram", "vertexAttrib1f", "vertexAttrib2f", "vertexAttrib3f", "vertexAttrib4f", "vertexAttrib1fv", "vertexAttrib2fv", "vertexAttrib3fv", "vertexAttrib4fv", "vertexAttribPointer", "viewport", "bufferData", "bufferSubData", "compressedTexImage2D", "compressedTexSubImage2D", "readPixels", "texImage2D", "texSubImage2D", "uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv", "uniform1iv", "uniform2iv", "uniform3iv", "uniform4iv", "uniformMatrix2fv", "uniformMatrix3fv", "uniformMatrix4fv", "copyBufferSubData", "getBufferSubData", "blitFramebuffer", "framebufferTextureLayer", "invalidateFramebuffer", "invalidateSubFramebuffer", "readBuffer", "getInternalformatParameter", "renderbufferStorageMultisample", "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D", "compressedTexImage3D", "compressedTexSubImage3D", "getFragDataLocation", "uniform1ui", "uniform2ui", "uniform3ui", "uniform4ui", "uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv", "uniformMatrix3x2fv", "uniformMatrix4x2fv", "uniformMatrix2x3fv", "uniformMatrix4x3fv", "uniformMatrix2x4fv", "uniformMatrix3x4fv", "vertexAttribI4i", "vertexAttribI4iv", "vertexAttribI4ui", "vertexAttribI4uiv", "vertexAttribIPointer", "vertexAttribDivisor", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements", "drawBuffers", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "createQuery", "deleteQuery", "isQuery", "beginQuery", "endQuery", "getQuery", "getQueryParameter", "createSampler", "deleteSampler", "isSampler", "bindSampler", "samplerParameteri", "samplerParameterf", "getSamplerParameter", "fenceSync", "isSync", "deleteSync", "clientWaitSync", "waitSync", "getSyncParameter", "createTransformFeedback", "deleteTransformFeedback", "isTransformFeedback", "bindTransformFeedback", "beginTransformFeedback", "endTransformFeedback", "transformFeedbackVaryings", "getTransformFeedbackVarying", "pauseTransformFeedback", "resumeTransformFeedback", "bindBufferBase", "bindBufferRange", "getIndexedParameter", "getUniformIndices", "getActiveUniforms", "getUniformBlockIndex", "getActiveUniformBlockParameter", "getActiveUniformBlockName", "uniformBlockBinding", "createVertexArray", "deleteVertexArray", "isVertexArray", "bindVertexArray"];
-  const extensions = ["OES_element_index_uint","OES_standard_derivatives","WEBGL_debug_renderer_info"];
+  // Match the float texture and framebuffer switches in Blood Browser.
+  const common = ["WEBGL_debug_renderer_info","WEBGL_lose_context","OES_texture_float_linear","EXT_color_buffer_half_float"];
+  const extensions = ["OES_element_index_uint","OES_standard_derivatives","OES_texture_float",
+    "OES_texture_half_float","OES_texture_half_float_linear","WEBGL_color_buffer_float","WEBGL_depth_texture","EXT_blend_minmax"];
+  const extValues = {
+    OES_texture_half_float:{HALF_FLOAT_OES:36193},
+    OES_standard_derivatives:{FRAGMENT_SHADER_DERIVATIVE_HINT_OES:35723},
+    WEBGL_depth_texture:{UNSIGNED_INT_24_8_WEBGL:34042},
+    EXT_blend_minmax:{MIN_EXT:32775,MAX_EXT:32776},
+    WEBGL_color_buffer_float:{RGBA32F_EXT:34836,FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT:33297,UNSIGNED_NORMALIZED_EXT:35863},
+    EXT_color_buffer_half_float:{RGBA16F_EXT:34842,RGB16F_EXT:34843,FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT:33297,UNSIGNED_NORMALIZED_EXT:35863}
+  };
+  const record=(kind,fields)=>{
+    const v=host.create(classes[types[kind]].prototype);
+    for(const [key,value] of Object.entries(fields)) Object.defineProperty(v,key,{enumerable:true,value});
+    return v;
+  };
+  const expected = {
+    bindBuffer:[,1],bindBufferBase:[,,1],bindBufferRange:[,,1],bindTexture:[,6],bindFramebuffer:[,7],
+    bindRenderbuffer:[,8],framebufferTexture2D:[,,,6],framebufferTextureLayer:[,,6],framebufferRenderbuffer:[,,,8],
+    attachShader:[3,2],detachShader:[3,2],getUniform:[3,4],useProgram:[3],bindVertexArray:[5],
+    beginQuery:[,13],bindSampler:[,14],bindTransformFeedback:[,16],shaderSource:[2],compileShader:[2],
+    getShaderInfoLog:[2],getShaderSource:[2],getShaderParameter:[2],clientWaitSync:[15],waitSync:[15],getSyncParameter:[15]
+  };
+  for(let i=1;i<types.length;i++) if(types[i]) expected["delete"+types[i].slice(5).replace(/VertexArrayObject$/,"VertexArray")]=[i];
   const extensionMethods = {
     ANGLE_instanced_arrays:["ANGLE",["drawArraysInstanced","drawElementsInstanced","vertexAttribDivisor"],"VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE",35070],
     OES_vertex_array_object:["OES",["createVertexArray","deleteVertexArray","isVertexArray","bindVertexArray"],"VERTEX_ARRAY_BINDING_OES",34229],
@@ -5565,12 +5590,19 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
   }
   function run(c,name,args) {
     if (!c.hold.surface) return name === "isContextLost" ? true : null;
+    if (name === "isContextLost") return !!c.lost;
+    if (c.lost && name!=="getError") {
+      if (name.startsWith("is")) return false;
+      if (name.startsWith("get") || name.startsWith("create")) return null;
+      return;
+    }
     if (name === "getContextAttributes") return {...c.options};
-    if (name === "isContextLost") return false;
+
     if (name === "getSupportedExtensions") return c.supported.slice();
     if (name === "getExtension") {
-      const key=String(args[0]);
-      if (!c.supported.includes(key)) return null;
+      const request=String(args[0]).toLowerCase();
+      const key=c.supported.find(k=>k.toLowerCase()===request);
+      if (!key) return null;
       if (c.extensions.has(key)) return c.extensions.get(key);
       const ext={};
       c.extensions.set(key,ext);
@@ -5580,14 +5612,44 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         for (const method of methods) ext[method+suffix]=(...a)=>run(c,method,a);
         return ext;
       }
-      if (args[0] === "OES_element_index_uint") run(c,"indices32",[]);
+      if (extValues[key]) Object.assign(ext,extValues[key]);
+      if (key==="OES_texture_float_linear") run(c,"float_linear",[]);
+      if (key.includes("color_buffer")) run(c,"float_color",[]);
+      if (key==="WEBGL_lose_context") {
+        ext.loseContext=()=>{
+          if(c.lost) return;
+          run(c,"loseContext",[]);
+          c.lost=true;
+          host.setTimer(()=>{
+            const e=new window.Event("webglcontextlost",{cancelable:true});
+            c.canvas.dispatchEvent(e);
+            c.restorable=e.defaultPrevented;
+          },0,false);
+        };
+        ext.restoreContext=()=>host.setTimer(()=>{
+          if(!c.lost || !c.restorable || !host.glCall(c.hold.surface,"restore",c.init)) return;
+          c.generation++;
+          c.objects.clear();
+          c.extensions.clear();
+          c.lost=c.restorable=false;
+          c.canvas.dispatchEvent(new window.Event("webglcontextrestored"));
+        },0,false);
+      }
+      if (key === "OES_element_index_uint") run(c,"indices32",[]);
       if (key==="WEBGL_debug_renderer_info") Object.assign(ext,{UNMASKED_VENDOR_WEBGL:37445,UNMASKED_RENDERER_WEBGL:37446});
       return ext;
     }
-    if (name === "getShaderPrecisionFormat") return {rangeMin:127,rangeMax:127,precision:23};
+    if (name === "getShaderPrecisionFormat") {
+      const stage=args[0]>>>0, precision=args[1]>>>0;
+      if ((stage!==35632 && stage!==35633) || precision<36336 || precision>36341) {
+        run(c,"invalidEnum",[]);
+        return null;
+      }
+      return record(12,precision<=36338 ? {rangeMin:127,rangeMax:127,precision:23} : {rangeMin:31,rangeMax:30,precision:0});
+    }
     if (/^is(?!Enabled)/.test(name)) {
       const h = handles.get(args[0]);
-      return !!h && !h.deleted && h.ctx === c && types[h.kind] === "WebGL"+name.slice(2)+(name==="isVertexArray"?"Object":"");
+      return !!h && h.generation===c.generation && !h.deleted && h.ctx === c && types[h.kind] === "WebGL"+name.slice(2)+(name==="isVertexArray"?"Object":"");
     }
     const n = new Array(21).fill(0);
     let text="", values=[], bytes, target;
@@ -5601,12 +5663,19 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
       args.push(format,type);
     }
     n[16]=args.length;
-    const list = /^uniform(Matrix|[1234])/.test(name) || /^vertexAttrib[1234]/.test(name);
+    const clearList=/^clearBuffer.*v$/.test(name);
+    const uniform=/^uniform(Matrix|[1234])/.test(name);
+    const list = uniform || /^vertexAttribI?[1234]/.test(name) || clearList;
+    const dataAt=clearList || name.startsWith("uniformMatrix") ? 2 : 1;
+    const kind=expected[name] ?? (uniform ? [4] : null);
+    if(kind) for(let i=0;i<kind.length;i++) if(kind[i] && args[i]!=null && handles.get(args[i])?.kind!==kind[i])
+      throw new TypeError("Expected "+types[kind[i]]);
     const names = name==="transformFeedbackVaryings" || name==="getUniformIndices";
     for (let i=0;i<Math.min(12,args.length);i++) {
       const v=args[i], h=handles.get(v);
       if (h) {
-        if (h.ctx!==c || h.deleted || i>3) return run(c,"invalidOperation",[]);
+        if(h.deleted && h.ctx===c && name.startsWith("delete")) return;
+        if (h.ctx!==c || h.generation!==c.generation || h.deleted || i>3) return run(c,"invalidOperation",[]);
         if (i===3) n[19]=h.id; else n[12+i]=h.id;
         if (h.kind===4) n[15]=h.parent;
         if (name.startsWith("delete")) {
@@ -5628,10 +5697,13 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         n[16]=target.length;
       } else if (typeof v==="string") text=v;
       else if (name.startsWith("uniformMatrix") && i===1) n[18]=+!!v;
-      else if (list && i>0) {
+      else if (list && i>=dataAt) {
         if (typeof v==="object" && v) {
-          if (v.length>16384) throw new RangeError("Uniform array too large");
-          values=Array.from(v,Number);
+          const offset=args[i+1]>>>0, count=args[i+2]>>>0 || v.length-offset;
+          if (!Number.isSafeInteger(count) || count<0 || offset+count>v.length || count>16384)
+            return run(c,"invalidValue",[]);
+          for(let j=0;j<count;j++) values.push(Number(v[offset+j]));
+          break;
         } else values.push(+v);
       } else if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) {
         if (v.byteLength>134217728) throw new RangeError("Buffer too large");
@@ -5648,7 +5720,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     if (target) { if (r) target.set(new Uint8Array(r)); return; }
     if (!Array.isArray(r)) return r;
     const [tag,k,id,size]=r;
-    if (tag===3) return {name:k,type:id,size};
+    if (tag===3) return record(11,{name:k,type:id,size});
     if (tag===4) return [k,id].filter(Boolean).map(i=>c.objects.get("2:"+i));
     if (tag===5) return new Uint32Array(k??[]);
     if (tag===6) return new Int32Array(k);
@@ -5658,7 +5730,7 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
     const key=k+":"+id;
     if (tag===2) return c.objects.get(key)??null;
     const o=host.create(classes[types[k]].prototype);
-    handles.set(o,{ctx:c,kind:k,id,parent:n[12]});
+    handles.set(o,{ctx:c,generation:c.generation,kind:k,id,parent:n[12]});
     if (k!==4) c.objects.set(key,o);
     return o;
   }
@@ -5686,9 +5758,10 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
       premultipliedAlpha:options?.premultipliedAlpha!==false,preserveDrawingBuffer:!!options?.preserveDrawingBuffer,antialias:false};
     const o=host.create(classes[two?"WebGL2RenderingContext":"WebGLRenderingContext"].prototype);
     const c={canvas,hold,options:attrs,objects:new Map(),extensions:new Map(),
-      supported:two?extensions:extensions.concat(Object.keys(extensionMethods))};
+      generation:0,supported:common.concat(two?["EXT_color_buffer_float"]:extensions.concat(Object.keys(extensionMethods)))};
     const surface=surfaceOf(hold);
-    if (!surface || !host.glCall(surface,"init",[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer])) return null;
+    c.init=[+two,+attrs.alpha,+attrs.depth,+attrs.stencil,+attrs.premultipliedAlpha,+attrs.preserveDrawingBuffer];
+    if (!surface || !host.glCall(surface,"init",c.init)) return null;
     c.surface=surface;
     ctx.set(o,c);
     return {context:o,resize(){
@@ -6021,204 +6094,6 @@ mix(window.Document, {
 })
 "#
 
-priv const JS_58_CALENDAR: str = r#"// ISO calendar operations for reports. V8's optional Rust calendar is absent.
-(function(host,window){
-"use strict";
-const integer=v=>{
-  const n=Number(v);
-  if (!Number.isSafeInteger(n)) throw new RangeError("Expected a whole number");
-  return n;
-};
-const pad=(n,k=2)=>String(n).padStart(k,"0");
-const overflow=o=>{
-  const v=o?.overflow??"constrain";
-  if (v!=="constrain" && v!=="reject") throw new RangeError("Invalid overflow");
-  return +(v==="reject");
-};
-const slot=host.field();
-class PlainDate {
-  constructor(year,month,day,calendar="iso8601"){
-    if (calendar!=="iso8601") throw new RangeError("Only the ISO calendar is supported");
-    slot.set(this,host.isoDate([integer(year),integer(month),integer(day),0,0,1]));
-  }
-  static from(input,options){
-    const reject=overflow(options);
-    if (typeof input==="string") {
-      const m=/^([+-]\d{6}|\d{4})-(\d\d)-(\d\d)(?:\[u-ca=iso8601\])?$/.exec(input);
-      if (!m || m[1]==="-000000") throw new RangeError("Expected an ISO date");
-      return new PlainDate(+m[1],+m[2],+m[3]);
-    }
-    const y=integer(input.year),month=integer(input.month),day=integer(input.day);
-    if (reject) return new PlainDate(y,month,day,input.calendar);
-    const mm=Math.max(1,Math.min(12,month));
-    return new PlainDate(y,mm,Math.max(1,Math.min(day,host.isoDate([y,mm,1,0,0,1])[4])),input.calendar);
-  }
-  static compare(a,b){return Math.sign(slot.get(PlainDate.from(a))[3]-slot.get(PlainDate.from(b))[3]);}
-  get year(){return slot.get(this)[0];}
-  get month(){return slot.get(this)[1];}
-  get day(){return slot.get(this)[2];}
-  get calendarId(){return "iso8601";}
-  get monthCode(){return "M"+pad(this.month);}
-  get daysInMonth(){return slot.get(this)[4];}
-  get daysInYear(){return slot.get(this)[5];}
-  get inLeapYear(){return this.daysInYear===366;}
-  get dayOfWeek(){return ((slot.get(this)[3]+3)%7+7)%7+1;}
-  get dayOfYear(){return slot.get(this)[3]-host.isoDate([this.year,1,1,0,0,1])[3]+1;}
-  get daysInWeek(){return 7;}
-  get monthsInYear(){return 12;}
-  add(value,options){return shift(this,value,1,options);}
-  subtract(value,options){return shift(this,value,-1,options);}
-  equals(other){return PlainDate.compare(this,other)===0;}
-  toString(){
-    const y=this.year;
-    return (y<0?"-"+pad(-y,6):y>9999?"+"+pad(y,6):pad(y,4))+"-"+pad(this.month)+"-"+pad(this.day);
-  }
-  toJSON(){return this.toString();}
-  valueOf(){throw new TypeError("Use Temporal.PlainDate.compare");}
-}
-function shift(date,value,sign,options) {
-  if (!value || typeof value!=="object") throw new TypeError("Expected calendar units");
-  const fields=["years","months","weeks","days"];
-  if (!fields.some(k=>k in value) || Object.keys(value).some(k=>!fields.includes(k))) throw new RangeError("Expected calendar units");
-  const [y,m,w,d]=fields.map(k=>integer(value[k]??0));
-  if(Math.min(y,m,w,d)<0 && Math.max(y,m,w,d)>0) throw new RangeError("Mixed duration signs");
-  const out=host.isoDate([date.year,date.month,date.day,sign*(12*y+m),sign*(7*w+d),overflow(options)]);
-  return new PlainDate(out[0],out[1],out[2]);
-}
-
-// Keep fractional milliseconds separate from the signed day count.
-const second=1000000000n, minute=60n*second, million=1000000n;
-const floorMs=ns=>Number(ns/million-(ns%million<0n?1n:0n));
-const timestamp=host.field(),zones=host.field(),times=host.field();
-const keys=["hour","minute","second","millisecond","microsecond","nanosecond"];
-function toClock(v){
-  if(v instanceof PlainTime) return v;
-  if(typeof v!=="string") return new PlainTime(...keys.map(k=>v[k]??0));
-  const m=/^(\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?$/.exec(v);
-  if(!m) throw new RangeError("Invalid ISO time");
-  const digits=(m[4]??"").padEnd(9,"0");
-  return new PlainTime(+m[1],+m[2],+(m[3]??0),+digits.slice(0,3),+digits.slice(3,6),+digits.slice(6));
-}
-function showTime(v) {
-  const fraction=keys.slice(3).map(k=>pad(v[k],3)).join("").replace(/0+$/,"");
-  return [v.hour,v.minute,v.second].map(k=>pad(k)).join(":")+(fraction?"."+fraction:"");
-}
-function timeNs(t){
-  return BigInt(t.hour*3600+t.minute*60+t.second)*second+BigInt(t.millisecond*1e6+t.microsecond*1000+t.nanosecond);
-}
-function elapsed(d){
-  if(!d || typeof d!=="object" || d.days || d.weeks || d.months || d.years) throw new RangeError("Expected elapsed time");
-  let n=0n;
-  for (const [i,key] of keys.entries()) n+=BigInt(integer(d[key+"s"]??0))*[60n*minute,minute,second,million,1000n,1n][i];
-  return n;
-}
-class PlainTime {
-  constructor(hour=0,minute=0,second=0,millisecond=0,microsecond=0,nanosecond=0){
-    const values=[hour,minute,second,millisecond,microsecond,nanosecond].map(integer);
-    if(values.some((v,i)=>v<0||v>=[24,60,60,1000,1000,1000][i])) throw new RangeError("Invalid time");
-    times.set(this,values);
-  }
-  static from(v){return toClock(v);}
-  static compare(a,b){return Math.sign(Number(timeNs(toClock(a))-timeNs(toClock(b))));}
-  toString(){return showTime(this);}
-  toJSON(){return this.toString();}
-  valueOf(){throw new TypeError("Use Temporal.PlainTime.compare");}
-}
-for(const [i,k] of keys.entries()) Object.defineProperty(PlainTime.prototype,k,{get(){return times.get(this)[i]},configurable:true});
-function offsetText(value){
-  const m=Math.abs(value);
-  return (value<0?"-":"+")+pad(Math.floor(m/60))+":"+pad(m%60);
-}
-function fixed(s){
-  if (s==="Z" || s==="UTC") return 0;
-  const m=/^([+-])(\d\d):?(\d\d)$/.exec(s);
-  if(!m || +m[2]>23 || +m[3]>59) throw new RangeError("Invalid UTC offset");
-  return (m[1]==="-"?-1:1)*(60*+m[2]+ +m[3]);
-}
-function zoneRecord(zone){
-  if(typeof zone!=="string") throw new TypeError("Expected time zone");
-  if(/^[+-]/.test(zone)){
-    const offset=fixed(zone);
-    return {name:offsetText(offset),offset};
-  }
-  const [name,id]=host.zoneData(zone);
-  return {name,id};
-}
-function at(zone,ns){return zone.offset??host.zoneData(zone.id,floorMs(ns));}
-function epoch(ns){
-  if(typeof ns!=="bigint") throw new TypeError("Expected bigint nanoseconds");
-  if(ns < -8640000000000000000000n || ns>8640000000000000000000n) throw new RangeError("Invalid instant");
-  return ns;
-}
-function local(ns){
-  const ms=floorMs(ns);
-  const date=new Date(ms);
-  const sub=Number(ns-BigInt(ms)*million);
-  return [new PlainDate(date.getUTCFullYear(),date.getUTCMonth()+1,date.getUTCDate()),
-    new PlainTime(date.getUTCHours(),date.getUTCMinutes(),date.getUTCSeconds(),date.getUTCMilliseconds(),Math.floor(sub/1000),sub%1000)];
-}
-function parseInstant(raw){
-  const m=/^(.+?)[Tt ](\d\d:\d\d(?::\d\d(?:[.,]\d{1,9})?)?)(Z|[+-]\d\d:?\d\d)$/.exec(raw);
-  if(!m) throw new RangeError("Expected ISO date and time with offset");
-  const days=slot.get(PlainDate.from(m[1]))[3];
-  return BigInt(days*1440-fixed(m[3]))*minute+timeNs(toClock(m[2]));
-}
-class Instant {
-  constructor(ns){timestamp.set(this,epoch(ns));}
-  static from(v){return new Instant(v instanceof Instant?v.epochNanoseconds:parseInstant(v));}
-  static fromEpochMilliseconds(ms){return new Instant(BigInt(integer(ms))*million);}
-  static fromEpochNanoseconds(ns){return new Instant(ns);}
-  static compare(a,b){return Math.sign(Number(Instant.from(a).epochNanoseconds-Instant.from(b).epochNanoseconds));}
-  get epochMilliseconds(){return floorMs(timestamp.get(this));}
-  get epochNanoseconds(){return timestamp.get(this);}
-  add(d){return new Instant(this.epochNanoseconds+elapsed(d));}
-  subtract(d){return new Instant(this.epochNanoseconds-elapsed(d));}
-  equals(v){return Instant.compare(this,v)===0;}
-  toString(){const [d,t]=local(this.epochNanoseconds);return d.toString()+"T"+t.toString()+"Z";}
-  toJSON(){return this.toString();}
-  toZonedDateTimeISO(zone){return new ZonedDateTime(this.epochNanoseconds,zone);}
-  valueOf(){throw new TypeError("Use Temporal.Instant.compare");}
-}
-class ZonedDateTime {
-  constructor(ns,zone,calendar="iso8601"){
-    if(calendar!=="iso8601") throw new RangeError("Expected ISO calendar");
-    timestamp.set(this,epoch(ns));
-    const z=zoneRecord(zone),offset=at(z,ns);
-    const [date,time]=local(ns+BigInt(offset)*minute);
-    zones.set(this,{id:z.name,offset,date,time});
-  }
-  static from(v){
-    if(v instanceof ZonedDateTime) return new ZonedDateTime(v.epochNanoseconds,v.timeZoneId);
-    const m=/^(.+)\[([^\]]+)\]$/.exec(v);
-    if(!m) throw new RangeError("Expected ISO instant and zone");
-    const z=new ZonedDateTime(parseInstant(m[1]),m[2]);
-    if(!m[1].endsWith("Z") && !m[1].endsWith(z.offset)) throw new RangeError("Offset does not match zone");
-    return z;
-  }
-  get epochMilliseconds(){return floorMs(timestamp.get(this));}
-  get epochNanoseconds(){return timestamp.get(this);}
-  get timeZoneId(){return zones.get(this).id;}
-  get offset(){return offsetText(zones.get(this).offset);}
-  get offsetNanoseconds(){return zones.get(this).offset*60000000000;}
-  toInstant(){return new Instant(this.epochNanoseconds);}
-  withTimeZone(zone){return new ZonedDateTime(this.epochNanoseconds,zone);}
-  toPlainDate(){return zones.get(this).date;}
-  toPlainTime(){return zones.get(this).time;}
-  toString(){return this.toPlainDate().toString()+"T"+this.toPlainTime().toString()+this.offset+"["+this.timeZoneId+"]";}
-  toJSON(){return this.toString();}
-  valueOf(){throw new TypeError("Compare instants explicitly");}
-}
-for(const k of [...keys,"year","month","day","dayOfWeek","dayOfYear","daysInMonth","calendarId"])
-  Object.defineProperty(ZonedDateTime.prototype,k,{get(){return zones.get(this)[keys.includes(k)?"time":"date"][k]},configurable:true});
-for(const C of [PlainDate,PlainTime,Instant,ZonedDateTime])
-  Object.defineProperty(C.prototype,Symbol.toStringTag,{value:"Temporal."+C.name,configurable:true});
-const now=()=>Instant.fromEpochMilliseconds(host.wallTime());
-const Now={instant:now,timeZoneId:()=>"UTC",zonedDateTimeISO:(z="UTC")=>now().toZonedDateTimeISO(z),
-  plainDateISO:(z="UTC")=>now().toZonedDateTimeISO(z).toPlainDate(),plainTimeISO:(z="UTC")=>now().toZonedDateTimeISO(z).toPlainTime()};
-host.expose({Temporal:{PlainDate,PlainTime,Instant,ZonedDateTime,Now}});
-})
-"#
-
 priv const JS_58_FONTS: str = r#"// Fonts of the page: `@font-face`, `FontFace` and `document.fonts`.
 //
 // A file is fetched when a script asks for it, when a canvas writes with it, when a script measures
@@ -6513,7 +6388,7 @@ host.mix(window.HTMLVideoElement,{
 
 priv const JS_58_MOTIONS: str = r#"// `transitionend` and its kind.
 //
-// Layout holds the target value. Computed styles sample scalar transitions. Events fire at
+// Layout holds the target value. Computed styles and layout sample transitions. Events fire at
 // their times. For that somebody has to notice the change: the page is looked at a moment after it
 // changed, and whenever somebody asks for a style or a place (`src/layout/motions.blood`). That
 // costs time, so it begins with the first such question, or when the page listens to such an event.
@@ -6578,11 +6453,12 @@ const compare = (e, isNew, text, before) => {
   if (old === undefined) return;
   for (const name of names) {
     // What has gone out of the rules or come into them went to or came from what it is without them.
-    const [to, last, wait] = now.get(name) ?? (all === undefined ? [] : [specified(e, name), ...all]); if (to === undefined) continue;
+    const [to, last, wait, curve] = now.get(name) ?? (all === undefined ? [] : [specified(e, name), ...all]); if (to === undefined) continue;
     const from = old.has(name) ? old.get(name)[0] : isFirst || host.isInherited(name) ? to : host.initialOf(name), r = [...running].find((r) => r.e === e && !r.isAnimation && r.name === name);
     if (from === to || r !== undefined && r.to === to) continue;
+    const current = r && sample(r, host.now());
     if (r !== undefined) cancel(r);
-    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from, to, timing: (specified(e,"transition-timing-function") || "ease").split(/,(?![^(]*\))/)[0].trim(), last: last * 1000, wait: wait * 1000, rounds: 1 });
+    if (+last + +wait > 0 && canMove(e, name, from, to)) begin({ e, isAnimation: false, name, from:current ?? from, to, timing:curve || "ease", last: last * 1000, wait: wait * 1000, rounds: 1 });
   }
 };
 const NAMED = field(); // an element -> its animations at the last look, also those that are over
@@ -6627,7 +6503,16 @@ const sampleGenerated = () => {
 // Sample numeric computed values without invalidating layout at every read.
 const curves = {ease:[.25,.1,.25,1], "ease-in":[.42,0,1,1], "ease-out":[0,0,.58,1], "ease-in-out":[.42,0,.58,1]};
 const progress = (timing, x) => {
-  if (x <= 0 || x >= 1 || timing === "linear") return x;
+  if (x >= 1 || timing === "linear") return x;
+  const steps = /^steps\(\s*(\d+)\s*(?:,\s*((?:jump-)?(?:start|end|none|both)))?\s*\)$/.exec(timing);
+  if (steps || timing==="step-start" || timing==="step-end") {
+    const count = +(steps?.[1] ?? 1), where=steps?.[2] ?? timing;
+    const jumps=count+(where==="jump-both"?1:where==="jump-none"?-1:0);
+    if (count<1 || jumps<1) return;
+    const at=Math.floor(x*count)+ +(where.endsWith("start") || where==="jump-both");
+    return Math.min(1,at/jumps);
+  }
+  if (x<=0) return 0;
   const curve = curves[timing] ?? (/^cubic-bezier\(/.test(timing) ? timing.slice(13,-1).split(",").map(Number) : null);
   if (!curve || curve.length !== 4 || !curve.every(Number.isFinite)) return undefined;
   const bezier = (a,b,t) => 3*t*(1-t)*((1-t)*a+t*b)+t*t*t;
@@ -6638,29 +6523,78 @@ const progress = (timing, x) => {
   }
   return bezier(curve[1],curve[3],(lo+hi)/2);
 };
-host.transitionSample = (e, name) => {
-  for (const r of running) {
-    if (r.e !== e || r.isAnimation || r.name !== name || r.last <= 0) continue;
-    const number = /^([+-]?(?:\d*\.)?\d+)(px)?$/;
-    const a = number.exec(r.from), b = number.exec(r.to);
-    if (!a || !b || a[2] !== b[2]) return;
-    const x = Math.max(0, Math.min(1, (host.now()-r.begun-r.wait)/r.last));
-    const fraction = progress(r.timing, x);
-    if (fraction === undefined) return;
-    let value = +a[1] + (+b[1]-a[1])*fraction;
-    if (name === "opacity") value = Math.min(1,Math.max(0,value));
-    if (name === "z-index") value = Math.round(value);
-    return String(+value.toFixed(5)) + (a[2] || "");
+// Resolve both endpoints once. A layout samples every transition at one instant.
+const mix = (a,b,t) => a+(b-a)*t;
+const rounded = x => +x.toFixed(5);
+const rgba = text => {
+  const m = /^rgba?\(([^)]+)\)$/.exec(colorOf(text));
+  if (!m) return;
+  const v = m[1].split(",").map(Number);
+  if (v.length===3) v.push(1);
+  if (v.every(Number.isFinite)) return v;
+};
+const components = value => {
+  if (/%|\d(?:em|rem|vw|vh)\b/i.test(value)) return;
+  try {
+    const m = new window.DOMMatrix(value);
+    const sx = Math.hypot(m.a,m.b);
+    if (!sx || !m.is2D) return;
+    return [m.e,m.f,Math.atan2(m.b,m.a),sx,(m.a*m.d-m.b*m.c)/sx,(m.a*m.c+m.b*m.d)/sx];
+  } catch {}
+};
+const interpolator = ({name,from,to}) => {
+  if (/color$|^(fill|stroke)$/.test(name)) {
+    const a=rgba(from), b=rgba(to);
+    if (!a || !b) return;
+    return t=>{
+      const alpha=Math.max(0,Math.min(1,mix(a[3],b[3],t)));
+      const rgb=[0,1,2].map(i=>alpha ? Math.max(0,Math.min(255,Math.round(mix(a[i]*a[3],b[i]*b[3],t)/alpha))) : 0);
+      return alpha===1 ? "rgb("+rgb.join(", ")+")" : "rgba("+rgb.join(", ")+", "+rounded(alpha)+")";
+    };
+  }
+  if (name==="transform") {
+    const a=components(from), b=components(to);
+    if (!a || !b) return;
+    if (Math.abs(b[2]-a[2])>Math.PI) b[2]+=Math.sign(a[2]-b[2])*2*Math.PI;
+    return t=>{
+      const [x,y,r,sx,sy,k]=a.map((v,i)=>mix(v,b[i],t)), c=Math.cos(r), s=Math.sin(r);
+      return "matrix("+[c*sx,s*sx,c*k-s*sy,s*k+c*sy,x,y].map(rounded).join(", ")+")";
+    };
+  }
+  const number=/^([+-]?(?:\d*\.)?\d+)(px|%)?$/;
+  const a=number.exec(from), b=number.exec(to);
+  if (!a || !b || a[2]!==b[2]) return;
+  return t=>{
+    let value=mix(+a[1],+b[1],t);
+    if (name==="opacity") value=Math.min(1,Math.max(0,value));
+    if (name==="z-index") value=Math.round(value);
+    return String(rounded(value))+(a[2]||"");
+  };
+};
+const sample = (r,now) => {
+  if (!r.interpolate) return;
+  const x=Math.max(0,Math.min(1,((r.isPaused?r.passed:now-r.begun)-r.wait)/r.last));
+  const fraction=progress(r.timing,x);
+  if (fraction!==undefined) return r.interpolate(fraction);
+};
+host.transitionSample = (e,name) => {
+  for (const r of running) if (r.e===e && !r.isAnimation && r.name===name) return sample(r,host.now());
+};
+host.sampleLayout = () => {
+  if (!running.size) return;
+  const now=host.now();
+  for (const r of running) if (r.interpolate) {
+    const value=sample(r,now);
+    if (value!==undefined && value!==r.sampled) host.motionValue(r.e,r.name,r.sampled=value);
   }
 };
-
 // Their times
 
 const lengthIn = (r) => r.last === 0 || r.rounds === 0 ? 0 : r.last * r.rounds;
 const say = (r, what, seconds) => { host.fire(r.e, (r.isAnimation ? "animation" : "transition") + what, { bubbles: true, pseudoElement: r.pseudo ?? "", elapsedTime: +seconds.toFixed(6), [r.isAnimation ? "animationName" : "propertyName"]: r.name, animation: objectOf(r) }, r.isAnimation ? window.AnimationEvent : window.TransitionEvent); };
 const at = (r, ms, f) => { r.timers.push(host.setTimer(f, Math.max(0, ms), false)); };
 const watchGone = () => { if (running.size > 0) host.lookSoon(); };
-const begin = (r) => { host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };
+const begin = (r) => { if (!r.isAnimation && r.last>0) r.interpolate=interpolator(r); host.whenRemoved(watchGone); r.timers = []; r.passed = 0; r.hasStarted = false; running.add(r); if (!r.isAnimation) at(r, 0, () => say(r, "run", Math.max(0, -r.wait) / 1000)); if (!r.isPaused) go(r); else if (r.wait <= 0) { r.hasStarted = true; at(r, 0, () => say(r, "start", 0)); } };
 /** Sets the timers for what is still to come. `passed` is how much of the whole is over. */
 const go = (r) => {
   r.begun = host.now() - r.passed; const end = r.wait + lengthIn(r), early = Math.min(Math.max(0, -r.wait), lengthIn(r)) / 1000;
@@ -6669,7 +6603,7 @@ const go = (r) => {
   if (end !== Infinity) at(r, end - r.passed, () => { stop(r); say(r, "end", lengthIn(r) / 1000); r.shown?.finish(); });
 };
 const round = (r, n) => { if (n < r.rounds) at(r, r.wait + n * r.last - (host.now() - r.begun), () => { round(r, n + 1); say(r, "iteration", n * r.last / 1000); }); };
-const stop = (r) => { for (const t of r.timers) host.clearTimer(t); r.timers = []; running.delete(r); };
+const stop = (r) => { for (const t of r.timers) host.clearTimer(t); r.timers = []; if (r.sampled!==undefined) host.motionValue(r.e,r.name,""); running.delete(r); };
 const cancel = (r) => { if (!running.has(r)) return; stop(r); const passed = Math.min(lengthIn(r), Math.max(0, (r.isPaused ? r.passed : host.now() - r.begun) - r.wait)) / 1000; host.setTimer(() => say(r, "cancel", passed), 0, false); r.shown?.cancel(); };
 const pause = (r) => { r.passed = host.now() - r.begun; r.isPaused = true; for (const t of r.timers) host.clearTimer(t); r.timers = []; if (r.shown) r.shown.playState = "paused"; };
 const resume = (r) => { r.isPaused = false; go(r); if (r.shown) r.shown.playState = "running"; };
@@ -6696,8 +6630,7 @@ def(window.Document.prototype, { getAnimations() { return [...moving(), ...host.
 })
 "#
 
-priv const JS_58_VIDEO: str = r#"// A bounded WebCodecs path for independent VP8 frames. The decoder shares
-// Cyclops' VP8 pixel reader with WebP. Frames retain native canvas handles.
+priv const JS_58_VIDEO: str = r#"// Native VP8 reference frames are isolated by page and decoder.
 (function(host,window){
 "use strict";
 const {field,fault,expose,platform}=host;
@@ -6766,6 +6699,9 @@ function configured(decoder){
 }
 function reset(d,state){
   if (d.state==="closed") throw fault("InvalidStateError","Decoder is closed");
+  if(d.slot) host.vp8(new ArrayBuffer(0),d.slot);
+  d.slot=0;
+  d.needsKey=true;
   d.state=state;
   d.generation++;
   d.count=d.bytes=0;
@@ -6780,7 +6716,7 @@ class VideoDecoder extends window.EventTarget {
   get state(){return decoders.get(this).state;}
   get decodeQueueSize(){return decoders.get(this).count;}
   configure(config){
-    if(config.codec!=="vp8") throw fault("NotSupportedError","Only VP8 keyframes are supported");
+    if(config.codec!=="vp8") throw fault("NotSupportedError","Only VP8 is supported");
     reset(decoders.get(this),"configured");
   }
   reset(){reset(decoders.get(this),"unconfigured");}
@@ -6788,26 +6724,30 @@ class VideoDecoder extends window.EventTarget {
   decode(chunk){
     const d=configured(this), c=chunks.get(chunk);
     if(!c) throw new TypeError("Expected EncodedVideoChunk");
-    if(c.type!=="key") throw fault("DataError","A VP8 keyframe is required");
+    if((d.needsKey && c.type!=="key") || !c.data.length || (c.type==="key")!==!(c.data[0]&1)) throw fault("DataError","A VP8 keyframe is required");
     if(d.count>=32 || d.bytes+c.data.length>33554432) throw fault("QuotaExceededError","Too many queued frames");
     const generation=d.generation;
+    d.needsKey=false;
     d.count++; d.bytes+=c.data.length;
     Promise.resolve().then(()=>{
       if(generation!==d.generation) return;
       d.count--; d.bytes-=c.data.length;
       let pic;
-      try { pic=host.vp8(c.data.buffer); } catch {}
+      try { pic=host.vp8(c.data.buffer,d.slot); } catch {}
       if(!pic){
         reset(d,"closed");
-        d.error(fault("EncodingError","Invalid VP8 keyframe"));
+        d.error(fault("EncodingError","Invalid VP8 frame"));
         return;
       }
-      const [surface,w,h]=pic;
+      const [slot,surface,w,h]=pic;
+      d.slot=slot;
+      if(!surface) return;
       d.output(frameFrom({surface,w,h,tainted:false,timestamp:c.timestamp,duration:c.duration}));
     });
   }
   async flush(){
     const d=configured(this), generation=d.generation;
+    d.needsKey=true;
     await Promise.resolve();
     if(generation!==d.generation) throw fault("AbortError","Decode interrupted");
   }
@@ -7720,7 +7660,13 @@ const catchUp = (data) => {
 /** Another page has changed a database. Nobody tells a page that has never opened one. */
 const hearOthers = (name, count, buffer) => {
   const data = databases.get(name);
-  if (data === undefined || (buffer !== undefined && count <= data.first)) return;
+  if (data === undefined) return;
+  if (buffer === null) {
+    for (const db of [...data.connections]) if (!DB.get(db).closing)
+      fire(db, "versionchange", { oldVersion: data.version, newVersion: count || null }, IDBVersionChangeEvent);
+    return;
+  }
+  if (buffer !== undefined && count <= data.first) return;
   if (buffer !== undefined) { data.news.push(new Uint8Array(buffer)); return catchUp(data); }
   data.isGone = true;
   databases.delete(name);
@@ -7829,7 +7775,7 @@ const start = (tx) => {
   const acquire = () => {
     if (t.finished) return;
     if (t.data.isGone) return abort(tx, fault("AbortError", "Database deleted"));
-    host.ask("db.lock", { name: t.data.name, ticket: t.ticket, seen: t.data.seen }, undefined, (_, reply) => {
+    host.ask("db.lock", { name: t.data.name, ticket: t.ticket, reader: +(t.mode==="readonly"), seen: t.data.seen }, undefined, (_, reply) => {
       if (t.finished) return;
       if (reply.ready) return run();
       if (++attempts > 3000) return abort(tx, fault("TimeoutError", "Waiting for another database connection"));
@@ -8181,11 +8127,19 @@ const upgradeOf = (db, what) => {
 const closed = (db) => {
   const d = DB.get(db), data = d.data;
   if (!d.closing || d.open.size || !data.connections.delete(db)) return;
+  if (!data.connections.size && host.keeps) {
+    host.ask("db.release", { ticket: data.connectionTicket });
+    data.connectionTicket = 0;
+  }
   if (!data.connections.size) { const then = data.waiting; data.waiting = null; then?.(); }
 };
 const connect = (data) => {
   const db = host.create(IDBDatabase.prototype);
   DB.set(db, { data, version: data.version, closing: false, open: new Set(), upgrade: null });
+  if (!data.connections.size && host.keeps) {
+    data.connectionTicket = ++ticket;
+    host.ask("db.connected", { name: data.name, ticket: data.connectionTicket });
+  }
   data.connections.add(db);
   return db;
 };
@@ -8196,16 +8150,52 @@ const lines = new Map();
 const inLine = (name, job) => {
   const line = lines.get(name);
   if (line !== undefined) return void line.push(job);
-  const jobs = [job], next = () => { jobs.shift(); if (jobs.length) later(() => jobs[0](next)); else lines.delete(name); };
+  const jobs = [job];
   lines.set(name, jobs);
-  later(() => job(next));
+  const next = () => {
+    jobs.shift();
+    if (jobs.length) later(begin);
+    else lines.delete(name);
+  };
+  const begin = () => {
+    if (!host.keeps) return jobs[0](next);
+    const id = ++ticket;
+    const acquire = () => host.ask("db.enter", {name, ticket:id}, undefined, (_, reply) => {
+      if (!reply.ready) return host.setTimer(acquire, 5, false);
+      // Reopen from the committed log after another tab upgraded or deleted.
+      if (!databases.get(name)?.connections.size) databases.delete(name);
+      jobs[0](() => { host.ask("db.release", {ticket:id}); next(); });
+    });
+    acquire();
+  };
+  later(begin);
 };
-/** Asks the other connections to close and goes on once they have. */
+/** Ask all connections to close before changing the committed schema. */
 const alone = (data, request, oldVersion, newVersion, then) => {
-  for (const db of [...data.connections]) if (!DB.get(db).closing) fire(db, "versionchange", { oldVersion, newVersion }, IDBVersionChangeEvent);
-  if (!data.connections.size) return then();
-  data.waiting = () => later(then);
-  if ([...data.connections].some((db) => !DB.get(db).closing)) fire(request, "blocked", { oldVersion, newVersion }, IDBVersionChangeEvent);
+  const event = {oldVersion, newVersion};
+  for (const db of [...data.connections]) if (!DB.get(db).closing)
+    fire(db, "versionchange", event, IDBVersionChangeEvent);
+  let sent = false, blocked = false;
+  const notifyBlocked = () => {
+    if (!blocked) fire(request, "blocked", event, IDBVersionChangeEvent);
+    blocked = true;
+  };
+  const check = () => {
+    if (!host.keeps) return local();
+    const notify = +!sent;
+    sent = true;
+    host.ask("db.wait", { name:data.name, version:newVersion ?? 0, notify }, undefined, (_, reply) => {
+      if (reply.ready) return local();
+      if (!notify) notifyBlocked();
+      host.setTimer(check, 8, false);
+    });
+  };
+  const local = () => {
+    if (!data.connections.size) return then();
+    data.waiting = () => later(then);
+    if ([...data.connections].some(db => !DB.get(db).closing)) notifyBlocked();
+  };
+  check();
 };
 const openNow = (name, wanted, request, done) => load(name, (found, trouble) => {
   const data = found ?? newDatabase(name);
@@ -9006,13 +8996,9 @@ expose({ PerformanceNavigation: class PerformanceNavigation {}, webkitURL: windo
 })
 "##
 
-priv const JS_72_FRAMES: str = r##"// Frames and the windows of other pages.
-//
-// A frame shows a page of its own, in a machine of its own (see `cdp/frames.blood`), and only
-// messages pass between the two. So it is with windows that a page opens. That is all a page may
-// have of another origin, but into a frame of its own origin it can reach. As soon as it tries, that
-// frame turns into a second document in this machine ("near"), and its page runs again from the start.
-// So do pages without an address: what `srcdoc` says, and what a script writes into a frame.
+priv const JS_72_FRAMES: str = r##"// Same-origin documents share the page from their first script. A frame of
+// another origin uses a separate VM (cdp/frames.blood) and messages. A
+// navigation from a foreign origin back to the parent can change this.
 (function (host, window) {
 "use strict";
 const { JSON } = host; // not the page's
@@ -9085,7 +9071,7 @@ const FRAME = field();
 host.windowIn = (e) => { const f = FRAME.get(e); return f !== undefined && f.isFar ? f.number : undefined; };
 host.frameOf = (e) => {
   let f = FRAME.get(e); if (f !== undefined) return f;
-  host.hasFrames = true; const doc = host.newDocument("", "text/html", false, true); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isNear: host.ownerOf(e) !== document, isAwaited: false, cage: cageFor(e) };
+  host.hasFrames = true; const doc = host.newDocument("", "text/html", false, true); f = { document: doc, url: "about:blank", element: e, world: undefined, number: ++windowCount, isFar: false, isAwaited: false, cage: cageFor(e) };
   const part = (name) => new window.URL(f.url)[name];
   f.location = host.create(window.Location.prototype); define(f.location, { get href() { return f.url; }, set href(v) { goTo(f, v); }, assign(v) { goTo(f, v); }, replace(v) { goTo(f, v); }, reload() { if (/^https?:/.test(f.url)) visitFrame(e, f.url); else loadFrame(e); }, toString: () => f.url, get origin() { return host.originOf(host.parseUrl(f.url)); }, get protocol() { return part("protocol"); }, get hash() { return part("hash"); }, get search() { return part("search"); }, get pathname() { return part("pathname"); }, get host() { return part("host"); }, get hostname() { return part("hostname"); }, get port() { return part("port"); } });
   const near = {
@@ -9095,8 +9081,7 @@ host.frameOf = (e) => {
   // One window for as long as the frame is there, whatever page is in it.
   // `isInner`: the page around it is itself in a frame here, and the browser knows only the outermost one.
   const far = farTraps({ window: f.number, isInner: host.ownerOf(e) !== document }, (url) => { goTo(f, url, e); }, { window: () => f.window, self: () => f.window, frames: () => f.window, parent: () => around(f), top: () => window.top, closed: () => !host.isConnected(e) }), traps = {};
-  for (const k of Object.keys(near)) traps[k] = (...a) => { const isPlace = k === "set" && a[1] === "location"; if (!isPlace && !(k === "get" && isOpen(a[1]))) reach(f); return (f.isFar || f.cage & NOT.origin || isPlace ? far : near)[k](...a); };
-  const isOpen = (k) => typeof k === "symbol" || /^(postMessage|closed?|focus|blur|window|self|frames|parent|top|opener|length|then)$/.test(k);
+  for (const k of Object.keys(near)) traps[k] = (...a) => { const isPlace = k === "set" && a[1] === "location"; return (f.isFar || f.cage & NOT.origin || isPlace ? far : near)[k](...a); };
   f.window = new Proxy({}, traps); BEHIND.set(f.window, f); host.windowBehind = (it) => { const f = BEHIND.get(it); return f === undefined || f.isFar ? undefined : worldOf(f); };
   Object.assign(host.infoOf(doc), { url: f.url, window: f.window, frame: f }); FRAME.set(e, f); return f;
 };
@@ -9110,13 +9095,11 @@ const isThere = (f) => host.isInPage(f.element);
 host.isLive = (d) => { if (d === document) return true; const { frame } = host.infoOf(d); return frame !== undefined && frame.document === d && isThere(frame); };
 /** Whether a node is in the page, or in a frame that is. */
 host.isInPage = (n) => { if (!host.isConnected(n)) return false; return host.isLive(host.ownerOf(n)); };
-/** A script of this page wants to see what is in the frame. So its page has to be here, now or once it has come. */
-const reach = (f) => { f.isNear = true; if (f.isFar && f.page) comeNear(f); };
 /** Shows another page in the frame, for a script that stands in `from`. */
 const goTo = host.goTo = (f, url, from = /^https?:/.test(f.url) ? f.document : f.element, options = {}) => {
   const e = f.element, to = host.resolve(String(url), from), at = f.url.split("#")[0]; if (!isThere(f)) return;
   if (!f.isFar && !options.method && to.includes("#") && to.split("#")[0] === at) { f.url = host.infoOf(f.document).url = to; return; }
-  if (/^javascript:/i.test(to)) { reach(f); if (!f.isFar) runAddress(f, to); return; }
+  if (/^javascript:/i.test(to)) { if (!f.isFar) runAddress(f, to); return; }
   if (host.infoOf(f.document).ready !== "complete") f.left = f.document; // it is not loaded any more
   if (/^about:/i.test(to)) { leaveFar(f); const cage = cageFor(e); later(() => showNear(e, "", to, undefined, undefined, cage)); } else visitFrame(e, to, options);
 };
@@ -9262,19 +9245,16 @@ const documentOf = (text, type = "text/html") => {
   if (/^(text|application)\/xml$|\+xml$/.test(type)) { const d = host.parseXml(text, type, () => { isBad = true; }); return isBad && type === "application/xhtml+xml" ? host.newDocument(text, "text/html", false, true) : d; }
   const d = host.newDocument("<!DOCTYPE html><pre></pre>"); d.body.firstChild.textContent = text; host.infoOf(d).type = type; return d;
 };
-const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type), isPage = (type) => /^\s*(text\/html|application\/xhtml\+xml)/i.test(type);
-/** The page wants to see what is in the frame. */
-const comeNear = (f, isNow = true) => { const { html, url, type, charset } = f.page, wasAwaited = f.isAwaited, d = documentOf(html, type); f.isNear = true; leaveFar(f); enter(f, d, url, charset); host.startImages(d); runPage(f, isNow, () => { if (wasAwaited) later(() => loaded(f.element)); }, () => {}); };
+const isText = (type) => /^\s*(text\/|application\/(json|javascript|xml)|[^;]*\+(xml|json))/i.test(type);
 const await_ = (f, yes) => { if (f.isAwaited === yes) return; f.isAwaited = yes; if (yes) f.release = hold(f.element); else f.release(); };
 /** Has the browser open a page of another origin in the frame. With a `method`, `body` is what to send; without one it is the page itself, if that is here already. */
 const visitFar = (f, url, { type, method, body, base } = {}, cage = cageFor(f.element)) => {
-  f.page = undefined; f.loads = 0;
   if (!f.isFar && windows.size >= MAX_WINDOWS) { later(() => loaded(f.element)); return; }
   const box = host.contentSize(f.element); f.isFar = true; f.cage = cage; hide(f); leaveWorld(f); f.url = url; windows.set(f.number, f); host.whenRemoved(dropFrames); await_(f, true);
   let levels = 0; for (let g = aroundOf(f); g !== undefined; g = aroundOf(g)) levels++;
   ask("frame", { window: f.number, around: aroundOf(f)?.number ?? 0, levels, url, type, method, base, cage, name: attr(f.element, "name") ?? "", width: Math.round(box.width), height: Math.round(box.height), referrer: /^https?:/.test(info.url) ? info.url.split("#")[0] : "" }, body);
 };
-const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = f.page = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
+const leaveFar = (f) => { if (!f.isFar) return; f.isFar = false; f.id = undefined; windows.delete(f.number); await_(f, false); ask("frameGone", { window: f.number }); };
 /** Frames that have left the document take their pages with them. */
 const dropFrames = () => {
   if (host.isMoving) return;
@@ -9288,7 +9268,7 @@ const loadFrame = host.loadFrame = (e) => {
   if (host.isMoving) return;
   const f = host.frameOf(e), visit = f.visit = {}, cage = cageFor(e);
   if (has(e, "srcdoc")) { leaveFar(f); const t = attr(e, "srcdoc"), release = hold(e); later(() => { if (f.visit === visit) { if (isCaged(cage) && RUNS.test(t)) visitFar(f, "about:srcdoc", { type: "text/html;charset=utf-8", body: host.encode(t), base: host.ownerOf(e).baseURI }, cage); else showNear(e, t, "about:srcdoc", undefined, undefined, cage); } release(); }); return; }
-  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; reach(f); if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank", undefined, undefined, cage); else { f.cage = cage; show(f); loaded(e); isLoaded(f); } return; } // a blank page is there at once
+  const src = attr(e, "src"); if (src === null || src === "" || /^(about|javascript):/i.test(src)) { if (/^javascript:/i.test(src ?? "")) { later(() => { if (f.visit !== visit) return; if (!f.isFar && !runAddress(f, src)) loaded(e); }); return; } leaveFar(f); if (f.isFirst === false) showNear(e, "", "about:blank", undefined, undefined, cage); else { f.cage = cage; show(f); loaded(e); isLoaded(f); } return; } // a blank page is there at once
   visitFrame(e, e.src);
 };
 /** What a page is in if nothing else says it: the same as the page around it. XML is UTF-8. */
@@ -9296,8 +9276,6 @@ const charsetAround = (type) => /xml/i.test(type) ? "" : info.charset ?? "";
 const isOther = (url) => /^https?:/.test(url) && !host.isOwn(url);
 /** Whether what is in a frame has scripts but not the origin of this page. Then it must not run here. */
 const isCaged = (cage) => (cage & (NOT.origin | NOT.scripts)) === NOT.origin, RUNS = /<script|[\s/"']on\w+\s*=|javascript:/i;
-/** A page that reaches into the one around it comes near at once. External scripts may access the parent before their source is known. */
-const REACHES = /(?<![\w$.'"-])(?:(?:window|self)\.)?(?:parent|top|frameElement)(?:\.(?!postMessage\b|location\b|length\b|closed\b|parent\.postMessage\b)[\w$]|\[)/;
 /** Shows another page in a frame. `options` are for forms: a method, a type and a body. */
 const visitFrame = host.visitFrame = (e, url, options = {}) => {
   const f = host.frameOf(e), known = host.localAnswer(url), visit = f.visit = {}, cage = cageFor(e), isOver = () => f.visit !== visit || !isThere(f);
@@ -9311,22 +9289,21 @@ const visitFrame = host.visitFrame = (e, url, options = {}) => {
     if (head?.opaque && error === null) { visitFar(f, url, { body: bytes }, cage); }
     else if (!isShown) loaded(e);
     else {
-      // A page without scripts needs no machine, unless a debugger wants to see the frame.
+      // Same-origin documents must share their parent from the start.
+      // Source inspection cannot predict computed property access, eval or
+      // a later read of contentDocument. Never replay a document to join it.
       const [html, charset] = host.readPage(bytes, type, charsetAround(type));
-      // Decide before running any script. An external or module script can
-      // reach the parent after earlier scripts have already had side effects.
-      if (/<script/i.test(html) && (REACHES.test(html) || /<script\b[^>]*\s(?:src\s*=|type\s*=\s*["']?module\b)/i.test(html))) f.isNear = true;
-      if (f.isNear || cage & NOT.scripts || bytes.length === 0 || !isPage(type) || !(host.onUncaught || /<script/i.test(html))) showNear(e, html, head.url, type, charset, cage); else { visitFar(f, head.url, { type: charset === "UTF-8" ? type : `${type.split(";")[0]};charset=${charset}`, body: bytes }, cage); if (f.isFar) f.page = { html, url: head.url, type, charset }; }
+      showNear(e, html, head.url, type, charset, cage);
     }
     release();
   }, options);
 };
 /** The page in a frame has reached out, and stands at `url` now. */
 host.setHook("comeNear", (n, url) => {
-  const f = windows.get(n); if (f?.element === undefined || !f.isFar || f.cage & NOT.origin) return; f.isNear = true;
-  if (f.page !== undefined && f.page.url.split("#")[0] === url.split("#")[0]) comeNear(f, false); else visitFrame(f.element, url);
+  const f = windows.get(n); if (f?.element === undefined || !f.isFar || f.cage & NOT.origin) return;
+  visitFrame(f.element, url);
 });
-host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; if (f.loads++ > 0) f.page = undefined; await_(f, false); host.fire(f.element, "load", {}); });
+host.setHook("frameLoaded", (n) => { const f = windows.get(n); if (f?.element === undefined) return; await_(f, false); host.fire(f.element, "load", {}); });
 /** The page in a frame, if it is in this machine. */
 host.documentIn = (e) => { const f = host.frameOf(e); return f.isFar ? null : f.document; };
 /** The debugger's name for a frame. */
@@ -9334,7 +9311,7 @@ host.setHook("frameId", (n, id) => { const f = windows.get(n); if (f !== undefin
 host.setHook("frameFocused", (n) => { const f = windows.get(n); if (f?.element !== undefined) host.setFocused(f.element); });
 host.farFrame = (e) => { const f = e === null ? undefined : FRAME.get(e); return f?.isFar ? f : undefined; };
 host.farFrameById = (id) => { for (const f of windows.values()) if (f.id === id) return f.element; return undefined; };
-defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { if (!host.isConnected(this)) return null; const f = host.frameOf(this); reach(f); return f.isFar || f.cage & NOT.origin ? null : f.document; }, enumerable: true, configurable: true });
+defineProperty(window.HTMLIFrameElement.prototype, "contentDocument", { get() { if (!host.isConnected(this)) return null; const f = host.frameOf(this); return f.isFar || f.cage & NOT.origin ? null : f.document; }, enumerable: true, configurable: true });
 
 // Windows that the page opens
 
@@ -9501,7 +9478,7 @@ host.gone = [...host.LANGUAGE].filter((k) => !Object.hasOwn(window, k));
 "#
 
 /// Runs in every page before anything else.
-const PRELUDE: [(str, str); 31] = [
+const PRELUDE: [(str, str); 30] = [
     ("00_core.js", JS_00_CORE),
     ("30_events.js", JS_30_EVENTS),
     ("35_crypto.js", JS_35_CRYPTO),
@@ -9519,7 +9496,6 @@ const PRELUDE: [(str, str); 31] = [
     ("57_editing.js", JS_57_EDITING),
     ("57_webgl.js", JS_57_WEBGL),
     ("57_xpath.js", JS_57_XPATH),
-    ("58_calendar.js", JS_58_CALENDAR),
     ("58_fonts.js", JS_58_FONTS),
     ("58_media.js", JS_58_MEDIA),
     ("58_motions.js", JS_58_MOTIONS),
