@@ -6,12 +6,13 @@ Updated 31 December 2026. The [strategy](strategy.md) measures the cost of a ver
 
 | Build | What to try | How to verify |
 | --- | --- | --- |
+| [0.15.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.15.0) | Render dashboards, export multi-page vector PDFs and run independent report jobs. | [Run the native report checks](integrations.md#selectable-text-and-complex-dashboards) and compare the [benchmark](trials/dashboard-native.md). |
 | [0.14.1 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.14.1) | Search visible text by relevance through MCP or `fetch --query`. Expand by rank and recheck quoted lines with the SDK. | [Compare the CLI and MCP](integrations.md#find-and-quote-a-passage) on the same page. Run `node tools/check-citations.mjs` against the local build to test repeated text and changed pages. |
 | 0.14.1 SDK | Map structured values to fields and bind a plan to current controls. | [Field mapping](trials/fields/README.md) and [MiniWoB++](trials/miniwob/README.md) cover different parts of the workflow. |
-| Development engine | Render chart labels in external SVG images. Search and copy inline SVG labels in PDFs, including rotated axes. | Run `CYCLOPS=./cyclops node tools/shots.mjs` for image, text and multi-page checks. |
-| Development SDK | [Export a learning dashboard](integrations.md#export-a-learning-dashboard) from one report tab. | Check the class, reporting period, totals and chart labels in the PNG and searchable PDF. |
-| Development engine | Export concurrent three-page reports with updated Vue charts. | [Local benchmark against Chromium](trials/dashboard.md) covers one, four and eight tabs. |
-| Development SDK and engine | [Batch exports](integrations.md#smaller-pdfs-and-repeated-exports) with configurable PDF resolution, overlapping fetches and tab replacement. | [Sustained report tests](trials/dashboard-load.md) verify page revisions and compare memory over time. |
+| 0.15.0 engine | Render chart labels in external SVG images. Search and copy inline SVG labels in PDFs, including rotated axes. | Run `CYCLOPS=./cyclops node tools/shots.mjs` for image, text and multi-page checks. |
+| 0.15.0 SDK | [Export a learning dashboard](integrations.md#export-a-learning-dashboard) from one report tab. | Check the class, reporting period, totals and chart labels in the PNG and searchable PDF. |
+| 0.15.0 engine | Export concurrent three-page reports with updated Vue charts. | [Local benchmark against Chromium](trials/dashboard.md) covers one, four and eight tabs. |
+| 0.15.0 SDK and engine | [Batch exports](integrations.md#smaller-pdfs-and-repeated-exports) with configurable PDF resolution, overlapping fetches and tab replacement. | [Sustained report tests](trials/dashboard-load.md) verify page revisions and compare memory over time. |
 
 Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [build instructions](../CONTRIBUTING.md#building) use Blood 0.0.28.
 

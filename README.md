@@ -15,7 +15,9 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**Render a dashboard and print it.** Export a full-page PNG and a searchable PDF from the same browser tab. [Try the dashboard example](docs/integrations.md#export-a-learning-dashboard). The development SDK also offers [native vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) for complex dashboards and a [local WebDriver subset](docs/integrations.md#local-webdriver).
+**[Cyclops v0.15.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.15.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
+
+This release also adds [local WebDriver commands](docs/integrations.md#local-webdriver), native Temporal support and VP8 decoding. [See the rendering limits](#what-does-not-work) and [compare the three-page dashboard benchmark with Chromium](docs/trials/dashboard-native.md).
 
 [Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
 
@@ -30,11 +32,13 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
 
 ## Quick start
 
-From a checkout, run the dashboard demo with Node 22+ on a supported platform. It prints the directory containing the HTML, PNG and PDF. For the latest SVG rendering changes, point `CYCLOPS_BIN` at a [local build](CONTRIBUTING.md#building).
+Run the [learning dashboard demo](docs/integrations.md#export-a-learning-dashboard) with Node 22+ on Apple silicon or Linux x86-64/arm64. It uses sample data and prints the directory containing `report.html`, `dashboard.png` and `report.pdf`.
 
 ```sh
-packaging/agent.sh demo
+npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.15.0/cyclops-agent.tgz cyclops demo
 ```
+
+From a checkout, run `packaging/agent.sh demo`. Set `CYCLOPS_BIN` to an absolute path to use a [local build](CONTRIBUTING.md#building).
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
 
@@ -61,6 +65,7 @@ cyclops fetch https://example.com --eval 'document.title'
 cyclops fetch https://example.com --screenshot page.png   # or .jpg; --full for the whole page
 cyclops fetch https://example.com --screenshot page.png --size 390x844x3
 cyclops fetch https://example.com --pdf page.pdf
+cyclops fetch https://example.com --pdf report.pdf --pdf-options '{"vector":true,"rasterDpi":144}'
 cyclops fetch https://example.com --text --console        # console and script errors on stderr
 ```
 
@@ -91,7 +96,7 @@ For clients that accept JSON, this configuration allows public web pages. Use th
 | `run` | A script, for the rest |
 | `close` | Closes a page |
 
-**Find an answer on a long page.** Ranked reads are available in Cyclops 0.14.1. Pass `query` to MCP `open` or `read`, or use the CLI on a known URL. Cyclops returns visible passages with source line numbers.
+**Find an answer on a long page.** Pass `query` to MCP `open` or `read`, or use the CLI on a known URL. Cyclops returns visible passages with source line numbers.
 
 ```sh
 cyclops fetch https://example.com --query "documentation" --max-bytes 512 --block-private-networks
@@ -193,7 +198,7 @@ Medians of seven rounds on an Apple M1 Max. The script checked the result of eve
 
 **16.8% less than Chrome** in a three-task trial with DeepSeek V4.1 Flash through the OpenCode CLI. Cyclops 0.13.0 finished 3/3 and Chrome finished 2/3. We counted the failed attempt and priced all inputs as fresh. On the two tasks both finished, Cyclops cost 8.5% less.
 
-**Starting with a plain-language goal?** [Plan browser actions on main](docs/integrations.md#plan-actions-from-an-instruction). In a small MiniWoB++ trial Cyclops completed 9/12 tasks and our moli agent completed 5/12. Estimated cost per success was 37.26% lower on the five both finished. [See all results and limitations](docs/trials/miniwob/README.md).
+**Starting with a plain-language goal?** [Plan browser actions](docs/integrations.md#plan-actions-from-an-instruction). In a small MiniWoB++ trial Cyclops completed 9/12 tasks and our moli agent completed 5/12. Estimated cost per success was 37.26% lower on the five both finished. [See all results and limitations](docs/trials/miniwob/README.md).
 
 **Already have the data to fill a form?** On main, [send only field descriptions and key names to the model](docs/integrations.md#fill-a-new-form-from-a-record). Cyclops filled 34 fields on eight new form excerpts with one call per form. [See the comparison and limitations](docs/agent-cost.md#direct-opencode-go-api).
 
@@ -257,7 +262,7 @@ Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. T
 - Full WebGL conformance, hardware acceleration, audio device output and video container playback. The engine supports software shaders, context restoration, WebGL 2 queries, WAV and FLAC decoding, offline PCM mixing, canvas streams and VP8 key and delta frames.
 - Full keyframe animation. CSS transitions can update layout, color, opacity and 2D transforms. Complex transforms and mixed units still have gaps.
 - A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
-- AVIF animation beyond the initial independent frame. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. The development build can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
+- AVIF animation beyond the initial independent frame. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. Cyclops can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
 - Some Temporal edge cases. V8 now uses its native calendar and zone provider. Test262 runs the Temporal suite, including non-ISO calendars.
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.
