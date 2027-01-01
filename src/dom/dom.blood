@@ -656,6 +656,13 @@ pub fn Document.learn_places(mut doc: Document, names: Vec<str>) {
 /// The last change to `id` itself, its children or their attributes.
 pub fn Document.altered_at(doc: Document, id: u64) -> u64 { std.num.max(doc.nodes[id].touched, doc.nodes[id].grown) }
 
+/// The last change that could make other rules apply to `id`, its coming into the tree among them.
+pub fn Document.stirred_at(doc: Document, id: u64) -> u64 {
+    let (at, last) = (id, 0u64)
+    while at != NIL { last = std.num.max(last, doc.nodes[at].touched); at = doc.nodes[at].parent }
+    last
+}
+
 pub fn Document.has_shadows(doc: Document) -> bool { doc.shadows.len() > 0 }
 
 /// The slot of its parent's shadow tree that shows `id`, or `NIL`.

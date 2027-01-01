@@ -3,14 +3,14 @@ namespace cyclops.js
 
 @derive(Copy, Eq)
 enum HostFn {
-    SetHook, SetProto, Log, DecodePcm, MixPcm, Now, WallTime, SetTimer, SetFrame, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
+    SetHook, SetProto, Log, DecodePcm, MixPcm, Now, WallTime, SetTimer, SetFrame, EndWait, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
     SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, ConditionCss, ContainerCss, ColorParts, CssRules, BytesOf, TextOf, FromBase64, ToBase64
     EncodingName, ReadText, EncodeText, ReadPage, ReadPart
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
     [
-        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("decodePcm", .DecodePcm), ("mixPcm", .MixPcm), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer), ("setFrame", .SetFrame)
+        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("decodePcm", .DecodePcm), ("mixPcm", .MixPcm), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer), ("setFrame", .SetFrame), ("endWait", .EndWait)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
         ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
         ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("conditionCss", .ConditionCss), ("isContainerCss", .ContainerCss), ("colorParts", .ColorParts), ("cssRules", .CssRules)
@@ -79,6 +79,13 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let id = vm.next_timer
             vm.next_timer += 1
             vm.timers.push(Timer { id, due_ms: vm.clock() + FRAME_MS, every_ms: .None, is_frame: true, handler: vm.keep(a), args: [] })
+            return .Number(id.to_f64())
+        },
+        // The number of a request that a script is going to stand still for, and how long it does at most.
+        .EndWait => {
+            let id = vm.next_timer
+            vm.next_timer += 1
+            vm.timers.push(Timer { id, due_ms: vm.clock() + vm.to_number(b)?, every_ms: .None, answers: .Some(vm.to_number(a)?), handler: .Undefined, args: [] })
             return .Number(id.to_f64())
         },
         .ClearTimer => {
@@ -275,7 +282,7 @@ fn unpack(format: str, data: Vec<u8>) -> Option<Vec<u8>> {
 @derive(Copy, Eq)
 enum DomFn {
     Document, Kind, Name, Space, Parent, Root, First, Last, Next, Prev, Children, ChildAt, ChildCount, Data, SetData, Attr, SetAttr, RemoveAttr, HasAttr, AttrNames, SetState
-    Create, Insert, PutPlain, SetForeign, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, MayRepeat, NameCount, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, IsQuirky, SetQuirky, TakeRoots, SetContent, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
+    Since, TaskTime, Create, Insert, PutPlain, SetForeign, Detach, Inner, SetInner, Outer, Text, SetText, Query, Matches, ById, MayName, MayRepeat, NameCount, HasBase, IsInside, Copy, Content, ParsePage, IsWhole, WriteOn, ReadOn, OpenReader, IsQuirky, SetQuirky, TakeRoots, SetContent, WriteLater, StandsFor, Number, Changes, ByTag, Compare, Index, Special, SetMood, Watched, SetRaised, Define, SelectorText
 }
 
 fn dom_table() -> Vec<(str, DomFn)> {
@@ -284,7 +291,7 @@ fn dom_table() -> Vec<(str, DomFn)> {
         ("prev", .Prev), ("children", .Children), ("childAt", .ChildAt), ("childCount", .ChildCount), ("data", .Data), ("setData", .SetData), ("attr", .Attr), ("setAttr", .SetAttr), ("removeAttr", .RemoveAttr)
         ("hasAttr", .HasAttr), ("attrNames", .AttrNames), ("setState", .SetState), ("createNode", .Create), ("insert", .Insert), ("putPlain", .PutPlain), ("setForeign", .SetForeign), ("detach", .Detach), ("inner", .Inner)
         ("setInner", .SetInner), ("outer", .Outer), ("text", .Text), ("setText", .SetText), ("query", .Query), ("matches", .Matches), ("byId", .ById), ("mayName", .MayName), ("mayRepeat", .MayRepeat), ("nameCount", .NameCount), ("hasBase", .HasBase)
-        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("openReader", .OpenReader), ("takeRoots", .TakeRoots), ("isQuirky", .IsQuirky), ("setQuirky", .SetQuirky), ("setContent", .SetContent), ("writeLater", .WriteLater), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
+        ("isInside", .IsInside), ("copyNode", .Copy), ("content", .Content), ("parsePage", .ParsePage), ("isWhole", .IsWhole), ("writeOn", .WriteOn), ("readOn", .ReadOn), ("openReader", .OpenReader), ("takeRoots", .TakeRoots), ("isQuirky", .IsQuirky), ("setQuirky", .SetQuirky), ("setContent", .SetContent), ("writeLater", .WriteLater), ("standsFor", .StandsFor), ("number", .Number), ("changes", .Changes), ("sinceAt", .Since), ("taskTime", .TaskTime), ("byTag", .ByTag), ("compare", .Compare), ("index", .Index), ("special", .Special), ("setMood", .SetMood), ("watched", .Watched), ("setRaised", .SetRaised), ("define", .Define), ("selectorText", .SelectorText),
     ]
 }
 
@@ -326,6 +333,13 @@ fn Vm.dom_native(mut vm: Vm, f: DomFn, args: Args) -> Value needs { Engine } fai
             return .Number(match vm.document.put_plain(parent, child, before, vm.truthy(vm.arg(args, 3))) { .No => 0.0, .Loose => 1.0, .Shown => if vm.has_special(child) { 3.0 } else { 2.0 } })
         },
         .Changes => return .Number(vm.document.changes.to_f64()),
+        // When an element began to be as it is, or nothing if that is not known. Without one, nobody asks again.
+        .Since => {
+            let node = vm.node_of(a) ?? { vm.marks = .None; return .Undefined }
+            return match vm.since(node) { .Some(ms) => .Number(ms), .None => .Undefined }
+        },
+        // When this task began.
+        .TaskTime => return .Number(vm.now_ms),
         // name, whether only a `name` counts and no id
         .MayName => return .Bool(vm.document.may_name(vm.to_utf8(a)?, vm.truthy(b))),
         // Whether two elements may have this id.

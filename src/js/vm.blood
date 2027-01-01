@@ -57,6 +57,8 @@ pub struct Vm {
     pub epoch_ms: f64
     /// How often scripts looked at the clock in this task, see `Vm.clock`.
     looks: u64 = 0
+    /// Until the first look at what moves: up to which change of the document there was how much time, see `Vm.since`.
+    marks: Option<Vec<(u64, f64)>> = .Some([])
     pub console: Vec<ConsoleLine> = []
     /// Calls to functions the debugger added with `Runtime.addBinding`: name, argument and the frame.
     pub binding_calls: Vec<(str, str, u64)> = []
@@ -95,7 +97,8 @@ pub struct Vm {
 }
 
 /// `handler` and `args` are kept until the timer is gone.
-pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, pub is_frame: bool = false, handler: Value, args: Vec<Value> }
+/// With `answers` it calls nothing, but ends the wait of a script that stands still for that request.
+pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, pub is_frame: bool = false, answers: Option<f64> = .None, handler: Value, args: Vec<Value> }
 
 const FRAME_MS: f64 = 16.0
 
@@ -249,12 +252,39 @@ pub fn Vm.run(mut vm: Vm, source: str, url: str) -> Value needs { Engine } fails
 fn Vm.end_task(mut vm: Vm) needs { Engine } {
     vm.run_jobs()
     vm.report_unhandled()
+    vm.mark_time()
+}
+
+/// Notes when the document changed, so that what has moved since then is found where it is by now.
+fn Vm.mark_time(mut vm: Vm) {
+    let changes = vm.document.changes
+    let marks = std.mem.take(mut vm.marks) ?? return
+    let n = marks.len()
+    if n == 0 || marks[n - 1].0 != changes {
+        // What came within one picture came together. Of very many, every second one is enough.
+        if n > 0 && vm.now_ms - marks[n - 1].1 < 16.0 { marks[n - 1].0 = changes } else { marks.push((changes, vm.now_ms)) }
+        if marks.len() > 1000 { marks = [marks[i] for i in 0..marks.len() if i % 2 == 1 || i + 1 == marks.len()] }
+    }
+    vm.marks = .Some(move marks)
+}
+
+/// When something last changed that could make `node` move, if that is known.
+fn Vm.since(vm: Vm, node: u64) -> Option<f64> {
+    let marks = vm.marks ?? return .None
+    let last = vm.document.stirred_at(node)
+    for mark in marks { if mark.0 >= last { return .Some(mark.1) } }
+    .None
 }
 
 /// Calls a function as a task of its own, such as a timer.
 pub fn Vm.run_task(mut vm: Vm, function: Value, args: Vec<Value>) needs { Engine } {
     if vm.page == 0 { return }
     if vm.holds(function, args) { return }
+    vm.do_task(function, args)
+    vm.go_on()
+}
+
+fn Vm.do_task(mut vm: Vm, function: Value, args: Vec<Value>) needs { Engine } {
     let needed = args.clone()
     needed.push(function)
     vm.begin_task(mut needed)
@@ -266,7 +296,6 @@ pub fn Vm.run_task(mut vm: Vm, function: Value, args: Vec<Value>) needs { Engine
         .Waits(id) => vm.parked = .Some(Parked { id, answer: .None }),
     }
     vm.end_task()
-    vm.go_on()
 }
 
 /// Rejected promises that nobody has looked at by the end of the task.
@@ -321,6 +350,8 @@ pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>, may_wait: bool = false) -
         },
     }
     vm.end_task()
+    // This may have brought what a script waits for.
+    if vm.depth == 0 { vm.go_on() }
     text
 }
 
@@ -328,7 +359,8 @@ pub fn Vm.ask(mut vm: Vm, name: str, args: Vec<Value>, may_wait: bool = false) -
 pub fn Vm.obey(mut vm: Vm, method: str, params: str, ticket: u64) -> Option<str> needs { Engine } {
     let args: Vec<Value> = [vm.str_(method), vm.str_(params), .Number(ticket.to_f64())]
     vm.command = method.clone()
-    let said = vm.ask("command", args, true)
+    // Without a ticket nobody could be told later, so the script does not stand still.
+    let said = vm.ask("command", args, ticket != 0)
     vm.command = ""
     said
 }
@@ -427,13 +459,18 @@ pub fn Vm.run_timer(mut vm: Vm, at: u64) needs { Engine } {
         return vm.run_task(vm.timers[at].handler, args)
     }
     let timer = vm.timers.try_remove(at) ?? return
+    if timer.answers is .Some(id) {
+        if vm.parked is .Some(p) && p.id == id {
+            if p.answer is .None { vm.unpark(.Null) }
+            vm.go_on()
+        }
+        return
+    }
     vm.run_task(timer.handler, timer.args)
     vm.forget_timer(timer)
 }
 
 fn Vm.forget_timer(mut vm: Vm, timer: Timer) needs { Engine } {
-    // What waits for a script that stands still will need them yet.
-    if vm.parked is .Some(_) { return }
     vm.drop(timer.handler)
     for a in timer.args { vm.drop(a) }
 }

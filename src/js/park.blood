@@ -12,8 +12,9 @@ namespace cyclops.js
 /// `id` is the request that is waited for. The answer is kept.
 struct Parked { id: f64, answer: Option<Value> }
 
-/// A task that came while the machine was parked. Its values are kept.
-struct Held { function: Value, args: Vec<Value> }
+/// A task that came while the machine was parked. Its values are kept. `answers` is the request that it is
+/// the answer to, if it is one.
+struct Held { function: Value, args: Vec<Value>, answers: Option<f64> }
 
 /// The answer that the script waits for. It goes on when the task that brings the answer is over.
 fn Vm.unpark(mut vm: Vm, answer: Value) needs { Engine } {
@@ -21,19 +22,39 @@ fn Vm.unpark(mut vm: Vm, answer: Value) needs { Engine } {
     vm.parked = .Some(Parked { id: p.id, answer: .Some(vm.keep(answer)) })
 }
 
+/// Whether a script stands still. Timers then wait where they are, so that they can still be cleared, and only those
+/// with an answer for the script run.
+pub fn Vm.is_standing(vm: Vm) -> bool { vm.parked is .Some(_) }
+
 /// Whether a task has to wait because a script does. Only the answer to its request gets through.
 fn Vm.holds(mut vm: Vm, function: Value, args: Vec<Value>) -> bool needs { Engine } {
     let id = if vm.parked is .Some(p) { p.id } else { return false }
-    if args.len() > 0 && args[0] is .Number(n) && n == id && function is .Object(f) && vm.hook("answer") is .Object(a) && f == a { return false }
+    let answers: Option<f64> = if args.len() > 0 && args[0] is .Number(n) && function is .Object(f) && vm.hook("answer") is .Object(a) && f == a { .Some(n) } else { .None }
+    if answers is .Some(n) && n == id { return false }
     let kept: Vec<Value> = []
     for a in args { kept.push(vm.keep(a)) }
-    vm.held.push(Held { function: vm.keep(function), args: kept })
+    vm.held.push(Held { function: vm.keep(function), args: kept, answers })
     true
 }
 
 /// Gives the script its answer if it is there, and then runs what was held meanwhile.
-fn Vm.go_on(mut vm: Vm) needs { Engine } {
-    let answer = if vm.parked is .Some(p) { p.answer ?? return } else { return }
+fn Vm.go_on(mut vm: Vm) needs { Engine } { while vm.take_turn() {} }
+
+/// One answer, and what comes of it. Whether the script waits for another one after that.
+fn Vm.take_turn(mut vm: Vm) -> bool needs { Engine } {
+    let p = vm.parked ?? return false
+    if p.answer is .None {
+        // What it waits for now may have come while it waited for something else.
+        for at in 0..vm.held.len() {
+            if (vm.held[at].answers ?? -1.0) != p.id { continue }
+            let next = vm.held.try_remove(at) ?? return false
+            vm.do_task(next.function, next.args)
+            vm.drop_held(next)
+            return true
+        }
+        return false
+    }
+    let answer = p.answer ?? .Null
     vm.parked = .None
     let step = Engine.answer(vm.page, answer, false, mut vm.note)
     match vm.turns(step, true) {
@@ -44,9 +65,14 @@ fn Vm.go_on(mut vm: Vm) needs { Engine } {
     vm.drop(answer)
     vm.end_task()
     while vm.parked is .None && !vm.held.is_empty() {
-        let next = vm.held.try_remove(0) ?? return
-        vm.run_task(next.function, next.args)
-        vm.drop(next.function)
-        for a in next.args { vm.drop(a) }
+        let next = vm.held.try_remove(0) ?? return false
+        vm.do_task(next.function, next.args)
+        vm.drop_held(next)
     }
+    vm.parked is .Some(_)
+}
+
+fn Vm.drop_held(mut vm: Vm, held: Held) needs { Engine } {
+    vm.drop(held.function)
+    for a in held.args { vm.drop(a) }
 }

@@ -52,8 +52,9 @@ struct Declaration { name: u32, value: u32, important: bool }
 enum Block { Unknown, Asked, Here(Vec<Declaration>) }
 
 /// What applies to all elements with the same rules and the same `style`.
-/// `all` is what `all` says, for every property that `values` lacks.
-struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32>, moves: bool, all: u32 }
+/// `all` is what `all` says, for every property that `values` lacks. `plain` has the values without what
+/// an animation leaves behind, if it leaves anything, and `firm` what an animation cannot change.
+struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32>, moves: bool, all: u32, plain: Option<Map<u32, u32>>, firm: Vec<u32> }
 
 /// What is known about one element. It holds as long as nothing near the element changed.
 struct Known {
@@ -637,11 +638,13 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
         s.want_rule(rule)
     }
     if !is_complete { return NONE }
+    let plain: Option<Map<u32, u32>> = if frames.is_empty() { .None } else { .Some(values.clone()) }
     for rule in frames { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, s.words, below, mut values, mut important) } }
     let id = s.merged.len().to_u32()
     let moves = s.table_moves(values)
     let all = values.lookup(P_ALL) ?? NONE
-    s.merged.push(Merged { rules: rules.clone(), own, values, moves, all })
+    let firm: Vec<u32> = if moves && s.frames.len() != 0 { [name for name in values.keys() if important.contains(name)] } else { [] }
+    s.merged.push(Merged { rules: rules.clone(), own, values, moves, all, plain, firm })
     s.merged_ids.insert(hash, id)
     id
 }
@@ -699,6 +702,14 @@ fn mix(hash: u64, n: u32) -> u64 { (hash ^ n.to_u64()) * 1099511628211 }
 fn Styles.declared(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     let merged = s.merged_of(doc, node)
     if merged == NONE { return NONE }
+    s.merged_value(merged, name)
+}
+
+/// The same as if no animation had left anything.
+fn Styles.declared_plain(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let merged = s.merged_of(doc, node)
+    if merged == NONE { return NONE }
+    if s.merged[merged.to_u64()].plain is .Some(values) { return s.table_value(values, name) }
     s.merged_value(merged, name)
 }
 

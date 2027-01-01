@@ -9,6 +9,8 @@
 const { attr, isHtml, parentElement: above, commands, Refused, JSON } = host;
 const { document, DOMException, Map, Promise, Set, String } = window;
 const { roleOf, nameOf, isHidden } = host.a11y;
+// An agent looks at a page that has come to rest: what fades in is there from the start.
+host.showsMotion = false;
 const refuse = (message) => { throw new Refused(message); };
 const squash = (t) => String(t).replace(/\s+/g, " ").trim();
 const short = (t, most) => t.length > most ? `${t.slice(0, most - 1)}\u2026` : t;

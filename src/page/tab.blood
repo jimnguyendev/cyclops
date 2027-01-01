@@ -1449,8 +1449,9 @@ priv fn Tab.break_ms(tab: Tab) -> f64 {
     if tab.vm.real_from == 0 { whole } else { std.f64.max(whole, std.f64.min(tab.vm.drew_ms * BREAK, LONGEST_BREAK)) }
 }
 
-/// When a timer may run. Frames wait until the page is awake.
+/// When a timer may run. Frames wait until the page is awake, and everything until no script stands still.
 priv fn Tab.time_of(tab: Tab, i: u64) -> f64 {
+    if tab.vm.is_standing() && tab.vm.timers[i].answers is .None { return std.f64.INFINITY }
     let due = tab.vm.timers[i].due_ms
     if tab.is_dozing { return if tab.vm.timers[i].is_frame { std.f64.INFINITY } else { std.f64.max(due, tab.timers_from) } }
     if tab.vm.timers[i].is_frame && !tab.is_awaited { std.f64.max(due, tab.vm.frames_from) } else { due }

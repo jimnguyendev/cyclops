@@ -209,7 +209,7 @@ class CSSStyleDeclaration {
   get parentRule() { return ABOUT.get(this).rule ?? null; }
 }
 const fixed = (a) => { if (a.computed) throw fault("NoModificationAllowedError", "Failed to set the property on 'CSSStyleDeclaration': These styles are computed, and therefore the property is read-only."); };
-const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) { host.motionsAt?.(a.element); if (!a.pseudo) { const v = host.transitionSample?.(a.element, name); if (v !== undefined) return v; } } return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
+const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) { host.motionsAt?.(a.element); if (!a.pseudo) { const v = host.motionSample?.(a.element, name); if (v !== undefined) return v; } } return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
@@ -499,7 +499,7 @@ const handOver = (about, sheet, layer = "", when = undefined) => {
       if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { a.number ??= numberOf(r); host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
       if (a.rules) walk(a.rules, layer, { selector: all }, when);
     }
-    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [numberOf([r, /^(from|0%)$/i]), numberOf([r, /^(to|100%)$/i])]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
+    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [numberOf([r, 0]), numberOf([r, 100]), numberOf([r])]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
     else if (r instanceof CSSFontFaceRule) faces.push([r, a.href]);
     else if (r instanceof CSSPageRule) papers.push({ of: RULE.get(r).condition, body: RULE.get(r).body });
     else if (r instanceof CSSPropertyRule) registered(r);
@@ -526,7 +526,18 @@ const handOver = (about, sheet, layer = "", when = undefined) => {
 /** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
 const NUMBERED = new Map();
 const numberOf = (r) => { const n = host.nextRule(); NUMBERED.set(n, r); return n; };
-const declaredBy = (n) => { const r = NUMBERED.get(n); if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
+const declaredBy = (n) => {
+  const r = NUMBERED.get(n); if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href);
+  const [frames, which] = r, out = [];
+  for (const f of framesOf(frames)) {
+    const places = split(RULE.get(f).selector, ",").map((t) => { t = t.trim().toLowerCase(); return t === "from" ? 0 : t === "to" ? 100 : /^[\d.]+%$/.test(t) ? parseFloat(t) : NaN; }).filter((x) => x >= 0 && x <= 100);
+    if (places.length === 0 || which !== undefined && !places.includes(which)) continue;
+    // For all frames in one, see `Frames` in `src/layout/frames.blood`. In a frame nothing is important.
+    if (which === undefined) out.push("@", places.join(" "), false);
+    for (const [name, d] of mapOf(f)) if (!d.important) out.push(name, d.value, false);
+  }
+  return placed(out, SHEET.get(frames.parentStyleSheet)?.href);
+};
 const flat = (map) => { const out = []; for (const [n, d] of map) out.push(n, d.value, d.important); return out; };
 let indexedAt = -1, indexedKey = -1;
 /** Hands over the rules of every tree if a style sheet or the page changed. */
@@ -609,11 +620,14 @@ const computedValue = (e, name, pseudo) => {
   if (name === "text-decoration") { const [line, style, color, thick] = LONG[name].map((n) => specified(e, n)); return [line, thick === "auto" ? "" : computedValue(e, "text-decoration-thickness", ""), style === "solid" ? "" : style, color === "currentcolor" ? "" : computedValue(e, "text-decoration-color", "")].filter(Boolean).join(" "); }
   if (name === "text-decoration-thickness" || name === "text-underline-offset") { const n = lengthOf(v, size(), size()); return n === null ? v : show(n); }
   if (/^counter-(reset|set)$/.test(name) && v !== "none") return v.replace(/([^\s\d-][^\s]*)(?=\s+[^\s\d+-]|\s*$)/g, "$1 0");
+  if (name === "transform" && v !== "none" && v !== "") return host.matrixText(e, v) ?? v;
   if (name === "opacity" && v.endsWith("%")) return String(parseFloat(v) / 100);
   if (name === "border-width" || /^(margin|padding|top|right|bottom|left|border|letter|word-spacing|min|max|row-gap|column-gap|flex-basis|text-indent|outline-width|outline-offset)/.test(name) && !v.endsWith("%")) { const n = lengthOf(v, null, size()); if (n !== null) return show(n); return v === "thin" ? "1px" : v === "medium" ? "3px" : v === "thick" ? "5px" : v; }
   if (v === "" && /^(border|outline|background|font|flex|transition|animation|text-decoration|list-style)$/.test(name)) { if (name === "flex") return ["flex-grow", "flex-shrink", "flex-basis"].map((n) => computedValue(e, n, "")).join(" "); if (name === "font") return `${computedValue(e, "font-style", "") === "normal" ? "" : "italic "}${computedValue(e, "font-weight", "") === "400" ? "" : computedValue(e, "font-weight", "") + " "}${show(size())} ${computedValue(e, "font-family", "")}`; if (name === "border") return `${computedValue(e, "border-top-width", "")} ${computedValue(e, "border-top-style", "")} ${computedValue(e, "border-top-color", "")}`; if (name === "background") return `${computedValue(e, "background-color", "")} none repeat scroll 0% 0% / auto padding-box border-box`; return "none"; }
   return v;
 };
+/** Declarations as names and values by turns, every shorthand in its parts. */
+host.declared = (text) => { const out = []; for (const [name, d] of loosely(document, () => readBlock(text))) out.push([name, d.value]); return out; };
 host.computed = (e, name) => computedValue(e, name, "");
 const COMPUTED = field();
 host.def(window, { getComputedStyle(e, pseudo = null) { if (!host.isNode(e) || host.kind(e) !== 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'."); const p = pseudo === null ? "" : String(pseudo).replace(/^::?/, ""); if (p === "") return COMPUTED.get(e) ?? COMPUTED.set(e, declaration({ computed: true, element: e, pseudo: "" })); return declaration({ computed: true, element: e, pseudo: p }); } });

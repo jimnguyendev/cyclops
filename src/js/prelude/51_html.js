@@ -83,7 +83,7 @@ class HTMLElement extends Element {
   get draggable() { return attr(this, "draggable") === "true"; } set draggable(v) { setAttr(this, "draggable", String(!!v)); } get spellcheck() { return attr(this, "spellcheck") !== "false"; } set spellcheck(v) { setAttr(this, "spellcheck", String(!!v)); } get translate() { return attr(this, "translate") !== "no"; } set translate(v) { setAttr(this, "translate", v ? "yes" : "no"); }
   get innerText() { return host.isConnected(this) ? host.visibleText(this) : host.text(this); } set innerText(v) { host.replaceAll(this, linesOf(this, String(v))); }
   get outerText() { return this.innerText; } set outerText(v) { this.replaceWith(linesOf(this, String(v))); }
-  get offsetParent() { return host.offsetParent(this); } get offsetTop() { return Math.round(host.offsetOf(this).y); } get offsetLeft() { return Math.round(host.offsetOf(this).x); } get offsetWidth() { return Math.round(host.flatOf(this).width); } get offsetHeight() { return Math.round(host.flatOf(this).height); }
+  get offsetParent() { return host.offsetParent(this); } get offsetTop() { return Math.round(host.offsetOf(this).y); } get offsetLeft() { return Math.round(host.offsetOf(this).x); } get offsetWidth() { host.waitForImage(this, true); return Math.round(host.flatOf(this).width); } get offsetHeight() { host.waitForImage(this, true); return Math.round(host.flatOf(this).height); }
   click() { if (this.disabled) return; host.dispatch(this, new window.PointerEvent("click", { bubbles: true, cancelable: true, composed: true, view: viewOf(this) })); }
   focus() { focusOn(this); } blur() { if (focused.element === this) moveFocus(null); }
   attachInternals() { return new ElementInternals(this, KEY); }
@@ -170,7 +170,7 @@ class HTMLImageElement extends HTMLElement {
   decode() { host.askImage(this, true); const now = IMAGE.get(this), isDone = now?.done && !now.isOnWay, bad = () => fault("EncodingError", "The source image cannot be decoded."); return now === undefined || isDone && now.width === 0 ? Promise.reject(bad()) : isDone ? Promise.resolve() : new Promise((yes, no) => { (now.waits ??= []).push((isGood) => { if (isGood) yes(); else no(bad()); }); }); }
 }
 /** What is known of a picture. While it is on its way, only what its attributes say, and what was made up if it should have been there long ago. */
-const knownImage = (e) => { host.askImage(e); const now = IMAGE.get(e); if (!now?.isOnWay || now.isNear) return now; now.isTold = true; const isSaid = has(e, "width") && has(e, "height"); return { done: false, width: isSaid ? now.width : 0, height: isSaid ? now.height : 0 }; };
+const knownImage = (e) => { host.waitForImage(e); host.askImage(e); const now = IMAGE.get(e); if (!now?.isOnWay || now.isNear) return now; now.isTold = true; const isSaid = has(e, "width") && has(e, "height"); return { done: false, width: isSaid ? now.width : 0, height: isSaid ? now.height : 0 }; };
 const IMAGE = host.images = field();
 kind(HTMLImageElement, "img", { url: "src lowsrc longDesc", text: "alt srcset sizes useMap name align border referrerPolicy fetchPriority", bool: "isMap", maybe: "crossOrigin", one: [["loading", ["eager", "lazy"], "eager"], ["decoding", ["sync", "async", "auto"], "auto"]], int: "hspace vspace" });
 host.attrHooks.set("src", (e, value) => { if (isHtml(e, "img")) host.changeImage?.(e, value !== null); else if (value !== null && host.space(e) === 0) host.onSource?.(e, nameOf(e), value); });

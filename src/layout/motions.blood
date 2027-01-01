@@ -18,8 +18,15 @@ struct Seen {
 }
 
 struct Motions {
-    samples: Vec<(u64,u32,u32)> = []
+    /// What is shown of a property at the moment, by the element and the name, see `sample_key`.
+    samples: Map<u64, u32> = Map.new()
+    /// Elements with samples, each with how many they have and a number that is another one after every change.
+    sampled: Map<u64, (u32, u32)> = Map.new()
+    changes: u32 = 0
+    /// Whether the samples do not count for now.
     reading_targets: bool = false
+    /// The element that is read as if it had no animation, or `NIL`.
+    plain: u64 = NIL
     looks: u32
     /// The last look at the whole page. What was not there then has come since.
     last_full: u32
@@ -117,20 +124,22 @@ fn Styles.is_away(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool {
 
 /// One line for each value that can change, `name|value|duration|delay`, with the times in seconds.
 /// Before them one with `*` if all properties move, and one with `@` for each animation:
-/// `@|name|duration|delay|rounds|whether it is paused`. The bar and the end of a line are characters
+/// `@|name|duration|delay|rounds|whether it is paused|direction|fill mode|curve`. The bar and the end of a line are characters
 /// that no value has.
 fn Styles.motion_text(mut s: Styles, doc: cyclops.dom.Document, node: u64, merged: u32) -> str {
     let out = ""
     let names = s.motion_list(doc, node, "animation-name")
     let (lasts, waits) = (s.motion_list(doc, node, "animation-duration"), s.motion_list(doc, node, "animation-delay"))
     let (rounds, states) = (s.motion_list(doc, node, "animation-iteration-count"), s.motion_list(doc, node, "animation-play-state"))
+    let (ways, fills) = (s.motion_list(doc, node, "animation-direction"), s.motion_list(doc, node, "animation-fill-mode"))
+    let bends = s.motion_list(doc, node, "animation-timing-function")
     for i in 0..names.len() {
         let name = name_in(names[i])
         let id = s.words.id(name)
         if s.frames.lookup(id) is .None { continue }
         let (last, wait) = (seconds_in(turn(lasts, i)), seconds_in(turn(waits, i)))
         let state = if turn(states, i) == "paused" { "1" } else { "" }
-        out.push("@\u{1}${name}\u{1}${last}\u{1}${wait}\u{1}${turn(rounds, i)}\u{1}${state}\u{2}")
+        out.push("@\u{1}${name}\u{1}${last}\u{1}${wait}\u{1}${turn(rounds, i)}\u{1}${state}\u{1}${turn(ways, i)}\u{1}${turn(fills, i)}\u{1}${turn(bends, i)}\u{2}")
     }
     let wanted = s.motion_list(doc, node, "transition-property")
     let (lasts, waits) = (s.motion_list(doc, node, "transition-duration"), s.motion_list(doc, node, "transition-delay"))
@@ -255,10 +264,30 @@ test "which properties a transition is about" {
 
 /// Layout and paint use the same sample. The cascade always retains its
 /// target, including when a running transition is interrupted by another one.
-pub fn Styles.motion_value(mut s: Styles, node: u64, name: str, value: str) {
-    let id = s.words.id(name)
-    s.motions.samples.retain { x => x.0 != node || x.1 != id }
-    if !value.is_empty() { s.motions.samples.push((node,id,s.words.id(value))) }
+/// `said` has a name and a value by turns; nothing as a value takes a sample away.
+pub fn Styles.motion_values(mut s: Styles, node: u64, said: Vec<str>) {
+    let (count, _) = s.motions.sampled.lookup(node) ?? (0, 0)
+    for i in 0..said.len() / 2 {
+        let key = sample_key(node, s.words.id(said[i * 2]))
+        let had = s.motions.samples.lookup(key).is_some()
+        if said[i * 2 + 1].is_empty() {
+            if had { count -= 1 }
+            let _ = s.motions.samples.remove(key)
+        } else {
+            if !had { count += 1 }
+            s.motions.samples.insert(key, s.words.id(said[i * 2 + 1]))
+        }
+    }
+    // Only this element and what is in it have to be looked at again, see `Styles.trail`.
+    s.motions.changes = if s.motions.changes == std.u32.MAX { 1 } else { s.motions.changes + 1 }
+    if count == 0 { let _ = s.motions.sampled.remove(node) } else { s.motions.sampled.insert(node, (count, s.motions.changes)) }
     s.supplies += 1
-    s.turns += 1
+}
+
+fn sample_key(node: u64, name: u32) -> u64 { (node << 32) | name.to_u64() }
+
+/// What a property that moves shows at the moment, or `NONE`.
+fn Styles.sampled(s: Styles, node: u64, name: u32) -> u32 {
+    if s.motions.samples.len() == 0 || s.motions.reading_targets { return NONE }
+    s.motions.samples.lookup(sample_key(node, name)) ?? NONE
 }

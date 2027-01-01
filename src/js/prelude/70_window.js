@@ -236,7 +236,8 @@ host.fetchSheet = (url, { mode = "no-cors", credentials = "include", charset = i
 /**
  * A picture is only fetched if somebody would notice: who listens for `load` or `error`, asks for its
  * size, or paints with it. The others say they are there, and as wide as the page says they will be.
- * Whoever asks a moment later hears that it is still on its way, and after that, that it is there.
+ * For who asks for its size after the page has loaded, the script stands still until it is there, see
+ * `host.waitForImage`.
  */
 const isNoticed = (e) => host.hears(e, "load") || host.hears(e, "error") || has(e, "onload") || has(e, "onerror") || host.mayDraw() && (host.draws || !host.isConnected(e));
 const FETCHED = field(), POLICIES = /^(no-referrer(-when-downgrade)?|same-origin|(strict-)?origin(-when-cross-origin)?|unsafe-url)$/;
@@ -249,7 +250,7 @@ const loadImage = (e, isAsked = false) => {
   const from = host.pickSource(e), url = from?.url ?? "", density = from === null || from.density === Infinity ? 1 : from.density || 1, known = from === null ? null : host.localAnswer(url), old = host.images.get(e), token = {}, d = host.ownerOf(e), times = OPENED.get(d), isOver = () => host.images.get(e)?.token !== token || OPENED.get(d) !== times;
   // After the page has loaded, the event only comes for who has been told (`isTold`) that the picture is not there yet.
   const isLate = isAsked && isLoaded && !!old?.isGuess && old.url === url;
-  const end = (now, name) => { const { waits, isTold } = host.images.get(e) ?? {}; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); if (!isLate || isTold) host.fire(e, name, {}); };
+  const end = (now, name) => { const { waits, isTold } = host.images.get(e) ?? {}; host.images.set(e, { done: true, url, density, ...now }); waits?.forEach((f) => f(name === "load")); if (!isLate || isTold) { if (isStill) later(() => host.fire(e, name, {})); else host.fire(e, name, {}); } };
   const done = ({ width, height, ...own }) => { width /= density; height /= density; host.setImage(e, width, height); end({ width, height, ...own }, "load"); }, broken = () => { host.setImage(e, -1, -1); end({ width: 0, height: 0 }, "error"); };
   const guess = (size) => ({ width: size?.[0] ?? (parseInt(attr(e, "width")) || (from?.width || 1)) * density, height: size?.[1] ?? (parseInt(attr(e, "height")) || 1) * density });
   if (from === null && !has(e, "src")) { old?.waits?.forEach((f) => f(false)); host.images.drop(e); if (attr(e, "alt")) host.setImage(e, -1, -1); return; }
@@ -262,7 +263,7 @@ const loadImage = (e, isAsked = false) => {
     if (isLate) host.images.set(e, { ...old, isGuess: false, isOnWay: true, isNear: !isFresh(old) && attr(e, "loading") !== "lazy", token });
     const cors = attr(e, "crossorigin"); let head;
     pendingLoad(1);
-    host.send({ url, method: "GET", headers: [["Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
+    const sent = host.send({ url, method: "GET", headers: [["Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.9,*/*;q=0.5"]], mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", redirect: "follow", kind: "Image" }, (what, about, bytes) => {
       if (what === "head") { head = about; return; }
       if (what !== "end" && what !== "fail") return;
       if (!isOver()) {
@@ -272,12 +273,34 @@ const loadImage = (e, isAsked = false) => {
       }
       pendingLoad(-1);
     });
+    if (isLate) host.images.get(e).request = sent.id;
   };
   if (isAsked || isNoticed(e)) { get(); return; }
   later(() => { if (isOver()) return; const now = host.images.get(e); if (isNoticed(e) || now.waits || now.isWanted) get(); else { done({ ...guess(null), isGuess: true, since: isLoaded ? host.now() : undefined }); if (!(has(e, "width") && has(e, "height"))) unsized.push(host.refOf(e)); } });
 };
 /** Somebody wants to know about a picture that has not been fetched. */
 host.askImage = (e, isWaiting = false) => { const now = host.isNode(e) ? host.images.get(e) : undefined; if (now === undefined) return; if (changing.has(e) || !now.done) now.isWanted = true; else if (now.isGuess && (isWaiting || isHtml(e, "img"))) loadImage(e, true); };
+/** Whether a script stands still for a picture, and how long that may still happen in this page, in milliseconds. */
+let isStill = false, patience = 3000;
+/**
+ * In a browser a picture of a page that has loaded is there. So the script that asks for its size waits for it, once
+ * for each picture and no longer than it takes all others that are missing, which come at the same time.
+ */
+host.waitForImage = (e, isBox = false) => {
+  if (!isLoaded || isStill || !isHtml(e, "img") || changing.has(e)) return;
+  let now = host.images.get(e); if (now === undefined || !now.done || (now.isGuess ? isFresh(now) || attr(e, "loading") === "lazy" : !now.isOnWay || !now.isNear)) return;
+  // A box whose size the page says does not need the picture.
+  if (isBox && !host.dependsOnPicture(e)) return;
+  isStill = true;
+  try {
+    if (now.isGuess) { host.sizeImages(); if (host.images.get(e).isGuess) loadImage(e, true); now = host.images.get(e); }
+    if (!now.isOnWay || now.request === undefined) return;
+    const from = host.now(), timer = host.endWait(now.request, Math.max(patience, 0)); let isHere = false; (now.waits ??= []).push(() => { if (!isHere) host.unpark(true); });
+    const said = host.park(now.request); if (said !== false) host.waited++; isHere = true; host.clearTimer(timer); patience -= host.now() - from;
+    // Too slow: it is on its way for everybody.
+    if (said === null) { const late = host.images.get(e); if (late?.isOnWay) late.isNear = false; }
+  } finally { isStill = false; }
+};
 /** Pictures whose size was made up. Boxes depend on it, so they are fetched once somebody asks for a box in a page that has loaded. */
 let unsized = [];
 host.sizeImages = () => {
@@ -596,7 +619,7 @@ const step = () => {
     if (waits === undefined) { whileReading(s, () => runScript(s, source(s), info.url, true)); continue; }
     const times = OPENED.get(document); texts.delete(s); waits.then(([text, url]) => { if (OPENED.get(document) !== times) return; whileReading(s, () => finish(s, text, url)); later(step); }); return;
   }
-  interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; host.settleFonts(); pendingLoad(0);
+  host.readyAt = host.now(); interactive(); host.fire(document, "DOMContentLoaded", { bubbles: true }); ask("ready", {}); isParsed = true; host.settleFonts(); pendingLoad(0);
 };
 /** More of the page has come, or its end. */
 host.setHook("read", (isAll) => { if (!isOpen || OPENED.has(document)) return; isOpen = !isAll; takeMore(); });

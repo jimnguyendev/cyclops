@@ -71,6 +71,7 @@ const parseMatrix = (text) => {
     else if (name.startsWith("scale")) { const [x, y, z] = name === "scalex" ? [v[0], 1, 1] : name === "scaley" ? [1, v[0], 1] : name === "scalez" ? [1, 1, v[0]] : [v[0], v[1] ?? v[0], v[2] ?? 1]; const s = identity(); s[0] = x; s[5] = y; s[10] = z; m = times(m, s); if (/z|3d/.test(name)) flat = false; }
     else if (name.startsWith("rotate")) { const axis = name === "rotatex" ? [1, 0, 0] : name === "rotatey" ? [0, 1, 0] : name === "rotate3d" ? v.slice(0, 3) : [0, 0, 1]; m = times(m, turned(...axis, v.at(-1))); if (name !== "rotate") flat = false; }
     else if (name.startsWith("skew")) { const s = identity(); if (name === "skewy") s[1] = Math.tan(radians(v[0])); else { s[4] = Math.tan(radians(v[0])); s[1] = Math.tan(radians(v[1] ?? 0)); } m = times(m, s); }
+    else if (name === "perspective") { const s = identity(); if (v[0] > 0) s[11] = -1 / Math.max(v[0], 1); m = times(m, s); flat = false; }
     else break;
   }
   if (end !== text.length || m.some(Number.isNaN)) throw fault("SyntaxError", `Failed to parse '${text}'.`);

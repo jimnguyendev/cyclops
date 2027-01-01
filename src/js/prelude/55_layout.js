@@ -35,7 +35,7 @@ const laidOut = (d) => {
     const run = () => { host.indexStyles(); return host.askStyle(host.runLayout, view.width, view.height, host.scroll.x, host.scroll.y); };
     // What `@container` changes is known only after a layout. It is no change that a transition starts from.
     host.indexStyles(); if (host.asksContainers) run();
-    host.motionsAt?.(null); host.sampleLayout?.(); const now = run(); if (now !== runs) { runs = now; host.onLayout(); } return;
+    host.motionsAt?.(null); host.sampleLayout?.(); let now = run(); if (host.sampledBlindly?.()) { host.sampleLayout(); now = run(); } if (now !== runs) { runs = now; host.onLayout(); } return;
   }
   const w = windowAt(d), s = scrollOf(d); host.indexStyles(d); return host.askStyle(host.runLayout, w.width, w.height, s.x, s.y, d);
 };
@@ -155,14 +155,15 @@ class Sights {
   #on = new Map(); #circle; #owner;
   constructor(circle, owner) { this.#circle = circle; this.#owner = owner; }
   has(e) { return this.#on.has(host.refOf(e)); } set(e, seen) { this.#on.set(host.refOf(e), seen); }
-  add(e, seen) { this.set(e, seen); this.#circle.join(this.#owner, e); }
+  add(e, seen) { this.set(e, seen); this.#circle.join(this.#owner, e); host.onWatch?.(); }
   drop(e) { this.#on.delete(host.refOf(e)); this.#circle.part(this.#owner, e); if (this.#on.size === 0) this.#circle.leave(this.#owner); }
   clear() { for (const [e] of this) this.drop(e); this.#on.clear(); this.#circle.leave(this.#owner); }
   *[Symbol.iterator]() { for (const [ref, seen] of [...this.#on]) { const e = ref.deref(); if (e === undefined) this.#on.delete(ref); else yield [e, seen]; } }
 }
 let isChecking = false;
 const wantCheck = host.wantCheck = () => { if (isChecking || (watchersOf.size.size === 0 && watchersOf.place.size === 0)) return; isChecking = true; host.setTimer(() => { isChecking = false; checkWatchers(); }, 0, false); };
-const checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) RUNS.get(w)(); };
+host.isWatching = () => watchersOf.size.size > 0 || watchersOf.place.size > 0;
+const checkWatchers = host.checkWatchers = () => { for (const w of [...watchersOf.size, ...watchersOf.place]) RUNS.get(w)(); };
 const RUNS = field();
 host.onChildren = () => { wantCheck(); if (host.wantsLook) host.lookSoon(); };
 for (const a of ["class", "style", "hidden"]) { const old = host.attrHooks.get(a); host.attrHooks.set(a, old === undefined ? wantCheck : (...x) => { old(...x); wantCheck(); }); }
@@ -190,18 +191,53 @@ class IntersectionObserver {
 }
 platform(IntersectionObserver);
 
-// Animations have no frames in between: they wait their time and are finished.
+// What a script moves. What is seen of it on the way comes from `58_motions.js`, which hears of every change here.
 
 class Animation extends EventTarget {
-  #timer; #done = Promise.withResolvers();
-  constructor(effect = null) { super(); this.effect = effect; this.id = ""; this.playbackRate = 1; this.startTime = null; this.currentTime = null; this.playState = "idle"; this.#done.promise.catch(() => {}); }
-  get finished() { return this.#done.promise; } get ready() { return Promise.resolve(this); } get pending() { return false; } get timeline() { return document.timeline; }
-  play() { this.playState = "running"; this.startTime = host.now(); this.currentTime ??= 0; const t = this.effect?.getComputedTiming().endTime ?? 0; if (this.#timer) host.clearTimer(this.#timer); if (t !== Infinity) this.#timer = host.setTimer(() => this.finish(), Math.max(0, t - this.currentTime), false); running.add(this); } pause() { if (this.#timer) host.clearTimer(this.#timer); this.playState = "paused"; } finish() { if (this.playState === "finished") return; if (this.#timer) host.clearTimer(this.#timer); this.playState = "finished"; this.currentTime = this.effect?.getComputedTiming().endTime ?? 0; running.delete(this); this.#done.resolve(this); host.fire(this, "finish", { currentTime: this.currentTime }); }
-  cancel() { if (this.#timer) host.clearTimer(this.#timer); if (this.playState === "idle") return; this.playState = "idle"; this.currentTime = null; running.delete(this); this.#done.reject(fault("AbortError", "The user aborted a request.")); host.fire(this, "cancel", {}); } reverse() { this.playbackRate = -this.playbackRate; this.play(); } updatePlaybackRate(v) { this.playbackRate = v; } commitStyles() {} persist() {}
+  #timer; #done = Promise.withResolvers(); #state = "idle"; #held = null; #start = null; #rate = 1;
+  /** One of a style sheet, whose time is kept elsewhere. */
+  static { host.adoptAnimation = (a) => { if (a.#state === "finished") a.#renew(); a.#state = "running"; a.#start = host.now(); a.#held = null; }; host.forgetAnimation = (a, yes) => { if (yes) running.delete(a); else if (a.#state === "running") running.add(a); }; }
+  constructor(effect = null) { super(); this.effect = effect; this.id = ""; this.#done.promise.catch(() => {}); }
+  get finished() { return this.#done.promise; } get ready() { return Promise.resolve(this); } get pending() { return false; } get timeline() { return document.timeline; } get replaceState() { return "active"; }
+  get #end() { return this.effect?.getComputedTiming().endTime ?? 0; }
+  get playState() { return this.#state; }
+  get currentTime() { return this.#held ?? (this.#start === null ? null : (host.frameTime() - this.#start) * this.#rate); }
+  set currentTime(v) { if (v === null) return; v = +v; if (this.#state === "finished" && (this.#rate < 0 ? v > 0 : v < this.#end)) { this.#renew(); this.#state = "running"; } if (this.#state === "running") this.#go(v); else { this.#held = v; if (this.#state === "idle") this.#state = "paused"; } host.onAnimated?.(this); }
+  get startTime() { return this.#start; } set startTime(v) { if (v === null) { this.pause(); return; } this.#state = "running"; this.#go((host.now() - v) * this.#rate); host.onAnimated?.(this); }
+  get playbackRate() { return this.#rate; } set playbackRate(v) { const t = this.currentTime; this.#rate = +v; if (t !== null && this.#state === "running" && this.#timer !== undefined) this.#go(t); } updatePlaybackRate(v) { this.playbackRate = v; }
+  #renew() { this.#done = Promise.withResolvers(); this.#done.promise.catch(() => {}); }
+  /** Goes on from `t`, and is over when there is nothing left. */
+  #go(t) {
+    host.clearTimer(this.#timer); const now = host.nextFrame(), rate = this.#rate, left = rate > 0 ? (this.#end - t) / rate : rate < 0 ? t / -rate : Infinity;
+    if (rate === 0) { this.#held = t; this.#start = now; } else { this.#held = null; this.#start = now - t / rate; }
+    if (left !== Infinity) this.#timer = host.setTimer(() => this.#over(), Math.max(0, left), false); running.add(this);
+  }
+  #over() {
+    if (this.#state === "finished") return; host.clearTimer(this.#timer); this.#state = "finished"; this.#held = this.#rate < 0 ? 0 : this.#end; this.#start ??= host.now() - this.#held;
+    running.delete(this); host.onAnimated?.(this); this.#done.resolve(this); host.fire(this, "finish", { currentTime: this.#held });
+  }
+  play() { let t = this.currentTime; if (this.#state === "finished") this.#renew(); if (this.#rate < 0 ? t === null || t <= 0 || t > this.#end : t === null || t < 0 || t >= this.#end) t = this.#rate < 0 ? this.#end : 0; this.#state = "running"; this.#go(t); host.onAnimated?.(this); }
+  pause() { if (this.#state === "paused") return; const t = this.currentTime ?? (this.#rate < 0 ? this.#end : 0); host.clearTimer(this.#timer); this.#state = "paused"; this.#held = t; this.#start = null; host.onAnimated?.(this); }
+  finish() { if (this.#rate === 0 || this.#rate > 0 && this.#end === Infinity) throw fault("InvalidStateError", "Failed to execute 'finish' on 'Animation': Cannot finish Animation with an infinite target effect end."); this.#over(); }
+  cancel() { host.clearTimer(this.#timer); if (this.#state === "idle") return; const wasOver = this.#state === "finished"; this.#state = "idle"; this.#held = this.#start = null; running.delete(this); host.onAnimated?.(this); if (!wasOver) this.#done.reject(fault("AbortError", "The user aborted a request.")); this.#renew(); host.fire(this, "cancel", {}); }
+  reverse() { const t = this.currentTime; this.#rate = -this.#rate; if (this.#state === "running" && t !== null) { this.#go(t); host.onAnimated?.(this); } else this.play(); }
+  commitStyles() { const e = this.effect?.target; if (e) for (const [name, v] of host.shownBy?.(this) ?? []) e.style.setProperty(name, v); } persist() {}
 }
 /** Those that run. One that never ends lives as long as its element. */
 const RUNNING = field(), all = new Set(), running = { add(a) { const e = a.effect?.target; all.add(host.refOf(a)); if (e) (RUNNING.get(e) ?? RUNNING.set(e, new Set())).add(a); }, delete(a) { const e = a.effect?.target; all.delete(host.refOf(a)); if (e) RUNNING.get(e)?.delete(a); }, *[Symbol.iterator]() { for (const r of all) { const a = r.deref(); if (a === undefined) all.delete(r); else yield a; } } };
 host.handlers(Animation.prototype, ["onfinish", "oncancel", "onremove"]); platform(Animation);
-class KeyframeEffect { #o; #f; constructor(target, frames, options = {}) { this.target = target; this.#f = frames; this.#o = typeof options === "number" ? { duration: options } : { ...options }; } getKeyframes() { return Array.isArray(this.#f) ? this.#f : [this.#f ?? {}]; } setKeyframes(f) { this.#f = f; } updateTiming(t) { Object.assign(this.#o, t); } getTiming() { return { delay: 0, direction: "normal", duration: "auto", easing: "linear", endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1, ...this.#o }; } getComputedTiming() { const t = this.getTiming(), d = t.duration === "auto" ? 0 : t.duration, a = d * t.iterations || 0; return { ...t, duration: d, fill: t.fill === "auto" ? "none" : t.fill, activeDuration: a, endTime: Math.max(0, t.delay + a + t.endDelay), localTime: null, progress: null, currentIteration: null }; } } platform(KeyframeEffect);
-def(window.Element.prototype, { animate(frames, options = {}) { const a = new Animation(new KeyframeEffect(this, frames, options)); if (isObject(options) && options.id !== undefined) a.id = String(options.id); a.play(); return a; }, getAnimations() { return [...running].filter((a) => a.effect?.target === this); } }); def(window.Document.prototype, { getAnimations() { return [...running]; } });
+const NUMBERS = ["delay", "endDelay", "iterationStart", "iterations"];
+/** Times as they were given, without what was left out. Throws for what is no time. */
+const timesIn = (given) => {
+  const out = {}; for (const [k, v] of Object.entries(given)) if (v !== undefined) out[k] = v;
+  for (const k of NUMBERS) if (k in out) { const v = +out[k]; if (Number.isNaN(v) || (k.startsWith("iteration") ? v < 0 : false) || k !== "iterations" && !Number.isFinite(v)) throw new TypeError(`Failed to read '${k}': The provided value is not valid.`); out[k] = v; }
+  if ("duration" in out && out.duration !== "auto") { const v = typeof out.duration === "string" ? NaN : +out.duration; if (Number.isNaN(v) || v < 0) throw new TypeError("duration must be non-negative or auto"); out.duration = v; }
+  for (const k of ["direction", "easing", "fill"]) if (k in out) out[k] = String(out[k]);
+  return out;
+};
+class KeyframeEffect { #o; #f; #read;
+  /** The frames as they were given, or nothing if this is about a `::before` or adds to what is there, which is not shown. */
+  static { host.framesGiven = (x) => #f in x && !x.#o.pseudoElement && (x.#o.composite ?? "replace") === "replace" ? x.#read : undefined; }
+  constructor(target, frames, options = {}) { this.target = target; this.#o = timesIn(typeof options === "number" ? { duration: options } : { ...options }); this.#read = host.framesIn(frames); this.#f = frames; } getKeyframes() { return Array.isArray(this.#f) ? this.#f : [this.#f ?? {}]; } setKeyframes(f) { this.#read = host.framesIn(f); this.#f = f; host.onFrames(this); } updateTiming(t) { Object.assign(this.#o, timesIn({ ...t })); host.onFrames(this); } getTiming() { return { delay: 0, direction: "normal", duration: "auto", easing: "linear", endDelay: 0, fill: "auto", iterationStart: 0, iterations: 1, ...this.#o }; } getComputedTiming() { const t = this.getTiming(), d = t.duration === "auto" ? 0 : t.duration, a = d * t.iterations || 0; return { ...t, duration: d, fill: t.fill === "auto" ? "none" : t.fill, activeDuration: a, endTime: Math.max(0, t.delay + a + t.endDelay), localTime: null, progress: null, currentIteration: null }; } } platform(KeyframeEffect);
+def(window.Element.prototype, { animate(frames, options = {}) { const a = new Animation(new KeyframeEffect(this, frames, options)); if (isObject(options) && options.timeline !== undefined && options.timeline !== document.timeline) host.isElsewhere(a); if (isObject(options) && options.id !== undefined) a.id = String(options.id); a.play(); return a; }, getAnimations() { return [...running].filter((a) => a.effect?.target === this); } }); def(window.Document.prototype, { getAnimations() { return [...running]; } });
 })

@@ -57,7 +57,8 @@ fn initial(name: str) -> str {
         "text-decoration-thickness" | "text-underline-offset" | "text-decoration-skip-ink" => "auto",
         "background-image" | "float" | "clear" | "transform" | "animation-name" | "text-decoration-line" | "text-transform" | "box-shadow" | "filter" | "max-width" | "max-height" => "none",
         "container-type" => "normal",
-        "contain" | "container-name" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" => "none",
+        "contain" | "container-name" | "clip-path" | "grid-template-columns" | "grid-template-rows" | "grid-template-areas" | "resize" | "outline-style" | "perspective" | "translate" | "rotate" | "scale" | "backdrop-filter" => "none",
+        "transform-origin" => "50% 50%",
         _ => {
             if name.starts_with("margin-") || name.starts_with("padding-") || (name.starts_with("border-") && (name.ends_with("-width") || name.ends_with("-radius"))) { return "0px" }
             if name.starts_with("border-") && name.ends_with("-style") { return "none" }
@@ -72,10 +73,9 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
     let at = node
     let from_table = false
     while true {
-        if !s.motions.samples.is_empty() && !s.motions.reading_targets {
-            for entry in s.motions.samples { if entry.0 == at && entry.1 == name { return entry.2 } }
-        }
-        let v = s.declared(doc, at, name)
+        let shown = s.sampled(at, name)
+        if shown != NONE { return shown }
+        let v = if at == s.motions.plain { s.declared_plain(doc, at, name) } else { s.declared(doc, at, name) }
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
         // What attributes say counts as said by the page, below its layers.
         if v == NONE || v == V_REVERT_LAYER { v = s.hint(doc, at, name) }
@@ -370,7 +370,8 @@ fn Styles.font_size(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> f64 
     let small = NOBODY
     let at = node
     while at != cyclops.dom.NIL {
-        let v = s.declared(doc, at, P_FONT_SIZE)
+        let v = s.sampled(at, P_FONT_SIZE)
+        if v == NONE { v = if at == s.motions.plain { s.declared_plain(doc, at, P_FONT_SIZE) } else { s.declared(doc, at, P_FONT_SIZE) } }
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, P_FONT_SIZE, v) }
         if v != NONE && s.words.has_shares[v.to_u64()] { v = s.without_shares(doc, at, v) }
         if v == NONE || v == V_REVERT_LAYER { v = s.hint(doc, at, P_FONT_SIZE) }

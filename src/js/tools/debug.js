@@ -12,6 +12,7 @@ const { getPrototypeOf, getOwnPropertyDescriptor } = Object;
 const { editing } = host, { isField, textOf, spanOf, stepFrom, boxOf, place } = editing;
 const then = Promise.prototype.then, call = Reflect.apply;
 const setup = { generation: "0" };
+host.showsMotion = true;
 /** The window of the frame that the command is for. `undefined`: the page itself. */
 let world;
 
@@ -499,8 +500,8 @@ host.setHook("command", (method, json, ticket) => {
   if (looksAtPictures(method, json) && host.awaitImages(() => { world = own; const text = carryOut(method, json, ticket); if (text) host.request("reply", JSON.stringify({ ticket, text })); })) { world = undefined; return ""; }
   return carryOut(method, json, ticket);
 });
-/** While a dialog is open, commands go on, and what they are for is not what the script that waits was for. */
-const dialog = host.dialog; host.dialog = (...about) => { const own = world; try { return dialog(...about); } finally { world = own; } };
+/** While a dialog is open or a picture is on its way, commands go on, and what they are for is not what the script that waits was for. */
+for (const name of ["dialog", "waitForImage"]) { const wait = host[name]; host[name] = (...about) => { const own = world; try { return wait(...about); } finally { world = own; } }; }
 /** The answer to a command, or `""` if it comes later: when a promise is settled, or because a dialog has kept it waiting. */
 const carryOut = (method, json, ticket) => { const before = host.waited, text = perform(method, json, ticket); if (!text || host.waited === before) return text; host.request("reply", JSON.stringify({ ticket, text })); return ""; };
 const perform = (method, json, ticket) => {

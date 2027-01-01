@@ -250,7 +250,7 @@ const send = (r, on) => {
   if (known !== null) { let off = false; host.setTimer(() => { if (off) return; if (known.error || r.method !== "GET" && r.method !== "HEAD") { on("fail", { error: known.error ?? "ERR_METHOD_NOT_SUPPORTED" }); return; } on("head", { status: 200, statusText: "OK", url: r.url, headers: [["content-type", known.type], ["content-length", String(known.bytes.length)]] }); on("end", {}, known.bytes.slice()); }, 0, false); return () => { off = true; }; }
   const headers = [...r.headers]; if (!headers.some((h) => h[0].toLowerCase() === "accept")) headers.push(["Accept", "*/*"]);
   const id = ask("fetch", { url: r.url.split("#")[0], method: r.method, headers, redirect: r.redirect, credentials: r.credentials, mode: r.mode, type: r.kind ?? "Fetch", stream: !!r.stream, noReferrer: r.referrer === "" || r.referrerPolicy === "no-referrer" }, r.data, on);
-  return () => giveUp(id);
+  const stop = () => giveUp(id); stop.id = id; return stop;
 };
 host.send = send;
 def(window, { fetch(input, init = undefined) {

@@ -5,7 +5,7 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { Foreign, NextRule, LayerAt, WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MotionValue, MovingAt, LookBreak, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
+enum StyleFn { Foreign, NextRule, LayerAt, WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MotionValues, FramesOf, PlainValue, MovingAt, LookBreak, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
@@ -13,7 +13,7 @@ fn style_table() -> Vec<(str, StyleFn)> {
         ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addCondition", .AddCondition), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("wordsIn", .WordsIn), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
-        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("motionValue", .MotionValue), ("movingAt", .MovingAt), ("lookBreak", .LookBreak), ("wasSeen", .WasSeen)
+        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("motionValues", .MotionValues), ("framesOf", .FramesOf), ("plainValue", .PlainValue), ("movingAt", .MovingAt), ("lookBreak", .LookBreak), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor), ("sheetsOf", .Sheets), ("fixedOnes", .FixedOnes)
     ]
 }
@@ -120,11 +120,11 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
             return .Undefined
         },
-        // name, numbers of the first and the last frame
+        // name, numbers of the first and the last frame, and of all in one
         .AddFrames => {
             let name = vm.to_utf8(a)?
             let (first, last) = (vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
-            vm.layout.styles.add_frames(name, first, last)
+            vm.layout.styles.add_frames(name, first, last, vm.to_number(d)?.to_u32())
             return .Undefined
         },
         // number of a rule or text of an attribute, then name, value, importance and so on
@@ -268,11 +268,25 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
     }
     let node = vm.need_node(a)?
     match f {
-        .MotionValue => {
-            let name = vm.to_utf8(b)?
-            let value = vm.to_utf8(c)?
-            vm.layout.styles.motion_value(node,name,value)
+        // an element, and names and values by turns
+        .MotionValues => {
+            let said: Vec<str> = []
+            for v in vm.list_of(b) { said.push(vm.to_utf8(v)?) }
+            vm.layout.styles.motion_values(node, said)
             .Undefined
+        },
+        // an element and the name of a property
+        .PlainValue => {
+            let name = vm.to_utf8(b)?
+            let text = vm.layout.styles.plain_value(vm.document, node, name)
+            vm.needs() ?? vm.str_(text)
+        },
+        // an element and the name of an animation
+        .FramesOf => {
+            let name = vm.to_utf8(b)?
+            let found = vm.layout.styles.frames_of(vm.document, node, name)
+            if vm.needs() is .Some(needs) { return needs }
+            if found is .Some(text) { vm.str_(text) } else { .Undefined }
         },
         .SetShadow => {
             if b is .Null { vm.document.drop_shadow(node) } else {

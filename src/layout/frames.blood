@@ -2,23 +2,25 @@
 ///
 /// Nothing moves here. An animation that ends and stays as it ended counts as over from the start,
 /// so that a page which fades its content in shows it. One that goes on for ever, or leaves nothing
-/// behind, is as if it were not there.
+/// behind, is as if it were not there. What is in between comes from `prelude/58_motions.js`, which
+/// asks for the frames with `Styles.frames_of` and gives its samples to `Styles.motion_value`.
 namespace cyclops.layout
 
 /// The first and the last frame, as numbers of rules. What they declare is asked for when needed.
+/// `whole` has all frames in one: before the declarations of each stands one named `@` with its places.
 @derive(Copy, Eq)
-struct Frames { first: u32, last: u32 }
+struct Frames { first: u32, last: u32, whole: u32 }
 
 /// What the longhands of `animation` say, or the shorthand.
 struct Motion { name: str, count: f64, direction: str, fill: str, is_paused: bool }
 
 /// The frames of a `@keyframes` rule. The last one with a name counts.
-pub fn Styles.add_frames(mut s: Styles, name: str, first: u32, last: u32) {
+pub fn Styles.add_frames(mut s: Styles, name: str, first: u32, last: u32, whole: u32) {
     let id = s.words.id(name)
-    let frames = Frames { first, last }
+    let frames = Frames { first, last, whole }
     if s.frames.lookup(id) is .Some(old) { if old == frames { return } }
     s.frames.insert(id, frames)
-    while s.blocks.len() <= std.num.max(first, last).to_u64() { s.blocks.push(.Unknown) }
+    while s.blocks.len() <= std.num.max(whole, std.num.max(first, last)).to_u64() { s.blocks.push(.Unknown) }
     // Tables that were made without them are void.
     s.forget_tables()
 }
@@ -40,6 +42,68 @@ fn Styles.end_frames(mut s: Styles, values: Map<u32, u32>) -> Vec<u32> {
         out.push(if is_back { frames.first } else { frames.last })
     }
     out
+}
+
+/// The frames of an animation as they are for `node`, a line for each thing that is said:
+/// `@|places|curve` begins a frame, `name|value` is a declaration in it, and after all frames comes
+/// `=|name|value` with what a property is without the animation. What is `!important` elsewhere is
+/// left out, as animations do not change it. `None` if there are no such frames, or while they are
+/// still to come, see `take_needs`.
+pub fn Styles.frames_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> Option<str> {
+    let frames = s.frames.lookup(s.words.id(name)) ?? return .None
+    let table = s.merged_of(doc, node)
+    s.want_rule(frames.whole)
+    if table == NONE || !s.needs.is_empty() { return .None }
+    let said: Vec<(u32, u32)> = if s.blocks[frames.whole.to_u64()] is .Here(block) { [(d.name, d.value) for d in block] } else { return .None }
+    let (mark, curve) = (s.words.id("@"), s.words.id("animation-timing-function"))
+    let out = ""
+    let names: Vec<u32> = []
+    for i in 0..said.len() {
+        let (id, value) = said[i]
+        if id == mark {
+            let its = ""
+            for k in i + 1..said.len() {
+                if said[k].0 == mark { break }
+                if said[k].0 == curve { its = s.words.text(said[k].1) }
+            }
+            out.push("@\u{1}${s.words.text(value)}\u{1}${its}\u{2}")
+            continue
+        }
+        let text = s.words.text(id)
+        if text.starts_with("--") || text.starts_with("animation") || text.starts_with("transition") || s.merged[table.to_u64()].firm.contains(id) { continue }
+        let v = s.in_frame(doc, node, id, value)
+        if v == NONE { continue }
+        if !names.contains(id) { names.push(id) }
+        out.push("${text}\u{1}${s.words.text(v)}\u{2}")
+    }
+    for id in names { out.push("=\u{1}${s.words.text(id)}\u{1}${s.plain_value(doc, node, s.words.text(id))}\u{2}") }
+    .Some(out)
+}
+
+/// What a property is without anything that moves it.
+pub fn Styles.plain_value(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: str) -> str {
+    let id = s.words.id(name)
+    s.motions.reading_targets = true
+    s.motions.plain = node
+    let v = s.specified(doc, node, id)
+    s.motions.plain = NIL
+    s.motions.reading_targets = false
+    s.words.text(v)
+}
+
+/// What a declaration in a frame comes to for `node`, or `NONE` if it says nothing.
+fn Styles.in_frame(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32, value: u32) -> u32 {
+    let v = if s.words.has_var[value.to_u64()] { s.without_vars(doc, node, name, value) } else { value }
+    if v == V_REVERT || v == V_REVERT_LAYER { return NONE }
+    let above = doc.above(node)
+    if v == V_INHERIT || v == V_UNSET && is_inherited(s.words.texts[name.to_u64()]) { return if above == NIL { NONE } else { s.specified(doc, above, name) } }
+    if v == V_INITIAL || v == V_UNSET {
+        let text = initial(s.words.texts[name.to_u64()])
+        return s.words.id(text)
+    }
+    if s.words.has_shares[v.to_u64()] { v = s.without_shares(doc, node, v) }
+    if s.words.has_zeros[v.to_u64()] { v = s.without_zeros(doc, node, v) }
+    v
 }
 
 fn Styles.motions(mut s: Styles, values: Map<u32, u32>) -> Vec<Motion> {

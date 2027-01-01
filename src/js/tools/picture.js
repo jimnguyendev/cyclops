@@ -74,9 +74,11 @@ host.takePicture = (want, ticket) => {
     if (want.captureBeyondViewport) { const s = host.pageSize(); return { x: 0, y: 0, width: s.width, height: s.height }; }
     return { x: scroll.x, y: scroll.y, width: view.width, height: view.height };
   };
-  host.pageSize(); // Works out the layout.
+  // Also what moves for ever is shown as it is now.
+  const settle = () => { host.motionsAt(null); host.sampleLayout(true); host.pageSize(); };
+  settle(); // Works out the layout.
   gather(areaOf(), scale, want.patience ?? PATIENCE, () => {
-    host.pageSize(); host.askStyle(host.wantedImages);
+    settle(); host.askStyle(host.wantedImages);
     const a = areaOf();
     a.width = Math.min(a.width, LONGEST / scale); a.height = Math.min(a.height, LONGEST / scale);
     ask("paint", { ...a, scale, format: want.format ?? "png", quality: want.quality ?? 80, ground: host.ground ?? want.ground ?? "white", ticket, asker, key });

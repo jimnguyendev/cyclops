@@ -15,7 +15,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**[Cyclops v0.17.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.17.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
+**[Cyclops v0.18.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.18.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
 
 This release also adds [local WebDriver commands](docs/integrations.md#local-webdriver), native Temporal support and VP8 decoding. [See the rendering limits](#what-does-not-work) and [compare the three-page dashboard benchmark with Chromium](docs/trials/dashboard-native.md).
 
@@ -35,7 +35,7 @@ This release also adds [local WebDriver commands](docs/integrations.md#local-web
 Run the [learning dashboard demo](docs/integrations.md#export-a-learning-dashboard) with Node 22+ on Apple silicon or Linux x86-64/arm64. It uses sample data and prints the directory containing `report.html`, `dashboard.png` and `report.pdf`.
 
 ```sh
-npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.17.0/cyclops-agent.tgz cyclops demo
+npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.18.0/cyclops-agent.tgz cyclops demo
 ```
 
 From a checkout, run `packaging/agent.sh demo`. Set `CYCLOPS_BIN` to an absolute path to use a [local build](CONTRIBUTING.md#building).
@@ -264,8 +264,8 @@ Medians of seven rounds from one session on the same day, and of three for the t
 
 - Automatic HTTP/3 negotiation. [Native fetch](docs/integrations.md#native-fetch) supports explicit HTTP/3 and client certificates for same-origin report reads. The [SDK](docs/integrations.md#restricted-report-transports) has separate transport options.
 - Full WebGL conformance, hardware acceleration, audio device output and video container playback. The engine supports software shaders, context restoration, WebGL 2 queries, WAV and FLAC decoding, offline PCM mixing, canvas streams and VP8 key and delta frames.
-- Full keyframe animation. CSS transitions can update layout, color, opacity and 2D transforms. Complex transforms and mixed units still have gaps.
-- A picture that no script listens to or asks about is not fetched until a screenshot needs it. If a script first asks for its size after the page has loaded, the answer is a guess, and right a moment later.
+- Some of animation: `composite: "add"`, scroll timelines, animated custom properties, `reverse()` and `playbackRate` of a CSS animation, and the values of `::before` and `::after` on the way. The command line, `cyclops api` and MCP show finite animations at their end on purpose; `cyclops serve` shows the moment.
+- A picture that no script listens to or asks about is not fetched until a screenshot or a script needs it. A script that asks for its size after the page has loaded stands still until it is there, for 3 s per page at most. After that it gets a guess at first, and so does a handler that MCP or `--eval` has started.
 - AVIF animation beyond the initial independent frame. Text inside rasterized images, including external SVG files, is not selectable in PDFs. In a PDF, named pages, `:left` and `:right`, and embedded text fonts. Cyclops can draw glyph outlines with `--pdf-options '{"vector":true}'` and keeps a searchable text layer.
 - Some Temporal edge cases. V8 now uses its native calendar and zone provider. Test262 runs the Temporal suite, including non-ISO calendars.
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.

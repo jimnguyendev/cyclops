@@ -6,6 +6,7 @@ Updated 1 January 2027. The [strategy](strategy.md) measures the cost of a verif
 
 | Build | What to try | How to verify |
 | --- | --- | --- |
+| [0.18.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.18.0) | Take a screenshot over CDP while something fades in or turns. Ask for `naturalWidth` of a picture right after the page has loaded. | Run `node tools/motions.mjs` and `node tools/sizes.mjs`. |
 | [0.17.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.17.0) | Open sites whose style sheets come from another domain or use `@import`. Change classes on very large pages. | Run `node tools/origins.mjs` and `node tools/relayout.mjs`. |
 | [0.16.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.16.0) | Give an agent short tool descriptions and short pages. Leave pages open without using CPU. | Run `node tools/mcp.mjs` and compare the [cost of 23 tasks](agent-cost.md#through-mcp-servers) with six other sets of browser tools. |
 | [0.15.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.15.0) | Render dashboards, export multi-page vector PDFs and run independent report jobs. | [Run the native report checks](integrations.md#selectable-text-and-complex-dashboards) and compare the [benchmark](trials/dashboard-native.md). |
@@ -73,7 +74,7 @@ Reproducible [page failures](https://github.com/jimnguyendev/cyclops/issues) and
 | --- | --- | --- |
 | IndexedDB | Tabs share a queue for open and delete requests. Version changes wait for live connections, readers can run together and writers keep their place in the queue. | Crash recovery under concurrent schema migrations and broader WPT coverage |
 | Same-origin frames | Same-origin HTTP documents join the parent before any script runs, including computed parent access. | Navigation from a foreign origin back to the parent and redirects across origins |
-| Motion | Generated content has animation events. CSS transitions sample numbers, lengths, colors and 2D transforms during layout, with per-property timing and steps. | General keyframe animation, mixed units, 3D transforms and exact CSS interpolation rules |
+| Motion | Generated content has animation events. Transitions, `@keyframes` and `element.animate()` show their values on the way, with mixed units, 3D transforms, filters and shadows. `tools/motions.mjs` compares them with Chrome. | `composite: "add"`, scroll timelines, animated custom properties, generated content on the way |
 | Profiling | CDP dispatch spans via Tracing ReportEvents, V8 heap snapshots capped at 64 MiB of serialized JSON | Streaming traces, asynchronous spans, allocation tracking |
 | Automation | [Local WebDriver Classic subset](integrations.md#local-webdriver) through the Node SDK, separate process per session | Full conformance and native process isolation by site |
 | Large sites | Compare visible text with Chrome using [the site suite](benchmarks.md). | Visual differences, and the time that very large pages take. |
