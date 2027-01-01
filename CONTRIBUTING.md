@@ -6,15 +6,15 @@ The most useful thing you can send is a page that comes out wrong: [open an issu
 
 ## Building
 
-You need [Blood](https://blood-lang.org/) 0.0.28, a C compiler, stable Rust with Cargo, libvpx headers and a static archive, curl headers and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
+You need [Blood](https://blood-lang.org/) 0.0.30, a C compiler, stable Rust with Cargo, libvpx headers and a static archive, curl headers and Node 22 or newer for the build script and the tests. The first build fetches V8 (40 MB), as Deno publishes it for [rusty_v8](https://github.com/denoland/rusty_v8).
 
 ```sh
 git clone https://github.com/jimnguyendev/cyclops && cd cyclops
 # Apple Silicon with Rust installed
 brew install libvpx curl
 # On Debian or Ubuntu use libvpx-dev, libcurl4-openssl-dev and pkg-config.
-blood toolchain install 0.0.28
-export BLOOD_BIN_DIR="$HOME/.blood/toolchains/v0.0.28"
+blood toolchain install 0.0.30
+export BLOOD_BIN_DIR="$HOME/.blood/toolchains/v0.0.30"
 tools/dev.sh check          # check types, ownership and capabilities
 tools/dev.sh build          # for trying things out, prints the path of the binary
 tools/dev.sh release        # what is published, with the prelude already run

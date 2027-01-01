@@ -134,9 +134,6 @@ priv struct Target {
     depth_bits: u32 = 24
     opaque: bool = false
     dirty: bool = false
-    /// The page thread stopped the current draw at a triangle worth splitting, after this many smaller ones.
-    handed: bool = false
-    shaded: u64 = 0
     draw_stop: u64 = 0
     samples: u64 = 0
 }
@@ -148,8 +145,6 @@ pub fn Context.new(settings: Attributes, w: u32, h: u32) -> Context {
     g.state.scissor = g.state.viewport
     move g
 }
-pub fn Context.width(g: Context) -> u32 { g.target.w }
-pub fn Context.height(g: Context) -> u32 { g.target.h }
 pub fn Context.memory(g: Context) -> u64 { g.bytes + g.target.w.to_u64()*g.target.h.to_u64()*9 }
 pub fn Context.resize(mut g: Context, width: u32, height: u32) {
     let w = std.num.max(1u32,width)

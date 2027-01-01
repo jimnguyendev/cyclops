@@ -14,7 +14,7 @@ Updated 31 December 2026. The [strategy](strategy.md) measures the cost of a ver
 | 0.15.0 engine | Export concurrent three-page reports with updated Vue charts. | [Local benchmark against Chromium](trials/dashboard.md) covers one, four and eight tabs. |
 | 0.15.0 SDK and engine | [Batch exports](integrations.md#smaller-pdfs-and-repeated-exports) with configurable PDF resolution, overlapping fetches and tab replacement. | [Sustained report tests](trials/dashboard-load.md) verify page revisions and compare memory over time. |
 
-Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [build instructions](../CONTRIBUTING.md#building) use Blood 0.0.28.
+Check `cyclops fetch --help` for `--query` and the MCP schema for `query`. The [build instructions](../CONTRIBUTING.md#building) use Blood 0.0.30.
 
 ## Next milestones
 

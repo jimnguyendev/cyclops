@@ -2,7 +2,7 @@
 
 This Blood program uses the pinned `http.h3` and `quic` packages with ngtcp2, its OpenSSL backend and OpenSSL. The renderer has no link dependency on these libraries. The SDK starts the reader once per GET. It does not retry with a different transport.
 
-Build on Apple Silicon with Blood 0.0.28, libngtcp2 and OpenSSL installed. Run from this directory.
+Build on Apple Silicon with Blood 0.0.30, libngtcp2 and OpenSSL installed. Run from this directory.
 
 ```sh
 brew install libngtcp2 openssl

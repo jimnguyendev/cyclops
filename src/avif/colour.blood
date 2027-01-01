@@ -119,56 +119,6 @@ priv fn convert(prof:Profile,r:f64,g:f64,b:f64) -> [u8;3] {
     out
 }
 
-/// Apply an RGB matrix/TRC ICC profile to straight pixels. Unsupported
-/// or malformed profiles leave the original samples unchanged, and so does
-/// one that is sRGB but for rounding, as most are.
-pub fn apply_icc(mut rgba:[u8],icc:[u8]) {
-    let prof = icc_profile(icc) catch { Bad.Invalid => return }
-    let same = true
-    for i in 0u64..52 {
-        let v = (i*5).to_u8()
-        let at:[u8;3] = match i%4 { 0=>[v,v,v],1=>[v,0,0],2=>[0,v,0],_=>[255-v,v/2,v] }
-        let got = convert(prof,at[0].to_f64()/255.0,at[1].to_f64()/255.0,at[2].to_f64()/255.0)
-        for k in 0u64..3 { if got[k].to_i32()-at[k].to_i32()>1 || at[k].to_i32()-got[k].to_i32()>1 { same = false } }
-    }
-    if same { return }
-    let lin:Vec<f64> = []
-    for p in 0u64..3 { for i in 0u64..256 { lin.push(prof.lut[p*4096+(i.to_f64()/255.0*4095.0+0.5).to_u64()]) } }
-    map_pixels(mut rgba,lin,prof.mat)
-}
-
-/// Straight pixels through a table of 256 linear values for each channel and a matrix to linear sRGB.
-pub fn map_pixels(mut rgba:[u8],lin:[f64],mat:[f64;9]) {
-    if lin.len()<768 { return }
-    // Fine enough for the steep start of the sRGB curve: half a step at most.
-    let out:Vec<u8> = Vec.with_capacity(16385)
-    let srgb:color.Transfer = .Srgb
-    for i in 0u64..16385 { out.push(byte(srgb.encode(i.to_f64()/16384.0))) }
-    let m:[f32;9] = [0.0;9]
-    for i in 0u64..9 { m[i] = mat[i].to_f32() }
-    let t:Vec<f32> = [x.to_f32() for x in lin]
-    let last:u32 = 0
-    let seen = false
-    let mapped:[u8;3] = [0;3]
-    for i in 0..rgba.len()/4 {
-        let j = i*4
-        let key = rgba[j].to_u32()|(rgba[j+1].to_u32()<<8)|(rgba[j+2].to_u32()<<16)
-        if !seen || key!=last {
-            let x = t[rgba[j].to_u64()]
-            let y = t[256+rgba[j+1].to_u64()]
-            let z = t[512+rgba[j+2].to_u64()]
-            for k in 0u64..3 {
-                let v = x*m[k*3]+y*m[k*3+1]+z*m[k*3+2]
-                mapped[k] = out[(std.num.clamp(v,0.0f32,1.0f32)*16384.0+0.5).to_u64()]
-            }
-            last = key
-            seen = true
-        }
-        rgba[j] = mapped[0]
-        rgba[j+1] = mapped[1]
-        rgba[j+2] = mapped[2]
-    }
-}
 priv fn sample_uv(img:Planar,p:u64,x:u64,y:u64) -> f64 {
     let w = (img.w+img.sx)>>img.sx
     let h = (img.h+img.sy)>>img.sy

@@ -229,8 +229,8 @@ test "hidden samples are not shaded, and the pixels are those of a shader that m
                     let a = Vertex { x:-3.0,y:-2.0,z:z[0] }
                     let b = Vertex { x:90.0,y:1.0,z:z[1] }
                     let c = Vertex { x:4.0,y:70.0,z:z[2] }
-                    let p = triangle(mut one,s,plain,mut x,a,b,c,Textures {},mut fx,{ mut t,s,p,mut m,tri,tex,mut fuel => rows(mut t,s,p,mut m,tri,tex,mut fuel,0) })
-                    let q = triangle(mut two,s,late,mut y,a,b,c,Textures {},mut fy,{ mut t,s,p,mut m,tri,tex,mut fuel => rows(mut t,s,p,mut m,tri,tex,mut fuel,0) })
+                    let p = triangle(mut one,s,plain,mut x,a,b,c,Textures {},mut fx)
+                    let q = triangle(mut two,s,late,mut y,a,b,c,Textures {},mut fy)
                     assert p is .Done && q is .Done
                 }
                 assert one.color == two.color && one.depth == two.depth && one.samples == two.samples
@@ -247,7 +247,7 @@ test "a stencil operation still counts samples that fail the depth test" {
     let t = Target { w:16,h:16,color:Vec.filled(1024,0),depth:Vec.filled(256,0.1),stencil:Vec.filled(256,3) }
     let m = machine(p.fragment)
     let fuel: i64 = 1000000
-    let _ = triangle(mut t,s,p,mut m,Vertex { z:0.5 },Vertex { x:40.0,z:0.5 },Vertex { y:40.0,z:0.5 },Textures {},mut fuel,{ mut t,s,p,mut m,tri,tex,mut fuel => rows(mut t,s,p,mut m,tri,tex,mut fuel,0) })
+    let _ = triangle(mut t,s,p,mut m,Vertex { z:0.5 },Vertex { x:40.0,z:0.5 },Vertex { y:40.0,z:0.5 },Textures {},mut fuel)
     assert t.samples == 0 && t.stencil[0] == 4 && t.stencil[255] == 4 && t.color[0] == 0
 }
 
@@ -264,7 +264,7 @@ test "layers behind a finished one fit the instruction budget of a late draw" {
     let fuel = budget
     for i in 0..layers {
         let z = 0.1+i.to_f32()*0.001
-        let stop = triangle(mut t,s,p,mut m,Vertex { z },Vertex { x:512.0,z },Vertex { y:512.0,z },Textures {},mut fuel,{ mut t,s,p,mut m,tri,tex,mut fuel => rows(mut t,s,p,mut m,tri,tex,mut fuel,0) })
+        let stop = triangle(mut t,s,p,mut m,Vertex { z },Vertex { x:512.0,z },Vertex { y:512.0,z },Textures {},mut fuel)
         assert stop is .Done
     }
     // Shading each layer would have taken more than there is.

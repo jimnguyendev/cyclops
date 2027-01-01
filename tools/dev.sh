@@ -24,7 +24,8 @@ if [ "$(uname -s)" = Darwin ]; then
   vpxtree="$vpx/lib"
 else
   vpx=${VPX_PREFIX:-$(pkg-config --variable=prefix vpx)}
-  vpxtree=${VPX_LIB_DIR:-$(pkg-config --variable=libdir vpx)}
+  # The libdir of pkg-config is wrong on Debian and Ubuntu, which keep a folder for each architecture.
+  vpxtree=${VPX_LIB_DIR:-$(dirname "$(cc -print-file-name=libvpx.a)")}
 fi
 cp -R "$vpx/include/vpx" "$work/src/v8/"
 cp -f "$vpxtree/libvpx.a" "$work/vendor/lib/libcyvpx.a"

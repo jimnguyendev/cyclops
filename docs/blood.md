@@ -1,4 +1,12 @@
-# Notes on Blood 0.0.28
+# Notes on Blood 0.0.30
+
+## Upgrade from 0.0.28
+
+[Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) and [0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) needed no change to the code of Cyclops. `package.blood` lists its native libraries in `Ffi.links`, as `blood rewrite --pass ffi-links` writes them.
+
+- `std.sys.Poller` can only be moved, and a `std.ffi.CStr` cannot outlive its arena. Cyclops already used both that way.
+- On arm64, 0.0.30 wants Clang 18, or Apple Clang 17.
+- `blood lint --dead` still names 16 constants of `src/avif/tables.blood`. They are offsets into the tables of the AV1 specification and stay, so the list can be compared with it.
 
 ## Upgrade from 0.0.26
 
