@@ -17,6 +17,18 @@ fn Flow.drop_gaps(mut f: Flow) { f.marks = [m for m in f.marks if m.way != 0 || 
 /// Whether text in an element runs from right to left.
 fn Styles.is_back(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool { (doc.has_ways || s.has_ways) && s.specified(doc, node, P_DIRECTION) == V_RTL }
 
+/// The same as `cyclops.css.direction_said`, which reads all of a text, once for every change of the page.
+fn Styles.direction_said(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Option<bool> {
+    if !doc.has_ways { return .None }
+    let said = doc.attr(node, "dir")
+    if said.is_none() && doc.nodes[node].name != "bdi" { return .None }
+    if said is .Some(word) && word is "ltr" | "rtl" { return .Some(word == "rtl") }
+    if s.ways.lookup(node) is .Some((at, is_back)) && at == doc.changes { return .Some(is_back) }
+    let .Some(is_back) = cyclops.css.direction_said(doc, node) else { return .None }
+    s.ways.insert(node, (doc.changes, is_back))
+    .Some(is_back)
+}
+
 /// How an element sets its text apart from that around, if it is an inline one: by a letter of `bidi.blood`,
 /// or 0 if it does not.
 fn Styles.opening_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, is_back: bool) -> u32 {
@@ -63,19 +75,25 @@ fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves
         let before = letters.len()
         if moves[k].what is .Spot(i, j) {
             let spot = l.spots[i][j]
-            let unit: u64 = 0
-            if f.source_of(i) is .Some(node) {
+            if f.told_of != i && f.source_of(i) is .Some(node) {
                 let look = l.look(doc, doc.above(node))
                 let text = if look.keeps_space { doc.nodes[node].text.clone() } else { shown_text(doc.nodes[node].text, look.keeps_lines) }
-                for c: u32 in text.chars() {
-                    if unit >= spot.at + spot.len { break }
-                    if unit >= spot.at {
-                        letters.push(c)
-                        owners.push(Owner { piece: k, unit, gap: 0.0 })
-                    }
-                    unit += if c > 0xffff { 2 } else { 1 }
-                }
+                f.told = [c for c: u32 in text.chars()]
+                f.told_of = i
+                f.told_to = (0, 0)
             }
+            // Lines come one after the other, so it goes on from where the last one ended.
+            let (at, unit) = if f.told_to.1 > spot.at { (0u64, 0u64) } else { f.told_to }
+            while f.told_of == i && at < f.told.len() && unit < spot.at + spot.len {
+                let c = f.told[at]
+                if unit >= spot.at {
+                    letters.push(c)
+                    owners.push(Owner { piece: k, unit, gap: 0.0 })
+                }
+                at += 1
+                unit += if c > 0xffff { 2 } else { 1 }
+            }
+            f.told_to = (at, unit)
         }
         if letters.len() == before {
             letters.push(0xfffc)
@@ -108,8 +126,8 @@ fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves
     let out: Vec<Piece> = []
     // Where the piece at hand stood so far, which the boxes do not know of themselves.
     let was = f.x + f.left
-    // How many spots of a text have come in before those that are still to come.
-    let more: Vec<(u64, u64)> = []
+    // How many spots of the text at hand have come in before those that are still to come.
+    let more: (u64, u64) = (NO_PIECE, 0)
     for k in 0..parts.len() {
         let part = parts[k]
         if part.piece == NO_PIECE {
@@ -123,8 +141,8 @@ fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves
                 out.push(piece)
             },
             .Spot(i, j) => {
-                let shift: u64 = 0
-                for m in more { if m.0 == i { shift += m.1 } }
+                if more.0 != i { more = (i, 0) }
+                let shift = more.1
                 let is_first = k == 0 || parts[k - 1].piece != part.piece
                 let is_back = ranks[k] % 2 == 1
                 if is_first {
@@ -139,7 +157,7 @@ fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves
                     let first = l.spots[i][j + shift]
                     let at = j + shift + 1
                     try { l.spots[i].insert(at, Spot { x: places[k], y: first.y, width: part.width, height: first.height, at: part.unit, len: part.units, is_back })? } catch { std.NotFound { .. } => {} }
-                    more.push((i, 1))
+                    more.1 += 1
                     out.push(Piece { what: .Spot(i, at), up: piece.up, hangs: piece.hangs, wide: 0.0 })
                 }
             },
@@ -149,14 +167,30 @@ fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves
     out
 }
 
-/// The text that has these spots.
+/// The text that has these spots. Texts come in order.
 fn Flow.source_of(f: Flow, spots: u64) -> Option<u64> {
-    let k = f.sources.len()
-    while k > 0 {
-        k -= 1
-        if f.sources[k].0 == spots { return .Some(f.sources[k].1) }
+    let (from, to) = (0u64, f.sources.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if f.sources[middle].0 < spots { from = middle + 1 } else { to = middle }
     }
-    .None
+    if from < f.sources.len() && f.sources[from].0 == spots { .Some(f.sources[from].1) } else { .None }
+}
+
+/// Whether there may be letters in a text that run to the left: Hebrew, Arabic and the alphabets after them,
+/// their shapes, old ones, and the signs that turn what comes after them.
+fn may_run_back(src: [u8]) -> bool {
+    for i in 0..src.len {
+        let c = src[i]
+        if c < 0xd6 || (c > 0xe0 && c < 0xef && c != 0xe2) { continue }
+        if c < 0xe0 { return true }
+        let (next, last) = (if i + 1 < src.len { src[i + 1] } else { 0 }, if i + 2 < src.len { src[i + 2] } else { 0 })
+        if c == 0xe0 && next >= 0xa0 && next <= 0xa3 { return true }
+        if c == 0xe2 && ((next == 0x80 && (last == 0xab || last == 0xae)) || (next == 0x81 && last == 0xa7)) { return true }
+        if c == 0xef && ((next >= 0xac && next <= 0xb7) || (next >= 0xb9 && next <= 0xbb && !(next == 0xbb && last == 0xbf))) { return true }
+        if c == 0xf0 && (next == 0x90 || next == 0x9e) && last >= 0xa0 { return true }
+    }
+    false
 }
 
 /// Gives every part its width. Those of one text are as wide together as it was before.

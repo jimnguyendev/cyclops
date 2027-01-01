@@ -1,6 +1,6 @@
 # Dashboard exports and agent integrations
 
-On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.18.0` by default. The demo prints the directory containing the weekly dashboard and report. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
+On Apple silicon or Linux x64/arm64, use Node 22+, curl and tar. The launcher verifies the binary against the release checksums and caches it under `~/.cache/cyclops/0.19.0` by default. The demo prints the directory containing the weekly dashboard and report. No API key or inference. Measure cold install and warm reuse separately. The onboarding target is 30 seconds, including the download. To use an existing binary set `CYCLOPS_BIN` to its absolute path.
 
 ## Using the local launcher
 
@@ -12,7 +12,7 @@ The default launcher downloads the tagged engine. To run a local build, use `CYC
 
 ## Export a learning dashboard
 
-Use Node 22+ and the matching Cyclops 0.18.0 executable and SDK.
+Use Node 22+ and the matching Cyclops 0.19.0 executable and SDK.
 
 ```sh
 export CYCLOPS="$(command -v cyclops)"  # or the absolute path to a build
@@ -40,7 +40,7 @@ For the sample, check that the PNG is 1240 × 876 and that the PDF has one page.
 
 ### Smaller PDFs and repeated exports
 
-Cyclops 0.18.0 accepts `rasterDpi` in `Page.printToPDF`, `--pdf-options` and the dashboard helpers. Use 192 for the original resolution, 144 for a smaller file or 96 for a low-resolution preview. The CLI and SDK default to 192. The learning demo defaults to 144 and reads `CYCLOPS_PDF_DPI`. Resolution affects raster detail, including the visible edges of letters. The paper size, CSS layout and selectable text use the original coordinate system. Older builds may ignore this field.
+Cyclops 0.19.0 accepts `rasterDpi` in `Page.printToPDF`, `--pdf-options` and the dashboard helpers. Use 192 for the original resolution, 144 for a smaller file or 96 for a low-resolution preview. The CLI and SDK default to 192. The learning demo defaults to 144 and reads `CYCLOPS_PDF_DPI`. Resolution affects raster detail, including the visible edges of letters. The paper size, CSS layout and selectable text use the original coordinate system. Older builds may ignore this field.
 
 For a batch within one trusted application, mount the charts once. Fetch independent datasets alongside the JS bundle where possible. The host implements `window.renderReport(id)`, clears its previous ready signal, updates all charts and tables, waits for fonts and paint, verifies the revision on every page, sets `window.ready` and resolves with that same revision string. Use a new revision for each job. The [benchmark host](../tools/tasks/dashboard.mjs) demonstrates this contract.
 
@@ -83,7 +83,7 @@ console.log(protocol)
 
 Clear `window.ready` before each change. Set it to the exact revision string after the final chart update. The helper checks the URL, visible marker, fonts and revision before and after printing. It discards stale output and never replays the navigation.
 
-Use `vector: true` in `exportDashboard`, `createDashboardPrinter`, `openDashboardWorker` or CDP `Page.printToPDF`. The CLI accepts `--pdf-options '{"vector":true,"rasterDpi":144}'`. This mode is enabled by `printVectorReport` and opt-in elsewhere. Cyclops draws solid shapes and reusable glyph outlines, with a separate text layer for search and copy. Charts painted to canvas and other bitmap regions remain raster. Unsupported effects or complexity limits can rasterize a whole sheet. Compare both output modes on representative reports before choosing one for file size.
+Use `vector: true` in `exportDashboard`, `createDashboardPrinter`, `openDashboardWorker` or CDP `Page.printToPDF`. The CLI accepts `--pdf-options '{"vector":true,"rasterDpi":144}'`. This is the default since 0.19.0; `vector: false` makes every sheet a picture under text that is not shown. Cyclops draws solid shapes, and text in the fonts of the page: each font goes into the file with only the letters that are used, and the text can be searched and copied. Charts painted to canvas and other bitmap regions remain raster. Unsupported effects or complexity limits can rasterize a whole sheet. Compare both output modes on representative reports before choosing one for file size.
 
 To build a standalone SDK folder, run `CYCLOPS_BIN=./cyclops node tools/pack-reports.mjs tmp/reports`. Run the following from the new folder.
 
@@ -289,7 +289,7 @@ A null result means no proposal. A missing, clipped, repeated or unsupported vie
 
 ### Fill a new form from a record
 
-Use the 0.18.0 browser and its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.
+Use the 0.19.0 browser and its matching SDK. If you already have a record, ask the model to match keys to visible fields. The model receives the key names, field labels, types and numbers. The SDK keeps the values out of the prompt. Labels can contain sensitive data, so review what the site exposes before using a remote model.
 
 ```js
 import { planFields, goPlanner } from './packaging/session.mjs'

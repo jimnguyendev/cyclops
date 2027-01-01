@@ -73,6 +73,7 @@ fn Vm.print_parts(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut 
     // From pixels of the picture to points on the sheet.
     let small = POINTS / fine
     let sheet = if is_single || vector { cyclops.paint.Canvas.new(1, 1, cyclops.css.WHITE) } else { cyclops.paint.Canvas.new(std.f64.ceil(wide * fine).to_u64(), std.f64.ceil(high * fine).to_u64(), cyclops.css.WHITE) }
+    let is_lowest = true
     for i in first..end {
         let part = paper.parts[i]
         // A sheet that is left blank.
@@ -81,7 +82,9 @@ fn Vm.print_parts(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut 
         let from = cyclops.layout.Rect { height: std.f64.max(std.f64.round(part.from.height * fine * part.scale), 1.0) / (fine * part.scale), ..part.from }
         vm.layout.begin_print(paper.is_bare || part.is_over)
         let key: Option<u64> = if vector { .Some(i - first) } else { .None }
-        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, from, fine * part.scale, key) } else { vm.layout.paint(vm.document, mut fonts, from, fine * part.scale, if is_single { cyclops.css.WHITE } else { cyclops.css.CLEAR }, key) }
+        // Parts of the page do not lie over each other, so nothing is under them but what is fixed.
+        if part.node.is_some() { is_lowest = false }
+        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, from, fine * part.scale, key) } else { vm.layout.paint(vm.document, mut fonts, from, fine * part.scale, if is_single || vector && is_lowest && !part.is_over { cyclops.css.WHITE } else { cyclops.css.CLEAR }, key) }
         if vector && !canvas.is_recorded() {
             let _ = vm.layout.take_said()
             return false

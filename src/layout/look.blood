@@ -153,6 +153,8 @@ fn Styles.trail(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u64 {
     while path.try_pop() is .Some(one) {
         sum = mix(mix(sum, one.to_u32()), s.merged_of(doc, one))
         sum = mix(sum, (doc.nodes[one].renamed & 0xffff_ffff).to_u32())
+        // What it says by itself may depend on its text.
+        if doc.has_ways && s.direction_said(doc, one) is .Some(is_back) { sum = mix(sum, if is_back { 1 } else { 2 }) }
         if s.motions.sampled.len() != 0 { if s.motions.sampled.lookup(one) is .Some((_, change)) { sum = mix(sum, change) } }
         s.trails[one] = (now, sum)
     }
@@ -211,6 +213,16 @@ fn Styles.spread(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32)
         "end" | "flex-end" => .End,
         _ => if s.is_word(v, "center") { .Center } else if s.is_word(v, "right") { .End } else { .Start },
     }
+}
+
+/// `justify-content`, where `left` and `right` are sides of the paper, wherever a line begins.
+fn Styles.spread_across(mut s: Styles, doc: cyclops.dom.Document, node: u64, is_back: bool, is_flex: bool) -> Spread {
+    let said = s.specified(doc, node, P_JUSTIFY_CONTENT)
+    let (is_left, is_right) = (s.is_word(said, "left"), s.is_word(said, "right"))
+    if !is_left && !is_right { return s.spread(doc, node, P_JUSTIFY_CONTENT) }
+    let way = if is_flex { s.specified(doc, node, P_FLEX_DIRECTION) } else { V_NONE }
+    if s.is_word(way, "column") { return if s.is_word(way, "reverse") { .End } else { .Start } }
+    if (s.is_word(way, "reverse") != is_back) == is_left { .End } else { .Start }
 }
 
 /// `aspect-ratio: 16 / 9`
@@ -306,7 +318,7 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         is_fixed: inner == Inner.Table && s.is_word(s.specified(doc, node, P_TABLE_LAYOUT), "fixed"), is_border_box: s.specified(doc, node, P_BOX_SIZING) == V_BORDER_BOX, clips: overflow != V_VISIBLE && overflow != V_CLIP
         is_moved: s.specified(doc, node, P_TRANSFORM) != V_NONE || s.says(doc, node, P_TRANSLATE) || s.says(doc, node, P_ROTATE) || s.says(doc, node, P_SCALE)
         direction: s.specified(doc, node, P_FLEX_DIRECTION)
-        justify: s.spread(doc, node, P_JUSTIFY_CONTENT), align_content: s.spread(doc, node, P_ALIGN_CONTENT), justify_items: s.align(s.specified(doc, node, P_JUSTIFY_ITEMS))
+        justify: s.spread_across(doc, node, is_back, inner == Inner.Flex), align_content: s.spread(doc, node, P_ALIGN_CONTENT), justify_items: s.align(s.specified(doc, node, P_JUSTIFY_ITEMS))
         align_items: s.align(s.specified(doc, node, P_ALIGN_ITEMS)), align_self: if own_align == V_AUTO { .None } else { .Some(s.align(own_align)) }
         grow: s.number(s.specified(doc, node, P_FLEX_GROW)), shrink: s.number(s.specified(doc, node, P_FLEX_SHRINK)), basis: s.specified(doc, node, P_FLEX_BASIS)
         wraps: s.specified(doc, node, P_FLEX_WRAP) != V_NOWRAP, order: s.number(s.specified(doc, node, P_ORDER))

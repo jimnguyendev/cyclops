@@ -79,7 +79,7 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
     if doc.nodes[node].space != cyclops.dom.Space.Html { return if name == P_DISPLAY { V_INLINE } else { NONE } }
     let n = doc.nodes[node].name
     // Most elements say no more than how they are displayed.
-    if n is "div" | "span" | "section" | "article" | "header" | "footer" | "main" | "nav" { return if name == P_DISPLAY { built_in_display(doc, node, n) } else { NONE } }
+    if n is "div" | "span" | "section" | "article" | "header" | "footer" | "main" | "nav" { return if name == P_DISPLAY { built_in_display(doc, node, n) } else if name == P_UNICODE_BIDI && n != "span" { V_ISOLATE } else { NONE } }
     let field = field_kind(doc, node, n)
     let is_code = n is "pre" | "code" | "kbd" | "samp" | "tt" | "listing" | "xmp" | "plaintext"
     let is_link = n == "a" && doc.has_attr(node, "href")

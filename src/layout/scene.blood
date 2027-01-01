@@ -147,10 +147,13 @@ pub fn Layout.extent_in(mut l: Layout, doc: cyclops.dom.Document, node: u64) -> 
     let by: (f64, f64) = (0.0, 0.0)
     if l.scrolled.lookup(node) is .Some(known) { by = known }
     let ends: (f64, f64) = (0.0 - 1.0e9, 0.0 - 1.0e9)
+    l.furthest = 1.0e9
     l.reach_out(doc, node, mut ends, look.position != V_STATIC || look.is_moved, 0)
     let inside = (r.width - look.border.left - look.border.right, r.height - look.border.top - look.border.bottom)
     let high = if is_known(l.placed[node].scroll) { l.placed[node].scroll - look.border.top - look.border.bottom } else { 0.0 }
-    .Some((std.f64.max(inside.0, ends.0 + by.0 - from.0), std.f64.max(std.f64.max(inside.1, high), ends.1 + by.1 - from.1)))
+    // Text that runs to the left begins at the right, and that is where nothing is scrolled.
+    let wide = if look.is_back { from.0 + inside.0 - l.furthest - by.0 } else { ends.0 + by.0 - from.0 }
+    .Some((std.f64.max(inside.0, wide), std.f64.max(std.f64.max(inside.1, high), ends.1 + by.1 - from.1)))
 }
 
 /// `holds` says whether what is absolute hangs on a box in here. If not, it does not scroll with it.
@@ -161,6 +164,7 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
             if child < l.texts.len() && l.texts[child].0 == l.runs {
                 for spot in l.spots[l.texts[child].1] {
                     ends.0 = std.f64.max(ends.0, spot.x + spot.width)
+                    l.furthest = std.f64.min(l.furthest, spot.x)
                     ends.1 = std.f64.max(ends.1, spot.y + spot.height)
                 }
             }
@@ -173,6 +177,7 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
             let r = l.placed[child].rect
             if r.width > 0.0 && r.height > 0.0 {
                 ends.0 = std.f64.max(ends.0, r.x + r.width)
+                l.furthest = std.f64.min(l.furthest, r.x)
                 ends.1 = std.f64.max(ends.1, r.y + r.height)
             }
         }
@@ -596,7 +601,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             width = widths_of(mut l.styles.fonts, letters, look.type)
         }
         let base = y + rounded(look.type.reach.0 * look.size)
-        let its = cyclops.paint.Line { letters: if spot.is_back { cyclops.paint.run_back(letters) } else { cyclops.paint.shaped(letters) }, face, joins: look.type.spacing == 0.0, size: look.size, x, y: base, width, color }
+        let its = cyclops.paint.Line { letters: if spot.is_back { cyclops.paint.run_back(letters) } else { cyclops.paint.shaped(letters) }, face, joins: look.type.spacing == 0.0, is_back: spot.is_back, size: look.size, x, y: base, width, color }
         for shadow in shadows {
             let thrown = its.clone()
             thrown.x += shadow.x
@@ -613,7 +618,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             l.paint_images(doc, mut s, veil, r, SHARP)
             s.canvas.unclip()
         }
-        if !s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m) { l.say(s, if spot.is_back { [c for c in its.letters] } else { letters }, x, base, width, look.size) }
+        if !s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m) { l.say(s, if spot.is_back { [cyclops.paint.mirrored(c) for c in its.letters] } else { letters }, x, base, width, look.size) }
         for line in lines { if line.kind == 1 { l.draw_line(mut s, line, its) } }
     }
 }

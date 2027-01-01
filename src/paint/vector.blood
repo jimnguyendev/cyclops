@@ -19,6 +19,8 @@ pub struct Recording {
     alphas: Vec<u64> = []
     patches: Vec<Patch> = []
     samples: u64 = 0
+    /// Where something has been written down, if what lies under this can be seen through it.
+    places: Vec<Rect> = []
     vertices: u64 = 0
 }
 
@@ -118,9 +120,13 @@ fn Canvas.record_line(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Lin
     around.rect(Rect { x: line.x, y: line.y - line.size, width: std.f64.max(wide, 1.0), height: line.size * 1.3 }, SHARP, false, 1.0)
     let seen = meet(around.mapped(m).bounds() ?? return false, area)
     if !c.is_free(seen) { return false }
+    if f.book.size > MOST_BOOK { c.vector.enabled = false; return false }
     // What cannot be seen is not written at all.
     if seen.width <= 0.0 || seen.height <= 0.0 { return true }
+    c.vector.places.push(seen)
     let ink = c.vector.ink(line.color)
+    // A bracket in text that runs to the left is drawn as the other one, but it is still the same letter.
+    let letters = if line.is_back { [mirrored(c) for c in line.letters] } else { line.letters.clone() }
     let plain_face = if line.face >= PAGE_FACES { own.fallback(((line.face - PAGE_FACES) / PARTS).to_u32()) } else { line.face }
     let (x, at, i): (f64, u64, u64) = (line.x, 0, 0)
     let parts: Vec<str> = ["q ${box(area)} W n BT ${ink} "]
@@ -135,10 +141,11 @@ fn Canvas.record_line(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Lin
         if m.is_upright() { start.1 = std.f64.floor(start.1 + 0.5) }
         parts.push("/T${b} ${precise(line.size)} Tf ${precise(m.a)} ${precise(m.b)} ${precise(0.0 - m.c)} ${precise(0.0 - m.d)} ${points(start.0)} ${points(start.1)} Tm [")
         let owed: f64 = 0.0
-        while i < found.len() && (found[i].1 == 0 || found[i].0 == face) {
+        let stop = i + 10000
+        while i < found.len() && i < stop && (found[i].1 == 0 || found[i].0 == face) {
             let (_, glyph, advance) = found[i]
             let count = std.num.min(counts[i], line.letters.len() - at)
-            let code = f.book_shape(own, b, glyph, line.letters[at..at + count], advance)
+            let code = f.book_shape(own, b, glyph, letters[at..at + count], advance)
             at += count
             let step = advance * line.size + spread
             if std.f64.abs(owed) >= 0.5 {
@@ -169,6 +176,7 @@ fn Canvas.record_fill(mut c: Canvas, area: Rect, ink: Ink, path: Option<Path>, e
     if !c.is_recording() { return }
     if ink is .Plain(color) && c.is_free(area) {
         if packed(color) >> 24 == 0 { return }
+        c.vector.places.push(meet(area, c.area()))
         let paint = c.vector.ink(color)
         let op = if path is .Some(p) { "${box(c.area())} W n ${c.vector.shape(p)}" } else { box(area) }
         c.mark("q ${paint} ${op} ${if even_odd { "f*" } else { "f" }} Q")
@@ -200,9 +208,15 @@ fn Canvas.take_patch(mut c: Canvas, area: Rect) {
             part.pixels[i] = 0xff000000 | red.to_u32() << 16 | green.to_u32() << 8 | blue.to_u32()
         }
         if !any { return }
+        // What is under it is in the picture already, and would be seen twice where that is not solid.
+        if rows.any({ n => n != 0 && n != 255 }) && c.vector.places.any({ p => meet(p, r).width > 0.0 && meet(p, r).height > 0.0 }) {
+            c.vector.enabled = false
+            return
+        }
         mask = std.compress.deflate.deflate_zlib_level(rows, 4)
     }
     let (about, bytes) = packed_image(part)
+    c.vector.places.push(r)
     c.mark("q ${w} 0 0 -${h} ${x} ${y + h} cm /B${c.vector.key}_${c.vector.patches.len()} Do Q")
     c.vector.patches.push(Patch { about, bytes, mask, width: w, height: h })
 }
@@ -216,7 +230,7 @@ fn Canvas.end_patch(mut c: Canvas, area: Rect) {
 }
 
 /// Writes the patches of a recording, and answers the resources that its commands name.
-fn Pdf.vectors(mut p: Pdf, rec: Recording) -> (str, str, str) {
+fn Pdf.vectors(mut p: Pdf, rec: Recording) -> (str, Vec<str>, Vec<str>) {
     let images: Vec<str> = []
     for i in 0..rec.patches.len() {
         let patch = rec.patches[i].clone()
@@ -238,5 +252,5 @@ fn Pdf.vectors(mut p: Pdf, rec: Recording) -> (str, str, str) {
         }
         fonts.push("/T${face} ${p.faces[face]} 0 R")
     }
-    (std.text.join(images, " "), std.text.join(fonts, " "), std.text.join(["/A${a} << /ca ${precise(a.to_f64() / 255.0)} >>" for a in rec.alphas], " "))
+    (std.text.join(images, " "), fonts, ["/A${a} << /ca ${precise(a.to_f64() / 255.0)} >>" for a in rec.alphas])
 }

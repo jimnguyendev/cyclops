@@ -28,8 +28,8 @@ fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -
     let is_cell = n is "td" | "th"
     let is_part = is_cell || (n is "table" | "tr" | "tbody" | "thead" | "tfoot")
     match name {
-        P_DIRECTION => if cyclops.css.direction_said(doc, node) is .Some(is_back) { if is_back { V_RTL } else { V_LTR } } else { NONE },
-        P_UNICODE_BIDI => if n == "bdo" { V_ISOLATE_OVERRIDE } else if doc.has_attr(node, "dir") { V_ISOLATE } else { NONE },
+        P_DIRECTION => if s.direction_said(doc, node) is .Some(is_back) { if is_back { V_RTL } else { V_LTR } } else { NONE },
+        P_UNICODE_BIDI => if n == "bdo" { V_ISOLATE_OVERRIDE } else if (n is "pre" | "textarea") && cyclops.html.lower(doc.attr(node, "dir") ?? "") == "auto" { s.words.id("plaintext") } else if doc.has_attr(node, "dir") { V_ISOLATE } else { NONE },
         P_WIDTH => if is_cell || (n is "table" | "col" | "colgroup" | "hr" | "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "width") } else { NONE },
         P_HEIGHT => if is_part || (n is "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "height") } else { NONE },
         P_BACKGROUND_COLOR => if is_part || n == "body" { s.color_hint(doc, node, "bgcolor") } else { NONE },

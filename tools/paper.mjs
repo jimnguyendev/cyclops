@@ -78,5 +78,11 @@ const check = (name, got, want) => { const is = JSON.stringify(got) === JSON.str
   const both = await print(`<p>body</p>`, { displayHeaderFooter: true, headerTemplate: "<span style='font-size:10px'>top</span>", footerTemplate: "<span class=pageNumber style='font-size:10px'></span>", paperWidth: 4, paperHeight: 4 });
   check("a header and a footer", [sizes(both), both.sheets[0].text], ["288x288", "body top 1"]);
 }
+const twice = await print("<style>@page{@bottom-center{content:counter(page)}}</style><div style='background:rgba(0,0,0,.3);padding:20px'>Paid <span style='opacity:.9'>pale</span></div>", { printBackground: true });
+check("what can be seen through is not painted twice", [twice.sheets[0].pictures, /SMask/.test(twice.sheets[0].marks)], [1, false]);
+check("two cuts at one place that want different sides", (await print("<p>One</p><div style='break-after:left'></div><p style='break-before:right'>Two")).sheets.map((s) => s.text), ["One", "", "Two"]);
+check("a page style without room does not count", (await print("<style>@page n{margin:600px}</style><p>x<p style='page:n'>y")).sheets.map((s) => s.text), ["x", "y"]);
+// From left to right as they stand: what opens in Hebrew is drawn as what closes.
+check("brackets in Hebrew are the letters they were", (await print("<body dir=rtl><p>אב (גד)")).sheets[0].text.replace(/\s/g, ""), ")דג(בא");
 await rm(folder, { recursive: true });
 process.exitCode = bad ? 1 : 0;

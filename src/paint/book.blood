@@ -8,30 +8,40 @@ namespace cyclops.paint
 /// Units of such a font in one em.
 const BOOK_UNITS: f64 = 2048.0
 
-struct BookShape { outline: Path, advance: f64, letters: Vec<u32> }
+/// A shape as `glyf` has it, its left, lower, right and upper end, and how many points and lines it has.
+struct BookShape { bytes: Vec<u8>, ends: [i64; 4], points: u64, lines: u64, advance: f64, letters: Vec<u32> }
 
-struct BookFace { face: u64, name: str, up: f64, down: f64, shapes: Vec<BookShape>, known: Map<u64, u64> }
+const NO_SHAPE: BookShape = BookShape { bytes: [], ends: [0, 0, 0, 0], points: 0, lines: 0, advance: 0.5, letters: [] }
 
-/// What was written since `begin_book`.
-pub struct Book { faces: Vec<BookFace> = [] }
+/// `known` has the number of a shape by its glyph and letter, `joined` by its glyph and all of its letters.
+struct BookFace { face: u64, name: str, up: f64, down: f64, shapes: Vec<BookShape>, known: Map<u64, u64>, joined: Map<str, u64> }
+
+/// What was written since `begin_book`, and how many bytes the shapes have together.
+pub struct Book { faces: Vec<BookFace> = [], size: u64 = 0 }
+
+/// A font has at most 65535 shapes. After this many the same face goes on in another one.
+const MOST_SHAPES: u64 = 50000
+/// More than this is no font that somebody reads. The sheets after that are pictures.
+const MOST_BOOK: u64 = 32000000
 
 pub fn Fonts.begin_book(mut f: Fonts) { f.book = Book {} }
 pub fn Fonts.take_book(mut f: Fonts) -> Book { std.mem.replace(mut f.book, Book {}) }
 
 /// The number of a face in the book.
 fn Fonts.book_face(mut f: Fonts, own: PageFonts, face: u64) -> u64 {
-    for i in 0..f.book.faces.len() { if f.book.faces[i].face == face { return i } }
+    for i in 0..f.book.faces.len() { if f.book.faces[i].face == face && f.book.faces[i].shapes.len() < MOST_SHAPES { return i } }
     let (name, up, down): (str, f64, f64) = if face >= PAGE_FACES { own.about(face) } else if f.faces.get_view(face) is .Some(font) { (font.name(), font.up, font.down) } else { ("", 0.8, 0.2) }
     // Shape 0 stands for what a font does not have.
-    f.book.faces.push(BookFace { face, name, up, down, shapes: [BookShape { outline: Path.new(), advance: 0.5, letters: [] }], known: Map.new() })
+    f.book.faces.push(BookFace { face, name, up, down, shapes: [NO_SHAPE], known: Map.new(), joined: Map.new() })
     f.book.faces.len() - 1
 }
 
 /// The number of a shape in its face. The same shape for other letters is another one, so that they can be read again.
 fn Fonts.book_shape(mut f: Fonts, own: PageFonts, at: u64, glyph: u64, letters: [u32], advance: f64) -> u64 {
-    let key = glyph << 48
-    for i in 0..letters.len() { key = key ^ (letters[i].to_u64() + 1) << (i % 2 * 23) }
-    if f.book.faces[at].known.lookup(key) is .Some(found) { return found }
+    let is_one = letters.len() == 1
+    let key = glyph << 32 | (if is_one { letters[0].to_u64() } else { 0 })
+    let whole = if is_one { "" } else { "${glyph} ${in_hex([c for c in letters])}" }
+    if is_one { if f.book.faces[at].known.lookup(key) is .Some(found) { return found } } else if f.book.faces[at].joined.lookup(whole) is .Some(found) { return found }
     let outline = Path { outlines: [], keeps: true }
     if glyph != 0 { f.outline(own, f.book.faces[at].face, glyph, scaled(BOOK_UNITS, 0.0 - BOOK_UNITS), mut outline) }
     let meant: Vec<u32> = []
@@ -39,11 +49,15 @@ fn Fonts.book_shape(mut f: Fonts, own: PageFonts, at: u64, glyph: u64, letters: 
         if plain_of(c) is .Some((first, second, _)) {
             meant.push(first)
             if second != 0 { meant.push(second) }
-        } else { meant.push(c) }
+        } else { meant.push(if c < 32 { 32 } else { c }) }
     }
-    f.book.faces[at].shapes.push(BookShape { outline, advance, letters: meant })
+    let shape = written(outline)
+    shape.advance = advance
+    shape.letters = meant
+    f.book.size += shape.bytes.len()
+    f.book.faces[at].shapes.push(shape)
     let number = f.book.faces[at].shapes.len() - 1
-    f.book.faces[at].known.insert(key, number)
+    if is_one { f.book.faces[at].known.insert(key, number) } else { f.book.faces[at].joined.insert(whole, number) }
     number
 }
 
@@ -59,8 +73,8 @@ fn put32(mut out: Vec<u8>, n: u64) {
 
 fn unit(n: f64) -> i64 { std.f64.floor(std.f64.clamp(n, -16000.0, 16000.0) + 0.5).to_i64() }
 
-/// A shape as `glyf` has it, and its left, lower, right and upper end.
-fn written(p: Path) -> (Vec<u8>, [i64; 4]) {
+/// A shape as `glyf` has it.
+fn written(p: Path) -> BookShape {
     let lines: Vec<Vec<(i64, i64, bool)>> = []
     let ends: [i64; 4] = [0, 0, 0, 0]
     let (count, is_first) = (0u64, true)
@@ -83,7 +97,7 @@ fn written(p: Path) -> (Vec<u8>, [i64; 4]) {
         lines.push(line)
     }
     let out: Vec<u8> = []
-    if lines.is_empty() { return (out, ends) }
+    if lines.is_empty() { return NO_SHAPE }
     put16(mut out, lines.len().to_i64())
     for n in ends { put16(mut out, n) }
     let last: i64 = -1
@@ -105,7 +119,7 @@ fn written(p: Path) -> (Vec<u8>, [i64; 4]) {
     out.append_move(move across)
     out.append_move(move up)
     while out.len() % 4 != 0 { out.push(0) }
-    (out, ends)
+    BookShape { bytes: out, ends, points: count, lines: lines.len(), advance: 0.0, letters: [] }
 }
 
 /// Writes one step and says how it was written.
@@ -125,17 +139,15 @@ fn BookFace.file(b: BookFace) -> (Vec<u8>, [i64; 4]) {
     let box: [i64; 4] = [0, 0, 0, 0]
     let (most_points, most_lines, widest): (u64, u64, i64) = (0, 0, 0)
     for shape in b.shapes {
-        let (bytes, ends) = written(shape.outline)
+        let ends = shape.ends
         put32(mut loca, glyf.len())
         put16(mut hmtx, unit(shape.advance * BOOK_UNITS))
         put16(mut hmtx, ends[0])
         widest = std.num.max(widest, unit(shape.advance * BOOK_UNITS))
         box = [std.num.min(box[0], ends[0]), std.num.min(box[1], ends[1]), std.num.max(box[2], ends[2]), std.num.max(box[3], ends[3])]
-        let points: u64 = 0
-        for line in shape.outline.outlines { points += line.len() }
-        most_points = std.num.max(most_points, points)
-        most_lines = std.num.max(most_lines, shape.outline.outlines.len())
-        glyf.append_move(move bytes)
+        most_points = std.num.max(most_points, shape.points)
+        most_lines = std.num.max(most_lines, shape.lines)
+        glyf.append_copy(shape.bytes)
     }
     put32(mut loca, glyf.len())
     let (head, hhea, maxp): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])

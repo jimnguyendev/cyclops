@@ -112,16 +112,18 @@ const sizeOf = (text) => {
   return { width, height, way };
 };
 /** The names of page styles that rules speak of. The first is that of pages without a name. */
-const paperNames = () => { const names = new Set([""]); for (const rule of host.paperRules ?? []) for (const of of rule.of.split(",")) names.add(/^\s*([^\s:]*)/.exec(of)[1]); return [...names]; };
+const paperNames = () => { const names = new Set([""]); ruled.clear(); for (const rule of host.paperRules ?? []) for (const [name] of asksOf(rule)) if (names.size < 100) names.add(name); return [...names]; };
+/** What a rule is for: names, and what a sheet with that name has to be. */
+const ruled = new Map(), asksOf = (rule) => { let found = ruled.get(rule.of); if (found === undefined) ruled.set(rule.of, found = rule.of.split(",").map((of) => /^\s*([^\s:]*)((?::[a-z]+)*)\s*$/i.exec(of)).filter((m) => m !== null).map((m) => [m[1], m[2].toLowerCase().split(":").slice(1)])); return found; };
 /** What the rules say for a sheet with this name that is all of `kinds`: size, margins as they were written, and boxes. */
 const paperStyle = (page, kinds) => {
   const out = { size: undefined, margin: {}, boxes: new Map(), text: "" }, strong = new Set(), found = [];
   const say = (key, isStrong, set) => { if (strong.has(key) && !isStrong) return; if (isStrong) strong.add(key); set(); };
   for (const rule of host.paperRules ?? []) {
     let best = -1;
-    for (const of of rule.of.split(",")) {
-      const m = /^\s*([^\s:]*)((?::[a-z]+)*)\s*$/i.exec(of), asked = m?.[2].toLowerCase().split(":").slice(1); if (m === null || m[1] !== "" && m[1] !== page || !asked.every((k) => kinds.includes(k))) continue;
-      best = Math.max(best, asked.reduce((n, k) => n + (k === "first" || k === "blank" ? 100 : 1), m[1] === "" ? 0 : 10000));
+    for (const [name, asked] of asksOf(rule)) {
+      if (name !== "" && name !== page || !asked.every((k) => kinds.includes(k))) continue;
+      best = Math.max(best, asked.reduce((n, k) => n + (k === "first" || k === "blank" ? 100 : 1), name === "" ? 0 : 10000));
     }
     if (best >= 0) found.push([best, rule]);
   }
@@ -208,13 +210,16 @@ host.printPage = (want, ticket) => {
     const p = { top: side("top", want.marginTop), right: side("right", want.marginRight), bottom: side("bottom", want.marginBottom), left: side("left", want.marginLeft), width: onWidth, height: onHeight, boxes: s.boxes, text: s.text, shrink, offX, offY };
     p.innerWidth = p.width - p.left - p.right; p.innerHeight = p.height - p.top - p.bottom;
     // What stands in the margins goes on the paper as it is, even if the page had to shrink for that.
-    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom }; known.set(key, p); return p;
+    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom };
+    // A style that leaves no room for the page does not count, unless it is that of every sheet.
+    const good = hasRoom(p) || name === "" && kinds.length === 1 && kinds[0] === "right" ? p : paperOf("", "right"); known.set(key, good); return good;
   };
+  const hasRoom = (p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1 && p.sheet.width <= 20000 && p.sheet.height <= 20000;
   // The rules are those for paper, and may be other ones there.
   host.setView({ width: oldWidth, height: oldHeight, print: true }); host.pageSize();
   const isBack = window.getComputedStyle(document.documentElement).direction === "rtl", firstHand = isBack ? "left" : "right", names = paperNames();
   const papers = names.map((n) => [paperOf(n, "first", firstHand), paperOf(n, "left"), paperOf(n, "right")]);
-  if (!papers.flat().every((p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1 && p.sheet.width <= 20000 && p.sheet.height <= 20000)) { turnBack(); return "invalid print parameters: content area is empty"; }
+  if (!hasRoom(papers[0][2])) { turnBack(); return "invalid print parameters: content area is empty"; }
   if (ranges === undefined) { turnBack(); return "Page range syntax error"; }
   const { innerWidth, innerHeight } = papers[0][2];
   const fit = () => { host.setView({ width: innerWidth / scale, height: innerHeight / scale, print: true }); return host.pageSize().width * scale / innerWidth; };
@@ -224,9 +229,9 @@ host.printPage = (want, ticket) => {
   // What goes on paper with more or less room between its margins is as much wider or narrower than it was.
   const resized = [], widest = Math.max(...papers.map((p) => p[2].innerWidth));
   if (papers.some((p) => p[2].innerWidth !== innerWidth)) {
-    const roomOf = (e) => { const i = names.indexOf(window.getComputedStyle(e).page); return i < 0 ? innerWidth : papers[i][2].innerWidth; }, rooms = new Map();
+    const wides = new Map(names.map((n, i) => [n, papers[i][2].innerWidth])), rooms = new Map();
     for (const e of host.query(document, "body, body *", true)) {
-      const above = rooms.get(e.parentElement) ?? innerWidth, style = window.getComputedStyle(e), named = style.page, room = named === "" || named === "auto" ? above : roomOf(e); rooms.set(e, room);
+      const above = rooms.get(e.parentElement) ?? innerWidth, style = window.getComputedStyle(e), named = style.page, room = named === "" || named === "auto" ? above : wides.get(named) ?? innerWidth; rooms.set(e, room);
       const box = room === above || style.display.startsWith("inline") || style.position === "absolute" || style.position === "fixed" ? undefined : host.boxAt(e); if (box !== undefined) resized.push([e, e.getAttribute("style"), box[2] + (room - above) / scale]);
     }
     for (const [e, was, wide] of resized) e.setAttribute("style", `${was ?? ""};box-sizing:border-box!important;width:${wide}px!important;max-width:none!important`);

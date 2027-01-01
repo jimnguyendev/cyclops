@@ -2658,6 +2658,19 @@ const asSaid = (map) => {
   }
   return out;
 };
+const isSide = (n) => TURNS.test(n) || LOGICAL.some(([like]) => like.test(n));
+/** Takes a side out of a map in which some depend on the direction of the text, and leaves the others as they were said. Answers whether it was such a map, and there was something to take. */
+const dropSide = (map, name) => {
+  if (![...map.keys()].some((n) => n.startsWith(TWIN))) return false;
+  const said = asSaid(map), parts = BOXES[name] ?? PAIRS[name] ?? [], ends = BOTH.exec(name); let any = false;
+  for (const n of [...said.keys()]) {
+    const isIn = TURNS.test(name) ? n === name || n.startsWith(`${name}-`) || ends?.[2] !== undefined && n.startsWith(`border-${ends[1]}-`) && n.endsWith(ends[2]) : n === (ALIASES[name] ?? name) || parts.includes(n) || /^border(-\w+)?$/.test(name) && n.startsWith(`${name}-`) && !n.endsWith("radius") && !TURNS.test(n);
+    if (isIn) { said.delete(n); any = true; }
+  }
+  for (const n of [...map.keys()]) if (n.startsWith(TWIN) || isSide(n) || !said.has(n)) map.delete(n);
+  for (const [n, v] of said) if (isSide(n)) put(map, n, v.value, v.important);
+  return any;
+};
 const writeBlock = (map) => {
   const out = [], done = new Set(); map = asSaid(map);
   for (const [name, { value, important }] of map) {
@@ -2700,7 +2713,8 @@ const get = (d, name) => { const a = ABOUT.get(d), isTurned = a.computed && TURN
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
-  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); if (hasTwins) { map.delete(TWIN + name); for (const n of PAIRS[name] ?? [name]) map.delete(TWIN + flipped(n)); } const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) { any = map.delete(n) || any; if (hasTwins) map.delete(TWIN + n); } if (any) a.write(map); return; }
+  if (value === "" && hasTwins && !name.startsWith("--") && dropSide(map, name.toLowerCase())) { a.write(map); return; }
+  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
   if (loosely(a.element ?? document, () => put(map, name, value, important))) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -3450,6 +3464,9 @@ host.deepAt = (x, y, d = document) => {
 /** Where the window that a node is in begins, in the window of the page. */
 host.outerOf = (n) => { let x = 0, y = 0; for (let d = docOf(n); d !== document;) { const { frame } = host.infoOf(d); if (frame === undefined) break; const by = innerOf(frame.element); x += by.x; y += by.y; d = host.ownerOf(frame.element); } return { x, y }; };
 host.pageSize = (d = document) => { const w = windowAt(d) ?? { width: 0, height: 0 }, top = d.documentElement; if (top === null || boxOf(top) === undefined) return { width: w.width, height: w.height }; const [width, height] = host.pageExtent(d); return { width: Math.max(w.width, Math.round(width)), height: Math.max(w.height, Math.round(height)) }; };
+const isBack = (e) => specified(e, "direction") === "rtl";
+/** Text that runs to the left begins at 0 too, and what is further left has places below that. */
+const across = (e, v, max) => isBack(e) ? -limit(-v, max) || 0 : limit(v, max);
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
 /** What has been scrolled says so once, however often it moved. */
 const moving = new Set();
@@ -3463,7 +3480,7 @@ const isBox = (e) => isScroller(e) && !(isPage(e) && (isTop(e) || e === docOf(e)
 /** How large the content of an element is, and how much of it can be seen at once. */
 const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
 const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
-host.scrollElement = (e, x, y) => { if (isTop(e)) { host.scrollPage(x, y, docOf(e)); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isBox(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+host.scrollElement = (e, x, y) => { if (isTop(e)) { host.scrollPage(x, y, docOf(e)); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isBox(e)) return; const nx = across(e, x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
 /**
@@ -3474,6 +3491,7 @@ const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size
 host.reveal = (e, block, inline, isLoose = false, inner = undefined) => {
   const placeOf = (p) => { const r = inner?.() ?? host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
   if (boxOf(e) === undefined) return;
+  if (isBack(e)) inline = { start: "end", end: "start" }[inline] ?? inline;
   for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (isBox(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
   const c = placeOf(null), d = docOf(e), w = windowAt(d), s = scrollOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(s.x + goBy(inline, c.left, c.right, w.width), s.y + goBy(block, c.top, c.bottom, w.height), d);
   if (d !== document) { const { element } = host.infoOf(d).frame; host.reveal(element, block, inline, false, () => { const r = placeOf(null), by = innerOf(element); return new DOMRect(r.x + by.x, r.y + by.y, r.width, r.height); }); }
@@ -10177,16 +10195,18 @@ const sizeOf = (text) => {
   return { width, height, way };
 };
 /** The names of page styles that rules speak of. The first is that of pages without a name. */
-const paperNames = () => { const names = new Set([""]); for (const rule of host.paperRules ?? []) for (const of of rule.of.split(",")) names.add(/^\s*([^\s:]*)/.exec(of)[1]); return [...names]; };
+const paperNames = () => { const names = new Set([""]); ruled.clear(); for (const rule of host.paperRules ?? []) for (const [name] of asksOf(rule)) if (names.size < 100) names.add(name); return [...names]; };
+/** What a rule is for: names, and what a sheet with that name has to be. */
+const ruled = new Map(), asksOf = (rule) => { let found = ruled.get(rule.of); if (found === undefined) ruled.set(rule.of, found = rule.of.split(",").map((of) => /^\s*([^\s:]*)((?::[a-z]+)*)\s*$/i.exec(of)).filter((m) => m !== null).map((m) => [m[1], m[2].toLowerCase().split(":").slice(1)])); return found; };
 /** What the rules say for a sheet with this name that is all of `kinds`: size, margins as they were written, and boxes. */
 const paperStyle = (page, kinds) => {
   const out = { size: undefined, margin: {}, boxes: new Map(), text: "" }, strong = new Set(), found = [];
   const say = (key, isStrong, set) => { if (strong.has(key) && !isStrong) return; if (isStrong) strong.add(key); set(); };
   for (const rule of host.paperRules ?? []) {
     let best = -1;
-    for (const of of rule.of.split(",")) {
-      const m = /^\s*([^\s:]*)((?::[a-z]+)*)\s*$/i.exec(of), asked = m?.[2].toLowerCase().split(":").slice(1); if (m === null || m[1] !== "" && m[1] !== page || !asked.every((k) => kinds.includes(k))) continue;
-      best = Math.max(best, asked.reduce((n, k) => n + (k === "first" || k === "blank" ? 100 : 1), m[1] === "" ? 0 : 10000));
+    for (const [name, asked] of asksOf(rule)) {
+      if (name !== "" && name !== page || !asked.every((k) => kinds.includes(k))) continue;
+      best = Math.max(best, asked.reduce((n, k) => n + (k === "first" || k === "blank" ? 100 : 1), name === "" ? 0 : 10000));
     }
     if (best >= 0) found.push([best, rule]);
   }
@@ -10273,13 +10293,16 @@ host.printPage = (want, ticket) => {
     const p = { top: side("top", want.marginTop), right: side("right", want.marginRight), bottom: side("bottom", want.marginBottom), left: side("left", want.marginLeft), width: onWidth, height: onHeight, boxes: s.boxes, text: s.text, shrink, offX, offY };
     p.innerWidth = p.width - p.left - p.right; p.innerHeight = p.height - p.top - p.bottom;
     // What stands in the margins goes on the paper as it is, even if the page had to shrink for that.
-    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom }; known.set(key, p); return p;
+    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom };
+    // A style that leaves no room for the page does not count, unless it is that of every sheet.
+    const good = hasRoom(p) || name === "" && kinds.length === 1 && kinds[0] === "right" ? p : paperOf("", "right"); known.set(key, good); return good;
   };
+  const hasRoom = (p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1 && p.sheet.width <= 20000 && p.sheet.height <= 20000;
   // The rules are those for paper, and may be other ones there.
   host.setView({ width: oldWidth, height: oldHeight, print: true }); host.pageSize();
   const isBack = window.getComputedStyle(document.documentElement).direction === "rtl", firstHand = isBack ? "left" : "right", names = paperNames();
   const papers = names.map((n) => [paperOf(n, "first", firstHand), paperOf(n, "left"), paperOf(n, "right")]);
-  if (!papers.flat().every((p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1 && p.sheet.width <= 20000 && p.sheet.height <= 20000)) { turnBack(); return "invalid print parameters: content area is empty"; }
+  if (!hasRoom(papers[0][2])) { turnBack(); return "invalid print parameters: content area is empty"; }
   if (ranges === undefined) { turnBack(); return "Page range syntax error"; }
   const { innerWidth, innerHeight } = papers[0][2];
   const fit = () => { host.setView({ width: innerWidth / scale, height: innerHeight / scale, print: true }); return host.pageSize().width * scale / innerWidth; };
@@ -10289,9 +10312,9 @@ host.printPage = (want, ticket) => {
   // What goes on paper with more or less room between its margins is as much wider or narrower than it was.
   const resized = [], widest = Math.max(...papers.map((p) => p[2].innerWidth));
   if (papers.some((p) => p[2].innerWidth !== innerWidth)) {
-    const roomOf = (e) => { const i = names.indexOf(window.getComputedStyle(e).page); return i < 0 ? innerWidth : papers[i][2].innerWidth; }, rooms = new Map();
+    const wides = new Map(names.map((n, i) => [n, papers[i][2].innerWidth])), rooms = new Map();
     for (const e of host.query(document, "body, body *", true)) {
-      const above = rooms.get(e.parentElement) ?? innerWidth, style = window.getComputedStyle(e), named = style.page, room = named === "" || named === "auto" ? above : roomOf(e); rooms.set(e, room);
+      const above = rooms.get(e.parentElement) ?? innerWidth, style = window.getComputedStyle(e), named = style.page, room = named === "" || named === "auto" ? above : wides.get(named) ?? innerWidth; rooms.set(e, room);
       const box = room === above || style.display.startsWith("inline") || style.position === "absolute" || style.position === "fixed" ? undefined : host.boxAt(e); if (box !== undefined) resized.push([e, e.getAttribute("style"), box[2] + (room - above) / scale]);
     }
     for (const [e, was, wide] of resized) e.setAttribute("style", `${was ?? ""};box-sizing:border-box!important;width:${wide}px!important;max-width:none!important`);

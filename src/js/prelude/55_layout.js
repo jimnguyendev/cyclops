@@ -92,6 +92,9 @@ host.deepAt = (x, y, d = document) => {
 /** Where the window that a node is in begins, in the window of the page. */
 host.outerOf = (n) => { let x = 0, y = 0; for (let d = docOf(n); d !== document;) { const { frame } = host.infoOf(d); if (frame === undefined) break; const by = innerOf(frame.element); x += by.x; y += by.y; d = host.ownerOf(frame.element); } return { x, y }; };
 host.pageSize = (d = document) => { const w = windowAt(d) ?? { width: 0, height: 0 }, top = d.documentElement; if (top === null || boxOf(top) === undefined) return { width: w.width, height: w.height }; const [width, height] = host.pageExtent(d); return { width: Math.max(w.width, Math.round(width)), height: Math.max(w.height, Math.round(height)) }; };
+const isBack = (e) => specified(e, "direction") === "rtl";
+/** Text that runs to the left begins at 0 too, and what is further left has places below that. */
+const across = (e, v, max) => isBack(e) ? -limit(-v, max) || 0 : limit(v, max);
 const limit = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
 /** What has been scrolled says so once, however often it moved. */
 const moving = new Set();
@@ -105,7 +108,7 @@ const isBox = (e) => isScroller(e) && !(isPage(e) && (isTop(e) || e === docOf(e)
 /** How large the content of an element is, and how much of it can be seen at once. */
 const reachOf = (e) => { if (boxOf(e) === undefined || displayOf(e) === "inline") return undefined; const [width, height] = host.extentAt(e), f = host.flatOf(e); return { width, height, w: f.width - borderOf(e, "left") - borderOf(e, "right"), h: f.height - borderOf(e, "top") - borderOf(e, "bottom") }; };
 const isScroller = (e) => !/^(visible|clip)$/.test(specified(e, "overflow-y")) || !/^(visible|clip)$/.test(specified(e, "overflow-x"));
-host.scrollElement = (e, x, y) => { if (isTop(e)) { host.scrollPage(x, y, docOf(e)); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isBox(e)) return; const nx = limit(x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
+host.scrollElement = (e, x, y) => { if (isTop(e)) { host.scrollPage(x, y, docOf(e)); return; } const r = reachOf(e), old = host.scrolled.get(e) ?? [0, 0]; if (r === undefined || !isBox(e)) return; const nx = across(e, x ?? old[0], r.width - r.w), ny = limit(y ?? old[1], r.height - r.h); if (nx === old[0] && ny === old[1]) return; hasScrolled = true; host.scrolled.set(e, [nx, ny]); host.setScrolled(e, nx, ny); moved(e); };
 /** How far to go so that what lies from `a` to `b` stands as `how` says in a window of some size. */
 const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size : how === "center" ? (a + b - size) / 2 : a >= 0 && b <= size || a < 0 && b > size ? 0 : a < 0 === b - a <= size ? a : b - size;
 /**
@@ -116,6 +119,7 @@ const goBy = (how, a, b, size) => how === "start" ? a : how === "end" ? b - size
 host.reveal = (e, block, inline, isLoose = false, inner = undefined) => {
   const placeOf = (p) => { const r = inner?.() ?? host.rectOf(e); if (isLoose) { const [x, y] = host.stuckBy(e, p); r.x -= x; r.y -= y; } return r; };
   if (boxOf(e) === undefined) return;
+  if (isBack(e)) inline = { start: "end", end: "start" }[inline] ?? inline;
   for (let p = host.parentElement(e); p !== null; p = host.parentElement(p)) if (isBox(p) && boxOf(p) !== undefined) { const r = reachOf(p); if (r === undefined || r.width <= r.w && r.height <= r.h) continue; const c = placeOf(p), q = host.rectOf(p), old = host.scrolled.get(p) ?? [0, 0], x = c.left - q.left - borderOf(p, "left"), y = c.top - q.top - borderOf(p, "top"); host.scrollElement(p, old[0] + goBy(inline, x, x + c.width, r.w), old[1] + goBy(block, y, y + c.height, r.h)); }
   const c = placeOf(null), d = docOf(e), w = windowAt(d), s = scrollOf(e); if (specified(e, "position") !== "fixed") host.scrollPage(s.x + goBy(inline, c.left, c.right, w.width), s.y + goBy(block, c.top, c.bottom, w.height), d);
   if (d !== document) { const { element } = host.infoOf(d).frame; host.reveal(element, block, inline, false, () => { const r = placeOf(null), by = innerOf(element); return new DOMRect(r.x + by.x, r.y + by.y, r.width, r.height); }); }

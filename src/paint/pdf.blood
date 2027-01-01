@@ -139,8 +139,8 @@ pub fn Pdf.add(mut p: Pdf, size: (f64, f64), pictures: Vec<(Canvas, Rect)>, word
             marks.push("q ${sx} 0 0 -${sy} ${points(place.x)} ${points(size.1 - place.y)} cm\n${std.text.join(pictures[i].0.vector.marks, "\n")}\nQ\n")
             let (some, used, clear) = p.vectors(pictures[i].0.vector)
             images.push(some)
-            fonts.push(used)
-            states.push(clear)
+            for one in used { if !fonts.contains(one) { fonts.push(one.clone()) } }
+            for one in clear { if !states.contains(one) { states.push(one.clone()) } }
         } else {
             let (about, bytes) = packed_image(pictures[i].0)
             let image = p.fresh()

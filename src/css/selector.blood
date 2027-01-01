@@ -1027,7 +1027,10 @@ pub fn direction_said(doc: cyclops.dom.Document, id: u64) -> Option<bool> {
     if said == "ltr" { return .Some(false) }
     if said != "auto" && doc.nodes[id].name != "bdi" { return .None }
     // By the first letter that has a direction.
-    if doc.nodes[id].name == "input" { return .Some(begins_back(doc.attr(id, "value") ?? "") ?? false) }
+    if doc.nodes[id].name is "input" | "textarea" {
+        if doc.state(id, cyclops.dom.State.Value) is .Some(value) { return .Some(begins_back(value) ?? false) }
+        if doc.nodes[id].name == "input" { return .Some(begins_back(doc.attr(id, "value") ?? "") ?? false) }
+    }
     let at = doc.after(id, id)
     while at != cyclops.dom.NIL {
         if doc.nodes[at].kind == cyclops.dom.Kind.Text {

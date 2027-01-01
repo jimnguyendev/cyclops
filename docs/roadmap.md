@@ -6,6 +6,7 @@ Updated 1 January 2027. The [strategy](strategy.md) measures the cost of a verif
 
 | Build | What to try | How to verify |
 | --- | --- | --- |
+| [0.19.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.19.0) | Print a report with `@page :left`, `@page :right` and `page: wide`, and copy text out of the PDF. Take a screenshot of a Hebrew or Arabic page. | Run `node tools/paper.mjs` and `node tools/turned.mjs`. |
 | [0.18.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.18.0) | Take a screenshot over CDP while something fades in or turns. Ask for `naturalWidth` of a picture right after the page has loaded. | Run `node tools/motions.mjs` and `node tools/sizes.mjs`. |
 | [0.17.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.17.0) | Open sites whose style sheets come from another domain or use `@import`. Change classes on very large pages. | Run `node tools/origins.mjs` and `node tools/relayout.mjs`. |
 | [0.16.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.16.0) | Give an agent short tool descriptions and short pages. Leave pages open without using CPU. | Run `node tools/mcp.mjs` and compare the [cost of 23 tasks](agent-cost.md#through-mcp-servers) with six other sets of browser tools. |
@@ -85,7 +86,7 @@ The [report SDK](integrations.md#selectable-text-and-complex-dashboards) launche
 
 | Area | Implemented and tested | Remaining work |
 | --- | --- | --- |
-| PDF | [Native vector reports](trials/dashboard-native.md) with glyph outlines, solid fills, bitmap regions and searchable Unicode text. | Embedded fonts, vector support for composites and filters. |
+| PDF | [Native vector reports](trials/dashboard-native.md) with embedded fonts, solid fills, bitmap regions and searchable Unicode text. Page styles for `:first`, `:left`, `:right`, `:blank` and named pages. | Vector support for composites, filters and emoji. |
 | Images | AVIF decoder in Blood with orientation, alpha and primary image selection. | AVIF inter-frame playback, progressive layers and gain maps. |
 | WebGL | CPU rendering in Blood with a GLSL compiler, texture uploads, framebuffer readback, buffer slices, samplers, fences, queries, context loss and restoration, float texture extensions and transform feedback bindings. Adapted from [Blood Browser](https://github.com/context-dot-dev/blood-browser/tree/9c506754218e68f97ae8f6f254641bc4c00d6dac/pkg/webgl) under [MIT](../LICENSES-BLOOD-BROWSER). | Complete WebGL API coverage, broader shader compatibility and conformance testing. |
 | Audio and video | Offline WAV and FLAC to PCM, resampling, mixing, canvas streams and VP8 key and delta frames through VideoDecoder. | Device playback, video containers, network streams and full Web Audio graphs. |

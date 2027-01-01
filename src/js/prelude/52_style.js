@@ -227,6 +227,19 @@ const asSaid = (map) => {
   }
   return out;
 };
+const isSide = (n) => TURNS.test(n) || LOGICAL.some(([like]) => like.test(n));
+/** Takes a side out of a map in which some depend on the direction of the text, and leaves the others as they were said. Answers whether it was such a map, and there was something to take. */
+const dropSide = (map, name) => {
+  if (![...map.keys()].some((n) => n.startsWith(TWIN))) return false;
+  const said = asSaid(map), parts = BOXES[name] ?? PAIRS[name] ?? [], ends = BOTH.exec(name); let any = false;
+  for (const n of [...said.keys()]) {
+    const isIn = TURNS.test(name) ? n === name || n.startsWith(`${name}-`) || ends?.[2] !== undefined && n.startsWith(`border-${ends[1]}-`) && n.endsWith(ends[2]) : n === (ALIASES[name] ?? name) || parts.includes(n) || /^border(-\w+)?$/.test(name) && n.startsWith(`${name}-`) && !n.endsWith("radius") && !TURNS.test(n);
+    if (isIn) { said.delete(n); any = true; }
+  }
+  for (const n of [...map.keys()]) if (n.startsWith(TWIN) || isSide(n) || !said.has(n)) map.delete(n);
+  for (const [n, v] of said) if (isSide(n)) put(map, n, v.value, v.important);
+  return any;
+};
 const writeBlock = (map) => {
   const out = [], done = new Set(); map = asSaid(map);
   for (const [name, { value, important }] of map) {
@@ -269,7 +282,8 @@ const get = (d, name) => { const a = ABOUT.get(d), isTurned = a.computed && TURN
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
-  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); if (hasTwins) { map.delete(TWIN + name); for (const n of PAIRS[name] ?? [name]) map.delete(TWIN + flipped(n)); } const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) { any = map.delete(n) || any; if (hasTwins) map.delete(TWIN + n); } if (any) a.write(map); return; }
+  if (value === "" && hasTwins && !name.startsWith("--") && dropSide(map, name.toLowerCase())) { a.write(map); return; }
+  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
   if (loosely(a.element ?? document, () => put(map, name, value, important))) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());

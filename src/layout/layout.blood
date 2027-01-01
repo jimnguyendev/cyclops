@@ -146,6 +146,10 @@ struct Flow {
     nest: Vec<u32> = []
     /// Which text has which spots.
     sources: Vec<(u64, u64)> = []
+    /// The letters of the last text that `turn` has read, by its spots, and how far it got: letters and units.
+    told: Vec<u32> = []
+    told_of: u64 = NO_PIECE
+    told_to: (u64, u64)
 }
 
 pub struct Layout {
@@ -209,6 +213,8 @@ pub struct Layout {
     scroll: (f64, f64)
     /// Elements that a script scrolled.
     scrolled: Map<u64, (f64, f64)>
+    /// How far to the left `reach_out` has come.
+    furthest: f64 = 0.0
     /// Pictures by their address, and which one an `img` shows. Only there once somebody wants to
     /// see the page.
     photos: Map<str, Photo>
@@ -697,6 +703,10 @@ fn Layout.home_of(mut l: Layout, doc: cyclops.dom.Document, e: u64) -> Rect {
                 if look.clips && l.extent_in(doc, at) is .Some((width, height)) {
                     let by = l.scrolled.lookup(at) ?? (0.0, 0.0)
                     let b = l.placed[at].rect
+                    if look.is_back {
+                        let over = std.f64.max(0.0, width - (b.width - look.border.left - look.border.right))
+                        return Rect { x: r.x - by.0 - over, y: r.y - by.1, width: r.width + over, height: std.f64.max(r.height, b.y + look.border.top + height - r.y) }
+                    }
                     return Rect { x: r.x - by.0, y: r.y - by.1, width: std.f64.max(r.width, b.x + look.border.left + width - r.x), height: std.f64.max(r.height, b.y + look.border.top + height - r.y) }
                 }
                 return r
@@ -801,7 +811,7 @@ fn Flow.new(look: Look, x: f64, y: f64, room: f64, holder: Holder) -> Flow {
     Flow {
         x, room, top: y, last: 0.0, eats: false, skips: NIL, lines: (UNKNOWN, UNKNOWN), has_line: false, used: 0.0, up: 0.0, down: 0.0, strut: rise(look), raise: 0.0, moves: [], left: 0.0, right: 0.0, holder
         indent: 0.0, tail: 0.0, tail_units: 0, kept: (0.0, 0), lead: 0.0, is_spaced: false, count: 0, limit: look.lines, cut: UNKNOWN, last_seen: (NIL, 0)
-        align: look.text_align, never_wraps: look.never_wraps, spans: [], seam: NO_SEAM, widest: 0.0, is_back: look.is_back, has_back: false
+        align: look.text_align, never_wraps: look.never_wraps, spans: [], seam: NO_SEAM, widest: 0.0, is_back: look.is_back, has_back: false, told_to: (0, 0)
     }
 }
 
@@ -1320,11 +1330,8 @@ fn Layout.text(mut l: Layout, doc: cyclops.dom.Document, node: u64, look: Look, 
     let is_loose = look.breaks == Breaks.All
     // A line that may be as high as its letters gets higher by an emoji.
     let may_be_high = false
-    for c in src {
-        if c == 0xe2 || c >= 0xef { may_be_high = true }
-        // Hebrew, Arabic and the alphabets after them, their shapes, and old ones.
-        if c >= 0xd6 && (c <= 0xe0 || c >= 0xef) { f.has_back = true }
-    }
+    for c in src { if c == 0xe2 || c >= 0xef { may_be_high = true } }
+    if !f.has_back { f.has_back = may_run_back(src) }
     if may_be_high && l.styles.specified(doc, doc.above(node), P_LINE_HEIGHT) != V_NORMAL { may_be_high = false }
     while i < src.len {
         let from = i

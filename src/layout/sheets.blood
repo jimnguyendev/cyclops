@@ -70,7 +70,9 @@ pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, styles: Vec<Style
         let is_right = (out.len() % 2 == 0) != is_back
         let name = style_at(styles, turns, top)
         let style = styles[name]
-        if !out.is_empty() && top < end - 0.5 && forced.any(|f| std.f64.abs(f.0 - top) <= 0.5 && f.1 == (if is_right { Hand.Left } else { Hand.Right })) {
+        // One is enough, even if two at this height want different sides.
+        let was_blank = !out.is_empty() && out[out.len() - 1].is_blank
+        if !out.is_empty() && !was_blank && top < end - 0.5 && forced.any(|f| std.f64.abs(f.0 - top) <= 0.5 && f.1 == (if is_right { Hand.Left } else { Hand.Right })) {
             out.push(Sheet { top, low: top, head: .None, foot: .None, name, is_blank: true })
             continue
         }
