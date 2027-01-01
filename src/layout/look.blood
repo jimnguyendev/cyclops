@@ -74,7 +74,11 @@ struct Look {
     columns: u32
     row_gap: u32
     column_gap: u32
+    /// Where lines stand, as seen from the left. With `is_back` the text runs from right to left.
     text_align: Align
+    is_back: bool
+    /// How it sets its text apart, see `Styles.opening_of`.
+    opens: u32
     /// `<center>` moves blocks too.
     centers: Option<Align>
     indent: u32
@@ -286,11 +290,12 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let ratio = if given_ratio == V_AUTO { UNKNOWN } else { read_ratio(s.words.texts[given_ratio.to_u64()]) }
     if !is_known(ratio) && natural is .Some(own) && ((space == cyclops.dom.Space.Svg && (doc.has_attr(node, "viewBox") || (s.has_length(doc, node, "width") && s.has_length(doc, node, "height")))) || tag == "canvas" || (tag == "img" && (s.images.lookup(node) ?? own).0 >= 0.0) || (tag == "video" && doc.has_attr(node, "width") && doc.has_attr(node, "height"))) && own.0 > 0.0 && own.1 > 0.0 { ratio = own.0 / own.1 }
     let text_align = s.words.text(s.specified(doc, node, P_TEXT_ALIGN))
+    let is_back = s.is_back(doc, node)
     let overflow = s.specified(doc, node, P_OVERFLOW_Y)
     Look {
         at: doc.stirred() + 1, supplies: s.supplies + s.generation, trail: 0, size, type, outer, inner, display, position
         is_out: position == V_ABSOLUTE || position == V_FIXED
-        float: s.specified(doc, node, P_FLOAT), clear: s.specified(doc, node, P_CLEAR)
+        float: s.side_of(doc, node, P_FLOAT), clear: s.side_of(doc, node, P_CLEAR)
         width: if is_words { V_AUTO } else { s.specified(doc, node, P_WIDTH) }, height: if is_words { V_AUTO } else { s.specified(doc, node, P_HEIGHT) }
         min_width: s.specified(doc, node, P_MIN_WIDTH), max_width: s.specified(doc, node, P_MAX_WIDTH)
         min_height: s.specified(doc, node, P_MIN_HEIGHT), max_height: s.specified(doc, node, P_MAX_HEIGHT)
@@ -307,8 +312,8 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
         wraps: s.specified(doc, node, P_FLEX_WRAP) != V_NOWRAP, order: s.number(s.specified(doc, node, P_ORDER))
         columns: s.specified(doc, node, P_GRID_TEMPLATE_COLUMNS)
         row_gap: s.specified(doc, node, P_ROW_GAP), column_gap: s.specified(doc, node, P_COLUMN_GAP)
-        text_align: if text_align.contains("center") { .Center } else if text_align is "right" | "end" | "-webkit-right" { .End } else { .Start }
-        centers: match text_align { "-webkit-center" => .Some(.Center), "-webkit-right" => .Some(.End), _ => .None }, indent: s.specified(doc, node, P_TEXT_INDENT), breaks, lines
+        text_align: if text_align.contains("center") { .Center } else if text_align is "right" | "-webkit-right" { .End } else if text_align is "left" | "-webkit-left" || (text_align == "end") == is_back { .Start } else { .End }, is_back, opens: if outer == Outer.Inline { s.opening_of(doc, node, is_back) } else { 0 }
+        centers: match text_align { "-webkit-center" => .Some(.Center), "-webkit-right" => .Some(.End), "-webkit-left" => if is_back { .Some(.Start) } else { .None }, _ => .None }, indent: s.specified(doc, node, P_TEXT_INDENT), breaks, lines
         white_space, is_marked: display == V_LIST_ITEM && s.has_mark_inside(doc, node), keeps_space: white is "pre" | "pre-wrap" | "break-spaces", keeps_lines: white is "pre" | "pre-wrap" | "pre-line" | "break-spaces", breaks_spaces: white == "break-spaces", never_wraps: white is "nowrap" | "pre", line_height
         natural, is_fluid: space == cyclops.dom.Space.Svg && natural.is_some() && is_known(ratio) && doc.has_attr(node, "viewBox") && !s.has_length(doc, node, "width") && !s.has_length(doc, node, "height")
         is_picture: natural.is_some() && !is_field(tag) && !is_stiff, is_stiff, ratio, floor: UNKNOWN, ceiling: UNKNOWN
@@ -396,6 +401,13 @@ fn Styles.natural(mut s: Styles, doc: cyclops.dom.Document, node: u64, type: Typ
         "br" => (0.0, 0.0),
         _ => return .None,
     })
+}
+
+/// What `float` and `clear` say, as a side of the paper: the box around decides where its lines begin.
+fn Styles.side_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let said = s.specified(doc, node, name)
+    if said != V_INLINE_START && said != V_INLINE_END { return said }
+    if s.is_back(doc, doc.above(node)) == (said == V_INLINE_START) { V_RIGHT } else { V_LEFT }
 }
 
 /// Whether an element is in a `details` that is closed.

@@ -34,7 +34,14 @@ fn Fonts.book_shape(mut f: Fonts, own: PageFonts, at: u64, glyph: u64, letters: 
     if f.book.faces[at].known.lookup(key) is .Some(found) { return found }
     let outline = Path { outlines: [], keeps: true }
     if glyph != 0 { f.outline(own, f.book.faces[at].face, glyph, scaled(BOOK_UNITS, 0.0 - BOOK_UNITS), mut outline) }
-    f.book.faces[at].shapes.push(BookShape { outline, advance, letters: letters.to_vec() })
+    let meant: Vec<u32> = []
+    for c in letters {
+        if plain_of(c) is .Some((first, second, _)) {
+            meant.push(first)
+            if second != 0 { meant.push(second) }
+        } else { meant.push(c) }
+    }
+    f.book.faces[at].shapes.push(BookShape { outline, advance, letters: meant })
     let number = f.book.faces[at].shapes.len() - 1
     f.book.faces[at].known.insert(key, number)
     number

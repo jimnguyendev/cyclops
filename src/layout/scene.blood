@@ -450,6 +450,7 @@ fn Layout.line_end(mut l: Layout, doc: cyclops.dom.Document, node: u64, is_cut: 
     if !l.styles.is_word(l.styles.specified(doc, node, how), "ellipsis") { return UNKNOWN }
     let look = l.look(doc, node)
     let r = l.placed[node].rect
+    if look.is_back { return r.x + look.border.left + either(l.len(doc, look.padding.3, r.width, look.size), 0.0) }
     r.x + r.width - look.border.right - either(l.len(doc, look.padding.1, r.width, look.size), 0.0)
 }
 
@@ -578,7 +579,16 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             ends = d.2
             is_dotted = true
         } }
-        if is_dotted || is_known(ends) && spot.x + width > ends + 0.5 {
+        let x = spot.x
+        if look.is_back && (is_dotted || is_known(ends) && x < ends - 0.5) {
+            // The same at the left side, where such a line ends.
+            let (limit, right) = (ends, x + width)
+            let dots = letter_width(mut l.styles.fonts, 0x2026, look.type)
+            while letters.len() > 0 && right - widths_of(mut l.styles.fonts, letters, look.type) - dots < limit { let _ = letters.try_pop() }
+            letters.push(0x2026)
+            width = widths_of(mut l.styles.fonts, letters, look.type)
+            x = right - width
+        } else if !look.is_back && (is_dotted || is_known(ends) && spot.x + width > ends + 0.5) {
             // Cut where "…" still fits.
             let dots = letter_width(mut l.styles.fonts, 0x2026, look.type)
             while letters.len() > 0 && spot.x + widths_of(mut l.styles.fonts, letters, look.type) + dots > ends { let _ = letters.try_pop() }
@@ -586,7 +596,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             width = widths_of(mut l.styles.fonts, letters, look.type)
         }
         let base = y + rounded(look.type.reach.0 * look.size)
-        let its = cyclops.paint.Line { letters: letters.clone(), face, joins: look.type.spacing == 0.0, size: look.size, x: spot.x, y: base, width, color }
+        let its = cyclops.paint.Line { letters: if spot.is_back { cyclops.paint.run_back(letters) } else { cyclops.paint.shaped(letters) }, face, joins: look.type.spacing == 0.0, size: look.size, x, y: base, width, color }
         for shadow in shadows {
             let thrown = its.clone()
             thrown.x += shadow.x
@@ -603,7 +613,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             l.paint_images(doc, mut s, veil, r, SHARP)
             s.canvas.unclip()
         }
-        if !s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m) { l.say(s, letters, spot.x, base, width, look.size) }
+        if !s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m) { l.say(s, if spot.is_back { [c for c in its.letters] } else { letters }, x, base, width, look.size) }
         for line in lines { if line.kind == 1 { l.draw_line(mut s, line, its) } }
     }
 }

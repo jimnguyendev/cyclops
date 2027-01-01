@@ -50,7 +50,7 @@ try {
       assert.notEqual(initial.get(url),initial.get(other))
       const revision=id=>({id,version:reportData(id).version})
       const reports=await Promise.all([jobs.print(url,revision(1)),jobs.print(other,revision(2))])
-      assert.ok(reports.every(r=>r.pdf.includes('/Subtype /Form')))
+      assert.ok(reports.every(r=>r.pdf.includes('/FontFile2')))
       await jobs.print(url,revision(3))
       assert.notEqual(initial.get(url),jobs.processes().get(url))
       assert.equal(initial.get(other),jobs.processes().get(other))

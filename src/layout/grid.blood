@@ -466,7 +466,7 @@ fn starts(sizes: Vec<f64>, from: f64, gap: f64, how: Spread, room: f64) -> Vec<f
 
 fn Layout.grid(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
     let nodes: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut nodes)
+    l.items_of(doc, e, if look.is_back { x + room } else { x }, y, mut later, mut nodes)
     // `order` works here too.
     let sorted: Vec<(f64, u64)> = []
     for node in nodes {
@@ -507,12 +507,14 @@ fn Layout.grid(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
         let (dx, dy, given): (f64, f64, f64) = (0.0, 0.0, UNKNOWN)
         let flex = l.flex_items(doc, look, [item.node])
         if flex[0].auto_left || flex[0].auto_right { dx = if !flex[0].auto_left { 0.0 } else if flex[0].auto_right { left / 2.0 } else { left } } else if !fills {
-            dx = match l.leans(doc, item.node, look) { .Center => left / 2.0, .End => left, _ => 0.0 }
+            dx = match l.leans(doc, item.node, look) { .Center => left / 2.0, .End => if look.is_back { 0.0 } else { left }, _ => if look.is_back { left } else { 0.0 } }
         }
         let across = l.across(doc, flex[0], r, high, ups[item.row], sizes[i].first)
         dy = across.0
         given = if doc.is_element(item.node) && l.look(doc, item.node).is_picture { UNKNOWN } else { across.1 }
-        let _ = l.place(doc, item.node, lefts[item.col] + dx, tops[item.row] + dy, width, l.area(doc, item.node, holder, high), !fills, (l.filled(doc, item.node, look, width), given))
+        // With text that runs to the left the first column is the one at the right.
+        let from = if look.is_back { 2.0 * x + room - lefts[item.col] - width } else { lefts[item.col] }
+        let _ = l.place(doc, item.node, from + dx, tops[item.row] + dy, width, l.area(doc, item.node, holder, high), !fills, (l.filled(doc, item.node, look, width), given))
     }
     if heights.is_empty() { 0.0 } else { tops[heights.len() - 1] + heights[heights.len() - 1] - y }
 }

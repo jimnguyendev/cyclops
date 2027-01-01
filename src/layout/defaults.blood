@@ -176,6 +176,12 @@ fn built_in(doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
             "select" => if doc.has_attr(node, "multiple") || (doc.attr(node, "size") ?? "1") != "1" { V_TEXT_BOTTOM } else { NONE },
             _ => NONE,
         },
+        P_UNICODE_BIDI => match n {
+            "bdo" => V_ISOLATE_OVERRIDE,
+            "body" | "details" | "dialog" | "fieldset" | "html" | "optgroup" | "option" => NONE,
+            "bdi" | "output" | "li" | "table" | "caption" | "colgroup" | "col" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" => V_ISOLATE,
+            _ => if is_block_name(n) { V_ISOLATE } else { NONE },
+        },
         P_WHITE_SPACE => match n {
             "textarea" => V_PRE_WRAP,
             "pre" | "listing" | "xmp" | "plaintext" => V_PRE,

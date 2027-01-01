@@ -111,6 +111,8 @@ pub struct Document {
     /// Every value that a `name` has had, and which of the tags in `is_rare` there ever were. What is not
     /// there is asked for all the time, and that must not take a walk through the whole tree.
     names: Set<str>
+    /// Whether some element may say which way its text runs. Most pages have none, and then nobody has to look.
+    pub has_ways: bool = false
     rare: Set<str>
     /// Where the last lookups by position ended, see `child_at`.
     places: Vec<Place>
@@ -133,6 +135,7 @@ pub fn Document.new() -> Document {
 pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view str) -> u64 {
     let id = doc.nodes.len()
     if kind == Kind.Element && is_rare(name) { doc.rare.insert(name.to_owned()) }
+    if kind == Kind.Element && name == "bdi" { doc.has_ways = true }
     doc.nodes.push(Node {
         kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: [], classes: 0
         parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, grown: 0, restyled: 0, hinted: 0, renamed: doc.changes
@@ -684,7 +687,7 @@ pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view
     // Scripts write down what is there already more often than one would think.
     if is_there && doc.nodes[id].attrs[found].value == value { return doc.touch_idly() }
     doc.touch_attr(id, name, if is_there { .Some(doc.nodes[id].attrs[found].value.clone()) } else { .None }, .Some(value.to_owned()))
-    if name == "id" { doc.remember(value, id) } else if name == "name" { doc.names.insert(value.to_owned()) } else if name == "class" { doc.nodes[id].classes = marks_of(value); doc.meet(value) }
+    if name == "id" { doc.remember(value, id) } else if name == "name" { doc.names.insert(value.to_owned()) } else if name == "class" { doc.nodes[id].classes = marks_of(value); doc.meet(value) } else if name == "dir" { doc.has_ways = true }
     if is_there { doc.nodes[id].attrs[found].value = value.to_owned(); return }
     doc.nodes[id].attrs.push(Attr { name: name.to_owned(), value: value.to_owned() })
 }
@@ -708,7 +711,7 @@ pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
     // Most of them never get another one, so they take only the room that they need.
     let all: Vec<Attr> = Vec.with_capacity(attrs.len())
     for a in move attrs {
-        if a.name == "id" { doc.remember(a.value, id) } else if a.name == "name" { doc.names.insert(a.value.clone()) } else if a.name == "class" { doc.nodes[id].classes = marks_of(a.value); doc.meet(a.value) }
+        if a.name == "id" { doc.remember(a.value, id) } else if a.name == "name" { doc.names.insert(a.value.clone()) } else if a.name == "class" { doc.nodes[id].classes = marks_of(a.value); doc.meet(a.value) } else if a.name == "dir" { doc.has_ways = true }
         all.push(move a)
     }
     doc.nodes[id].attrs = move all

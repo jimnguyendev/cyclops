@@ -1,0 +1,190 @@
+/// The order of things on a line in which some text runs from right to left.
+///
+/// A line is filled from left to right, as if all of it were in one direction. When it ends, `turn` works out
+/// where each piece really stands. A text in which the direction changes is cut into several spots there.
+namespace cyclops.layout
+
+/// Something between the pieces of a line, before the piece with the number `at`: the edge of an inline
+/// element, as wide as `gap`, or the beginning or end of a part with a direction of its own.
+@derive(Copy)
+struct Mark { at: u64, way: u32, gap: f64 }
+
+fn Flow.gap(mut f: Flow, width: f64) { if width != 0.0 { f.marks.push(Mark { at: f.moves.len(), way: 0, gap: width }) } }
+
+/// Forgets the gaps after the last piece, because they go to the next line.
+fn Flow.drop_gaps(mut f: Flow) { f.marks = [m for m in f.marks if m.way != 0 || m.at < f.moves.len()] }
+
+/// Whether text in an element runs from right to left.
+fn Styles.is_back(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> bool { (doc.has_ways || s.has_ways) && s.specified(doc, node, P_DIRECTION) == V_RTL }
+
+/// How an element sets its text apart from that around, if it is an inline one: by a letter of `bidi.blood`,
+/// or 0 if it does not.
+fn Styles.opening_of(mut s: Styles, doc: cyclops.dom.Document, node: u64, is_back: bool) -> u32 {
+    let has_ways = doc.has_ways || s.has_ways
+    let v = if has_ways { s.specified(doc, node, P_UNICODE_BIDI) } else { built_in(doc, node, P_UNICODE_BIDI) }
+    if v == NONE { return 0 }
+    match s.words.texts[v.to_u64()] {
+        "normal" => if has_ways && doc.above(node) != cyclops.dom.NIL && s.is_back(doc, doc.above(node)) != is_back { if is_back { cyclops.paint.OPEN_LEFT } else { cyclops.paint.OPEN_RIGHT } } else { 0 },
+        "plaintext" => cyclops.paint.OPEN_ANY,
+        "bidi-override" | "isolate-override" => if is_back { cyclops.paint.OPEN_FIRM_LEFT } else { cyclops.paint.OPEN_FIRM_RIGHT },
+        _ => if is_back { cyclops.paint.OPEN_LEFT } else { cyclops.paint.OPEN_RIGHT },
+    }
+}
+
+/// What a letter of the line belongs to: a piece with a place in its text, or a gap.
+@derive(Copy)
+struct Owner { piece: u64, unit: u64, gap: f64 }
+
+const NO_PIECE: u64 = 18446744073709551615
+
+/// A part of the line that stays in one piece: where it comes from, its letters and how wide it is.
+struct Part { piece: u64, unit: u64, units: u64, letters: Vec<u32>, width: f64 }
+
+/// Whether what a mark opens runs to the left.
+fn turns(way: u32) -> bool { way == cyclops.paint.OPEN_LEFT || way == cyclops.paint.OPEN_FIRM_LEFT }
+
+/// Puts the pieces of a line that ends where they belong. They come back in the order of the text, and there
+/// may be more of them.
+fn Layout.turn(mut l: Layout, doc: cyclops.dom.Document, mut f: Flow, move moves: Vec<Piece>) -> Vec<Piece> {
+    let marks = std.mem.take(mut f.marks)
+    let nest = f.nest.clone()
+    for m in marks { if m.way == cyclops.paint.CLOSE { let _ = f.nest.try_pop() } else if m.way != 0 { f.nest.push(m.way) } }
+    if moves.is_empty() || !f.is_back && !f.has_back && !nest.any({ way => turns(way) }) && !marks.any({ m => turns(m.way) }) { return moves }
+    let letters: Vec<u32> = nest.clone()
+    let owners: Vec<Owner> = [Owner { piece: NO_PIECE, unit: 0, gap: 0.0 } for _ in nest]
+    let next: u64 = 0
+    for k in 0..moves.len() + 1 {
+        while next < marks.len() && (marks[next].at <= k || k == moves.len()) {
+            letters.push(if marks[next].way == 0 { 0xfffc } else { marks[next].way })
+            owners.push(Owner { piece: NO_PIECE, unit: 0, gap: marks[next].gap })
+            next += 1
+        }
+        if k == moves.len() { break }
+        let before = letters.len()
+        if moves[k].what is .Spot(i, j) {
+            let spot = l.spots[i][j]
+            let unit: u64 = 0
+            if f.source_of(i) is .Some(node) {
+                let look = l.look(doc, doc.above(node))
+                let text = if look.keeps_space { doc.nodes[node].text.clone() } else { shown_text(doc.nodes[node].text, look.keeps_lines) }
+                for c: u32 in text.chars() {
+                    if unit >= spot.at + spot.len { break }
+                    if unit >= spot.at {
+                        letters.push(c)
+                        owners.push(Owner { piece: k, unit, gap: 0.0 })
+                    }
+                    unit += if c > 0xffff { 2 } else { 1 }
+                }
+            }
+        }
+        if letters.len() == before {
+            letters.push(0xfffc)
+            owners.push(Owner { piece: k, unit: 0, gap: 0.0 })
+        }
+    }
+    let levels = cyclops.paint.levels_of(letters[..], f.is_back)
+    if !f.is_back && !levels.any({ n => n % 2 == 1 }) { return moves }
+    let parts: Vec<Part> = []
+    let ranks: Vec<u8> = []
+    for i in 0..letters.len() {
+        let o = owners[i]
+        let units: u64 = if letters[i] > 0xffff { 2 } else { 1 }
+        if o.piece != NO_PIECE && !parts.is_empty() && parts[parts.len() - 1].piece == o.piece && ranks[ranks.len() - 1] == levels[i] {
+            parts[parts.len() - 1].units += units
+            parts[parts.len() - 1].letters.push(letters[i])
+            continue
+        }
+        parts.push(Part { piece: o.piece, unit: o.unit, units, letters: [letters[i]], width: o.gap })
+        ranks.push(levels[i])
+    }
+    l.measure_parts(doc, f, moves, mut parts)
+    // Where they stand, from left to right.
+    let places: Vec<f64> = [0.0 for _ in parts]
+    let x = f.x + f.left
+    for k in cyclops.paint.order_of(ranks) {
+        places[k] = x
+        x += parts[k].width
+    }
+    let out: Vec<Piece> = []
+    // Where the piece at hand stood so far, which the boxes do not know of themselves.
+    let was = f.x + f.left
+    // How many spots of a text have come in before those that are still to come.
+    let more: Vec<(u64, u64)> = []
+    for k in 0..parts.len() {
+        let part = parts[k]
+        if part.piece == NO_PIECE {
+            was += part.width
+            continue
+        }
+        let piece = moves[part.piece]
+        match piece.what {
+            .Node(node) => {
+                l.move_by(doc, node, places[k] - was, 0.0, 0)
+                out.push(piece)
+            },
+            .Spot(i, j) => {
+                let shift: u64 = 0
+                for m in more { if m.0 == i { shift += m.1 } }
+                let is_first = k == 0 || parts[k - 1].piece != part.piece
+                let is_back = ranks[k] % 2 == 1
+                if is_first {
+                    l.spots[i][j + shift].x = places[k]
+                    l.spots[i][j + shift].is_back = is_back
+                    if k + 1 < parts.len() && parts[k + 1].piece == part.piece {
+                        l.spots[i][j + shift].width = part.width
+                        l.spots[i][j + shift].len = part.units
+                    }
+                    out.push(Piece { what: .Spot(i, j + shift), up: piece.up, hangs: piece.hangs, wide: 0.0 })
+                } else {
+                    let first = l.spots[i][j + shift]
+                    let at = j + shift + 1
+                    try { l.spots[i].insert(at, Spot { x: places[k], y: first.y, width: part.width, height: first.height, at: part.unit, len: part.units, is_back })? } catch { std.NotFound { .. } => {} }
+                    more.push((i, 1))
+                    out.push(Piece { what: .Spot(i, at), up: piece.up, hangs: piece.hangs, wide: 0.0 })
+                }
+            },
+        }
+        was += part.width
+    }
+    out
+}
+
+/// The text that has these spots.
+fn Flow.source_of(f: Flow, spots: u64) -> Option<u64> {
+    let k = f.sources.len()
+    while k > 0 {
+        k -= 1
+        if f.sources[k].0 == spots { return .Some(f.sources[k].1) }
+    }
+    .None
+}
+
+/// Gives every part its width. Those of one text are as wide together as it was before.
+fn Layout.measure_parts(mut l: Layout, doc: cyclops.dom.Document, f: Flow, moves: Vec<Piece>, mut parts: Vec<Part>) {
+    let k: u64 = 0
+    while k < parts.len() {
+        let piece = parts[k].piece
+        let end = k + 1
+        if piece == NO_PIECE {
+            k = end
+            continue
+        }
+        while end < parts.len() && parts[end].piece == piece { end += 1 }
+        match moves[piece].what {
+            .Node(_) => parts[k].width = moves[piece].wide,
+            .Spot(i, j) => {
+                let whole = l.spots[i][j].width
+                if end == k + 1 { parts[k].width = whole } else if f.source_of(i) is .Some(node) {
+                    let type = l.look(doc, doc.above(node)).type
+                    let sum: f64 = 0.0
+                    for n in k..end {
+                        parts[n].width = widths_of(mut l.styles.fonts, cyclops.paint.shaped(if type.is_upper { [capital(c) for c in parts[n].letters] } else { parts[n].letters.clone() }), type)
+                        sum += parts[n].width
+                    }
+                    if sum > 0.0 { for n in k..end { parts[n].width *= whole / sum } }
+                }
+            },
+        }
+        k = end
+    }
+}

@@ -15,8 +15,13 @@ const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-ri
 /** Shorthands that set one value for each side, and the names of those. */
 const BOXES = { margin: SIDES.map((s) => "margin-" + s), padding: SIDES.map((s) => "padding-" + s), inset: SIDES, "border-width": SIDES.map((s) => `border-${s}-width`), "border-style": SIDES.map((s) => `border-${s}-style`), "border-color": SIDES.map((s) => `border-${s}-color`), "border-radius": CORNERS.map((c) => `border-${c}-radius`) };
 const PAIRS = { overflow: ["overflow-x", "overflow-y"], gap: ["row-gap", "column-gap"], "place-content": ["align-content", "justify-content"], "place-items": ["align-items", "justify-items"], "place-self": ["align-self", "justify-self"], "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"], "margin-inline": ["margin-left", "margin-right"], "padding-inline": ["padding-left", "padding-right"], "margin-block": ["margin-top", "margin-bottom"], "padding-block": ["padding-top", "padding-bottom"], "inset-block": ["top", "bottom"], "inset-inline": ["left", "right"] };
-const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-background-clip": "background-clip", "-webkit-background-origin": "background-origin", "-webkit-background-size": "background-size", "-webkit-filter": "filter", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height", "inset-block-start": "top", "inset-block-end": "bottom", "inset-inline-start": "left", "inset-inline-end": "right" };
+const ALIASES = { "page-break-before": "break-before", "page-break-after": "break-after", "page-break-inside": "break-inside", "-webkit-print-color-adjust": "print-color-adjust", "color-adjust": "print-color-adjust", "grid-gap": "gap", "grid-row-gap": "row-gap", "grid-column-gap": "column-gap", "word-wrap": "overflow-wrap", "-webkit-transform": "transform", "-webkit-transition": "transition", "-webkit-user-select": "user-select", "-webkit-box-sizing": "box-sizing", "-webkit-appearance": "appearance", "-webkit-box-shadow": "box-shadow", "-webkit-background-clip": "background-clip", "-webkit-background-origin": "background-origin", "-webkit-background-size": "background-size", "-webkit-filter": "filter", "-webkit-backdrop-filter": "backdrop-filter", "-webkit-animation": "animation", "-webkit-mask": "mask", "-webkit-mask-image": "mask-image", "-webkit-mask-size": "mask-size", "-webkit-mask-position": "mask-position", "-webkit-mask-repeat": "mask-repeat", "margin-inline-start": "margin-left", "margin-inline-end": "margin-right", "padding-inline-start": "padding-left", "padding-inline-end": "padding-right", "inline-size": "width", "block-size": "height", "inset-block-start": "top", "inset-block-end": "bottom", "inset-inline-start": "left", "inset-inline-end": "right", "min-inline-size": "min-width", "max-inline-size": "max-width", "min-block-size": "min-height", "max-block-size": "max-height", "border-start-start-radius": "border-top-left-radius", "border-start-end-radius": "border-top-right-radius", "border-end-start-radius": "border-bottom-left-radius", "border-end-end-radius": "border-bottom-right-radius", "scroll-margin-block-start": "scroll-margin-top" };
 for (const n of NAMES) if (/^(animation|transition)(-|$)/.test(n)) ALIASES["-webkit-" + n] = n;
+for (const [way, side] of [["inline-start", "left"], ["inline-end", "right"], ["block-start", "top"], ["block-end", "bottom"]]) for (const part of ["", "-width", "-style", "-color"]) { ALIASES[`border-${way}${part}`] = `border-${side}${part}`; }
+/** Names that mean another side where text runs to the left. What they say there has `-rtl-` before the name of that side. */
+const TURNS = /^(margin|padding|inset|border)-inline(-start|-end|-width|-style|-color)?(-width|-style|-color)?$|^border-(start|end)-(start|end)-radius$/, TWIN = "-rtl-"; let hasTwins = false;
+const flipped = (n) => n.replace(/left|right/, (s) => s === "left" ? "right" : "left");
+const BOTH = /^border-(inline|block)(-width|-style|-color)?$/;
 const STYLES = "none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset", IS_LENGTH = /^[+-]?(\d+\.?\d*|\.\d+)(px|em|rem|ex|ch|vh|vw|vmin|vmax|dvh|svh|lvh|dvw|cqw|cqh|cqi|cqb|cqmin|cqmax|pt|pc|cm|mm|in|q|fr|%)?$/i, FUNCTION = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|var|env|fit-content|minmax)\(/i;
 /** A value that is one piece of arithmetic, and what it may be worked out for: properties that are a plain number, an angle or a time. */
 const WORKED = /^(round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, MATH = /^(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i, NUMBERS = { "z-index": "", order: "", opacity: "", "flex-grow": "", "flex-shrink": "", "font-weight": "", scale: "", rotate: "deg", "transition-delay": "s", "transition-duration": "s", "animation-delay": "s", "animation-duration": "s" };
@@ -136,20 +141,44 @@ const BARE = /^((margin|padding)(-(top|right|bottom|left))?|border(-(top|right|b
 let isLoose = false;
 const loosely = (node, f) => { const before = isLoose; isLoose = host.isQuirky(node); try { return f(); } finally { isLoose = before; } };
 /** Reads declarations into a map: name -> { value, important }. */
-const readBlock = (text) => { const out = new Map(); if (text.includes("/*")) text = text.replace(/\/\*[\s\S]*?\*\//g, ""); for (const d of split(text, ";")) { const colon = d.indexOf(":"); if (colon <= 0) continue; let value = d.slice(colon + 1).trim(), important = false; const m = /\s*!\s*important$/i.exec(value); if (m !== null) { important = true; value = value.slice(0, m.index); } put(out, d.slice(0, colon).trim(), value, important); } return out; };
-const put = (map, name, value, important) => {
+const readBlock = (text) => { const out = new Map(); if (text.includes("/*")) text = text.replace(/\/\*[\s\S]*?\*\//g, ""); for (const d of split(text, ";")) { const colon = d.indexOf(":"); if (colon <= 0) continue; let value = d.slice(colon + 1).trim(), important = false; const m = /\s*!\s*important$/i.exec(value); if (m !== null) { important = true; value = value.slice(0, m.index); } isReading = true; try { put(out, d.slice(0, colon).trim(), value, important); } finally { isReading = false; } } return out; };
+/** While a block is read, what is not `!important` stays behind what was: a script may put anything in its place. */
+let isReading = false;
+const isFirm = (map, n, important) => isReading && !important && map.get(n)?.important === true;
+const put = (map, name, value, important, isPlain = false) => {
+  if (!isPlain && !name.startsWith("--") && name.includes("-")) {
+    const own = name.toLowerCase(), both = BOTH.exec(own);
+    if (both !== null) {
+      // One value for both sides, or one for each.
+      const two = both[2] === undefined ? [value] : split(value), ends = [`border-${both[1]}-start${both[2] ?? ""}`, `border-${both[1]}-end${both[2] ?? ""}`]; if (two.length > 2) return false;
+      const a = put(map, ends[0], two[0] ?? "", important), b = put(map, ends[1], two[1] ?? two[0] ?? "", important); return a || b;
+    }
+    if (TURNS.test(own)) {
+      const sides = new Map(); if (!put(sides, own, value, important, true)) return false; hasTwins = true;
+      for (const [n, v] of sides) { const twin = TWIN + n; if (!map.has(twin)) map.set(twin, map.get(n) ?? { value: "-keep", important: false }); }
+      for (const [n, v] of sides) for (const name of [n, TWIN + flipped(n)]) if (!isFirm(map, name, important)) map.set(name, v);
+      return true;
+    }
+  }
   if (!name.startsWith("--")) { name = name.toLowerCase(); name = ALIASES[name] ?? name; if (!KNOWN.has(name)) return false; }
-  else { map.delete(name); map.set(name, { value, important }); return true; }
+  else { if (isFirm(map, name, important)) return false; map.delete(name); map.set(name, { value, important }); return true; }
   if (value === "") return false;
   if (isLoose && BARE.test(name) && !value.includes("(")) value = value.replace(/(^|\s)([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(?=\s|$)/gi, (all, a, n) => Number(n) === 0 ? all : `${a}${n}px`);
   const wide = WIDE.test(value) || /\bvar\(/i.test(value), list = wide ? (BOXES[name] ?? PAIRS[name] ?? LONG[name])?.map((n) => [n, value]) : parts(name, value);
   if (list === null) return false;
-  if (list === undefined) { const v = accept(name, value); if (v === null) return false; if (map.has(name)) { const old = map.get(name); if (old.value === v && old.important === important) return false; } map.set(name, { value: v, important }); return true; }
+  if (list === undefined) { const v = accept(name, value); if (v === null) return false; if (map.has(name)) { const old = map.get(name); if (old.value === v && old.important === important && !map.has(TWIN + name)) return false; } settle(map, name, v, important); return true; }
   // With a variable in it, a shorthand is cut into its parts when it is used, see `piece` in values.blood.
   const checked = list.map(([n, v]) => [n, wide || v === "initial" ? v : accept(n, v)]);
   if (checked.some((x) => x[1] === null)) return false;
-  for (const [n, v] of checked) if (v !== "") map.set(n, { value: v, important });
+  for (const [n, v] of checked) if (v !== "") settle(map, n, v, important);
   return true;
+};
+const settle = (map, name, value, important) => {
+  const twin = hasTwins ? map.get(TWIN + name) : undefined;
+  if (isFirm(map, name, important)) { if (twin !== undefined && !twin.important) map.set(TWIN + name, { value, important }); return; }
+  // The value for text that runs to the left is this one too, unless that was firm.
+  if (twin !== undefined && !isFirm(map, TWIN + name, important)) map.delete(TWIN + name);
+  map.set(name, { value, important });
 };
 const shortBox = (v) => v[3] !== v[1] ? v.join(" ") : v[2] !== v[0] ? v.slice(0, 3).join(" ") : v[1] !== v[0] ? v.slice(0, 2).join(" ") : v[0];
 /** A shorthand that was set in one piece, because it has a variable in it or is a word like `inherit`. */
@@ -175,11 +204,38 @@ const read = (map, name) => {
   return "";
 };
 /** Text again. Sides that were set together are written as one shorthand, like browsers do. */
+const LOGICAL = [[/^(margin|padding)-(left|right)$/, (m) => `${m[1]}-inline-${ENDS[m[2]]}`], [/^(left|right)$/, (m) => `inset-inline-${ENDS[m[1]]}`], [/^border-(left|right)-(width|style|color)$/, (m) => `border-inline-${ENDS[m[1]]}-${m[2]}`], [/^border-(top|bottom)-(left|right)-radius$/, (m) => `border-${ENDS[m[1]]}-${ENDS[m[2]]}-radius`]], ENDS = { left: "start", right: "end", top: "start", bottom: "end" };
+/** The same with the names that the page has used, where a side depends on the direction of the text. Read again, it says the same. */
+const asSaid = (map) => {
+  if (!hasTwins || ![...map.keys()].some((n) => n.startsWith(TWIN))) return map;
+  const out = new Map(), done = new Set(), logical = (n) => { for (const [like, say] of LOGICAL) { const m = like.exec(n); if (m !== null) return say(m); } }, isSame = (a, b) => a !== undefined && a.value === b.value && a.important === b.important;
+  for (const [n, v] of map) {
+    if (n.startsWith(TWIN) || done.has(n)) continue;
+    const left = n.replace("right", "left"), right = n.replace("left", "right"), l = map.get(left), r = map.get(right), back = { l: map.get(TWIN + left), r: map.get(TWIN + right) };
+    if (left === right || back.l === undefined && back.r === undefined || logical(left) === undefined) { out.set(n, v); continue; }
+    done.add(left); done.add(right);
+    const say = (name, v) => { if (v !== undefined && v.value !== "-keep") out.set(name, v); };
+    if (back.l === undefined || back.r === undefined) {
+      // One side was said as such, after the others.
+      if (back.r === undefined) { say(logical(left), l); say(logical(right), back.l); say(right, r); } else { say(logical(left), back.r); say(logical(right), r); say(left, l); }
+      continue;
+    }
+    const isStart = isSame(l, back.r), isEnd = isSame(r, back.l);
+    if (!isEnd) { say(right, r); say(left, back.l); } else if (!isStart) { say(left, l); say(right, back.r); }
+    if (isStart) say(logical(left), l);
+    if (isEnd) say(logical(right), r);
+  }
+  return out;
+};
 const writeBlock = (map) => {
-  const out = [], done = new Set();
+  const out = [], done = new Set(); map = asSaid(map);
   for (const [name, { value, important }] of map) {
     if (done.has(name)) continue;
-    const mark = important ? " !important" : "";
+    const mark = important ? " !important" : "", both = /^((margin|padding|inset)-inline)-(start|end)$/.exec(name);
+    if (both !== null) {
+      const [a, b] = ["start", "end"].map((x) => map.get(`${both[1]}-${x}`));
+      if (a !== undefined && b !== undefined && a.important === b.important && !WIDE.test(a.value + b.value)) { for (const x of ["start", "end"]) done.add(`${both[1]}-${x}`); out.push(`${both[1]}: ${a.value === b.value ? a.value : `${a.value} ${b.value}`}${mark};`); continue; }
+    }
     let short = Object.keys(LONG).find((s) => LONG[s].includes(name) && wholeOf(map, s) !== undefined);
     if (short !== undefined) for (const n of LONG[short]) done.add(n);
     else if (/^(font|list-style|text-decoration)-|^line-height$/.test(name)) for (const s of ["font", "list-style", "text-decoration"]) if (LONG[s].includes(name) && LONG[s].every((n) => map.has(n) && map.get(n).important === important)) { short = s; for (const n of LONG[s]) done.add(n); }
@@ -197,7 +253,7 @@ const writeBlock = (map) => {
 
 const ABOUT = field(); // a declaration -> where its map comes from and what to do after a change
 /* `background-rest` is ours. If it says nothing, pages do not see it. */
-const namesIn = (map) => { const names = [...map.keys()]; return map.get("background-rest")?.value === "initial" ? names.filter((n) => n !== "background-rest") : names; };
+const namesIn = (map) => { const names = [...asSaid(map).keys()]; return map.get("background-rest")?.value === "initial" ? names.filter((n) => n !== "background-rest") : names; };
 class CSSStyleDeclaration {
   constructor() { throw new TypeError("Illegal constructor"); }
   get cssText() { const a = ABOUT.get(this); return a.computed ? "" : writeBlock(a.read()); } set cssText(v) { const a = ABOUT.get(this); fixed(a); a.write(loosely(a.element ?? document, () => readBlock(String(v)))); }
@@ -209,18 +265,18 @@ class CSSStyleDeclaration {
   get parentRule() { return ABOUT.get(this).rule ?? null; }
 }
 const fixed = (a) => { if (a.computed) throw fault("NoModificationAllowedError", "Failed to set the property on 'CSSStyleDeclaration': These styles are computed, and therefore the property is read-only."); };
-const get = (d, name) => { const a = ABOUT.get(d); name = ALIASES[name] ?? name; if (a.computed) { host.motionsAt?.(a.element); if (!a.pseudo) { const v = host.motionSample?.(a.element, name); if (v !== undefined) return v; } } return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
+const get = (d, name) => { const a = ABOUT.get(d), isTurned = a.computed && TURNS.test(name) && !/inline(-width|-style|-color)?$/.test(name) && computedValue(a.element, "direction", a.pseudo) === "rtl"; name = ALIASES[name] ?? name; if (isTurned) name = flipped(name); if (a.computed) { host.motionsAt?.(a.element); if (!a.pseudo) { const v = host.motionSample?.(a.element, name); if (v !== undefined) return v; } } return a.computed ? computedValue(a.element, name, a.pseudo) : read(a.read(), name); };
 const set = (d, name, value, important) => {
   const a = ABOUT.get(d); fixed(a);
   const map = a.read();
-  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) any = map.delete(n) || any; if (any) a.write(map); return; }
+  if (value === "") { name = name.startsWith("--") ? name : name.toLowerCase(); name = ALIASES[name] ?? name; let any = map.delete(name); if (hasTwins) { map.delete(TWIN + name); for (const n of PAIRS[name] ?? [name]) map.delete(TWIN + flipped(n)); } const all = BOXES[name] ?? PAIRS[name] ?? (name === "border" ? SIDES.flatMap((s) => ["width", "style", "color"].map((k) => `border-${s}-${k}`)) : name === "background" ? ["background-color", "background-image", "background-rest"] : LONG[name] !== undefined ? LONG[name] : [name + "-width", name + "-style", name + "-color"]); for (const n of all) { any = map.delete(n) || any; if (hasTwins) map.delete(TWIN + n); } if (any) a.write(map); return; }
   if (loosely(a.element ?? document, () => put(map, name, value, important))) a.write(map);
 };
 const camel = (n) => n.replace(/^-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const accessor = (key, name) => { const p = { get() { return get(this, name); }, set(v) { set(this, name, v === null || v === undefined ? "" : String(v).trim(), false); } }; host.pair(CSSStyleDeclaration.prototype, key, p.get, p.set); };
 for (const n of [...NAMES, ...PREFIXED]) { accessor(n, n); const c = camel(n); if (c !== n) accessor(c, n); if (n.startsWith("-webkit-")) accessor("W" + c.slice(1), n); }
 accessor("cssFloat", "float");
-for (const n of Object.keys(ALIASES)) if (n.startsWith("inset-")) { accessor(n, n); accessor(camel(n), n); }
+for (const n of Object.keys(ALIASES)) if (/^(inset|border)-(inline|block|start|end)/.test(n) && !NAMES.includes(n)) { accessor(n, n); accessor(camel(n), n); }
 for (let i = 0; i < 40; i++) defineProperty(CSSStyleDeclaration.prototype, i, { get() { return this.item(i) || undefined; }, configurable: true });
 defineProperty(CSSStyleDeclaration.prototype, Symbol.iterator, { value: function* () { for (let i = 0; i < this.length; i++) yield this.item(i); }, writable: true, configurable: true });
 platform(CSSStyleDeclaration);
@@ -557,7 +613,7 @@ const custom = specified;
 /** How an element is displayed: what floats, stands apart or is a part of a flex box or grid is a block, whatever it says. */
 host.displayOf = (e) => {
   const v = specified(e, "display"); if (!v.startsWith("inline")) return v;
-  const p = host.parentElement(e); if (p !== null && !/flex|grid/.test(specified(p, "display")) && !/^(absolute|fixed)$/.test(specified(e, "position")) && !/^(left|right)$/.test(specified(e, "float"))) return v;
+  const p = host.parentElement(e); if (p !== null && !/flex|grid/.test(specified(p, "display")) && !/^(absolute|fixed)$/.test(specified(e, "position")) && !/^(left|right|inline-start|inline-end)$/.test(specified(e, "float"))) return v;
   return p === null && v !== "inline" ? v : v === "inline" || v === "inline-block" ? "block" : v.slice(7);
 };
 const OPPOSITE = { top: "bottom", bottom: "top", left: "right", right: "left" };

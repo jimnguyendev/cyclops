@@ -72,13 +72,14 @@ const read = (file) => {
   const unpacked = (n) => { const o = object(n), at = o.indexOf("stream\n") + 7; return inflateSync(Buffer.from(o.slice(at, at + +/\/Length (\d+)/.exec(o)[1]), "latin1")); };
   const utf16 = (hex) => Buffer.from(hex, "hex").swap16().toString("utf16le"), rare = new Map([...unpacked(5).toString().matchAll(/^1 beginbfchar <(\w+)> <(\w+)> endbfchar$/gm)].map((m) => [m[1], utf16(m[2])]));
   const letters = (hex) => hex.match(/..../g).map((h) => rare.get(h) ?? utf16(h)).join("");
-  const sheets = /\/Kids \[(.*?)\]/.exec(object(2))[1].match(/\d+(?= 0 R)/g).map((n) => { const o = object(+n), image = object(+/\/I (\d+)/.exec(o)[1]);
-    return { box: /MediaBox \[(.*?)\]/.exec(o)[1], words: [...unpacked(+/Contents (\d+)/.exec(o)[1]).toString().matchAll(/<(\w+)> Tj/g)].map((m) => letters(m[1]).trim()).filter(Boolean), links: [...o.matchAll(/URI <(\w+)>/g)].map((m) => Buffer.from(m[1], "hex").toString()), rows: unpacked(+/\/I (\d+)/.exec(o)[1]), columns: +/Columns (\d+)/.exec(image)[1] }; });
+  const sheets = /\/Kids \[(.*?)\]/.exec(object(2))[1].match(/\d+(?= 0 R)/g).map((n) => { const o = object(+n), image = object(+/\/I0? (\d+)/.exec(o)[1]);
+    return { box: /MediaBox \[(.*?)\]/.exec(o)[1], words: [...unpacked(+/Contents (\d+)/.exec(o)[1]).toString().matchAll(/<(\w+)> Tj/g)].map((m) => letters(m[1]).trim()).filter(Boolean), links: [...o.matchAll(/URI <(\w+)>/g)].map((m) => Buffer.from(m[1], "hex").toString()), rows: unpacked(+/\/I0? (\d+)/.exec(o)[1]), columns: +/Columns (\d+)/.exec(image)[1] }; });
   return { title: utf16(/Title <feff(\w*)>/.exec(all)[1]), sheets };
 };
 /** The colour of one pixel of a sheet, whose rows are kept as steps from their neighbours. */
 const pixel = ({ rows, columns }, x, y) => { const wide = columns * 3 + 1, line = Buffer.alloc(wide - 1); for (let r = 0; r <= y; r++) { const by = rows[r * wide]; for (let i = 0; i < wide - 1; i++) line[i] = rows[r * wide + 1 + i] + (by === 2 ? line[i] : by === 1 && i > 2 ? line[i - 3] : 0); } return line.subarray(x * 3, x * 3 + 3).toString("hex"); };
-const paper = { paperWidth: 4, paperHeight: 4, marginTop: 0, marginLeft: 0, marginRight: 0, marginBottom: 0 }, q = await c.page(`${at}/paper`);
+// Sheets as pictures here. Those with fonts are looked at in paper.mjs.
+const paper = { vector: false, paperWidth: 4, paperHeight: 4, marginTop: 0, marginLeft: 0, marginRight: 0, marginBottom: 0 }, q = await c.page(`${at}/paper`);
 const chart = await c.page(`${at}/chart`);
 await until(() => chart.run("document.readyState === 'complete'"), "external chart");
 const labelPixels = Array.from({length: 40 * 13}, (_, i) => [10 + (i % 40) * 3, 12 + Math.floor(i / 40) * 3]);
@@ -102,7 +103,7 @@ await q.send("IO.close", { handle: stream });
 const second = read(Buffer.concat(parts));
 check("some sheets, with backgrounds, in pieces", [second.sheets.map((s) => s.words[0]), pixel(second.sheets[1], 600, 300)], [["line 7", "kept"], "ff0000"]);
 // Paper as Chrome 159 does it. Every sheet as its size and its words.
-const printed = async (html, want = {}) => { const d = await c.page(`${at}/paper`); await until(() => d.run("document.readyState === 'complete'"), "the page"); await d.send("Page.setDocumentContent", { frameId: (await d.send("Page.getFrameTree")).frameTree.frame.id, html }); const r = read(Buffer.from((await d.send("Page.printToPDF", want)).data, "base64")); await c.send("Target.closeTarget", { targetId: d.targetId }); return r.sheets; };
+const printed = async (html, want = {}) => { const d = await c.page(`${at}/paper`); await until(() => d.run("document.readyState === 'complete'"), "the page"); await d.send("Page.setDocumentContent", { frameId: (await d.send("Page.getFrameTree")).frameTree.frame.id, html }); const r = read(Buffer.from((await d.send("Page.printToPDF", { vector: false, ...want })).data, "base64")); await c.send("Target.closeTarget", { targetId: d.targetId }); return r.sheets; };
 const axes = `<style>body{margin:0}svg{display:block}</style><div style="height:310px">Report</div>
   <svg width="300" height="150" viewBox="0 0 150 75">
   <g font-family="Arial" font-size="10"><text text-anchor="middle" x="75" y="16">Điểm <tspan>85%</tspan></text>

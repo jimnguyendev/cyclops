@@ -47,9 +47,14 @@ struct Index { items: Vec<Item>, gates: Vec<u32>, plain: Keys, pseudo: Keys, has
 /// element says itself.
 priv const OUTER: u32 = 100_000_000
 
+@derive(Copy)
 struct Declaration { name: u32, value: u32, important: bool }
 
 enum Block { Unknown, Asked, Here(Vec<Declaration>) }
+
+/// What a property of the left or right side has where text runs to the left, if that is something else: the
+/// prelude cuts `margin-inline-start: 5px` into `margin-left: 5px` and `-rtl-margin-right: 5px`.
+const TWIN: str = "-rtl-"
 
 /// What applies to all elements with the same rules and the same `style`.
 /// `all` is what `all` says, for every property that `values` lacks. `plain` has the values without what
@@ -80,9 +85,13 @@ pub struct Styles {
     /// The layer of every rule, and whether anything says `revert` or `revert-layer`, for which that counts.
     layers: Vec<u32>
     reverts: bool
+    /// The names beginning with `TWIN`, by the property each belongs to.
+    twins: Map<u32, u32> = Map.new()
     /// Whether a rule is about `::marker`, and whether some `content` names a counter.
     has_marks: bool
     has_counters: bool
+    /// Whether a rule says which way text runs.
+    has_ways: bool = false
     /// `@keyframes`, by name.
     frames: Map<u32, Frames>
     own_ids: Map<str, u32>
@@ -365,9 +374,26 @@ fn Styles.block(mut s: Styles, names: Vec<str>, values: Vec<str>, important: Vec
     for i in 0..names.len() { out.push(Declaration { name: s.words.id(names[i]), value: if values[i].starts_with("-") { s.words.id(plain_name(values[i])) } else { s.words.id(values[i]) }, important: important[i] }) }
     for d in out {
         if d.value is V_REVERT | V_REVERT_LAYER { s.reverts = true }
+        if s.words.texts[d.name.to_u64()].starts_with(TWIN) {
+            let whole = s.words.text(d.name)
+            let side = s.words.id(whole[TWIN.len()..whole.len()].clone())
+            if s.twins.lookup(side).is_none() { s.twins.insert(side, d.name) }
+        }
+        if d.name is P_DIRECTION | P_UNICODE_BIDI { s.has_ways = true }
         if d.name == P_CONTENT && s.words.text(d.value).contains("counter") { s.has_counters = true }
     }
-    .Here(out)
+    if s.twins.is_empty() { return .Here(out) }
+    // The twins go first, as they may have to keep what a side was before.
+    let (firsts, rest): (Vec<Declaration>, Vec<Declaration>) = ([], [])
+    for d in out { if s.words.texts[d.name.to_u64()].starts_with(TWIN) { firsts.push(d.clone()) } else { rest.push(d.clone()) } }
+    firsts.append_move(rest)
+    .Here(firsts)
+}
+
+/// The name under which a property is found on an element with this direction.
+fn Styles.twin_at(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -> u32 {
+    let .Some(twin) = s.twins.lookup(name) else { return name }
+    if s.declared(doc, node, twin) != NONE && s.is_back(doc, node) { twin } else { name }
 }
 
 fn Styles.own_id(mut s: Styles, text: str) -> u32 {
@@ -621,14 +647,14 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
             below.layers = values.clone()
             if layer > BROWSER && (was == NONE || was <= BROWSER) { below.browser = values.clone() }
         }
-        if s.blocks[rule.to_u64()] is .Here(block) { apply(block, s.words, below, mut values, mut important) }
+        if s.blocks[rule.to_u64()] is .Here(block) { apply(block, s.words, s.twins, below, mut values, mut important) }
     }
     if own != NONE {
         if s.reverts {
             if layer == NONE || layer <= BROWSER { below.browser = values.clone() }
             below.layers = values.clone()
         }
-        if s.own_blocks[own.to_u64()] is .Here(block) { apply(block, s.words, below, mut values, mut important) }
+        if s.own_blocks[own.to_u64()] is .Here(block) { apply(block, s.words, s.twins, below, mut values, mut important) }
     }
     // Animations go before everything but what is important.
     let frames = s.end_frames(values)
@@ -639,7 +665,7 @@ fn Styles.merge(mut s: Styles, rules: Vec<u32>, own: u32) -> u32 {
     }
     if !is_complete { return NONE }
     let plain: Option<Map<u32, u32>> = if frames.is_empty() { .None } else { .Some(values.clone()) }
-    for rule in frames { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, s.words, below, mut values, mut important) } }
+    for rule in frames { if s.blocks[rule.to_u64()] is .Here(block) { apply(block, s.words, s.twins, below, mut values, mut important) } }
     let id = s.merged.len().to_u32()
     let moves = s.table_moves(values)
     let all = values.lookup(P_ALL) ?? NONE
@@ -675,8 +701,18 @@ const BROWSER: u32 = 1
 /// What `revert-layer` and `revert` go back to.
 struct Below { layers: Map<u32, u32>, browser: Map<u32, u32> }
 
-fn apply(block: Vec<Declaration>, words: Words, below: Below, mut values: Map<u32, u32>, mut important: std.Set<u32>) {
+fn apply(block: Vec<Declaration>, words: Words, twins: Map<u32, u32>, below: Below, mut values: Map<u32, u32>, mut important: std.Set<u32>) {
     for d in block {
+        // What is said for a side as such holds both ways, unless one of them has been settled.
+        let twin = if twins.is_empty() || d.value == V_KEEP { NONE } else { twins.lookup(d.name) ?? NONE }
+        if twin != NONE && !block.any({ other => other.name == twin }) {
+            if d.important { important.insert(twin) }
+            if d.important || !important.contains(twin) {
+                if !d.important && important.contains(d.name) {
+                    if values.lookup(twin).is_some() { values.insert(twin, d.value) }
+                } else { let _ = values.remove(twin) }
+            }
+        }
         if d.important { important.insert(d.name) } else if important.len() > 0 && (important.contains(d.name) || important.contains(P_ALL) && !is_apart(d.name, words)) { continue }
         if d.name == P_ALL {
             for name in values.keys() { if !is_apart(name, words) && (d.important || !important.contains(name)) { let _ = values.remove(name) } }
@@ -687,6 +723,16 @@ fn apply(block: Vec<Declaration>, words: Words, below: Below, mut values: Map<u3
         // The shorthand resets what came before in parts.
         if d.name == P_ANIMATION { for part in ANIMATION_PARTS { let _ = values.remove(part) } }
         if d.name == V_MASK { for part in MASK_PARTS { let _ = values.remove(part) } }
+        if d.value == V_KEEP {
+            if values.lookup(d.name).is_none() {
+                for side in twins.keys() {
+                    if twins.lookup(side) != .Some(d.name) { continue }
+                    values.insert(d.name, values.lookup(side) ?? V_KEEP)
+                    if important.contains(side) { important.insert(d.name) }
+                }
+            }
+            continue
+        }
         values.insert(d.name, match d.value {
             V_REVERT_LAYER => below.layers.lookup(d.name) ?? below.layers.lookup(P_ALL) ?? d.value,
             V_REVERT => below.browser.lookup(d.name) ?? d.value,

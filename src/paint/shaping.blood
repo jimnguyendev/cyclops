@@ -11,6 +11,9 @@ struct Joins {
     /// For each lookup its subtables.
     ligatures: Vec<Vec<u64>>
     pairs: Vec<Vec<u64>>
+    /// The shapes of Arabic letters at the end, at the beginning and in the middle of a word, and two in one.
+    forms: [Vec<Vec<u64>>; 3]
+    unions: Vec<Vec<u64>>
     /// Pairs in the table `kern` of old fonts: where they begin and how many.
     old: (u64, u64)
 }
@@ -20,6 +23,8 @@ fn Font.joins(f: Font) -> Joins {
     let out = Joins {
         ligatures: lookups(d, f.gsub, [0x63636d70, 0x6c696761, 0x726c6967, 0x636c6967], 4, 7)
         pairs: lookups(d, f.gpos, [0x6b65726e], 2, 9), old: (0, 0)
+        forms: [lookups(d, f.gsub, [0x66696e61], 1, 7, ARABIC), lookups(d, f.gsub, [0x696e6974], 1, 7, ARABIC), lookups(d, f.gsub, [0x6d656469], 1, 7, ARABIC)]
+        unions: lookups(d, f.gsub, [0x726c6967, 0x6c696761], 4, 7, ARABIC)
     }
     if out.pairs.is_empty() && f.kern != 0 && half(d, f.kern) == 0 {
         let at = f.kern + 4
@@ -34,9 +39,35 @@ fn Font.joins(f: Font) -> Joins {
     out
 }
 
+const ARABIC: u64 = 0x61726162
+
+/// The shape of an Arabic letter that the font has no number of its own for, see `plain_of`.
+fn Font.formed(f: Font, joins: Joins, c: u32) -> u64 {
+    let .Some((first, second, form)) = plain_of(c) else { return 0 }
+    let shape_of = [f.glyph(first), 0]
+    if shape_of[0] == 0 { return 0 }
+    if second == 0 { return if form == 0 { shape_of[0] } else { joins.changed(f.data, form - 1, shape_of[0]) } }
+    // Lam and alef. Without a shape for both there is none.
+    let pair = [joins.changed(f.data, if form == 0 { 1 } else { 2 }, shape_of[0]), joins.changed(f.data, 0, f.glyph(second))]
+    for at in 0..joins.unions.len() { if union_of(f.data, joins.unions[at], [pair[0], pair[1]], 0) is .Some((glyph, count)) { if count == 2 { return glyph } } }
+    0
+}
+
+/// One shape in place of another.
+fn Joins.changed(j: Joins, d: Vec<u8>, form: u64, glyph: u64) -> u64 {
+    for subtables in j.forms[form] {
+        for at in subtables {
+            let .Some(place) = covered(d, at + half(d, at + 2), glyph) else { continue }
+            if half(d, at) == 1 { return (glyph + half(d, at + 4)) & 0xffff }
+            if place < half(d, at + 4) { return half(d, at + 6 + place * 2) }
+        }
+    }
+    glyph
+}
+
 /// The subtables of kind `kind` that some features use. A lookup of kind `far` only says where the
 /// real one is.
-fn lookups(d: Vec<u8>, table: u64, wanted: [u64], kind: u64, far: u64) -> Vec<Vec<u64>> {
+fn lookups(d: Vec<u8>, table: u64, wanted: [u64], kind: u64, far: u64, alphabet: u64 = 0x6c61746e) -> Vec<Vec<u64>> {
     if table == 0 { return [] }
     let scripts = table + half(d, table + 4)
     let features = table + half(d, table + 6)
@@ -44,7 +75,7 @@ fn lookups(d: Vec<u8>, table: u64, wanted: [u64], kind: u64, far: u64) -> Vec<Ve
     let (script, rank): (u64, u64) = (0, 0)
     for i in 0..half(d, scripts) {
         let name = full(d, scripts + 2 + i * 6)
-        let r: u64 = match name { 0x6c61746e => 3, 0x44464c54 => 2, _ => 1 }
+        let r: u64 = if name == alphabet { 3 } else if name == 0x44464c54 { 2 } else { 1 }
         if r > rank {
             rank = r
             script = scripts + half(d, scripts + 6 + i * 6)
@@ -112,8 +143,10 @@ fn class_of(d: Vec<u8>, at: u64, glyph: u64) -> u64 {
 }
 
 /// The shape for the first letters of `rest`, and how many letters it takes.
-fn Joins.ligature(j: Joins, d: Vec<u8>, lookup: u64, rest: Vec<u64>, from: u64) -> Option<(u64, u64)> {
-    for at in j.ligatures[lookup] {
+fn Joins.ligature(j: Joins, d: Vec<u8>, lookup: u64, rest: Vec<u64>, from: u64) -> Option<(u64, u64)> { union_of(d, j.ligatures[lookup], rest, from) }
+
+fn union_of(d: Vec<u8>, subtables: Vec<u64>, rest: Vec<u64>, from: u64) -> Option<(u64, u64)> {
+    for at in subtables {
         let .Some(set) = covered(d, at + half(d, at + 2), rest[from]) else { continue }
         if set >= half(d, at + 4) { continue }
         let list = at + half(d, at + 6 + set * 2)

@@ -185,9 +185,12 @@ fn PageFonts.find(mut p: PageFonts, k: u64, c: u32) -> (u64, u64, f64) {
     let out: (u64, u64, f64) = (0, 0, 0.0)
     for i in 0..p.choices[k].members.len() {
         let f = p.fonts[p.choices[k].members[i].font]
-        if !f.is_for(c) { continue }
+        // The shapes of Arabic letters come with the letters.
+        let plain = if plain_of(c) is .Some(letter) { letter.0 } else { c }
+        if !f.is_for(plain) { continue }
         let .Some(font) = f.font else { continue }
         let glyph = font.glyph(c)
+        if glyph == 0 && plain != c { if f.joins is .Some(joins) { glyph = font.formed(joins, c) } }
         if glyph == 0 { continue }
         out = (i, glyph, font.advance_at(glyph, p.choices[k].members[i].spot) * f.adjust)
         break

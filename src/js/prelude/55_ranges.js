@@ -13,7 +13,9 @@ const wants = (n, args, what) => { if (args.length < n) throw new TypeError(`Fai
 /** Whether white space in a text is shown as one space each. */
 const collapses = host.collapses = (n) => { const e = host.parentElement(n); return e !== null && !/^(pre$|pre-wrap|break)/.test(window.getComputedStyle(e).whiteSpace); };
 /** How far from the start of a piece `t` of a text the letter at `i` begins. */
-const along = (n, t, i) => { if (i <= t.at) return 0; const end = t.at + t.length; if (i >= end) return t.width; const text = host.data(n).slice(t.at, i); return Math.min(t.width, host.widthIn(host.parentElement(n), collapses(n) ? text.replace(/[\t\n\f\r ]+/g, " ") : text)); };
+/** How far from the left end of a piece of text a letter begins. */
+const along = (n, t, i) => t.isBack ? t.width - ahead(n, t, i) : ahead(n, t, i);
+const ahead = (n, t, i) => { if (i <= t.at) return 0; const end = t.at + t.length; if (i >= end) return t.width; const text = host.data(n).slice(t.at, i); return Math.min(t.width, host.widthIn(host.parentElement(n), collapses(n) ? text.replace(/[\t\n\f\r ]+/g, " ") : text)); };
 /** Where one place is, seen from another: -1 before it, 0 there, 1 behind it. Both are in one tree. */
 const compare = (a, i, b, j) => {
   if (a === b) return Math.sign(i - j);
@@ -106,7 +108,7 @@ class Range extends AbstractRange {
       if (isText(n)) { if (n !== common && !touches(s, n)) return; const from = n === s.a ? s.i : 0, end = n === s.b ? s.j : Infinity, box = host.parentElement(n);
         // Text of a drawing has no lines, only the box of the element that it is in.
         if (box instanceof SVGElement && host.space(box) !== 0) { const r = host.rectOf(box), each = r.width / Math.max(1, host.data(n).length); if (r.width > 0) out.push(new DOMRect(r.x + from * each, r.y, (Math.min(end, host.data(n).length) - from) * each, r.height)); return; }
-        for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at), b = Math.min(end, t.at + t.length); if (b < a || (b === a && !isEmpty)) continue; const x = along(n, t, a); out.push(host.seenRect(n, t.x + x, t.y, along(n, t, b) - x, t.height)); } return; }
+        for (const t of host.spotsOf(n)) { const a = Math.max(from, t.at), b = Math.min(end, t.at + t.length); if (b < a || (b === a && !isEmpty)) continue; const x = along(n, t, a), z = along(n, t, b); out.push(host.seenRect(n, t.x + Math.min(x, z), t.y, Math.abs(z - x), t.height)); } return; }
       for (const c of childrenOf(n)) { if (n === common && (n === s.a && indexOf(c) < s.i || n === s.b && indexOf(c) >= s.j)) continue; if (host.kind(c) === ELEMENT && !holds(c, s.a) && !holds(c, s.b) && host.hasBox(c) && touches(s, c)) out.push(host.rectOf(c)); else walk(c); }
     };
     walk(common); return out;
@@ -125,7 +127,7 @@ platform(StaticRange);
 const caretKey = {}; class CaretPosition { constructor(key, n, i) { if (key !== caretKey) throw new TypeError("Illegal constructor"); this.offsetNode = n; this.offset = i; } getClientRect() { const r = new Range(); r.setStart(this.offsetNode, this.offset); r.collapse(true); return r.getClientRects()[0] ?? null; } } platform(CaretPosition);
 const textsIn = (e, out = []) => { for (const c of host.shown(e)) if (host.kind(c) === TEXT) out.push(c); else textsIn(c, out); return out; };
 /** The place between two letters of a piece that is nearest to `x`. */
-const nearest = (n, t, x) => { let low = t.at, high = t.at + t.length; while (low < high) { const m = (low + high) >> 1; if (t.x + (along(n, t, m) + along(n, t, m + 1)) / 2 <= x) low = m + 1; else high = m; } return low; };
+const nearest = (n, t, x) => { let low = t.at, high = t.at + t.length; while (low < high) { const m = (low + high) >> 1, middle = t.x + (along(n, t, m) + along(n, t, m + 1)) / 2; if (t.isBack ? middle >= x : middle <= x) low = m + 1; else high = m; } return low; };
 const caretAt = (x, y, d = document) => { const e = host.elementsAt(d, x, y)[0]; if (e === undefined) return null; const s = host.scrollOf(e), [px, py] = host.unmovedAt(e, x + s.x, y + s.y); let best = null; for (const n of textsIn(e)) for (const t of host.spotsOf(n)) { const dy = py < t.y ? t.y - py : py > t.y + t.height ? py - t.y - t.height : 0, dx = px < t.x ? t.x - px : px > t.x + t.width ? px - t.x - t.width : 0, d = dy * 1000 + dx; if (best === null || d < best[0]) best = [d, n, t]; } return best === null ? [e, 0] : [best[1], Math.min(nearest(best[1], best[2], px), sizeOf(best[1]))]; };
 host.caretAt = caretAt;
 def(window.Document.prototype, { caretPositionFromPoint(x, y) { const c = caretAt(+x, +y); return c === null ? null : new CaretPosition(caretKey, c[0], c[1]); }, caretRangeFromPoint(x = 0, y = 0) { const c = caretAt(+x, +y); if (c === null) return null; const r = new Range(); r.setStart(c[0], c[1]); r.collapse(true); return r; } });

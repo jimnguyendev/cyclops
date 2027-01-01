@@ -130,7 +130,7 @@ fn Layout.flex_items(mut l: Layout, doc: cyclops.dom.Document, look: Look, nodes
         while at > 0 && items[at - 1].order > item.order { at -= 1 }
         try { items.insert(at, item)? } catch { std.NotFound { .. } => {} }
     }
-    if l.styles.is_word(look.direction, "reverse") { items.reverse() }
+    if l.styles.is_word(look.direction, "column") && l.styles.is_word(look.direction, "reverse") { items.reverse() }
     items
 }
 
@@ -163,7 +163,7 @@ fn Layout.flex_wants(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Loo
 fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
     let is_column = l.styles.is_word(look.direction, "column")
     let nodes: Vec<u64> = []
-    l.items_of(doc, e, x, y, mut later, mut nodes)
+    l.items_of(doc, e, if look.is_back { x + room } else { x }, y, mut later, mut nodes)
     let gap = either(l.len(doc, if is_column { look.row_gap } else { look.column_gap }, room, look.size), 0.0)
     let cross = either(l.len(doc, if is_column { look.column_gap } else { look.row_gap }, room, look.size), 0.0)
     let items = l.flex_items(doc, look, nodes)
@@ -185,6 +185,16 @@ fn Layout.flex(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: 
     }
     if from < items.len() { lines.push((from, items.len())) }
     if lines.is_empty() { return 0.0 }
+    // What follows goes to the left, either because the page says so or the text does.
+    if l.runs_left(look) {
+        for line in lines {
+            for k in 0..(line.1 - line.0) / 2 {
+                let held = items[line.0 + k]
+                items[line.0 + k] = items[line.1 - 1 - k]
+                items[line.1 - 1 - k] = held
+            }
+        }
+    }
     // How high every line is, before the lines share what is left.
     let talls: Vec<f64> = []
     let ups: Vec<f64> = []
@@ -322,7 +332,7 @@ fn Layout.flex_line(mut l: Layout, doc: cyclops.dom.Document, look: Look, items:
         if items[i].auto_left { autos += 1.0 }
         if items[i].auto_right { autos += 1.0 }
     }
-    let how = if l.styles.is_word(look.direction, "reverse") { turned(look.justify) } else { look.justify }
+    let how = if l.runs_left(look) { turned(look.justify) } else { look.justify }
     let (first, between): (f64, f64) = if autos > 0.0 { (0.0, 0.0) } else { shares(how, spare, to - from) }
     let at = x + first
     let auto = if autos > 0.0 { std.f64.max(0.0, spare) / autos } else { 0.0 }
@@ -338,6 +348,9 @@ fn Layout.flex_line(mut l: Layout, doc: cyclops.dom.Document, look: Look, items:
         if item.auto_right { at += auto }
     }
 }
+
+/// Whether the items of a row stand from right to left.
+fn Layout.runs_left(l: Layout, look: Look) -> bool { l.styles.is_word(look.direction, "reverse") != look.is_back }
 
 fn turned(how: Spread) -> Spread { match how { .Start | .Fill => .End, .End => .Start, _ => how } }
 
@@ -432,7 +445,7 @@ fn Layout.column(mut l: Layout, doc: cyclops.dom.Document, look: Look, move item
         let wide = if shrinks { UNKNOWN } else { l.stretched(doc, item.node, room) }
         let g = l.gauge(doc, item.node, x, at, room, holder, shrinks, (wide, UNKNOWN))
         let left = room - g.size.width
-        let dx = if item.auto_left || item.auto_right { if !item.auto_left { 0.0 } else if item.auto_right { left / 2.0 } else { left } } else { match item.align { .Center => left / 2.0, .End => left, _ => 0.0 } }
+        let dx = if item.auto_left || item.auto_right { if !item.auto_left { 0.0 } else if item.auto_right { left / 2.0 } else { left } } else { match item.align { .Center => left / 2.0, .End => if look.is_back { 0.0 } else { left }, _ => if look.is_back { left } else { 0.0 } } }
         let given = if item.is_element && std.f64.abs(sizes[i] - g.size.height) > 0.01 { std.f64.max(0.0, sizes[i] - item.margins) } else { UNKNOWN }
         let _ = l.place(doc, item.node, x + dx, at, room, holder, shrinks, (wide, given))
         at += sizes[i] + gap + between

@@ -124,6 +124,7 @@ fn span_of(doc: cyclops.dom.Document, cell: u64, name: str) -> u64 {
 fn Layout.collapse(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
     let at = l.styles.look(doc, e)
     l.styles.looks[at].is_halved = true
+    let at_back = l.styles.looks[at].is_back
     let p = l.table_parts(doc, e)
     let own = l.styles.looks[at].full_border
     let half = Sides { top: own.top / 2.0, right: own.right / 2.0, bottom: own.bottom / 2.0, left: own.left / 2.0 }
@@ -163,11 +164,12 @@ fn Layout.collapse(mut l: Layout, doc: cyclops.dom.Document, e: u64) {
             let whose = owners[i]
             let (right, below) = (c.col + c.wide, c.row + c.tall)
             // Of two that are as wide, the one above or to the left is seen, and a cell before its table.
+            let (next, last): (u32, u32) = (if right >= p.count { 0 } else { places[c.row * p.count + right] }, if c.col == 0 { 0 } else { places[c.row * p.count + c.col - 1] })
             let beside: [u32; 4] = [
-                if c.row == 0 { 0 } else { places[(c.row - 1) * p.count + c.col] }, if right >= p.count { 0 } else { places[c.row * p.count + right] }
-                if below >= p.rows.len() { 0 } else { places[below * p.count + c.col] }, if c.col == 0 { 0 } else { places[c.row * p.count + c.col - 1] }
+                if c.row == 0 { 0 } else { places[(c.row - 1) * p.count + c.col] }, if at_back { last } else { next }
+                if below >= p.rows.len() { 0 } else { places[below * p.count + c.col] }, if at_back { next } else { last }
             ]
-            let is_edge = [c.row == 0, right >= p.count, below >= p.rows.len(), c.col == 0]
+            let is_edge = [c.row == 0, if at_back { c.col == 0 } else { right >= p.count }, below >= p.rows.len(), if at_back { right >= p.count } else { c.col == 0 }]
             let mine = [b.top, b.right, b.bottom, b.left]
             let around = [own.top, own.right, own.bottom, own.left]
             for side in 0..4u64 {
@@ -401,7 +403,7 @@ fn Layout.table_width(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Lo
 
 fn Layout.table(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x: f64, y: f64, room: f64, height: f64, holder: Holder, mut later: Vec<(u64, f64, f64)>) -> f64 {
     let p = l.table_parts(doc, e)
-    for node in p.out { later.push((node, x, y)) }
+    for node in p.out { later.push((node, if look.is_back { x + room } else { x }, y)) }
     let (gap_x, gap_y) = l.spacing(doc, e, look)
     let top = y
     let below: Vec<u64> = []
@@ -418,18 +420,19 @@ fn Layout.table(mut l: Layout, doc: cyclops.dom.Document, e: u64, look: Look, x:
         let widths = if look.is_fixed && look.width != V_AUTO { l.fixed_columns(doc, p, inside, gap_x) } else { share_out(l.columns(doc, p, gap_x, 0), inside) }
         let lefts: Vec<f64> = [x + gap_x]
         for i in 0..p.count { lefts.push(lefts[i] + widths[i] + gap_x) }
-        top += l.rows(doc, p, lefts, gap_x, gap_y, top, height - (top - y), holder)
+        top += l.rows(doc, p, lefts, look.is_back, gap_x, gap_y, top, height - (top - y), holder)
         for i in 0..std.num.min(p.count, p.columns.len()) {
             let node = p.columns[i]
-            l.placed[node] = fresh(l.runs, Rect { x: lefts[i], y: start + gap_y, width: widths[i], height: std.f64.max(0.0, top - start - 2.0 * gap_y) })
+            l.placed[node] = fresh(l.runs, Rect { x: if look.is_back { lefts[0] + lefts[p.count] - gap_x - lefts[i] - widths[i] } else { lefts[i] }, y: start + gap_y, width: widths[i], height: std.f64.max(0.0, top - start - 2.0 * gap_y) })
         }
     }
     for caption in below { top += l.block(doc, caption, x, top, room, holder, false, (UNKNOWN, UNKNOWN)).height }
     top - y
 }
 
-/// Lays the rows out at `top`. `lefts` says where each column begins, and one more.
-fn Layout.rows(mut l: Layout, doc: cyclops.dom.Document, p: Parts, lefts: Vec<f64>, gap_x: f64, gap_y: f64, top: f64, height: f64, holder: Holder) -> f64 {
+/// Lays the rows out at `top`. `lefts` says where each column begins, and one more. With `is_back` the first
+/// one is at the right.
+fn Layout.rows(mut l: Layout, doc: cyclops.dom.Document, p: Parts, lefts: Vec<f64>, is_back: bool, gap_x: f64, gap_y: f64, top: f64, height: f64, holder: Holder) -> f64 {
     let count = p.rows.len()
     let heights: Vec<f64> = []
     for r in p.rows {
@@ -446,7 +449,7 @@ fn Layout.rows(mut l: Layout, doc: cyclops.dom.Document, p: Parts, lefts: Vec<f6
     let sizes: Vec<(f64, f64)> = []
     for c in p.cells {
         let width = lefts[c.col + c.wide] - lefts[c.col] - gap_x
-        let r = l.block(doc, c.node, lefts[c.col], top, width, Holder { node: holder.node, known: UNKNOWN }, false, (width, UNKNOWN))
+        let r = l.block(doc, c.node, if is_back { lefts[0] + lefts[p.count] - gap_x - lefts[c.col] - width } else { lefts[c.col] }, top, width, Holder { node: holder.node, known: UNKNOWN }, false, (width, UNKNOWN))
         let base = l.placed[c.node].first
         if !is_known(base) || base > r.height { base = r.height }
         sizes.push((r.height, base))

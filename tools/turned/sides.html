@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><style>
+body{margin:0;font:16px/20px Arial}.r{direction:rtl}section{width:400px;position:relative}
+.a{margin-inline-start:11px;padding-inline:3px 7px;border-inline-end:5px solid red}
+.b{margin:1px 2px 3px 4px;margin-inline-end:9px}.c{margin-inline-end:9px;margin:1px 2px 3px 4px}
+.d{margin-left:20px}.d{margin-inline-start:6px}.e{margin-inline-start:6px}.e{margin-left:20px}
+.f{position:absolute;inset-inline-start:13px;top:0;width:10px}.g{padding-inline-start:9px!important;padding-left:2px;padding-right:1px}
+.h{border-start-start-radius:8px;border-end-start-radius:3px}.i{margin-inline:5px 10px;width:50px}
+.j{direction:ltr;margin-inline-start:8px}.k{text-align:start}.l{text-align:end}.m{float:inline-end;width:20px;height:5px}.n{scroll-margin-inline:2px 3px}
+</style>
+<section><p class=a>x<p class=b>x<p class=c>x<p class=d>x<p class=e>x<p class=f>x<p class=g>x<p class=h>x<p class=i>x<p class=j>x<p class=k>x<p class=l>x<p class=m><p class=o style="margin-inline-start:4px;margin-left:5px">x<p class=q style="padding-inline:2px 6px">x<ul><li>x</ul></section>
+<section class=r><p class=a>x<p class=b>x<p class=c>x<p class=d>x<p class=e>x<p class=f>x<p class=g>x<p class=h>x<p class=i>x<p class=j>x<p class=k>x<p class=l>x<p class=m><p class=o style="margin-inline-start:4px;margin-left:5px">x<p class=q style="padding-inline:2px 6px">x<ul><li>x</ul></section>
+<p id=auto1 dir=auto>שלום abc</p><p id=auto2 dir=auto>abc שלום</p><p id=auto3 dir=auto>12 (!) <bdi>א</bdi> z</p><input id=in dir=auto value="שלום"><textarea id=ta dir=rtl></textarea><div dir=rtl><bdo dir=ltr id=bdo>אבג</bdo><p id=own style="margin-inline:1px 2px"></p></div>
+<script>
+const NAMES = ["marginLeft", "marginRight", "marginInlineStart", "marginInlineEnd", "paddingLeft", "paddingRight", "paddingInlineStart", "paddingInlineEnd", "borderLeftWidth", "borderRightWidth", "borderInlineEndWidth", "borderInlineStartWidth", "borderTopLeftRadius", "borderTopRightRadius", "borderStartStartRadius", "borderBottomRightRadius", "left", "right", "insetInlineStart", "textAlign", "direction", "unicodeBidi", "cssFloat"], said = [];
+window.more = () => {
+  for (const e of document.querySelectorAll("section *, [id]")) { const c = getComputedStyle(e); said.push(`${e.closest("section.r") ? "r " : ""}${e.className || e.id || e.localName}: ` + NAMES.map((n) => c[n]).join(" ")); }
+  const p = document.querySelector("#own"), s = p.style; said.push(s.cssText, s.marginInlineStart, String(s.length));
+  s.marginRight = "30px"; said.push(getComputedStyle(p).marginRight); s.marginInlineStart = "31px"; said.push(getComputedStyle(p).marginRight, s.getPropertyValue("margin-inline-start")); s.removeProperty("margin-inline-start"); said.push(getComputedStyle(p).marginRight);
+  p.parentElement.dir = "ltr"; said.push(getComputedStyle(p).marginLeft + " " + getComputedStyle(p).marginRight); document.documentElement.dir = "rtl"; said.push(getComputedStyle(p).direction, getComputedStyle(document.body).direction, document.dir);
+  said.push(p.matches(":dir(ltr)"), auto1.matches(":dir(rtl)"), auto3.matches(":dir(rtl)")); document.documentElement.dir = "";
+  p.parentElement.dir = "rtl"; for (const [n, v] of [["marginLeft", "40px"], ["marginInlineEnd", "41px"], ["marginRight", "42px"], ["marginInline", "1px 2px"], ["margin", "3px"], ["marginInlineStart", "4px"], ["paddingInlineEnd", "5px"]]) { s[n] = v; const c = getComputedStyle(p), rtl = `${c.marginLeft} ${c.marginRight} ${c.paddingLeft}`; p.parentElement.dir = "ltr"; const d = getComputedStyle(p); said.push(`${n}: ${rtl}, ${d.marginLeft} ${d.marginRight} ${d.paddingRight}`); p.parentElement.dir = "rtl"; }
+  return said.map(String);
+};
+</script>

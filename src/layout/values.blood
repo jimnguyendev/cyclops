@@ -75,12 +75,18 @@ fn Styles.specified(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u
     while true {
         let shown = s.sampled(at, name)
         if shown != NONE { return shown }
-        let v = if at == s.motions.plain { s.declared_plain(doc, at, name) } else { s.declared(doc, at, name) }
+        let said = if s.twins.is_empty() { name } else { s.twin_at(doc, at, name) }
+        let v = if at == s.motions.plain { s.declared_plain(doc, at, said) } else { s.declared(doc, at, said) }
+        if v == V_KEEP { v = NONE }
         if v != NONE && s.words.has_var[v.to_u64()] { v = s.without_vars(doc, at, name, v) }
         // What attributes say counts as said by the page, below its layers.
         if v == NONE || v == V_REVERT_LAYER { v = s.hint(doc, at, name) }
         if v == NONE || v == V_REVERT {
             v = built_in(doc, at, name)
+            // Lists are set in from the side where their lines begin.
+            if name is P_MARGIN_LEFT | P_MARGIN_RIGHT | P_PADDING_LEFT | P_PADDING_RIGHT && s.is_back(doc, at) {
+                v = built_in(doc, at, match name { P_MARGIN_LEFT => P_MARGIN_RIGHT, P_MARGIN_RIGHT => P_MARGIN_LEFT, P_PADDING_LEFT => P_PADDING_RIGHT, _ => P_PADDING_LEFT })
+            }
             if v != NONE && name is P_COLOR | P_BACKGROUND_COLOR | P_BORDER_TOP_COLOR | P_BORDER_RIGHT_COLOR | P_BORDER_BOTTOM_COLOR | P_BORDER_LEFT_COLOR && s.is_dark(doc, at) { v = s.in_the_dark(v) }
         }
         if v == NONE || v == V_UNSET { v = if is_inherited(s.words.texts[name.to_u64()]) { V_INHERIT } else { V_INITIAL } }

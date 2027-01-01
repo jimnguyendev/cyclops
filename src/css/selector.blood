@@ -1020,12 +1020,37 @@ fn speaks(doc: cyclops.dom.Document, id: u64, ranges: Vec<str>) -> bool {
     false
 }
 
+/// Whether text in an element runs from right to left, if its attribute `dir` says so or is to be found out.
+pub fn direction_said(doc: cyclops.dom.Document, id: u64) -> Option<bool> {
+    let said = cyclops.html.lower(doc.attr(id, "dir") ?? "")
+    if said == "rtl" { return .Some(true) }
+    if said == "ltr" { return .Some(false) }
+    if said != "auto" && doc.nodes[id].name != "bdi" { return .None }
+    // By the first letter that has a direction.
+    if doc.nodes[id].name == "input" { return .Some(begins_back(doc.attr(id, "value") ?? "") ?? false) }
+    let at = doc.after(id, id)
+    while at != cyclops.dom.NIL {
+        if doc.nodes[at].kind == cyclops.dom.Kind.Text {
+            if begins_back(doc.nodes[at].text) is .Some(is_back) { return .Some(is_back) }
+        } else if doc.is_element(at) && (doc.nodes[at].name is "bdi" | "script" | "style" | "textarea" || doc.has_attr(at, "dir")) {
+            // What has a direction of its own does not count.
+            while at != id && doc.nodes[at].next == cyclops.dom.NIL { at = doc.nodes[at].parent }
+            if at == id { break }
+            at = doc.nodes[at].next
+            continue
+        }
+        at = doc.after(at, id)
+    }
+    .Some(false)
+}
+
+/// Whether the first letter with a direction is one that runs to the left.
+fn begins_back(text: view str) -> Option<bool> { cyclops.paint.begins_back([c for c: u32 in text.chars()][..]) }
+
 fn is_right_to_left(doc: cyclops.dom.Document, id: u64) -> bool {
     let at = id
     while at != cyclops.dom.NIL {
-        if doc.is_element(at) && doc.attr(at, "dir") is .Some(value) {
-            match cyclops.html.lower(value) { "rtl" => return true, "ltr" => return false, _ => {} }
-        }
+        if doc.is_element(at) && direction_said(doc, at) is .Some(is_back) { return is_back }
         let parent = doc.nodes[at].parent
         at = if parent == cyclops.dom.NIL { doc.holder_of(at) } else { parent }
     }

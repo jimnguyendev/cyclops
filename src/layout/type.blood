@@ -141,7 +141,7 @@ pub fn char_width(c: u32, face: Face) -> f64 {
     if c < 127 && c >= 32 && face == Face.Sans { return SANS[(c - 32).to_u64()].to_f64() / 2048.0 }
     if is_mark(c) { return 0.0 }
     if c > 0xffff { return 1.25 }
-    if c > 0x2e7f { return 1.0 }
+    if c > 0x2e7f && (c < 0xfb1d || c > 0xfefe) { return 1.0 }
     if face is .Mono | .MonoBold { return 0.6 }
     if width_place(c) is .Some(at) {
         let w = match face { .SansBold => SANS_BOLD[at], .Serif => SERIF[at], .SerifBold => SERIF_BOLD[at], .Wide => WIDE[at], .WideBold => WIDE_BOLD[at], .Book => BOOK[at], .BookBold => BOOK_BOLD[at], _ => SANS[at] }
@@ -151,7 +151,9 @@ pub fn char_width(c: u32, face: Face) -> f64 {
 }
 
 /// Characters that sit on the one before, or that nobody sees.
-fn is_mark(c: u32) -> bool { c < 32 || (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xad || c == 0xfeff }
+fn is_mark(c: u32) -> bool { c < 32 || c == 0xad || c >= 0x300 && is_late_mark(c) }
+
+fn is_late_mark(c: u32) -> bool { (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xfeff || cyclops.paint.sits_on_back(c) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) }
 
 /// Width of a text, and its length in UTF-16 units.
 fn measure(mut fonts: cyclops.paint.PageFonts, text: view str, t: Type) -> (f64, u64) {
@@ -168,7 +170,8 @@ fn measure(mut fonts: cyclops.paint.PageFonts, text: view str, t: Type) -> (f64,
     let letters: u64 = 0
     let has_pictures = false
     for c in text.chars() {
-        if cyclops.paint.hints_at_emoji(c) { has_pictures = true }
+        // Letters that take another shape beside others, and another width with it.
+        if cyclops.paint.hints_at_emoji(c) || cyclops.paint.may_join(c) { has_pictures = true }
         n += char_width(if t.is_upper { capital(c) } else { c }, t.face)
         letters += 1
         units += if c > 0xffff { 2 } else { 1 }
@@ -189,7 +192,8 @@ fn has_emoji(text: view str) -> bool {
     false
 }
 
-fn widths_of(mut fonts: cyclops.paint.PageFonts, letters: Vec<u32>, t: Type) -> f64 {
+fn widths_of(mut fonts: cyclops.paint.PageFonts, given: Vec<u32>, t: Type) -> f64 {
+    let letters = cyclops.paint.shaped(given)
     let has_pictures = false
     for c in letters { if cyclops.paint.hints_at_emoji(c) { has_pictures = true } }
     if !has_pictures { return plain_widths(mut fonts, letters, t) }
