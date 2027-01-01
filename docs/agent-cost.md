@@ -41,11 +41,7 @@ All prices scale measured attempts to 1,000 successes. We priced model tokens an
 
 ## Cyclops 0.13.0 vs six browsers
 
-**16.8% lower estimated cost per verified task than Chrome** with all inputs priced fresh. Cyclops finished three jobs and Chrome finished two. On the two jobs both completed, the difference was 8.5%. This separate experiment used the OpenCode CLI for each decision, so its dollar figures include the CLI context.
-
-<details>
-<summary>All seven browsers, failed attempts and cache effects</summary>
-
+**16.8% lower estimated cost per verified task than Chrome** with all inputs priced fresh. Cyclops finished three jobs and Chrome finished two. On the two jobs both completed, the difference was 8.5%. moli also finished three and cost least at those prices. Cyclops cost 2.4% less than Chrome headless shell. This separate experiment used the OpenCode CLI for each decision, so its dollar figures include the CLI context.
 
 On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One live attempt per browser per task, with at most three decisions per attempt. We used the public 0.13.0 macOS arm64 binary. A separate verifier checked the exact parcel and pickup details, the React receipt for three seats at $105, and the Quill note after saving and navigating.
 
@@ -60,6 +56,9 @@ On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One 
 | Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
 | Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
 <!-- /cost -->
+
+<details>
+<summary>Failed attempts, cache effects and reproduction</summary>
 
 Each dollar column divides the cost of **all attempts** by verified completions. We priced 1M input tokens at $0.15, 1M output tokens including reasoning at $0.60 and one browser CPU hour at $0.04. The first estimate prices every input token as fresh. The second prices recorded cache reads at $0.003 per million. These are scenarios applied to one recording, not bills or separate runs. The CLI reported $0 in extra charges.
 

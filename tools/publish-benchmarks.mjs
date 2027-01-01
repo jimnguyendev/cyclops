@@ -4,54 +4,65 @@ import { totals } from './tasks/decisions.mjs'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 const read = path => readFileSync(path, 'utf8')
-const { meta, results: { cyclops } } = JSON.parse(read('docs/trials/browser.json'))
-const version = JSON.parse(read('package.json')).version
-assert.equal(cyclops.version, 'cyclops ' + version, 'Review release measurements before publishing')
-const archive = read('docs/benchmarks.md').split('## Archived comparison')[1]
-const tasks = read('docs/tasks.md').split('## Concurrent lookups')[1].split('## What drives')[0]
 const names = ['Cyclops', 'Blood Browser', 'Lightpanda', 'obscura', 'moli', 'Chrome headless shell', 'Chrome']
-function cells(source, name, index = 0) {
-  const rows = source.split('\n').filter(line => line.startsWith('| ' + name + ' |'))
-  assert.ok(rows[index], 'Missing benchmark row for ' + name)
-  return rows[index].split('|').slice(2, -1).map(v => v.replaceAll('**', '').trim())
+const keys = ['cyclops','bloodbrowser','lightpanda','obscura','moli','headlessshell','chrome']
+const release = JSON.parse(read('package.json')).version
+const { meta, results } = JSON.parse(read('docs/trials/browser.json'))
+const scripted = JSON.parse(read('docs/trials/tasks.json'))
+// Every column of a table comes from one session, so a new release needs a new run of all seven.
+const versionOf = text => text.trim().split(' ').at(-1)
+for (const versions of [Object.fromEntries(keys.map(key => [key, results[key].version])), scripted.meta.versions]) {
+  assert.equal(versionOf(versions.cyclops), release, 'Measure this release before publishing')
+  for (const key of keys) assert.equal(versionOf(versions[key]), versionOf(results[key].version), 'Two versions of ' + key)
 }
-const columns = names.map(name => {
-  const [ten, many, slip] = cells(tasks, name)
-  const [ms, mb] = ten.split(' / '), [ms25, mb25] = many.split(' / ')
-  return [slip, ms + ' ms', ms25 + ' ms', mb + ' MB', mb25 + ' MB']
-})
-const jobs = ['Lookup + PNG + PDF', '10 orders', '25 orders', 'RAM for 10 orders', 'RAM for 25 orders']
-  .map((label,i) => [label, ...columns.map(values => values[i])])
+const labels = keys.map((key,i) => names[i] + ' ' + versionOf(results[key].version))
 
-const browser = [], latest = []
-function add(label, source, samples, unit = 'ms', index = 0) {
-  assert.ok(samples.every(Number.isFinite) && samples.length > 0, 'Missing data for ' + label)
-  samples.sort((a,b) => a-b)
-  const mid = Math.floor(samples.length/2)
-  const median = (samples[mid] + samples[samples.length - 1 - mid]) / 2
-  const format = v => v.toFixed(1) + ' ' + unit
-  latest.push([label, format(median), samples.length > 1 ? format(samples[0]) : ''])
-  const others = cells(archive, source, index).slice(1).map(value => value.split(' ')[0] + ' ' + unit)
-  assert.equal(others.length, names.length - 1)
-  browser.push([label, format(median), ...others])
+function middle(samples) {
+  assert.ok(samples.length > 0 && samples.every(Number.isFinite))
+  const sorted = samples.toSorted((a,b) => a-b), half = Math.floor(sorted.length/2)
+  return (sorted[half] + sorted[sorted.length - 1 - half]) / 2
 }
-const large = 'large page (5,000 elements, CSS)'
-const runs = cyclops.runs
-for (const [key,label,source] of [
-  ['coldText', 'Start to text', 'cold start to text of the small page'],
-  ['large', '5,000 elements', large],
-  ['largeText', 'Large page text', 'text of the large page'],
-  ['app', '2,000 rows', 'client-rendered app (2,000 rows)'],
-  ['compute', 'JS computation', 'JavaScript compute loops'],
-  ['serve', 'First CDP reply', '`serve` to first page evaluated over CDP']
-]) {
-  assert.ok(runs[key].length === meta.runs && runs[key].every(r => r.ok))
-  add(label, source, runs[key].map(r => r.wallMs))
+// bench-tasks.mjs, one line per attempt.
+function attempts(suite, key, kind) {
+  const rows = scripted.rows.filter(r => r.suite === suite && r.name === key && (!kind || r.kind === kind))
+  const pages = new Set(rows.map(r => r.page)).size
+  assert.equal(rows.length, scripted.meta.rounds * pages, 'Missing attempts for ' + key)
+  return rows
 }
-assert.equal(runs.memory.length, meta.treeRuns)
-add('Peak RSS, large page', large, runs.large.map(r => r.rss / 1e6), 'MB', 2)
-add('10 open pages', '10 pages, physical footprint', runs.memory.map(r => r.ten.footprint > 0 ? r.ten.footprint / 1e6 : NaN), 'MB')
-add('Install size', 'whole install', [cyclops.sizes.install / 1e6], 'MB')
+function whole(suite, key, field, unit, otherwise) {
+  const rows = attempts(suite, key)
+  return rows.every(r => r.passed) ? middle(rows.map(r => r[field])).toFixed(1) + ' ' + unit : otherwise
+}
+const missing = { lightpanda: 'Outside scope', obscura: 'No searchable text' }
+const jobs = [
+  ['Lookup + PNG + PDF', ...keys.map(key => whole('proof', key, 'ms', 'ms', missing[key] ?? 'Failed'))],
+  ['10 orders', ...keys.map(key => whole('ten', key, 'ms', 'ms', 'Failed'))],
+  ['25 orders', ...keys.map(key => whole('twentyfive', key, 'ms', 'ms', 'Failed'))],
+  ['RAM for 10 orders', ...keys.map(key => whole('ten', key, 'footprintMB', 'MB', 'Failed'))],
+  ['RAM for 25 orders', ...keys.map(key => whole('twentyfive', key, 'footprintMB', 'MB', 'Failed'))]
+]
+function share(key, kind) {
+  const rows = attempts('full', key, kind), passed = rows.filter(r => r.passed).length
+  return passed + '/' + rows.length + ' · ' + (passed ? (rows.reduce((sum,r) => sum + r.ms, 0) / passed).toFixed(1) : '—')
+}
+
+const browser = []
+const ms = v => v.toFixed(v < 100 ? 1 : 0) + ' ms', mb = v => v.toFixed(1) + ' MB'
+for (const [run,label] of [
+  ['coldText', 'Start to text'], ['large', '5,000 elements'], ['largeText', 'Large page text'],
+  ['app', '2,000 rows'], ['compute', 'JS computation'], ['serve', 'First CDP reply']
+]) browser.push([label, ...keys.map(key => {
+  const samples = results[key].runs[run]
+  assert.ok(samples.length === meta.runs && samples.every(r => r.ok), 'A failed run of ' + run + ' in ' + key)
+  return ms(middle(samples.map(r => r.wallMs)))
+})])
+browser.push(['Peak RSS, large page', ...keys.map(key => mb(middle(results[key].runs.large.map(r => r.rss / 1e6))))])
+browser.push(['10 open pages', ...keys.map(key => {
+  const samples = results[key].runs.memory.map(r => r.ten.footprint).filter(v => v > 0)
+  assert.ok(samples.length > meta.treeRuns / 2, 'Too few memory samples of ' + key)
+  return mb(middle(samples) / 1e6)
+})])
+browser.push(['Install size', ...keys.map(key => mb(results[key].sizes.install / 1e6))])
 
 function markdown(head, rows) {
   return [head, head.map((_,i) => i ? '---:' : '---'), ...rows].map(row => '| ' + row.join(' | ') + ' |').join('\n')
@@ -79,7 +90,6 @@ function update(path, blocks) {
 // The planner trial is independent of the scripted browser timings.
 const trial = JSON.parse(read('docs/trials/competitive/meta.json'))
 const records = read('docs/trials/competitive/attempts.jsonl').trim().split('\n').map(line => JSON.parse(line))
-const keys = ['cyclops','bloodbrowser','lightpanda','obscura','moli','headlessshell','chrome']
 assert.deepEqual(trial.cases, ['order','cart','editor'])
 assert.equal(records.length, keys.length * trial.cases.length)
 const usd = value => value === null ? 'N/A' : '$' + value.toFixed(6)
@@ -94,10 +104,12 @@ const costs = keys.map((key,i) => {
     usd(fresh.scenarioUsdPerSuccess), usd(cached.scenarioUsdPerSuccess)]
 })
 const cost = markdown(['Browser','Verified','Model calls','USD/success, all input fresh','USD/success, observed cache'], costs)
+const ours = ['Cyclops ' + release, ...names.slice(1)]
 update('docs/agent-cost.md', { cost })
-update('docs/benchmarks.md', { latest: markdown(['Measurement','Median','Minimum'],latest) })
-update('README.md', {
-  tasks: markdown(['Task','Cyclops 0.12.0', ...names.slice(1)], jobs),
-  browser: markdown(['Measurement', 'Cyclops ' + version, ...names.slice(1)], browser)
+update('docs/tasks.md', {
+  agent: markdown(['Browser','Agent'], keys.map((key,i) => [labels[i], share(key, 'agent')])),
+  render: markdown(['Browser','PNG','Searchable PDF'], keys.flatMap((key,i) => key === 'lightpanda' ? [] : [[labels[i], share(key, 'png'), share(key, 'pdf')]])),
+  tasks: markdown(['Task', ...ours], jobs)
 })
+update('README.md', { cost, tasks: markdown(['Task', ...ours], jobs), browser: markdown(['Measurement', ...ours], browser) })
 update('docs/index.html', { tasks: html(jobs), browser: html(browser) })

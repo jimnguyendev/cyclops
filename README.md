@@ -185,59 +185,63 @@ Navigation, clicks, typing, locators, frames, `evaluate`, `exposeFunction`, requ
 
 ## Benchmarks
 
-### From an order number to a searchable PDF
+### Which browser finished the job first?
 
-| Scripted workflow | Cyclops 0.12.0 | Chrome | Time saved |
-|---|---:|---:|---:|
-| Verify a shipment, save a PNG and print a searchable PDF | 86.5 ms | 636.6 ms | 86% |
-| Look up ten orders in separate tabs | 57.3 ms | 829.6 ms | 93% |
+Seven rounds on an Apple M1 Max, 1 Jan 2027, with the newest release of every browser. A script ran the same local tasks in each, without a model, and checked every answer. Times are medians for the whole batch, or for one lookup with its PNG and searchable PDF from the same tab.
 
-Medians of seven rounds on an Apple M1 Max. The script checked the result of every lookup. [See the output checks](docs/tasks.md).
+<!-- tasks -->
+| Task | Cyclops 0.15.0 | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lookup + PNG + PDF | 75.1 ms | 107.1 ms | Outside scope | No searchable text | 144.7 ms | 239.8 ms | 591.1 ms |
+| 10 orders | 54.2 ms | 109.3 ms | 64.0 ms | 119.4 ms | 77.3 ms | 326.8 ms | 652.0 ms |
+| 25 orders | 92.1 ms | 148.1 ms | 116.1 ms | 260.4 ms | 88.2 ms | 599.0 ms | 1008.5 ms |
+| RAM for 10 orders | 54.5 MB | 334.4 MB | 25.2 MB | 54.5 MB | 56.6 MB | 252.0 MB | 447.5 MB |
+| RAM for 25 orders | 122.7 MB | 572.9 MB | 34.6 MB | 119.5 MB | 124.8 MB | 565.2 MB | 786.6 MB |
+<!-- /tasks -->
+
+Cyclops led on the complete export and at ten orders. **moli led at 25 orders.** Lightpanda used the least memory for both batches. It turns a page into Markdown before it draws, so we left it out of the export. [See individual screenshot and PDF checks, memory and failures](docs/tasks.md).
 
 ### What does an AI agent pay per verified task?
 
-**16.8% less than Chrome** in a three-task trial with DeepSeek V4.1 Flash through the OpenCode CLI. Cyclops 0.13.0 finished 3/3 and Chrome finished 2/3. We counted the failed attempt and priced all inputs as fresh. On the two tasks both finished, Cyclops cost 8.5% less.
+DeepSeek V4.1 Flash ran three local tasks once on each browser through the OpenCode CLI on 29 Dec 2026, with Cyclops 0.13.0. Costs include failed attempts, at token list prices plus sampled browser CPU. We have not repeated this trial on 0.15.0.
+
+<!-- cost -->
+| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
+| --- | ---: | ---: | ---: | ---: |
+| Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
+| Blood Browser 0.1.12 | 2/3 | 3 | $0.003696 | $0.000874 |
+| Lightpanda 1.0.11 | 2/3 | 4 | $0.005261 | $0.001046 |
+| obscura 0.3.0 | 2/3 | 3 | $0.003751 | $0.000665 |
+| moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
+| Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
+| Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
+<!-- /cost -->
+
+With every input token priced as fresh, **moli cost least** among the browsers that finished 3/3. Cyclops cost 2.4% less than Chrome headless shell and 16.8% less than Chrome, where the model skipped a step and failed one task. On the two tasks both finished, Cyclops cost 8.5% less than Chrome. With the cache discounts we observed, Cyclops cost least. We have **not established [30% savings](docs/strategy.md)**.
 
 **Starting with a plain-language goal?** [Plan browser actions](docs/integrations.md#plan-actions-from-an-instruction). In a small MiniWoB++ trial Cyclops completed 9/12 tasks and our moli agent completed 5/12. Estimated cost per success was 37.26% lower on the five both finished. [See all results and limitations](docs/trials/miniwob/README.md).
 
-**Already have the data to fill a form?** On main, [send only field descriptions and key names to the model](docs/integrations.md#fill-a-new-form-from-a-record). Cyclops filled 34 fields on eight new form excerpts with one call per form. [See the comparison and limitations](docs/agent-cost.md#direct-opencode-go-api).
+**Already have the data to fill a form?** [Send only field descriptions and key names to the model](docs/integrations.md#fill-a-new-form-from-a-record). Cyclops filled 34 fields on eight new form excerpts with one call per form. [See the comparison and limitations](docs/agent-cost.md#direct-opencode-go-api).
 
-[Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Compare all seven browsers](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
-
-<details>
-<summary>All scripted timings and memory measurements</summary>
-
-<!-- tasks -->
-| Task | Cyclops 0.12.0 | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Lookup + PNG + PDF | 86.5 ms | 100.1 ms | Outside scope | No searchable text | 139.4 ms | 249.5 ms | 636.6 ms |
-| 10 orders | 57.3 ms | 114.8 ms | 69.8 ms | 132.9 ms | 74.9 ms | 370.2 ms | 829.6 ms |
-| 25 orders | 100.3 ms | 158.4 ms | 122.7 ms | 291.1 ms | 89.6 ms | 654.2 ms | 1178.9 ms |
-| RAM for 10 orders | 53.5 MB | 340.8 MB | 26.2 MB | 55.6 MB | 56.6 MB | 252.1 MB | 445.4 MB |
-| RAM for 25 orders | 117.4 MB | 576.0 MB | 34.6 MB | 120.6 MB | 123.7 MB | 565.2 MB | 784.4 MB |
-<!-- /tasks -->
-
-[Screenshot and PDF checks, memory and failures](docs/tasks.md)
-
-</details>
+[Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect all 21 attempts](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
 
 <details>
-<summary>Startup, memory and install size (Cyclops 0.13.0)</summary>
+<summary>Startup, memory and install size</summary>
 
-Provisional medians for Cyclops on a busy M1 Max, three rounds on 29 Dec 2026. The other columns come from 28 Dec, with 21 timing rounds and seven ten-page memory samples. The two sessions had different loads. Peak memory covers the largest process only.
+Medians of seven rounds from one session on the same day, and of three for the ten open pages. Peak memory covers the largest process only. Blood Browser starts three times as fast as Cyclops, and Lightpanda holds ten pages in half the memory.
 
 <!-- browser -->
-| Measurement | Cyclops 0.13.0 | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
+| Measurement | Cyclops 0.15.0 | Blood Browser | Lightpanda | obscura | moli | Chrome headless shell | Chrome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Start to text | 29.3 ms | 16.1 ms | 42.2 ms | 21.2 ms | 38.3 ms | 238 ms | 559 ms |
-| 5,000 elements | 65.7 ms | 17.8 ms | 43.6 ms | 41.3 ms | 90.8 ms | 361 ms | 652 ms |
-| Large page text | 87.7 ms | 275 ms | 59.8 ms | 41.8 ms | 843 ms | 338 ms | 651 ms |
-| 2,000 rows | 94.1 ms | 74.4 ms | 81.8 ms | 4075 ms | 283 ms | 336 ms | 662 ms |
-| JS computation | 52.0 ms | 65.2 ms | 49.0 ms | 34.0 ms | 49.3 ms | 239 ms | 577 ms |
-| First CDP reply | 46.2 ms | 11.5 ms | 25.0 ms | 19.9 ms | 34.3 ms | 167 ms | 455 ms |
-| Peak RSS, large page | 39.5 MB | 28.0 MB | 30.3 MB | 48.2 MB | 58.6 MB | 117.7 MB | 208.1 MB |
-| 10 open pages | 93.3 MB | 231.8 MB | 37.7 MB | 119.5 MB | 89.1 MB | 501.9 MB | 664.7 MB |
-| Install size | 50.7 MB | 25.7 MB | 92.6 MB | 143.4 MB | 107.0 MB | 216.4 MB | 791.4 MB |
+| Start to text | 23.0 ms | 7.0 ms | 24.7 ms | 16.7 ms | 28.1 ms | 212 ms | 516 ms |
+| 5,000 elements | 37.6 ms | 15.1 ms | 38.5 ms | 38.6 ms | 82.4 ms | 324 ms | 610 ms |
+| Large page text | 71.1 ms | 271 ms | 41.1 ms | 38.0 ms | 809 ms | 322 ms | 617 ms |
+| 2,000 rows | 74.8 ms | 74.5 ms | 72.2 ms | 3978 ms | 202 ms | 313 ms | 615 ms |
+| JS computation | 39.8 ms | 44.6 ms | 40.0 ms | 31.0 ms | 43.3 ms | 227 ms | 516 ms |
+| First CDP reply | 25.8 ms | 10.4 ms | 22.5 ms | 18.8 ms | 30.0 ms | 158 ms | 414 ms |
+| Peak RSS, large page | 40.4 MB | 28.2 MB | 39.1 MB | 46.3 MB | 57.5 MB | 109.9 MB | 196.3 MB |
+| 10 open pages | 95.4 MB | 232.5 MB | 47.2 MB | 118.5 MB | 93.3 MB | 499.7 MB | 674.0 MB |
+| Install size | 52.6 MB | 26.3 MB | 92.6 MB | 143.4 MB | 109.8 MB | 216.4 MB | 791.4 MB |
 <!-- /browser -->
 
 [Method, raw results and earlier comparisons](docs/benchmarks.md)
