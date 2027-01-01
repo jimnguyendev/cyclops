@@ -757,14 +757,14 @@ pub fn Tab.want_pdf(mut tab: Tab, how: str) needs { cyclops.js.Engine } {
 
 priv fn Tab.print(mut tab: Tab, mut fonts: cyclops.paint.Fonts, about: std.json.Cursor) needs { std.sys.Fs } {
     let paper = cyclops.js.Paper {
-        width: real(about, "width"), height: real(about, "height"), dpi: number(about, "rasterDpi"), vector: flag(about, "vector"), parts: [], is_bare: flag(about, "isBare"), links: [], title: text(about, "title")
+        dpi: number(about, "rasterDpi"), vector: flag(about, "vector"), parts: [], is_bare: flag(about, "isBare"), links: [], title: text(about, "title")
     }
     try {
         if about.opt_field("parts")? is .Some(found) {
             let list = found
             while list.next_elem()? is .Some(item) {
                 let from = cyclops.layout.Rect { x: real(item, "x"), y: real(item, "y"), width: real(item, "width"), height: real(item, "height") }
-                paper.parts.push(cyclops.js.Part { sheet: number(item, "sheet"), from, x: real(item, "toX"), y: real(item, "toY"), scale: real(item, "scale"), is_over: flag(item, "isOver"), node: if number(item, "node") == 0 { .None } else { .Some(number(item, "node")) } })
+                paper.parts.push(cyclops.js.Part { sheet: number(item, "sheet"), size: (real(item, "onWidth"), real(item, "onHeight")), from, x: real(item, "toX"), y: real(item, "toY"), scale: real(item, "scale"), is_over: flag(item, "isOver"), node: if number(item, "node") == 0 { .None } else { .Some(number(item, "node")) } })
             }
         }
         if about.opt_field("links")? is .Some(found) {

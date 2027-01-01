@@ -22,11 +22,11 @@ pub fn Vm.paint(mut vm: Vm, mut fonts: cyclops.paint.Fonts, area: cyclops.layout
 
 /// A part of the page and where it goes on a sheet, in CSS pixels of the sheet. It gets `scale` times as
 /// large there. What goes over the others has no ground of its own, and backgrounds only if they insist.
-/// With a `node` it is that fixed element and nothing else.
-pub struct Part { pub sheet: u64, pub from: cyclops.layout.Rect, pub x: f64, pub y: f64, pub scale: f64, pub is_over: bool, pub node: Option<u64> }
+/// With a `node` it is that fixed element and nothing else. `size` is that of the sheet.
+pub struct Part { pub sheet: u64, pub size: (f64, f64), pub from: cyclops.layout.Rect, pub x: f64, pub y: f64, pub scale: f64, pub is_over: bool, pub node: Option<u64> }
 
-/// How a page goes on paper: the size of a sheet in CSS pixels, and what is on every sheet.
-pub struct Paper { pub vector: bool, pub dpi: u64, pub width: f64, pub height: f64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
+/// How a page goes on paper.
+pub struct Paper { pub vector: bool, pub dpi: u64, pub parts: Vec<Part>, pub is_bare: bool, pub links: Vec<(str, cyclops.layout.Rect)>, pub title: str }
 
 /// And how many a sheet has at most.
 const SHEET_PIXELS: f64 = 24000000.0
@@ -37,6 +37,7 @@ const POINTS: f64 = 0.75
 pub fn Vm.print(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper) -> Vec<u8> needs { std.sys.Fs } {
     vm.layout.load_fonts(vm.document, mut fonts)
     vm.layout.begin_effort()
+    fonts.begin_book()
     let file = cyclops.paint.Pdf.new()
     let at = 0
     while at < paper.parts.len() {
@@ -48,37 +49,53 @@ pub fn Vm.print(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper) -> Vec
     vm.layout.end_print()
     vm.layout.tidy_photos()
     fonts.tidy()
-    file.finish(paper.title)
+    file.finish(paper.title, fonts.take_book())
 }
 
 /// One sheet with the parts from `first` to before `end`.
 fn Vm.print_sheet(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut file: cyclops.paint.Pdf, first: u64, end: u64) needs { std.sys.Fs } {
+    // What is too much to be written down becomes one picture.
+    if paper.vector && vm.print_parts(mut fonts, paper, mut file, first, end, true) { return }
+    let _ = vm.print_parts(mut fonts, paper, mut file, first, end, false)
+}
+
+fn Vm.print_parts(mut vm: Vm, mut fonts: cyclops.paint.Fonts, paper: Paper, mut file: cyclops.paint.Pdf, first: u64, end: u64, vector: bool) -> bool needs { std.sys.Fs } {
     let words: Vec<cyclops.paint.Words> = []
     let links: Vec<cyclops.paint.Link> = []
+    let pictures: Vec<(cyclops.paint.Canvas, cyclops.paint.Rect)> = []
     let is_single = end == first + 1
+    let size = paper.parts[first].size
     // A single part is a picture of its own, several go onto one that is as large as the sheet.
-    let (wide, high) = if is_single { (paper.parts[first].from.width * paper.parts[first].scale, paper.parts[first].from.height * paper.parts[first].scale) } else { (paper.width, paper.height) }
+    let (wide, high) = if is_single { (paper.parts[first].from.width * paper.parts[first].scale, paper.parts[first].from.height * paper.parts[first].scale) } else { size }
     // Resolution affects paint only. CSS dimensions and pagination stay unchanged.
     let resolution = if paper.dpi == 96 || paper.dpi == 144 { paper.dpi.to_f64() / 96.0 } else { 2.0 }
-    let fine = std.f64.min(resolution, std.f64.sqrt(SHEET_PIXELS / (wide * high)))
-    let sheet = if is_single { cyclops.paint.Canvas.new(1, 1, cyclops.css.WHITE) } else { cyclops.paint.Canvas.new(std.f64.ceil(wide * fine).to_u64(), std.f64.ceil(high * fine).to_u64(), cyclops.css.WHITE) }
+    let fine = std.f64.min(resolution, std.f64.sqrt(SHEET_PIXELS / std.f64.max(wide * high, 1.0)))
+    // From pixels of the picture to points on the sheet.
+    let small = POINTS / fine
+    let sheet = if is_single || vector { cyclops.paint.Canvas.new(1, 1, cyclops.css.WHITE) } else { cyclops.paint.Canvas.new(std.f64.ceil(wide * fine).to_u64(), std.f64.ceil(high * fine).to_u64(), cyclops.css.WHITE) }
     for i in first..end {
         let part = paper.parts[i]
+        // A sheet that is left blank.
+        if part.from.height <= 0.0 { continue }
+        // Whole rows of dots, or the last one would show what begins on the next sheet.
+        let from = cyclops.layout.Rect { height: std.f64.max(std.f64.round(part.from.height * fine * part.scale), 1.0) / (fine * part.scale), ..part.from }
         vm.layout.begin_print(paper.is_bare || part.is_over)
-        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, part.from, fine * part.scale) } else { vm.layout.paint(vm.document, mut fonts, part.from, fine * part.scale, if is_single { cyclops.css.WHITE } else { cyclops.css.CLEAR }, is_single && paper.vector) }
-        // From pixels of the picture, and from the page, to points on the sheet.
-        let (small, k) = (POINTS / fine, part.scale * POINTS)
-        let (x, y) = (part.x * POINTS, part.y * POINTS)
+        let key: Option<u64> = if vector { .Some(i - first) } else { .None }
+        let canvas = if part.node is .Some(node) { vm.layout.paint_fixed(vm.document, mut fonts, node, from, fine * part.scale, key) } else { vm.layout.paint(vm.document, mut fonts, from, fine * part.scale, if is_single { cyclops.css.WHITE } else { cyclops.css.CLEAR }, key) }
+        if vector && !canvas.is_recorded() {
+            let _ = vm.layout.take_said()
+            return false
+        }
+        let (k, x, y) = (part.scale * POINTS, part.x * POINTS, part.y * POINTS)
         for s in vm.layout.take_said() { words.push(cyclops.paint.Words { letters: s.letters.clone(), x: x + s.x * small, y: y + s.y * small, width: s.width * small, size: s.size * small, axes: s.axes }) }
         for link in paper.links {
             let r = link.1
             if part.is_over || part.node.is_some() || r.y + r.height * 0.5 < part.from.y || r.y + r.height * 0.5 >= part.from.y + part.from.height { continue }
             links.push(cyclops.paint.Link { url: link.0.clone(), place: cyclops.paint.Rect { x: x + (r.x - part.from.x) * k, y: y + (r.y - part.from.y) * k, width: r.width * k, height: r.height * k } })
         }
-        if is_single { sheet = canvas } else { sheet.put(cyclops.paint.Picture { width: canvas.width, height: canvas.height, pixels: canvas.pixels.clone() }, std.f64.round(part.x * fine).to_i64(), std.f64.round(part.y * fine).to_i64()) }
+        if is_single || vector { pictures.push((canvas, cyclops.paint.Rect { x, y, width: canvas.width.to_f64() * small, height: canvas.height.to_f64() * small })) } else { sheet.put(cyclops.paint.Picture { width: canvas.width, height: canvas.height, pixels: canvas.pixels.clone() }, std.f64.round(part.x * fine).to_i64(), std.f64.round(part.y * fine).to_i64()) }
     }
-    let small = POINTS / fine
-    let corner: (f64, f64) = if is_single { (paper.parts[first].x * POINTS, paper.parts[first].y * POINTS) } else { (0.0, 0.0) }
-    let place = cyclops.paint.Rect { x: corner.0, y: corner.1, width: sheet.width.to_f64() * small, height: sheet.height.to_f64() * small }
-    file.add((paper.width * POINTS, paper.height * POINTS), sheet, place, words, links)
+    if pictures.is_empty() { pictures.push((sheet, cyclops.paint.Rect { x: 0.0, y: 0.0, width: sheet.width.to_f64() * small, height: sheet.height.to_f64() * small })) }
+    file.add((size.0 * POINTS, size.1 * POINTS), pictures, words, links)
+    true
 }

@@ -111,12 +111,21 @@ const sizeOf = (text) => {
   let [width, height] = paper ?? [0, 0]; if (way === "landscape") [width, height] = [height, width];
   return { width, height, way };
 };
-/** What the rules say for the first sheet or for the others: sizes, margins as they were written, and boxes. Those with a name, `:left` and the like do not count. */
-const paperStyle = (isFirst) => {
-  const out = { size: undefined, margin: {}, boxes: new Map(), text: "" }, strong = new Set();
+/** The names of page styles that rules speak of. The first is that of pages without a name. */
+const paperNames = () => { const names = new Set([""]); for (const rule of host.paperRules ?? []) for (const of of rule.of.split(",")) names.add(/^\s*([^\s:]*)/.exec(of)[1]); return [...names]; };
+/** What the rules say for a sheet with this name that is all of `kinds`: size, margins as they were written, and boxes. */
+const paperStyle = (page, kinds) => {
+  const out = { size: undefined, margin: {}, boxes: new Map(), text: "" }, strong = new Set(), found = [];
   const say = (key, isStrong, set) => { if (strong.has(key) && !isStrong) return; if (isStrong) strong.add(key); set(); };
-  for (const which of isFirst ? ["", ":first"] : [""]) for (const rule of host.paperRules ?? []) {
-    if (rule.of.trim().toLowerCase() !== which) continue;
+  for (const rule of host.paperRules ?? []) {
+    let best = -1;
+    for (const of of rule.of.split(",")) {
+      const m = /^\s*([^\s:]*)((?::[a-z]+)*)\s*$/i.exec(of), asked = m?.[2].toLowerCase().split(":").slice(1); if (m === null || m[1] !== "" && m[1] !== page || !asked.every((k) => kinds.includes(k))) continue;
+      best = Math.max(best, asked.reduce((n, k) => n + (k === "first" || k === "blank" ? 100 : 1), m[1] === "" ? 0 : 10000));
+    }
+    if (best >= 0) found.push([best, rule]);
+  }
+  for (const [, rule] of found.sort((x, y) => x[0] - y[0])) {
     const [, own, rest] = host.cssRules(`a{${rule.body}}`);
     for (const d of own.replace(/\/\*[\s\S]*?\*\//g, "").split(";")) {
       const at = d.indexOf(":"); if (at < 0) continue;
@@ -150,16 +159,16 @@ const contentOf = (css, page, pages) => {
 const DEFAULT_HEADER = `<div style="box-sizing:border-box;width:100%;display:flex;font:8pt serif;padding:0 24pt"><span class="date" style="flex:1"></span><span class="title"></span><span style="flex:1"></span></div>`;
 const DEFAULT_FOOTER = `<div style="box-sizing:border-box;width:100%;display:flex;font:8pt serif;padding:0 24pt"><span class="url" style="flex:1"></span><span><span class="pageNumber"></span>/<span class="totalPages"></span></span></div>`;
 /** Puts what stands in the margins below the page, sheet by sheet, where it is painted from. Answers the element, or nothing if there is none. */
-const marginalia = (want, sheets, papers, below) => {
-  const hasTemplates = want.displayHeaderFooter === true; if (!hasTemplates && papers.every((p) => p.boxes.size === 0)) return;
+const marginalia = (want, sheets, below) => {
+  const hasTemplates = want.displayHeaderFooter === true; if (!hasTemplates && sheets.every((s) => s.paper.sheet.boxes.size === 0)) return;
   const holder = document.createElement("div"), root = holder.attachShadow({ mode: "closed" }), from = window.getComputedStyle(document.documentElement);
-  holder.setAttribute("style", `all:initial!important;display:block!important;position:absolute!important;left:0!important;top:${below}px!important;width:${papers[0].width}px!important;height:${sheets.length * papers[0].height}px!important`);
+  holder.setAttribute("style", `all:initial!important;display:block!important;position:absolute!important;left:0!important;top:${below}px!important;width:${Math.max(...sheets.map((s) => s.paper.sheet.width))}px!important;height:${sheets.at(-1).below + sheets.at(-1).paper.sheet.height}px!important`);
   const now = new window.Date(), date = `${now.toLocaleDateString("en-US", { year: "2-digit", month: "numeric", day: "numeric" })}, ${now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
   const texts = { date, title: document.title, url: window.location.href, totalPages: String(sheets.length) };
   const make = (css, where) => { const e = document.createElement("div"); e.setAttribute("style", css); where.append(e); return e; };
   sheets.forEach((s, i) => {
     if (!s.isWanted) return;
-    const p = papers[Math.min(i, 1)], sheet = make(`position:absolute;overflow:hidden;left:0;top:${i * p.height}px;width:${p.width}px;height:${p.height}px`, root);
+    const p = s.paper.sheet, sheet = make(`position:absolute;overflow:hidden;left:0;top:${s.below}px;width:${p.width}px;height:${p.height}px`, root);
     if (hasTemplates) for (const [own, usual, edge] of [[want.headerTemplate, DEFAULT_HEADER, "top"], [want.footerTemplate, DEFAULT_FOOTER, "bottom"]]) {
       if (!own && [...p.boxes.keys()].some((k) => k.startsWith(edge))) continue;
       const e = make(`position:absolute;display:flex;left:0;width:100%;${edge}:0;padding-${edge}:20px;font-size:1px`, sheet); e.innerHTML = own || usual;
@@ -183,53 +192,70 @@ host.printPage = (want, ticket) => {
   const inches = (v, usual) => (typeof v === "number" ? v : usual) * 96, ranges = rangesOf(want.pageRanges ?? "");
   const { width: oldWidth, height: oldHeight, print } = host.view; let scale = want.scale ?? 1;
   const turnBack = () => host.setView({ width: oldWidth, height: oldHeight, print });
-  let width = inches(want.paperWidth, 8.5), height = inches(want.paperHeight, 11);
-  // The rules are those for paper, and may be other ones there.
-  host.setView({ width: oldWidth, height: oldHeight, print: true }); host.pageSize();
-  const styles = [paperStyle(true), paperStyle(false)], size = styles[1].size;
-  const turned = () => { [width, height] = [height, width]; };
-  let onWidth, onHeight, shrink = 1, offX = 0, offY = 0;
-  if (size?.width > 0) {
-    onWidth = size.width; onHeight = size.height;
-    if (want.preferCSSPageSize) { width = onWidth; height = onHeight; }
-    else { if (onWidth !== onHeight && onWidth > onHeight !== width > height) turned(); shrink = Math.min(1, width / onWidth, height / onHeight); offX = (width - onWidth * shrink) / 2; offY = (height - onHeight * shrink) / 2; }
-  } else { if (size?.way === undefined ? want.landscape : size.way === "landscape" !== width > height) turned(); onWidth = width; onHeight = height; }
-  const usual = 1 / 2.54, papers = styles.map((s) => {
+  const usual = 1 / 2.54, known = new Map();
+  /** The paper of a sheet: its size, the room on it, and where the page goes on it if that is for a larger one. */
+  const paperOf = (name, ...kinds) => {
+    const key = `${kinds} ${name}`; if (known.has(key)) return known.get(key);
+    const s = paperStyle(name, kinds), size = s.size; let width = inches(want.paperWidth, 8.5), height = inches(want.paperHeight, 11);
+    const turned = () => { [width, height] = [height, width]; };
+    let onWidth, onHeight, shrink = 1, offX = 0, offY = 0;
+    if (size?.width > 0) {
+      onWidth = size.width; onHeight = size.height;
+      if (want.preferCSSPageSize) { width = onWidth; height = onHeight; }
+      else { if (onWidth !== onHeight && onWidth > onHeight !== width > height) turned(); shrink = Math.min(1, width / onWidth, height / onHeight); offX = (width - onWidth * shrink) / 2; offY = (height - onHeight * shrink) / 2; }
+    } else { if (size?.way === undefined ? want.landscape : size.way === "landscape" !== width > height) turned(); onWidth = width; onHeight = height; }
     const side = (name, given) => { const v = s.margin[name]; return v === undefined || v === "auto" ? inches(given, usual) : pixels(v, name === "top" || name === "bottom" ? onHeight : onWidth); };
-    const p = { top: side("top", want.marginTop), right: side("right", want.marginRight), bottom: side("bottom", want.marginBottom), left: side("left", want.marginLeft), width: onWidth, height: onHeight, boxes: s.boxes, text: s.text };
+    const p = { top: side("top", want.marginTop), right: side("right", want.marginRight), bottom: side("bottom", want.marginBottom), left: side("left", want.marginLeft), width: onWidth, height: onHeight, boxes: s.boxes, text: s.text, shrink, offX, offY };
     p.innerWidth = p.width - p.left - p.right; p.innerHeight = p.height - p.top - p.bottom;
     // What stands in the margins goes on the paper as it is, even if the page had to shrink for that.
-    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom }; return p;
-  });
-  const [first, other] = papers;
-  if (!(papers.every((p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1) && width <= 20000 && height <= 20000)) { turnBack(); return "invalid print parameters: content area is empty"; }
+    p.sheet = { ...p, width, height, innerWidth: width - p.left - p.right, innerHeight: height - p.top - p.bottom }; known.set(key, p); return p;
+  };
+  // The rules are those for paper, and may be other ones there.
+  host.setView({ width: oldWidth, height: oldHeight, print: true }); host.pageSize();
+  const isBack = window.getComputedStyle(document.documentElement).direction === "rtl", firstHand = isBack ? "left" : "right", names = paperNames();
+  const papers = names.map((n) => [paperOf(n, "first", firstHand), paperOf(n, "left"), paperOf(n, "right")]);
+  if (!papers.flat().every((p) => p.top >= 0 && p.left >= 0 && p.innerWidth >= 1 && p.innerHeight >= 1 && p.sheet.width <= 20000 && p.sheet.height <= 20000)) { turnBack(); return "invalid print parameters: content area is empty"; }
   if (ranges === undefined) { turnBack(); return "Page range syntax error"; }
-  const { innerWidth, innerHeight } = other;
+  const { innerWidth, innerHeight } = papers[0][2];
   const fit = () => { host.setView({ width: innerWidth / scale, height: innerHeight / scale, print: true }); return host.pageSize().width * scale / innerWidth; };
   host.fire(window, "beforeprint", {});
   // What is too wide for the paper gets smaller, within reason.
   const over = fit(); if (over > 1.001) { scale /= Math.min(over, 2); fit(); }
-  const bring = (then) => gather({ x: 0, y: 0, width: innerWidth / scale, height: host.pageSize().height }, scale * 2, PATIENCE, () => { host.pageSize(); host.askStyle(host.wantedImages); then(); });
+  // What goes on paper with more or less room between its margins is as much wider or narrower than it was.
+  const resized = [], widest = Math.max(...papers.map((p) => p[2].innerWidth));
+  if (papers.some((p) => p[2].innerWidth !== innerWidth)) {
+    const roomOf = (e) => { const i = names.indexOf(window.getComputedStyle(e).page); return i < 0 ? innerWidth : papers[i][2].innerWidth; }, rooms = new Map();
+    for (const e of host.query(document, "body, body *", true)) {
+      const above = rooms.get(e.parentElement) ?? innerWidth, style = window.getComputedStyle(e), named = style.page, room = named === "" || named === "auto" ? above : roomOf(e); rooms.set(e, room);
+      const box = room === above || style.display.startsWith("inline") || style.position === "absolute" || style.position === "fixed" ? undefined : host.boxAt(e); if (box !== undefined) resized.push([e, e.getAttribute("style"), box[2] + (room - above) / scale]);
+    }
+    for (const [e, was, wide] of resized) e.setAttribute("style", `${was ?? ""};box-sizing:border-box!important;width:${wide}px!important;max-width:none!important`);
+  }
+  const restore = () => { for (const [e, was] of resized) if (was === null) e.removeAttribute("style"); else e.setAttribute("style", was); };
+  const bring = (then) => gather({ x: 0, y: 0, width: widest / scale, height: host.pageSize().height }, scale * 2, PATIENCE, () => { host.pageSize(); host.askStyle(host.wantedImages); then(); });
   bring(() => {
-    const flat = host.sheetsOf(document, first.innerHeight / scale, innerHeight / scale), sheets = [];
-    for (let i = 0; i < flat.length; i += 6) { const n = i / 6 + 1; sheets.push({ top: flat[i], low: flat[i + 1], headY: flat[i + 2], head: flat[i + 3], footY: flat[i + 4], foot: flat[i + 5], isWanted: ranges.length === 0 || ranges.some((r) => n >= r.from && n <= r.to) }); }
+    const flat = host.sheetsOf(document, names.join(" "), papers.flat().map((p) => p.innerHeight / scale)), sheets = []; let below = 0;
+    for (let i = 0; i < flat.length; i += 8) {
+      const n = i / 8 + 1, [top, low, name, isBlank, headY, head, footY, foot] = flat.slice(i, i + 8), hand = n % 2 === 1 === isBack ? "left" : "right", paper = paperOf(names[name], ...n === 1 ? ["first"] : [], hand, ...isBlank ? ["blank"] : []);
+      sheets.push({ top, low, isBlank, headY, head, footY, foot, paper, below, isWanted: ranges.length === 0 || ranges.some((r) => n >= r.from && n <= r.to) }); below += paper.sheet.height;
+    }
     const links = []; for (const e of host.query(document, "a[href]", true)) { const b = host.boxAt(e), url = e.href; if (b !== undefined && b[2] > 0 && b[3] > 0 && /^(https?|mailto|tel):/.test(url)) links.push({ url, x: b[0], y: b[1], width: b[2], height: b[3] }); }
-    const holder = marginalia(want, sheets, papers.map((p) => p.sheet), host.pageSize().height + 100);
+    const holder = marginalia(want, sheets, host.pageSize().height + 100);
     const send = () => {
-      const wide = innerWidth / scale, parts = [], still = host.fixedOnes(document), { x: scrollX, y: scrollY } = host.scroll, corner = holder === undefined ? undefined : host.boxAt(holder);
+      const parts = [], still = host.fixedOnes(document), { x: scrollX, y: scrollY } = host.scroll, corner = holder === undefined ? undefined : host.boxAt(holder);
       sheets.forEach((s, i) => {
         if (!s.isWanted) return;
-        const p = papers[Math.min(i, 1)], add = (y, tall, toY) => parts.push({ sheet: i, x: 0, y, width: wide, height: tall, toX: offX + p.left * shrink, toY: offY + toY * shrink, scale: scale * shrink });
+        const p = s.paper, { shrink, offX, offY } = p, { width, height } = p.sheet, wide = p.innerWidth / scale, push = (part) => parts.push({ sheet: i, onWidth: width, onHeight: height, ...part }), add = (y, tall, toY) => push({ x: isBack ? (innerWidth - p.innerWidth) / scale : 0, y, width: wide, height: tall, toX: offX + p.left * shrink, toY: offY + toY * shrink, scale: scale * shrink });
         // What is fixed stands at the same place of every sheet.
-        const fix = (isBelow) => { for (let k = 0; k < still.length; k += 2) if (still[k + 1] === isBelow) parts.push({ sheet: i, node: still[k], x: scrollX, y: scrollY, width: wide, height: p.innerHeight / scale, toX: offX + p.left * shrink, toY: offY + p.top * shrink, scale: scale * shrink }); };
+        const fix = (isBelow) => { for (let k = 0; k < still.length; k += 2) if (still[k + 1] === isBelow) push({ node: still[k], x: scrollX, y: scrollY, width: wide, height: p.innerHeight / scale, toX: offX + p.left * shrink, toY: offY + p.top * shrink, scale: scale * shrink }); };
         fix(true);
         if (s.head > 0) add(s.headY, s.head, p.top);
-        add(s.top, Math.min(s.low - s.top, p.innerHeight / scale), p.top + s.head * scale);
+        add(s.top, s.isBlank ? 0 : Math.min(s.low - s.top, p.innerHeight / scale), p.top + s.head * scale);
         if (s.foot > 0) add(s.footY, s.foot, p.top + (s.head + s.low - s.top) * scale);
         fix(false);
-        if (corner !== undefined) parts.push({ sheet: i, x: corner[0], y: corner[1] + i * height, width, height, toX: 0, toY: 0, scale: 1, isOver: true });
+        if (corner !== undefined) push({ x: corner[0], y: corner[1] + s.below, width, height, toX: 0, toY: 0, scale: 1, isOver: true });
       });
-      ask("print", { width, height, rasterDpi, vector: want.vector === true, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); turnBack(); host.fire(window, "afterprint", {}); });
+      ask("print", { rasterDpi, vector: want.vector !== false, parts, isBare: !want.printBackground, links, title: document.title, isStream: want.transferMode === "ReturnAsStream", ticket }, undefined, () => { holder?.remove(); restore(); turnBack(); host.fire(window, "afterprint", {}); });
     };
     // Pictures in the margins are brought like those of the page.
     if (holder === undefined) send(); else bring(send);

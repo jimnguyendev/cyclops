@@ -9,7 +9,19 @@ const MOST_SHEETS: u64 = 2000
 
 /// What of the page is on one sheet: from `top` to `low`. A table that goes on from the sheet before has its
 /// heading above that again, and one that goes on after it has its foot below. Both are places on the page.
-pub struct Sheet { pub top: f64, pub low: f64, pub head: Option<Rect>, pub foot: Option<Rect> }
+/// `name` is the number of the page style that holds there. A blank one only makes the next come on the right side.
+pub struct Sheet { pub top: f64, pub low: f64, pub head: Option<Rect>, pub foot: Option<Rect>, pub name: u64, pub is_blank: bool }
+
+/// The styles a sheet can have: the name that `page` gives it, and how much room is on the first sheet, on a
+/// left one and on a right one. The first of them is for what has no name.
+pub struct Style { pub name: str, pub first: f64, pub left: f64, pub right: f64 }
+
+/// On which side of a book something has to begin.
+@derive(Copy, Eq)
+enum Hand { Any, Left, Right }
+
+/// Where another page style begins to hold.
+struct Turn { y: f64, name: str }
 
 /// A table whose heading or foot comes again on every sheet.
 struct Table { place: Rect, head: Option<Rect>, foot: Option<Rect>, first_row: f64 }
@@ -17,21 +29,27 @@ struct Table { place: Rect, head: Option<Rect>, foot: Option<Rect>, first_row: f
 /// How much of a sheet a heading may take to come again.
 const MOST_HEAD: f64 = 0.25
 
-/// Cuts the page into sheets, of which the first has room for `first` and the others for `height`. A cut
-/// goes between lines and not through them, and neither through pictures nor rows of a table.
-pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, first: f64, height: f64) -> Vec<Sheet> {
+/// Cuts the page into sheets. A cut goes between lines and not through them, and neither through pictures
+/// nor rows of a table.
+pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, styles: Vec<Style>) -> Vec<Sheet> {
+    let height = styles[0].right
     let end = l.extent(doc).1
     let whole: Vec<(f64, f64)> = []
-    let forced: Vec<f64> = []
+    let forced: Vec<(f64, Hand)> = []
     let tables: Vec<Table> = []
+    let root = doc.page_of(cyclops.dom.ROOT) ?? NIL
+    let is_back = root != NIL && l.word(doc, root, "direction") == "rtl"
+    let turns: Vec<Turn> = []
+    if root != NIL { l.find_turns(doc, root, "", .None, mut turns, 0) }
+    for i in 1..turns.len() { forced.push((turns[i].y, .Any)) }
     for node in 0..l.placed.len() {
         if node < l.texts.len() && l.texts[node].0 == l.runs { for spot in l.spots[l.texts[node].1] { whole.push((spot.y, spot.y + spot.height)) } }
         if l.placed[node].run != l.runs || !doc.is_element(node) { continue }
         let r = l.placed[node].rect
         let look = l.look(doc, node)
         if look.outer == Outer.None || look.position == V_FIXED { continue }
-        if is_cut_word(l.word(doc, node, "break-before")) { forced.push(r.y) }
-        if is_cut_word(l.word(doc, node, "break-after")) { forced.push(r.y + r.height) }
+        if hand_of(l.word(doc, node, "break-before"), is_back) is .Some(hand) { forced.push((r.y, hand)) }
+        if hand_of(l.word(doc, node, "break-after"), is_back) is .Some(hand) { forced.push((r.y + r.height, hand)) }
         let name = doc.nodes[node].name
         if name == "table" && l.table_at(doc, node, r, height * MOST_HEAD) is .Some(found) {
             // A heading does not stand alone at the end of a sheet.
@@ -39,7 +57,7 @@ pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, first: f64, heigh
             tables.push(found)
         }
         // What is to stay whole and is higher than a sheet begins at least on a fresh one.
-        if r.height > height && l.word(doc, node, "break-inside").starts_with("avoid") { forced.push(r.y) }
+        if r.height > height && l.word(doc, node, "break-inside").starts_with("avoid") { forced.push((r.y, .Any)) }
         // What a heading stands over begins on the same sheet.
         if name is "h1" | "h2" | "h3" | "h4" | "h5" | "h6" { whole.push((r.y, r.y + r.height + 48.0)) } else if look.natural.is_some() || name == "tr" || l.word(doc, node, "break-inside").starts_with("avoid") {
             whole.push((r.y, r.y + r.height))
@@ -48,7 +66,15 @@ pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, first: f64, heigh
     let out: Vec<Sheet> = []
     let top = 0.0
     while out.len() < MOST_SHEETS {
-        let room = if out.is_empty() { first } else { height }
+        // The first sheet of a book is a right one, or a left one if it is read from the other side.
+        let is_right = (out.len() % 2 == 0) != is_back
+        let name = style_at(styles, turns, top)
+        let style = styles[name]
+        if !out.is_empty() && top < end - 0.5 && forced.any(|f| std.f64.abs(f.0 - top) <= 0.5 && f.1 == (if is_right { Hand.Left } else { Hand.Right })) {
+            out.push(Sheet { top, low: top, head: .None, foot: .None, name, is_blank: true })
+            continue
+        }
+        let room = if out.is_empty() { style.first } else if is_right { style.right } else { style.left }
         let head: Option<Rect> = .None
         for t in tables { if head.is_none() && t.head is .Some(h) && h.y + h.height <= top + 0.5 && last_of(t) > top + 0.5 { head = .Some(h) } }
         if head is .Some(h) { room -= h.height }
@@ -60,7 +86,7 @@ pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, first: f64, heigh
             if foot is .Some(f) { next = cut_after(whole, forced, top, room - f.height, height) }
         }
         if is_last || out.len() + 1 == MOST_SHEETS { next = std.f64.max(end, top + 1.0) }
-        out.push(Sheet { top, low: next, head, foot })
+        out.push(Sheet { top, low: next, head, foot, name, is_blank: false })
         if is_last { break }
         top = next
     }
@@ -71,9 +97,17 @@ pub fn Layout.sheets(mut l: Layout, doc: cyclops.dom.Document, first: f64, heigh
 fn last_of(t: Table) -> f64 { if t.foot is .Some(f) { f.y } else { t.place.y + t.place.height } }
 
 /// Where a sheet ends that begins at `top` and has this much room.
-fn cut_after(whole: Vec<(f64, f64)>, forced: Vec<f64>, top: f64, room: f64, height: f64) -> f64 {
+fn cut_after(whole: Vec<(f64, f64)>, forced: Vec<(f64, Hand)>, top: f64, room: f64, height: f64) -> f64 {
     let next = top + std.f64.max(room, 1.0)
-    for f in forced { if f > top + 0.5 && f < next { next = f } }
+    let is_forced = false
+    for f in forced {
+        if f.0 > top + 0.5 && f.0 < next {
+            next = f.0
+            is_forced = true
+        }
+    }
+    // The letters of a tight line reach over its edge. That does not move the cut.
+    if is_forced { return next }
     // Where things lie over each other nothing may be free of all of them. Then only lines count.
     clean_cut(whole, top, next, height) ?? clean_cut(whole, top, next, height * 0.1) ?? next
 }
@@ -115,7 +149,50 @@ fn clean_cut(parts: Vec<(f64, f64)>, top: f64, limit: f64, most: f64) -> Option<
     }
 }
 
-fn is_cut_word(word: str) -> bool { word is "always" | "page" | "left" | "right" | "recto" | "verso" }
+/// Whether `break-before` or `break-after` wants a new sheet, and on which side. A book read from the right
+/// begins with a left sheet.
+fn hand_of(word: str, is_back: bool) -> Option<Hand> {
+    match word {
+        "always" | "page" | "all" => .Some(.Any),
+        "left" => .Some(.Left),
+        "right" => .Some(.Right),
+        "recto" => .Some(if is_back { .Left } else { .Right }),
+        "verso" => .Some(if is_back { .Right } else { .Left }),
+        _ => .None,
+    }
+}
+
+/// The number of the page style that holds at this height.
+fn style_at(styles: Vec<Style>, turns: Vec<Turn>, y: f64) -> u64 {
+    let name = ""
+    for i in 0..turns.len() { if i == 0 || turns[i].y <= y + 0.5 { name = turns[i].name } }
+    for i in 0..styles.len() { if styles[i].name == name { return i } }
+    0
+}
+
+/// Goes through the blocks in order and writes down where the name that `page` gives changes. `start` is where
+/// the outermost block begins that this one is the first thing in.
+fn Layout.find_turns(mut l: Layout, doc: cyclops.dom.Document, node: u64, above: str, start: Option<f64>, mut turns: Vec<Turn>, depth: u64) {
+    let y = start ?? l.placed[node].rect.y
+    let own = l.word(doc, node, "page")
+    let name = if own.is_empty() || own == "auto" { above } else { own }
+    let blocks: Vec<u64> = []
+    if depth < DEEPEST && l.look(doc, node).inner == Inner.Flow {
+        let child = doc.nodes[node].first
+        while child != NIL {
+            if child < l.placed.len() && l.placed[child].run == l.runs && doc.is_element(child) {
+                let look = l.look(doc, child)
+                if look.outer == Outer.Block && !look.is_out && look.float == V_NONE { blocks.push(child) }
+            }
+            child = doc.nodes[child].next
+        }
+    }
+    if blocks.is_empty() {
+        if turns.is_empty() || turns[turns.len() - 1].name != name { turns.push(Turn { y, name }) }
+        return
+    }
+    for i in 0..blocks.len() { l.find_turns(doc, blocks[i], name, if i == 0 { .Some(y) } else { .None }, mut turns, depth + 1) }
+}
 
 /// What the page paints from now on is for paper: the text is written down too, and there are no
 /// backgrounds if `is_bare`.
@@ -136,9 +213,9 @@ pub fn Layout.fixed_ones(mut l: Layout, doc: cyclops.dom.Document) -> Vec<(u64, 
 }
 
 /// Paints one of them on something clear.
-pub fn Layout.paint_fixed(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, node: u64, area: Rect, scale: f64) -> cyclops.paint.Canvas {
+pub fn Layout.paint_fixed(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, node: u64, area: Rect, scale: f64, vector: Option<u64>) -> cyclops.paint.Canvas {
     l.only = .Some(node)
-    let canvas = l.paint(doc, mut fonts, area, scale, cyclops.css.CLEAR)
+    let canvas = l.paint(doc, mut fonts, area, scale, cyclops.css.CLEAR, vector)
     l.only = .None
     canvas
 }
@@ -152,7 +229,7 @@ pub fn Layout.end_print(mut l: Layout) {
 /// The text since the last time.
 pub fn Layout.take_said(mut l: Layout) -> Vec<Said> { std.mem.take(mut l.said) }
 
-/// Writes down a line for the PDF, if it stands upright on this sheet.
+/// Writes down a line for the PDF that is not written with a font there, if it stands upright on this sheet.
 fn Layout.say(mut l: Layout, s: Scene, letters: Vec<u32>, x: f64, base: f64, width: f64, size: f64) {
     if !l.is_heard || !s.m.is_upright() || letters.is_empty() { return }
     let (left, y) = s.m.at(x, base)

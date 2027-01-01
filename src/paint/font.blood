@@ -30,6 +30,8 @@ pub struct Font {
     gsub: u64
     gpos: u64
     kern: u64
+    /// Where it says what it is called.
+    names: u64
     /// How far the letters reach up and down, and the room between lines, as parts of the size.
     pub up: f64
     pub down: f64
@@ -46,7 +48,7 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
     let start = if full(data, 0) == 0x74746366 { full(data, 12 + index * 4) } else { 0 }
     let f = Font {
         data: [], units: 1000.0, glyf: 0, loca: 0, is_long: false, hmtx: 0, widths: 0, count: 0, cmap: 0, format: 0, is_symbols: false
-        postscript: .None, axes: [], avar: 0, gvar: 0, gsub: 0, gpos: 0, kern: 0, up: 0.0, down: 0.0, gap: 0.0
+        postscript: .None, axes: [], avar: 0, gvar: 0, gsub: 0, gpos: 0, kern: 0, names: 0, up: 0.0, down: 0.0, gap: 0.0
     }
     let (cmap, hhea, about): (u64, u64, u64) = (0, 0, 0)
     let has_pictures = false
@@ -74,6 +76,7 @@ pub fn Font.read(move data: Vec<u8>, index: u64) -> Option<Font> {
             0x47535542 => f.gsub = at,
             0x47504f53 => f.gpos = at,
             0x6b65726e => f.kern = at,
+            0x6e616d65 => f.names = at,
             0x6d617870 => f.count = half(data, at + 4),
             0x636d6170 => cmap = at,
             _ => {},

@@ -177,7 +177,7 @@ fn Layout.paint_label(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, no
     let x = if is_centered || look.text_align == Align.Center { room.x + std.f64.max(0.0, (room.width - width) / 2.0) } else { room.x }
     let y = room.y + (room.height - line) / 2.0 + baseline(look.type, line)
     let face = l.face_of(doc, node)
-    s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x, y, width, color }, s.m)
+    let _ = s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face, joins: look.type.spacing == 0.0, size: look.size, x, y, width, color }, s.m)
 }
 
 /// A picture as `object-fit` puts it into its box.
@@ -285,7 +285,7 @@ fn Layout.paint_marker(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, n
         return s.canvas.fill(ring.mapped(s.m), .Plain(color), false)
     }
     let letters: Vec<u32> = [c for c: u32 in mark.text.chars()]
-    s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face: mark.face, joins: mark.type.spacing == 0.0, size: mark.type.size, x, y: base, width: mark.width, color }, s.m)
+    let _ = s.canvas.write(mut s.fonts, mut l.styles.fonts, cyclops.paint.Line { letters, face: mark.face, joins: mark.type.spacing == 0.0, size: mark.type.size, x, y: base, width: mark.width, color }, s.m)
 }
 
 fn whole(doc: cyclops.dom.Document, node: u64, name: str) -> Option<i64> { .Some(std.num.parse_i64((doc.attr(node, name) ?? "").trim().clone()) ?? return .None) }

@@ -44,8 +44,8 @@ pub struct PageFonts {
     pub is_ready: bool
 }
 
-/// A shape in a line. `glyph` 0 stands for a letter that the fallback has to write.
-pub struct Mark { pub letter: u32, pub face: u64, pub glyph: u64, pub advance: f64 }
+/// A shape in a line, and for how many letters it stands. `glyph` 0 stands for a letter that the fallback has to write.
+pub struct Mark { pub letter: u32, pub face: u64, pub glyph: u64, pub advance: f64, pub count: u64 = 1 }
 
 pub fn PageFonts.new() -> PageFonts { PageFonts { fonts: [], choices: [], chosen: Map.new(), is_ready: false } }
 
@@ -236,6 +236,8 @@ fn PageFonts.join(p: PageFonts, k: u64, member: u64, mut marks: Vec<Mark>, from:
                     mark.glyph = glyph
                     mark.advance = font.advance_at(glyph, who.spot) * f.adjust
                     count = taken
+                    mark.count = 0
+                    for i in 0..taken { mark.count += marks[from + read + i].count }
                 }
                 marks[from + write] = mark
                 write += 1
@@ -258,6 +260,16 @@ fn PageFonts.join(p: PageFonts, k: u64, member: u64, mut marks: Vec<Mark>, from:
     end - from
 }
 
+/// For how many letters each shape of a run stands.
+fn PageFonts.counts(mut p: PageFonts, choice: u32, letters: Vec<u32>, joins: bool) -> Vec<u64> { [mark.count for mark in p.run(choice, letters, joins)] }
+
+/// What the file of a face is called, and how far its letters reach up and down.
+fn PageFonts.about(p: PageFonts, face: u64) -> (str, f64, f64) {
+    let (k, member) = ((face - PAGE_FACES) / PARTS, (face - PAGE_FACES) % PARTS)
+    if k >= p.choices.len() || member >= p.choices[k].members.len() { return ("", 0.8, 0.2) }
+    if p.fonts[p.choices[k].members[member].font].font is .Some(font) { (font.name(), font.up, font.down) } else { ("", 0.8, 0.2) }
+}
+
 /// The outline of a shape of `run`.
 fn PageFonts.outline(p: PageFonts, face: u64, glyph: u64, m: Matrix, mut path: Path) {
     let (k, member) = ((face - PAGE_FACES) / PARTS, (face - PAGE_FACES) % PARTS)
@@ -265,9 +277,17 @@ fn PageFonts.outline(p: PageFonts, face: u64, glyph: u64, m: Matrix, mut path: P
     let who = p.choices[k].members[member]
     let f = p.fonts[who.font]
     let .Some(font) = f.font else { return }
+    // A stroke goes along lines and not along curves. Those are cut at a size at which nobody sees it.
+    if path.keeps && who.is_thickened {
+        let small = Path.new()
+        p.outline(face, glyph, m.after(scaled(0.0625, 0.0625)), mut small)
+        for line in small.outlines { for i in 0..line.len() { let (x, y) = (line[i].0 * 16.0, line[i].1 * 16.0); if i == 0 { path.start(x, y) } else { path.line(x, y) } } }
+        return
+    }
     let to = m.after(scaled(f.adjust, f.adjust))
     // Slanted by a quarter, as other browsers do for fonts without slanted letters.
     if who.is_tilted { to = to.after(Matrix { a: 1.0, b: 0.0, c: -0.25, d: 1.0, e: 0.0, f: 0.0 }) }
+    if path.keeps { return font.outline(glyph, who.spot, to, mut path) }
     let shape = Path.new()
     font.outline(glyph, who.spot, to, mut shape)
     if who.is_thickened {

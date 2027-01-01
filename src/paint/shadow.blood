@@ -3,7 +3,6 @@ namespace cyclops.paint
 
 /// Paints the shadow of `r` around `hole`, the box that throws it. `blur` is how far it fades.
 pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: Rect, hole_corners: Corners, color: cyclops.css.Color, m: Matrix) {
-    c.vector.enabled = false
     let size = m.size()
     let near = 0.3 / std.f64.max(size, 0.01)
     let p = Path.new()
@@ -18,14 +17,18 @@ pub fn Canvas.shadow(mut c: Canvas, r: Rect, corners: Corners, blur: f64, hole: 
         for y in 0..gap.height { for x in 0..gap.width { soft.cells[(y + dy) * (width + 2) + x + dx] *= 1.0 - gap.at(x, y) } }
     }
     c.spread(soft, .Plain(color))
+    c.take_patch(soft.place())
 }
 
 /// The shadow of any shape, with nothing cut out under what throws it.
 pub fn Canvas.cast(mut c: Canvas, shape: Path, blur: f64, color: cyclops.css.Color) {
-    c.vector.enabled = false
     let soft = c.softened(shape, blur) ?? return
     c.spread(soft, .Plain(color))
+    c.take_patch(soft.place())
 }
+
+/// Where it is on the canvas.
+fn Cover.place(c: Cover) -> Rect { Rect { x: c.left.to_f64(), y: c.top.to_f64(), width: c.width.to_f64(), height: c.height.to_f64() } }
 
 /// A shape with edges that fade over `blur` pixels, as far as that can be seen.
 fn Canvas.softened(c: Canvas, shape: Path, blur: f64) -> Option<Cover> {

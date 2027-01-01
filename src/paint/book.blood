@@ -1,0 +1,247 @@
+/// The fonts of a PDF.
+///
+/// Every face that writes something gets a TrueType file of its own with just the shapes that were
+/// used. The shapes are drawn anew from their outlines, so it makes no difference whether they came
+/// from a variable font, from PostScript, or were thickened and slanted here.
+namespace cyclops.paint
+
+/// Units of such a font in one em.
+const BOOK_UNITS: f64 = 2048.0
+
+struct BookShape { outline: Path, advance: f64, letters: Vec<u32> }
+
+struct BookFace { face: u64, name: str, up: f64, down: f64, shapes: Vec<BookShape>, known: Map<u64, u64> }
+
+/// What was written since `begin_book`.
+pub struct Book { faces: Vec<BookFace> = [] }
+
+pub fn Fonts.begin_book(mut f: Fonts) { f.book = Book {} }
+pub fn Fonts.take_book(mut f: Fonts) -> Book { std.mem.replace(mut f.book, Book {}) }
+
+/// The number of a face in the book.
+fn Fonts.book_face(mut f: Fonts, own: PageFonts, face: u64) -> u64 {
+    for i in 0..f.book.faces.len() { if f.book.faces[i].face == face { return i } }
+    let (name, up, down): (str, f64, f64) = if face >= PAGE_FACES { own.about(face) } else if f.faces.get_view(face) is .Some(font) { (font.name(), font.up, font.down) } else { ("", 0.8, 0.2) }
+    // Shape 0 stands for what a font does not have.
+    f.book.faces.push(BookFace { face, name, up, down, shapes: [BookShape { outline: Path.new(), advance: 0.5, letters: [] }], known: Map.new() })
+    f.book.faces.len() - 1
+}
+
+/// The number of a shape in its face. The same shape for other letters is another one, so that they can be read again.
+fn Fonts.book_shape(mut f: Fonts, own: PageFonts, at: u64, glyph: u64, letters: [u32], advance: f64) -> u64 {
+    let key = glyph << 48
+    for i in 0..letters.len() { key = key ^ (letters[i].to_u64() + 1) << (i % 2 * 23) }
+    if f.book.faces[at].known.lookup(key) is .Some(found) { return found }
+    let outline = Path { outlines: [], keeps: true }
+    if glyph != 0 { f.outline(own, f.book.faces[at].face, glyph, scaled(BOOK_UNITS, 0.0 - BOOK_UNITS), mut outline) }
+    f.book.faces[at].shapes.push(BookShape { outline, advance, letters: letters.to_vec() })
+    let number = f.book.faces[at].shapes.len() - 1
+    f.book.faces[at].known.insert(key, number)
+    number
+}
+
+fn put16(mut out: Vec<u8>, n: i64) {
+    let u = (n & 0xffff).to_u64()
+    out.push((u >> 8).to_u8())
+    out.push((u & 255).to_u8())
+}
+fn put32(mut out: Vec<u8>, n: u64) {
+    put16(mut out, (n >> 16 & 0xffff).to_i64())
+    put16(mut out, (n & 0xffff).to_i64())
+}
+
+fn unit(n: f64) -> i64 { std.f64.floor(std.f64.clamp(n, -16000.0, 16000.0) + 0.5).to_i64() }
+
+/// A shape as `glyf` has it, and its left, lower, right and upper end.
+fn written(p: Path) -> (Vec<u8>, [i64; 4]) {
+    let lines: Vec<Vec<(i64, i64, bool)>> = []
+    let ends: [i64; 4] = [0, 0, 0, 0]
+    let (count, is_first) = (0u64, true)
+    for i in 0..p.outlines.len() {
+        let line: Vec<(i64, i64, bool)> = []
+        for k in 0..p.outlines[i].len() {
+            let is_handle = i < p.handles.len() && k < p.handles[i].len() && p.handles[i][k]
+            let (x, y) = (unit(p.outlines[i][k].0), unit(p.outlines[i][k].1))
+            if line.len() > 0 && line[line.len() - 1] == (x, y, false) && !is_handle { continue }
+            line.push((x, y, is_handle))
+        }
+        // An outline closes by itself.
+        if line.len() > 1 && line[line.len() - 1] == line[0] && !line[0].2 { let _ = line.try_pop() }
+        if line.len() < 3 || count + line.len() > 60000 { continue }
+        for (x, y, _) in line {
+            ends = if is_first { [x, y, x, y] } else { [std.num.min(ends[0], x), std.num.min(ends[1], y), std.num.max(ends[2], x), std.num.max(ends[3], y)] }
+            is_first = false
+        }
+        count += line.len()
+        lines.push(line)
+    }
+    let out: Vec<u8> = []
+    if lines.is_empty() { return (out, ends) }
+    put16(mut out, lines.len().to_i64())
+    for n in ends { put16(mut out, n) }
+    let last: i64 = -1
+    for line in lines {
+        last += line.len().to_i64()
+        put16(mut out, last)
+    }
+    put16(mut out, 0)
+    let (flags, across, up): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    let (x0, y0): (i64, i64) = (0, 0)
+    for line in lines { for (x, y, is_handle) in line {
+        let flag = if is_handle { 0u8 } else { 1u8 }
+        flag = flag | step_of(x - x0, 2, 16, mut across) | step_of(y - y0, 4, 32, mut up)
+        flags.push(flag)
+        x0 = x
+        y0 = y
+    } }
+    out.append_move(move flags)
+    out.append_move(move across)
+    out.append_move(move up)
+    while out.len() % 4 != 0 { out.push(0) }
+    (out, ends)
+}
+
+/// Writes one step and says how it was written.
+fn step_of(by: i64, short: u8, same: u8, mut out: Vec<u8>) -> u8 {
+    if by == 0 { return same }
+    if by > -256 && by < 256 {
+        out.push((if by < 0 { 0 - by } else { by }).to_u8())
+        return if by > 0 { short | same } else { short }
+    }
+    put16(mut out, by)
+    0
+}
+
+/// A face as a TrueType file, with the box around all of its shapes.
+fn BookFace.file(b: BookFace) -> (Vec<u8>, [i64; 4]) {
+    let (glyf, loca, hmtx): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    let box: [i64; 4] = [0, 0, 0, 0]
+    let (most_points, most_lines, widest): (u64, u64, i64) = (0, 0, 0)
+    for shape in b.shapes {
+        let (bytes, ends) = written(shape.outline)
+        put32(mut loca, glyf.len())
+        put16(mut hmtx, unit(shape.advance * BOOK_UNITS))
+        put16(mut hmtx, ends[0])
+        widest = std.num.max(widest, unit(shape.advance * BOOK_UNITS))
+        box = [std.num.min(box[0], ends[0]), std.num.min(box[1], ends[1]), std.num.max(box[2], ends[2]), std.num.max(box[3], ends[3])]
+        let points: u64 = 0
+        for line in shape.outline.outlines { points += line.len() }
+        most_points = std.num.max(most_points, points)
+        most_lines = std.num.max(most_lines, shape.outline.outlines.len())
+        glyf.append_move(move bytes)
+    }
+    put32(mut loca, glyf.len())
+    let (head, hhea, maxp): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    put32(mut head, 0x10000)
+    put32(mut head, 0x10000)
+    put32(mut head, 0)
+    put32(mut head, 0x5f0f3cf5)
+    put16(mut head, 11)
+    put16(mut head, BOOK_UNITS.to_i64())
+    for _ in 0..4 { put32(mut head, 0) }
+    for n in box { put16(mut head, n) }
+    for n in [0i64, 3, 2, 1, 0] { put16(mut head, n) }
+    put32(mut hhea, 0x10000)
+    for n in [unit(b.up * BOOK_UNITS), 0 - unit(b.down * BOOK_UNITS), 0, widest, box[0], 0, box[2], 1, 0, 0, 0, 0, 0, 0, 0, b.shapes.len().to_i64()] { put16(mut hhea, n) }
+    put32(mut maxp, 0x10000)
+    for n in [b.shapes.len().to_i64(), std.num.min(most_points, 65535).to_i64(), most_lines.to_i64(), 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] { put16(mut maxp, n) }
+    let tables: Vec<(u64, Vec<u8>)> = [(0x676c7966, glyf), (0x68656164, head), (0x68686561, hhea), (0x686d7478, hmtx), (0x6c6f6361, loca), (0x6d617870, maxp)]
+    let out: Vec<u8> = []
+    put32(mut out, 0x10000)
+    for n in [6i64, 64, 2, 32] { put16(mut out, n) }
+    let (at, head_at): (u64, u64) = (12 + 16 * 6, 0)
+    for (name, bytes) in tables {
+        put32(mut out, name)
+        put32(mut out, sum_of(bytes))
+        put32(mut out, at)
+        put32(mut out, bytes.len())
+        if name == 0x68656164 { head_at = at }
+        at += (bytes.len() + 3) / 4 * 4
+    }
+    for (_, bytes) in tables {
+        out.append_copy(bytes)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    let rest: Vec<u8> = []
+    put32(mut rest, (0xb1b0afba + 0x100000000 - sum_of(out)) & 0xffffffff)
+    for i in 0..4 { out[head_at + 8 + i] = rest[i] }
+    (out, box)
+}
+
+fn sum_of(bytes: Vec<u8>) -> u64 {
+    let (sum, i): (u64, u64) = (0, 0)
+    while i < bytes.len() {
+        sum = (sum + full(bytes, i)) & 0xffffffff
+        // `full` reads nothing beyond the end, not even what is there of the last four.
+        if i + 4 > bytes.len() {
+            let left: u64 = 0
+            for k in 0..4 { left = left << 8 | (if i + k < bytes.len() { bytes[i + k].to_u64() } else { 0 }) }
+            sum = (sum - full(bytes, i) + 0x100000000 + left) & 0xffffffff
+        }
+        i += 4
+    }
+    sum
+}
+
+/// What a font calls itself in PostScript, without anything that a PDF would trip over.
+fn Font.name(f: Font) -> str {
+    let d = f.data
+    let at = f.names
+    if at == 0 { return "" }
+    for i in 0..half(d, at + 2) {
+        let entry = at + 6 + i * 12
+        if half(d, entry + 6) != 6 { continue }
+        let (from, len) = (at + half(d, at + 4) + half(d, entry + 10), half(d, entry + 8))
+        let out: Vec<u8> = []
+        for k in from..std.num.min(from + len, d.len()) {
+            let b = d[k]
+            if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 { out.push(b) }
+        }
+        if out.len() > 0 && out.len() < 64 { return std.text.from_utf8_lossy(out) }
+    }
+    ""
+}
+
+/// Writes the fonts of the book. Their numbers were given out while the sheets were written.
+fn Pdf.put_book(mut p: Pdf, book: Book) {
+    for i in 0..book.faces.len() {
+        if i >= p.faces.len() { break }
+        let b = book.faces[i].clone()
+        // Six letters that differ for each part of a font.
+        let tag: Vec<u8> = []
+        let n = i * 7919 + b.shapes.len()
+        for _ in 0..6 {
+            tag.push(65 + (n % 26).to_u8())
+            n = n / 26 + i
+        }
+        let name = "${std.text.from_utf8_lossy(tag)}+${if b.name.is_empty() { "Font${i}" } else { b.name }}"
+        let (file, box) = b.file()
+        let size = file.len()
+        let data = p.fresh()
+        p.put_packed("/Length1 ${size} /Filter /FlateDecode", std.compress.deflate.deflate_zlib_level(file, 6))
+        let k = 1000.0 / BOOK_UNITS
+        let about = p.fresh()
+        p.put("<< /Type /FontDescriptor /FontName /${name} /Flags 4 /FontBBox [${std.text.join(["${points(n.to_f64() * k)}" for n in box], " ")}] /ItalicAngle 0 /Ascent ${points(b.up * 1000.0)} /Descent ${points(0.0 - b.down * 1000.0)} /CapHeight 700 /StemV 80 /FontFile2 ${data} 0 R >>\nendobj\n")
+        let letters = p.fresh()
+        p.put("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /${name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 500 /W [0 [${std.text.join(["${points(s.advance * 1000.0)}" for s in b.shapes], " ")}]] /FontDescriptor ${about} 0 R >>\nendobj\n")
+        let parts: Vec<str> = ["/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n"]
+        let from: u64 = 1
+        while from < b.shapes.len() {
+            let to = std.num.min(from + 100, b.shapes.len())
+            parts.push("${to - from} beginbfchar\n")
+            for at in from..to {
+                let units: Vec<u32> = []
+                for c in b.shapes[at].letters { put_units(mut units, c) }
+                if units.is_empty() { units.push(0xfffd) }
+                parts.push("<${in_hex([at.to_u32()])}> <${in_hex(units)}>\n")
+            }
+            parts.push("endbfchar\n")
+            from = to
+        }
+        parts.push(MEANINGS_END.clone())
+        let meaning = p.fresh()
+        p.put_stream("", std.text.join(parts, ""))
+        p.begin(p.faces[i])
+        p.put("<< /Type /Font /Subtype /Type0 /BaseFont /${name} /Encoding /Identity-H /DescendantFonts [${letters} 0 R] /ToUnicode ${meaning} 0 R >>\nendobj\n")
+    }
+}

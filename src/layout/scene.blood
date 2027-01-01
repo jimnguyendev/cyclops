@@ -182,14 +182,14 @@ fn Layout.reach_out(mut l: Layout, doc: cyclops.dom.Document, node: u64, mut end
 }
 
 /// Paints a part of the page, `scale` pixels for each of its own.
-pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, area: Rect, scale: f64, ground: cyclops.css.Color, vector: bool = false) -> cyclops.paint.Canvas {
+pub fn Layout.paint(mut l: Layout, doc: cyclops.dom.Document, mut fonts: cyclops.paint.Fonts, area: Rect, scale: f64, ground: cyclops.css.Color, vector: Option<u64> = .None) -> cyclops.paint.Canvas {
     l.rest()
     let (width, height) = (std.f64.max(1.0, std.f64.ceil(area.width * scale - 0.01)).to_u64(), std.f64.max(1.0, std.f64.ceil(area.height * scale - 0.01)).to_u64())
     let s = Scene {
         canvas: cyclops.paint.Canvas.new(width, height, ground), fonts: std.mem.replace(mut fonts, cyclops.paint.Fonts.new())
         m: cyclops.paint.scaled(scale, scale).after(cyclops.paint.moved(0.0 - area.x, 0.0 - area.y)), colors: Map.new(), ground: NIL, ends: UNKNOWN, deep: 0, veiled: []
     }
-    if vector { s.canvas.record() }
+    if vector is .Some(key) { s.canvas.record(key) }
     if l.only is .Some(node) { l.paint_whole(doc, mut s, node) } else if doc.page_of(l.styles.tree) is .Some(root) && root < l.placed.len() && l.placed[root].run == l.runs {
         l.paint_ground(doc, mut s, root)
         l.paint_whole(doc, mut s, root)
@@ -594,7 +594,6 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             s.canvas.cast(s.fonts.trace(mut l.styles.fonts, thrown, s.m), shadow.blur * s.m.size(), shadow.color)
         }
         for line in lines { if line.kind != 1 { l.draw_line(mut s, line, its) } }
-        l.say(s, letters, spot.x, base, width, look.size)
         if veil != NIL {
             let shape = s.fonts.trace(mut l.styles.fonts, its, s.m)
             s.canvas.clip_to(shape, false)
@@ -604,7 +603,7 @@ fn Layout.paint_text(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene, nod
             l.paint_images(doc, mut s, veil, r, SHARP)
             s.canvas.unclip()
         }
-        s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m)
+        if !s.canvas.write(mut s.fonts, mut l.styles.fonts, its, s.m) { l.say(s, letters, spot.x, base, width, look.size) }
         for line in lines { if line.kind == 1 { l.draw_line(mut s, line, its) } }
     }
 }

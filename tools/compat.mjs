@@ -98,14 +98,14 @@ try {
     await page.evaluate(()=>{
       document.body.innerHTML='<div style="padding:20px;background:blue;color:white">Native PDF</div>'
     })
-    const vector=await page.pdf({vector:true,printBackground:true})
-    assert.ok(vector.includes('/Subtype /Form') && !vector.includes('/Subtype /Image'))
     const normal=await page.pdf({printBackground:true})
-    assert.ok(normal.includes('/Subtype /Image') && !normal.includes('/Subtype /Form'))
+    assert.ok(normal.includes('/FontFile2') && !normal.includes('/Subtype /Image'))
+    const raster=await page.pdf({vector:false,printBackground:true})
+    assert.ok(raster.includes('/Subtype /Image') && !raster.includes('/FontFile2'))
     await page.evaluate(()=>document.querySelector('div').style.boxShadow='2px 2px 10px red')
-    const shadow=await page.pdf({vector:true,printBackground:true})
-    assert.ok(shadow.includes('/Subtype /Image') && !shadow.includes('/Subtype /Form'))
-    console.log('ok   vector glyphs, default raster and native raster for shadows')
+    const shadow=await page.pdf({printBackground:true})
+    assert.ok(shadow.includes('/Subtype /Image') && shadow.includes('/FontFile2'))
+    console.log('ok   embedded fonts, raster if asked for, and pictures for shadows only')
   } finally {await job.close()}
   await assert.rejects(printVectorReport({url:url+'/stale',ready:'b',version:'current'}),/changed during print/)
   assert.equal(staleLoads,1)
@@ -126,7 +126,7 @@ try {
       assert.ok(pages[0].includes('Báo cáo học tập'))
       assert.ok(data.rows.every((row,i)=>pages[1+Math.floor(i/20)].includes(row)))
       const images=run('pdfimages',['-list','-']).split('\n').slice(2).filter(s=>s.trim())
-      assert.ok(pdf.includes('/Subtype /Form'),'expected visible vector glyphs')
+      assert.ok(pdf.includes('/FontFile2'),'expected embedded fonts')
       assert.ok(images.every(line=>Number(line.trim().split(/\s+/)[0])===1),'detail pages must stay vector')
       console.log('ok  ',data.version,'40 rows, vector glyphs and tables')
     }

@@ -374,11 +374,21 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             }
             vm.array(out)
         },
-        // the page, how high the first sheet is and the others: six numbers for each sheet
+        // the page, the names of its page styles, and for each of them how high the first sheet is, a left one and a
+        // right one: eight numbers for each sheet
         .Sheets => {
             let out: Vec<Value> = []
-            for s in vm.layout.sheets(vm.document, vm.to_number(b)?, vm.to_number(c)?) {
+            let styles: Vec<cyclops.layout.Style> = []
+            let rooms = vm.numbers_of(c)
+            for name in vm.to_utf8(b)?.split(" ") {
+                let at = styles.len() * 3
+                if at + 2 < rooms.len() { styles.push(cyclops.layout.Style { name: name.clone(), first: rooms[at], left: rooms[at + 1], right: rooms[at + 2] }) }
+            }
+            if styles.is_empty() { return .Undefined }
+            for s in vm.layout.sheets(vm.document, styles) {
                 for n in [s.top, s.low] { out.push(.Number(n)) }
+                out.push(.Number(s.name.to_f64()))
+                out.push(.Bool(s.is_blank))
                 for again in [s.head, s.foot] { let r = again ?? cyclops.layout.Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }; out.push(.Number(r.y)); out.push(.Number(r.height)) }
             }
             vm.array(out)

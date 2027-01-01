@@ -40,16 +40,27 @@ pub fn Matrix.is_upright(m: Matrix) -> bool { m.b == 0.0 && m.c == 0.0 && m.a > 
 /// How much larger things get.
 pub fn Matrix.size(m: Matrix) -> f64 { std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c)) }
 
-pub struct Path { pub outlines: Vec<Vec<(f64, f64)>> }
+/// With `keeps`, curves are not cut into lines: `handles` says which points are handles of curves, as TrueType has them.
+pub struct Path { pub outlines: Vec<Vec<(f64, f64)>>, keeps: bool = false, handles: Vec<Vec<bool>> = [] }
 
 pub fn Path.new() -> Path { Path { outlines: [] } }
 
-pub fn Path.start(mut p: Path, x: f64, y: f64) { p.outlines.push([(x, y)]) }
+pub fn Path.start(mut p: Path, x: f64, y: f64) {
+    p.outlines.push([(x, y)])
+    if p.keeps { p.handles.push([false]) }
+}
 
 pub fn Path.line(mut p: Path, x: f64, y: f64) {
     if p.outlines.is_empty() { return p.start(x, y) }
     let last = p.outlines.len() - 1
     p.outlines[last].push((x, y))
+    if p.keeps { p.handles[last].push(false) }
+}
+
+fn Path.handle(mut p: Path, x: f64, y: f64) {
+    p.line(x, y)
+    let last = p.handles.len() - 1
+    p.handles[last][p.handles[last].len() - 1] = true
 }
 
 /// Where the pen is.
@@ -61,6 +72,10 @@ pub fn Path.pen(p: Path) -> (f64, f64) {
 
 /// A curve with one handle. `near` is how large a pixel is in the units of the path.
 pub fn Path.curve(mut p: Path, hx: f64, hy: f64, x: f64, y: f64, near: f64) {
+    if p.keeps {
+        p.handle(hx, hy)
+        return p.line(x, y)
+    }
     let (x0, y0) = p.pen()
     let bend = std.f64.abs(x0 - 2.0 * hx + x) + std.f64.abs(y0 - 2.0 * hy + y)
     let n = std.f64.max(1.0, std.f64.min(64.0, std.f64.ceil(std.f64.sqrt(bend / near)))).to_u64()
@@ -75,12 +90,38 @@ pub fn Path.curve(mut p: Path, hx: f64, hy: f64, x: f64, y: f64, near: f64) {
 pub fn Path.cubic(mut p: Path, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64, near: f64) {
     let (x0, y0) = p.pen()
     let bend = std.f64.abs(x0 - 2.0 * ax + bx) + std.f64.abs(y0 - 2.0 * ay + by) + std.f64.abs(ax - 2.0 * bx + x) + std.f64.abs(ay - 2.0 * by + y)
+    if p.keeps { return p.cubic_as_curves(ax, ay, bx, by, x, y) }
     let n = std.f64.max(1.0, std.f64.min(96.0, std.f64.ceil(std.f64.sqrt(1.5 * bend / near)))).to_u64()
     for i in 1..n + 1 {
         let t = i.to_f64() / n.to_f64()
         let u = 1.0 - t
         let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
         p.line(k0 * x0 + k1 * ax + k2 * bx + k3 * x, k0 * y0 + k1 * ay + k2 * by + k3 * y)
+    }
+}
+
+/// Where a curve with two handles is at `t`, in one direction, and how fast it goes there.
+fn cubic_at(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+fn cubic_slope(t: f64, a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let u = 1.0 - t
+    3.0 * (u * u * (b - a) + 2.0 * u * t * (c - b) + t * t * (d - c))
+}
+
+/// The same as four curves with one handle each, which is as near as anybody can see.
+fn Path.cubic_as_curves(mut p: Path, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) {
+    let (x0, y0) = p.pen()
+    for i in 0..4 {
+        let (t, s) = (i.to_f64() / 4.0, (i + 1).to_f64() / 4.0)
+        // Where the two ends would meet if they went straight on, from both sides.
+        let h = 0.0625
+        let (from, to) = ((cubic_at(t, x0, ax, bx, x), cubic_at(t, y0, ay, by, y)), (cubic_at(s, x0, ax, bx, x), cubic_at(s, y0, ay, by, y)))
+        let hx = (from.0 + to.0) / 2.0 + h * (cubic_slope(t, x0, ax, bx, x) - cubic_slope(s, x0, ax, bx, x))
+        let hy = (from.1 + to.1) / 2.0 + h * (cubic_slope(t, y0, ay, by, y) - cubic_slope(s, y0, ay, by, y))
+        p.handle(hx, hy)
+        p.line(to.0, to.1)
     }
 }
 

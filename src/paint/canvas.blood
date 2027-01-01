@@ -128,7 +128,7 @@ fn whole(n: f64) -> f64 { std.f64.floor(n + 0.5) }
 /// What comes until `close_layer` is painted apart, and laid on the rest as one thing. Only the
 /// area that is open to paint is set aside.
 pub fn Canvas.open_layer(mut c: Canvas, opacity: f64) {
-    c.vector.enabled = false
+    c.begin_patch()
     let area = c.area()
     let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
     let below: Vec<u32> = Vec.with_capacity((area.width * area.height).to_u64())
@@ -155,6 +155,7 @@ pub fn Canvas.close_mask(mut c: Canvas) {
             i += 1
         }
     }
+    c.end_patch(area)
 }
 
 pub fn Canvas.close_layer(mut c: Canvas) { c.blend_layer(.Over) }
@@ -167,12 +168,17 @@ pub fn Canvas.blend_layer(mut c: Canvas, how: Blend) {
     let k = std.f64.min(256.0, std.f64.max(0.0, layer.opacity * 256.0)).to_u32()
     let (left, right) = (area.x.to_u64(), (area.x + area.width).to_u64())
     let i: u64 = 0
+    // Most layers are as large as the sheet and change little of it.
+    let ends: (u64, u64, u64, u64) = (c.width, c.height, 0, 0)
     for y in area.y.to_u64()..(area.y + area.height).to_u64() {
         for x in y * c.width + left..y * c.width + right {
-            c.pixels[x] = how.mix(layer.pixels[i], dimmed(c.pixels[x], k))
+            let mixed = how.mix(layer.pixels[i], dimmed(c.pixels[x], k))
+            if mixed != layer.pixels[i] { ends = (std.num.min(ends.0, x - y * c.width), std.num.min(ends.1, y), std.num.max(ends.2, x - y * c.width + 1), std.num.max(ends.3, y + 1)) }
+            c.pixels[x] = mixed
             i += 1
         }
     }
+    c.end_patch(if ends.2 > ends.0 { Rect { x: ends.0.to_f64(), y: ends.1.to_f64(), width: (ends.2 - ends.0).to_f64(), height: (ends.3 - ends.1).to_f64() } } else { Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } })
 }
 
 /// What a shape is filled with.
@@ -182,7 +188,7 @@ pub enum Ink { Plain(cyclops.css.Color), Shade(Gradient), Picture(Pattern) }
 pub fn Canvas.fill(mut c: Canvas, p: Path, ink: Ink, even_odd: bool) {
     let cover = cover_of(p, c.area(), even_odd) ?? return
     c.spread(cover, ink)
-    if c.vector.enabled {
+    if c.is_recording() {
         let area = Rect { x: cover.left.to_f64(), y: cover.top.to_f64(), width: cover.width.to_f64(), height: cover.height.to_f64() }
         c.record_fill(area, ink, .Some(p.clone()), even_odd)
     }
@@ -235,7 +241,7 @@ pub fn Canvas.fill_rect(mut c: Canvas, r: Rect, ink: Ink) {
             c.pixels[row + x] = laid(c.pixels[row + x], one)
         }
     }
-    if c.vector.enabled { c.record_fill(area, ink, .None, false) }
+    c.record_fill(area, ink, .None, false)
 }
 
 fn Ink.at(ink: Ink, x: f64, y: f64) -> u32 {

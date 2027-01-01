@@ -97,7 +97,6 @@ fn Canvas.draw_filtered(mut c: Canvas, p: Path, ink: Ink, even_odd: bool, look: 
 
 /// Changes what is on the canvas under a shape already.
 pub fn Canvas.filter_under(mut c: Canvas, shape: Path, filters: Vec<Filter>) {
-    c.vector.enabled = false
     let cover = cover_of(shape, c.area(), false) ?? return
     let around = Rect { x: cover.left.to_f64(), y: cover.top.to_f64(), width: cover.width.to_f64(), height: cover.height.to_f64() }
     // What is outside must not flow in: there the inside is seen as in a mirror.
@@ -105,6 +104,7 @@ pub fn Canvas.filter_under(mut c: Canvas, shape: Path, filters: Vec<Filter>) {
     let s = c.cut_out(around).mirrored(more)
     for one in filters { s.change(one) }
     c.put_back(around, s.mirrored_back(more), .Some(cover))
+    c.take_patch(around)
 }
 
 /// Which of `count` places is seen at `i` between two mirrors.

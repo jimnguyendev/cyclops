@@ -18,6 +18,8 @@ pub struct Fonts {
     emoji: Map<u64, Emoji>
     asked_emoji: std.Set<u64>
     missing: Vec<(Vec<u32>, f64)>
+    /// What a PDF has been written with so far.
+    book: Book = Book {}
 }
 
 pub fn Fonts.new() -> Fonts { Fonts { faces: Map.new(), asked: std.Set.new(), wanted: std.Set.new(), shapes: Map.new(), covers: [], emoji: Map.new(), asked_emoji: std.Set.new(), missing: [] } }
@@ -223,10 +225,11 @@ pub struct Line {
     pub color: cyclops.css.Color
 }
 
-/// Writes a line. The space between letters gives or takes until it is as wide as asked.
-pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) {
+/// Writes a line. The space between letters gives or takes until it is as wide as asked. Answers whether a PDF
+/// will have it as text.
+pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line, m: Matrix) -> bool {
     let found = f.placed(mut own, line)
-    if found.is_empty() { return }
+    if found.is_empty() { return false }
     let natural: f64 = 0.0
     for one in found { natural += one.2 * line.size }
     let spread = if line.width > 0.0 { (line.width - natural) / found.len().to_f64() } else { 0.0 }
@@ -242,8 +245,10 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         let p = Path.new()
         p.rect(bar, Corners { a: 0.0, b: 0.0, c: 0.0, d: 0.0 }, false, 0.3)
         c.fill(p.mapped(m), .Plain(faint), false)
-        return
+        return false
     }
+    let (is_recording, is_text) = (c.is_recording(), c.is_recording() && c.record_line(mut f, mut own, line, found, spread, m))
+    if is_recording { c.begin_patch() }
     let x = line.x
     for i in 0..found.len() {
         let (face, glyph, advance) = found[i]
@@ -251,7 +256,6 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         x += advance * line.size + spread
         if glyph == 0 { continue }
         if face == EMOJI {
-            c.vector.enabled = false
             c.stick(f, glyph, here, line.y, line.size, line.color.a, m)
             continue
         }
@@ -263,12 +267,17 @@ pub fn Canvas.write(mut c: Canvas, mut f: Fonts, mut own: PageFonts, line: Line,
         }
         let (px, py) = m.at(here, line.y)
         if px > area.x + area.width || px + size * 2.0 < area.x { continue }
-        if c.vector.enabled { c.record_glyph(f, own, face, glyph, px, py, size, ink) }
         let quarter = std.f64.floor(px * 4.0 + 0.5)
         let whole_x = std.f64.floor(quarter / 4.0)
         let shape = f.shape(own, face, glyph, size, (quarter - whole_x * 4.0).to_u64())
         c.stamp(f.covers[shape], whole_x.to_i64(), std.f64.floor(py + 0.5).to_i64(), ink)
     }
+    if is_text { c.vector.pause -= 1 } else if is_recording {
+        let around = Path.new()
+        around.rect(Rect { x: line.x - line.size * 0.5, y: line.y - line.size * 1.5, width: x - line.x + line.size, height: line.size * 2.2 }, SHARP, false, 1.0)
+        c.end_patch(around.mapped(m).bounds() ?? area)
+    }
+    is_text
 }
 
 /// Characters without a shape or a width.
