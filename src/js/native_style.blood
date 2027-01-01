@@ -5,14 +5,15 @@
 namespace cyclops.js
 
 @derive(Copy, Eq)
-enum StyleFn { WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MotionValue, MovingAt, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
+enum StyleFn { Foreign, NextRule, LayerAt, WordsIn, WidthIn, OpenLayout, DropLayout, LetterIn, MotionValue, MovingAt, LookBreak, WasSeen, StartIndex, AddCondition, AddRule, AddFrames, SetBlock, SetShadow, Value, FontSize, LengthIn, Run, BoxAt, SpotsAt, HitAt, SeenAt, UnmovedAt, StuckBy, ContentOf, SetScrolled, SetImage, WantedImages, AddPhoto, PhotoSize, ShowPhoto, PageExtent, ExtentAt, ShapeAt, Along, Inherits, Initial, AddFont, RenameFont, DropFont, GiveFont, MissingFonts, FontsFor, Sheets, FixedOnes }
 
 fn style_table() -> Vec<(str, StyleFn)> {
     [
+        ("foreign", .Foreign), ("nextRule", .NextRule), ("layerAt", .LayerAt)
         ("openLayout", .OpenLayout), ("dropLayout", .DropLayout), ("startIndex", .StartIndex), ("addCondition", .AddCondition), ("addRule", .AddRule), ("addFrames", .AddFrames), ("setBlock", .SetBlock), ("setShadow", .SetShadow), ("styleValue", .Value), ("fontSizeAt", .FontSize), ("lengthIn", .LengthIn)
         ("runLayout", .Run), ("wordsIn", .WordsIn), ("boxAt", .BoxAt), ("spotsAt", .SpotsAt), ("hitAt", .HitAt), ("seenAt", .SeenAt), ("unmovedAt", .UnmovedAt), ("stuckBy", .StuckBy), ("contentAt", .ContentOf), ("setScrolled", .SetScrolled), ("setImage", .SetImage)
         ("wantedImages", .WantedImages), ("addPhoto", .AddPhoto), ("photoSize", .PhotoSize), ("showPhoto", .ShowPhoto), ("pageExtent", .PageExtent), ("extentAt", .ExtentAt), ("shapeAt", .ShapeAt), ("along", .Along)
-        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("motionValue", .MotionValue), ("movingAt", .MovingAt), ("wasSeen", .WasSeen)
+        ("isInherited", .Inherits), ("initialOf", .Initial), ("letterIn", .LetterIn), ("widthIn", .WidthIn), ("motionValue", .MotionValue), ("movingAt", .MovingAt), ("lookBreak", .LookBreak), ("wasSeen", .WasSeen)
         ("addFont", .AddFont), ("renameFont", .RenameFont), ("dropFont", .DropFont), ("giveFont", .GiveFont), ("missingFonts", .MissingFonts), ("fontsFor", .FontsFor), ("sheetsOf", .Sheets), ("fixedOnes", .FixedOnes)
     ]
 }
@@ -51,7 +52,7 @@ fn Vm.tree_of(mut vm: Vm, f: StyleFn, args: Args) -> u64 needs { Engine } {
             let last = vm.arg(args, if f == .Run { 4u64 } else if f is .HitAt | .AddPhoto { 2 } else if f == .PhotoSize { 1 } else { 0 })
             vm.node_of(last)
         },
-        .AddFont | .RenameFont | .DropFont | .GiveFont | .MissingFonts | .FontsFor | .LengthIn | .Inherits | .Initial => .None,
+        .AddFont | .RenameFont | .DropFont | .GiveFont | .MissingFonts | .FontsFor | .LengthIn | .Inherits | .Initial | .LookBreak => .None,
         _ => vm.node_of(vm.arg(args, 0)),
     }
     if named is .Some(node) { vm.document.document_of(node) } else { cyclops.dom.ROOT }
@@ -63,8 +64,26 @@ fn Vm.style_native(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine }
         if f == .DropLayout { vm.framed.retain { l => l.styles.tree != node } } else { let _ = vm.layout_for(node, true) }
         return .Number(node.to_f64())
     }
+    match f {
+        .Foreign => return vm.foreign(args)?,
+        .NextRule => {
+            vm.rules += 1
+            return .Number((vm.rules - 1).to_f64())
+        },
+        // The place of a layer among the others of the index that is being made.
+        .LayerAt => {
+            let name = vm.to_utf8(vm.arg(args, 0))?
+            for i in 0..vm.layers.len() { if vm.layers[i] == name { return .Number(i.to_f64()) } }
+            vm.layers.push(name)
+            return .Number((vm.layers.len() - 1).to_f64())
+        },
+        _ => {},
+    }
     let tree = if vm.framed.is_empty() { cyclops.dom.ROOT } else { vm.tree_of(f, args) }
-    if f == .StartIndex { vm.indexed = tree }
+    if f == .StartIndex {
+        vm.indexed = tree
+        vm.layers = []
+    }
     let place: Option<u64> = if tree == cyclops.dom.ROOT { .None } else { vm.layout_for(tree, false) }
     let answer: Result<Value, Throw> = .Ok(.Undefined)
     if place is .Some(i) {
@@ -94,21 +113,12 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
         // index, number of the rule, layer, selectors, the condition around it
         .AddRule => {
             let (index, rule, layer) = (vm.to_number(a)?.to_u32(), vm.to_number(b)?.to_u32(), vm.to_number(c)?.to_u32())
-            let result = Value.Undefined
-            if d is .Object(_) {
-                if !vm.seal_text(d, false).starts_with("xs") { return .Number(0.0) }
-                let css = std.text.from_utf8_lossy(vm.unseal(d) ?? return .Number(0.0))
-                let print = vm.truthy(vm.arg(args, 4))
-                let (count, matched) = vm.layout.styles.closed_sheet(index, rule, layer, css, print, true, 0)
-                if matched { vm.document.style_is_matched = true }
-                result = .Number(count.to_f64())
-            } else {
-                let selectors = vm.to_utf8(d)?
-                if vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE }) { vm.document.style_is_matched = true }
-            }
+            let selectors = vm.to_utf8(d)?
+            vm.layout.styles.add_rule(index, rule, layer, selectors, if vm.arg(args, 4) is .Number(n) { n.to_u32() } else { cyclops.layout.NONE })
+            vm.document.learn_reach(std.mem.take(mut vm.layout.styles.reach))
             vm.document.learn_places(std.mem.take(mut vm.layout.styles.by_place))
             vm.document.watched = if vm.framed.is_empty() { vm.layout.styles.watched } else { vm.document.watched | vm.layout.styles.watched }
-            return result
+            return .Undefined
         },
         // name, numbers of the first and the last frame
         .AddFrames => {
@@ -127,6 +137,7 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
                 names.push(vm.to_utf8(list[i * 3])?)
                 values.push(vm.to_utf8(list[i * 3 + 1])?)
                 important.push(vm.truthy(list[i * 3 + 2]))
+                vm.document.learn_attrs(values[i])
             }
             if a is .Number(n) { vm.layout.styles.set_rule(n.to_u32(), names, values, important) } else {
                 let text = vm.to_utf8(a)?
@@ -228,7 +239,9 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
         },
         // an element, or nothing for the whole page. Answers with an element, whether it has just come, what moves and what was before, and so on
         .MovingAt => {
+            let began = Engine.time()
             let found = vm.layout.styles.moving(vm.document, vm.node_of(a))
+            if a is .Undefined { vm.look_ms = (Engine.time() - began).to_f64() / 1.0e6 }
             if vm.needs() is .Some(needs) { return needs }
             if found.is_empty() { return .Undefined }
             let out: Vec<Value> = []
@@ -240,6 +253,9 @@ fn Vm.do_style(mut vm: Vm, f: StyleFn, args: Args) -> Value needs { Engine } fai
             }
             return vm.array(out)
         },
+        // How long until the next look at the whole page, which may take long. Where the clock stands still
+        // while scripts run, see `Tab.break_ms` for why that is not much.
+        .LookBreak => return .Number(if vm.real_from != 0 { std.f64.min(vm.look_ms * 10.0, 500.0) } else if vm.look_ms > 4.0 { std.f64.min(vm.look_ms * 10.0, 100.0) } else { 0.0 }),
         .Inherits => {
             let name = vm.to_utf8(a)?
             return .Bool(cyclops.layout.inherits(name))

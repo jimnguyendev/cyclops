@@ -109,7 +109,7 @@ struct Look {
 /// The place of the look of `node` in `looks`.
 fn Styles.look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u64 {
     while s.slots.len() <= node { s.slots.push(NONE) }
-    let now = doc.changes + 1
+    let now = doc.stirred() + 1
     let slot = s.slots[node]
     if slot != NONE && s.looks[slot.to_u64()].at == now && s.looks[slot.to_u64()].supplies == s.supplies + s.generation { return slot.to_u64() }
     let trail = s.trail(doc, node)
@@ -132,7 +132,7 @@ fn Styles.look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u64 {
 /// does too, but for what `stays` knows about.
 fn Styles.trail(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u64 {
     // Never 0, as nothing has been found at first.
-    let now = doc.changes + s.supplies + s.generation
+    let now = doc.stirred() + s.supplies + s.generation
     while s.trails.len() < doc.nodes.len() { s.trails.push((0, 0)) }
     // Up to the first one that is known, then down again.
     let path: Vec<u64> = []
@@ -287,7 +287,7 @@ fn Styles.read_look(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> Look
     let text_align = s.words.text(s.specified(doc, node, P_TEXT_ALIGN))
     let overflow = s.specified(doc, node, P_OVERFLOW_Y)
     Look {
-        at: doc.changes + 1, supplies: s.supplies + s.generation, trail: 0, size, type, outer, inner, display, position
+        at: doc.stirred() + 1, supplies: s.supplies + s.generation, trail: 0, size, type, outer, inner, display, position
         is_out: position == V_ABSOLUTE || position == V_FIXED
         float: s.specified(doc, node, P_FLOAT), clear: s.specified(doc, node, P_CLEAR)
         width: if is_words { V_AUTO } else { s.specified(doc, node, P_WIDTH) }, height: if is_words { V_AUTO } else { s.specified(doc, node, P_HEIGHT) }

@@ -253,7 +253,15 @@ platform(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 
 const mapOf = (r) => { const a = RULE.get(r); return a.map ??= loosely(SHEET.get(a.sheet)?.owner ?? document, () => readBlock(a.body)); };
 const styled = (r) => { const a = RULE.get(r); return a.style ??= declaration({ read: () => mapOf(r), write: (m) => { a.map = m; a.number = undefined; sheetChanges++; }, rule: r }); };
 class CSSStyleRule extends CSSRule { get type() { return 1; } get selectorText() { return RULE.get(this).selector; } set selectorText(v) { const s = host.selectorText(String(v)); if (s === null) return; RULE.get(this).selector = s; sheetChanges++; } get style() { return styled(this); } set style(v) { styled(this).cssText = v; } get cssText() { const b = writeBlock(mapOf(this)); return `${this.selectorText} { ${b}${b && " "}}`; } get cssRules() { return ruleList(RULE.get(this).rules ?? []); } } platform(CSSStyleRule);
-class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return /(?:url\()?["']?([^"')]+)/.exec(RULE.get(this).head.slice(7).trim())?.[1] ?? ""; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return null; } } platform(CSSImportRule);
+class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return importOf(this).address; } get media() { const t = importOf(this).media; return { mediaText: t, length: t ? 1 : 0, item: () => t || null, toString: () => t }; } get layerName() { return importOf(this).layer ?? null; } get supportsText() { return importOf(this).supports ?? null; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return RULE.get(this).child ?? null; } } platform(CSSImportRule);
+/** `@import url(a.css) layer(x) supports(...) screen`, in its parts. An empty `layer` is one without a name. */
+const importOf = (r) => {
+  const a = RULE.get(r); if (a.parts !== undefined) return a.parts;
+  const p = split(a.head.slice(7).trim()), address = unquoted((p.shift() ?? "").replace(/^url\(\s*([^]*?)\s*\)$/i, "$1")), parts = { address, layer: undefined, supports: undefined };
+  const layer = /^layer(?:\(\s*([^]*?)\s*\))?$/i.exec(p[0] ?? ""); if (layer !== null) { parts.layer = layer[1] ?? ""; p.shift(); }
+  const needs = /^supports\(([^]*)\)$/i.exec(p[0] ?? ""); if (needs !== null) { parts.supports = needs[1]; p.shift(); }
+  parts.media = p.join(" "); return a.parts = parts;
+};
 class CSSLayerStatementRule extends CSSRule { get nameList() { return split(RULE.get(this).head.slice(6), ","); } get cssText() { return RULE.get(this).head + ";"; } } platform(CSSLayerStatementRule);
 class CSSGroupingRule extends CSSRule { get cssRules() { return ruleList(cleaned(rulesOf(this))); } insertRule(t, i = 0) { return addRule(rulesOf(this), t, i, RULE.get(this).sheet, this); } deleteRule(i) { rulesOf(this).splice(i, 1); sheetChanges++; } get cssText() { return `@${this.word} ${RULE.get(this).condition} {\n${rulesOf(this).map((r) => "  " + r.cssText).join("\n")}\n}`; } } platform(CSSGroupingRule);
 const rulesOf = (r) => { const a = RULE.get(r); return a.rules ??= readRules(a.body, a.sheet, r); };
@@ -302,11 +310,36 @@ class CSSStyleSheet {
 }
 Object.setPrototypeOf(CSSStyleSheet.prototype, StyleSheet.prototype); platform(CSSStyleSheet);
 const sheetRules = (sheet) => { const s = SHEET.get(sheet); return s.rules ??= readRules(s.text, sheet); };
-const newSheet = (text, owner, href) => { const s = new CSSStyleSheet(); Object.assign(SHEET.get(s), { text, owner, href, media: attr(owner, "media") ?? "" }); sheetChanges++; return s; };
+const newSheet = (text, owner, href) => { const s = new CSSStyleSheet(); Object.assign(SHEET.get(s), { text, owner, href, media: owner === null ? "" : attr(owner, "media") ?? "" }); sheetChanges++; return s; };
+/** The `@import` rules of a sheet. They count only before all others. */
+const importsIn = (sheet) => {
+  const out = []; if (!/^(?:\s|\/\*[^]*?\*\/|@charset[^;]*;|@layer[^;{]*;)*@import\b/i.test(SHEET.get(sheet).text)) return out;
+  for (const r of sheetRules(sheet)) { if (r instanceof CSSImportRule) out.push(r); else if (!(r instanceof CSSLayerStatementRule)) break; }
+  return out;
+};
+const addressOf = (r) => { const { address } = importOf(r); try { return new window.URL(address, SHEET.get(r.parentStyleSheet)?.href ?? document.baseURI).href; } catch { return ""; } };
+/** A sheet that the page may not read is read in another world, see `src/js/foreign.blood`. Here it is a number. */
+const readElsewhere = (sheet, text, href) => { const a = SHEET.get(sheet), said = host.foreign("read", text, href ?? "", host.isQuirky(a.owner ?? document)); Object.assign(a, { isClosed: true, text: "", key: undefined, imports: [] }, said === undefined ? {} : JSON.parse(said)); };
+/** Fetches what a sheet imports, and what that imports, then goes on. */
+host.loadImports = (sheet, then, above = []) => {
+  const a = SHEET.get(sheet), rules = a.isClosed ? [] : importsIn(sheet), wanted = a.isClosed ? a.imports : rules.map(addressOf);
+  let left = wanted.length + 1; const one = () => { if (--left === 0) then(); };
+  if (above.length < 8) wanted.forEach((url, i) => {
+    if (url === "" || above.includes(url)) return one();
+    host.fetchSheet(url, {}, (text, isClosed) => {
+      if (text === null) return one();
+      const child = newSheet(a.isClosed || isClosed ? "" : text, null, url);
+      if (a.isClosed || isClosed) readElsewhere(child, text, url);
+      if (!a.isClosed) RULE.get(rules[i]).child = child; else if (SHEET.get(child).key !== undefined) host.foreign("import", a.key, i, SHEET.get(child).key);
+      sheetChanges++; host.loadImports(child, one, [...above, url]);
+    });
+  }); else left = 1;
+  one();
+};
 const OWN_SHEET = field();
 /** What a loaded `<link rel=stylesheet>` holds; called when the file has come. */
 /** `isClosed`: it is from another site, so the page may use it but not read it. */
-host.setSheet = (link, text, href, isClosed = false) => { const sheet = newSheet(text, link, href); SHEET.get(sheet).isClosed = isClosed; OWN_SHEET.set(link, { text: null, sheet }); };
+host.setSheet = (link, text, href, isClosed = false) => { const sheet = newSheet(isClosed ? "" : text, link, href); if (isClosed) readElsewhere(sheet, text, href); OWN_SHEET.set(link, { text: null, sheet }); return sheet; };
 host.sheetOf = (e) => { const known = OWN_SHEET.get(e); if (host.isHtml(e, "style")) { if (!host.isConnected(e)) return null; const text = host.text(e); if (known === undefined || known.text !== text) return OWN_SHEET.set(e, { text, sheet: newSheet(text, e, null) }).sheet; } return known?.sheet ?? null; };
 host.styleSheets = (doc) => { const found = host.query(doc, "style, link", true).map(host.sheetOf).filter((s) => s !== null); const l = host.create(StyleSheetList.prototype); found.forEach((s, i) => { l[i] = s; }); defineProperty(l, "length", { value: found.length }); return l; };
 class StyleSheetList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } } platform(StyleSheetList);
@@ -436,12 +469,25 @@ const measured = new Set(), ruleIndex = (root) => {
   if (index !== undefined && index.key === key && index.at === now) return;
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
   if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return; }
-  const id = host.startIndex(root); let order = 0;
-  const generated = {selectors:[], names:new Set()};
-  generatedRules.set(root,generated);
-  const faces = [], papers = []; let base;
-  const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
-  const walk = (rules, layer = "", outer = null, when = undefined) => { for (const r of rules) {
+  const about = { id: host.startIndex(root), size, mark: "", order: 0, faces: [], papers: [], generated: { selectors: [], names: new Set() } };
+  generatedRules.set(root, about.generated);
+  for (const r of ownRules()) { const a = RULE.get(r); a.number ??= numberOf(r); host.addRule(about.id, a.number, 0, a.selector); }
+  for (const s of sheets) { const a = SHEET.get(s); if (!a.disabled && mediaMatches(a.media, size)) handOver(about, s); }
+  if (root === document) { host.setFontRules?.(about.faces); host.paperRules = about.papers; }
+  INDEX.set(root, { key, at: host.changes(), sheets });
+};
+/** Hands the rules of a sheet over to the layout. `about` is the index that they belong to, `layer` and `when` are around them. */
+const handOver = (about, sheet, layer = "", when = undefined) => {
+  const a = SHEET.get(sheet), { id, size, generated, faces, papers } = about;
+  if (a.isClosed) {
+    const said = a.key === undefined ? undefined : host.foreign("index", a.key, id, JSON.stringify({ ...view, ...size }), layer, when); if (said === undefined) return;
+    const all = JSON.parse(said); if (all.containers) host.asksContainers = true;
+    for (const n of all.names) generated.names.add(n);
+    papers.push(...all.papers); a.faces ??= new Map();
+    for (const [body, base] of all.faces) { let r = a.faces.get(body); if (r === undefined) a.faces.set(body, r = makeRule(CSSFontFaceRule, { condition: "", body, sheet, parent: null })); faces.push([r, base]); }
+    return;
+  }
+  const rank = (name) => host.layerAt(name), walk = (rules, layer, outer, when) => { for (const r of rules) {
     if (r instanceof CSSStyleRule) {
       const a = RULE.get(r), all = outer === null ? a.selector : split(a.selector, ",").map((s) => /&/.test(s) ? s.replace(/&/g, `:is(${outer.selector})`) : `:is(${outer.selector}) ${s}`).join(", ");
       if (/:before|:after/i.test(all) && (a.map !== undefined ? a.map.has("animation-name") : /animation(-name)?\s*:/i.test(a.body))) {
@@ -450,45 +496,37 @@ const measured = new Set(), ruleIndex = (root) => {
           if (m) generated.selectors.push([m[1].trim() || "*","::"+m[3].toLowerCase()]);
         }
       }
-      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
+      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { a.number ??= numberOf(r); host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
       if (a.rules) walk(a.rules, layer, { selector: all }, when);
     }
-    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
-    else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
+    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [numberOf([r, /^(from|0%)$/i]), numberOf([r, /^(to|100%)$/i])]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
+    else if (r instanceof CSSFontFaceRule) faces.push([r, a.href]);
     else if (r instanceof CSSPageRule) papers.push({ of: RULE.get(r).condition, body: RULE.get(r).body });
     else if (r instanceof CSSPropertyRule) registered(r);
+    else if (r instanceof CSSImportRule) {
+      const { child } = RULE.get(r), { layer: own, supports, media } = importOf(r);
+      if (supports !== undefined && !((/^[\w-]+\s*:/.test(supports) ? null : holds(supports, inSupports)) ?? holds(`(${supports})`, inSupports)) || !mediaMatches(media, size)) continue;
+      const name = own === undefined ? layer : `${layer === "" ? "" : layer + "."}${own || `anonymous ${about.mark}${about.order++}`}`; if (own !== undefined) rank(name);
+      if (child !== undefined) handOver(about, child, name, when);
+    }
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
     else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer, when); }
     else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer, when); }
     else if (r instanceof CSSContainerRule) { host.asksContainers = true; walk(inside(r, outer), layer, outer, host.addCondition(id, when, RULE.get(r).condition)); }
-    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer, when); }
+    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${about.mark}${about.order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer, when); }
   } };
   // The initial value of a registered property is a rule below all others: on every element, or on the root if it is inherited.
   const registered = (r) => {
     const a = RULE.get(r), value = r.initialValue; if (!a.condition.startsWith("--") || value === null) return;
     const made = a.made ??= makeRule(CSSStyleRule, { selector: r.inherits ? ":root" : "*", body: `${a.condition}: ${value}`, sheet: a.sheet, parent: null }), m = RULE.get(made);
-    m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
+    m.number ??= numberOf(made); host.addRule(id, m.number, 0, m.selector);
   };
-  for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
-  for (const s of sheets) {
-    const a = SHEET.get(s);
-    if (a.disabled || !mediaMatches(a.media, size)) continue;
-    base = s.href;
-    if (!a.isClosed) walk(sheetRules(s));
-    else if (a.text) {
-      // Keep the bytes and the parsed rules outside the page realm. Reserve
-      // stable slots even for media groups which do not currently match.
-      const first = a.first ??= NUMBERED.length;
-      const count = host.addRule(id, first, 1e6, a.text, view.print);
-      if (first + count > NUMBERED.length) NUMBERED.length = first + count;
-    }
-  }
-  if (root === document) { host.setFontRules?.(faces); host.paperRules = papers; }
-  INDEX.set(root, { key, at: host.changes(), sheets });
+  walk(sheetRules(sheet), layer, null, when);
 };
 /** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
-const NUMBERED = [];
-const declaredBy = (n) => { const r = NUMBERED[n]; if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
+const NUMBERED = new Map();
+const numberOf = (r) => { const n = host.nextRule(); NUMBERED.set(n, r); return n; };
+const declaredBy = (n) => { const r = NUMBERED.get(n); if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
 const flat = (map) => { const out = []; for (const [n, d] of map) out.push(n, d.value, d.important); return out; };
 let indexedAt = -1, indexedKey = -1;
 /** Hands over the rules of every tree if a style sheet or the page changed. */
@@ -496,7 +534,7 @@ const index = (root) => { host.beforeStyles(); const now = host.changes(); if (i
 /** Asks the layout something. It answers with a list if it needs declarations first. */
 /** Addresses count from the style sheet they stand in. */
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) if (typeof n === "number" && !NUMBERED.has(n)) { if (host.foreign("block", n) !== true) host.setBlock(n, []); } else host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return settled(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return settled(host.fontSizeAt, e); };
@@ -583,4 +621,5 @@ host.indexStyles = index;
 /** Another number whenever a style may be another one. */
 host.stylesAt = () => host.changes() + sheetChanges * 2 ** 32;
 Object.assign(host, { split });
+host.sheets = { ruleOf: (n) => [NUMBERED.get(n)].flat()[0], make: newSheet, RULE, handOver, importsIn, addressOf, declaredBy };
 })

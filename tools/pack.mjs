@@ -1,6 +1,6 @@
 // Makes the packages for Homebrew and npm out of a published version. Publishes nothing.
 //
-//   node tools/pack.mjs 0.16.0 [--from DIR] [--to DIR]
+//   node tools/pack.mjs 0.17.0 [--from DIR] [--to DIR]
 //
 // DIR of --from has the three archives and SHA256SUMS; without it they come from the release.
 import { execFileSync } from "node:child_process";

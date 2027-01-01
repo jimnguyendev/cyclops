@@ -36,6 +36,7 @@ embed("EXTRACT_TOOLS", tools, ["extract.js"], "Text, links and Markdown.", true)
 embed("PICTURE_TOOLS", tools, ["picture.js"], "Pictures of the page.", true);
 embed("DEBUG_TOOLS", tools, ["extract.js", "picture.js", "debug.js"], "For a page with a debugger.", true);
 embed("AGENT_TOOLS", tools, ["agent.js"], "For a page that an agent reads and works with. Wants DEBUG_TOOLS first.", true);
+embed("FOREIGN_TOOLS", new URL("../src/js/", import.meta.url), ["prelude/00_core.js", "tools/clean.js", "prelude/40_url.js", "prelude/52_style.js", "tools/foreign.js"], "For style sheets that the page may not read, see foreign.blood.", false);
 // Left alone when nothing changed, or a build counts as older than its source.
 const isOld = readFileSync(target, "utf8") !== out;
 if (isOld && process.argv.includes("--check")) { console.error("src/js/prelude.blood is out of date: node tools/embed_prelude.mjs"); process.exit(1); }

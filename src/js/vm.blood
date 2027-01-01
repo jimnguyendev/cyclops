@@ -28,16 +28,32 @@ pub struct Vm {
     framed: Vec<cyclops.layout.Layout> = []
     /// The documents whose style sheets are read, and that wanted declarations last.
     indexed: u64 = 0
+    /// How many rules have a number, and the layers of that index in their order.
+    rules: u32 = 0
+    layers: Vec<str> = []
     needy: u64 = 0
     pub url: str
     pub timers: Vec<Timer> = []
     pub next_timer: u64 = 1
     /// No animation frame of a page that is awake runs before this time of the page. See `Tab.run_timers`.
     pub frames_from: f64 = 0.0
+    /// The work since the last frame began, with the layout that came after it, in milliseconds of a
+    /// real clock.
+    pub picture_ms: f64 = 0.0
+    /// What the last frames took of that, and when they were over, by the clock of the page.
+    pub drew_ms: f64 = 0.0
+    pub drawn_at: f64 = 0.0
+    /// What the last look for things that move took.
+    look_ms: f64 = 0.0
+    /// How much longer than a screen would wait its pictures took, all together. Who lets the clock run
+    /// ahead counts it too, or a page that always moves does sixty of them for a second nobody watches.
+    pub frames_over: f64 = 0.0
+    /// How often its timers were run. Those of one turn are for the same picture.
+    pub turns_run: u64 = 1
     /// Milliseconds the page has lived, as far as its timers can tell, and when that started.
     pub now_ms: f64 = 0.0
     /// What the real clock said at `now_ms`, or 0 if the page does not follow it.
-    real_from: u64 = 0
+    pub real_from: u64 = 0
     pub epoch_ms: f64
     /// How often scripts looked at the clock in this task, see `Vm.clock`.
     looks: u64 = 0
@@ -320,13 +336,19 @@ pub fn Vm.obey(mut vm: Vm, method: str, params: str, ticket: u64) -> Option<str>
 /// Runs parts of the prelude. Each is a script whose value is a function that gets `host` and `window`.
 pub fn Vm.load_tools(mut vm: Vm, tools: [(str, str)]) needs { Engine } {
     if vm.page == 0 { return }
+    if vm.load_parts(tools) is .Some(error) { vm.report(error) }
+    vm.run_jobs()
+}
+
+/// Stops at the first error, and answers it.
+fn Vm.load_parts(mut vm: Vm, tools: [(str, str)]) -> Option<Value> needs { Engine } {
     for (name, source) in tools {
         let step = Engine.load(vm.page, source, "cyclops:${name}", mut vm.note)
         let made: Result<Value, Throw> = try vm.follow(step)
         let done: Result<Value, Throw> = match made { .Ok(f) => try vm.call(f, .Undefined, [vm.host, vm.global]), .Err(e) => .Err(e) }
-        if done is .Err(e) { vm.report(e.value) }
+        if done is .Err(e) { return .Some(e.value) }
     }
-    vm.run_jobs()
+    .None
 }
 
 /// Tells the page, and then the console, about an error nobody caught.

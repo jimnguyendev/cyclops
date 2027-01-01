@@ -45,6 +45,7 @@ priv fn unpack(kind: u32, x: u32, norm: bool) -> f32 {
     }
     std.num.max(-1.0,a/scale)
 }
+@derive(Copy)
 priv struct Source {
     vao: Vao
     generic: [[f32;4];16]
@@ -54,6 +55,12 @@ priv struct Source {
     count: u32
     index: u32
     instances: u32
+}
+priv fn is_packed(kind: u32) -> bool { kind == 36255 || kind == 33640 }
+/// The bytes of one value, and from one to the next.
+priv fn spacing(a: Attribute) -> (u32,u32) {
+    let bytes = if is_packed(a.kind) { 4 } else { component_size(a.kind)*a.size }
+    (bytes,if a.stride == 0 { bytes } else { a.stride })
 }
 priv fn fetch(mut m: Machine, p: Program, src: Source, buffers: [Buffer], id: u32, instance: u32) -> bool {
     m.r[12] = splat(as_bits(id))
@@ -70,10 +77,9 @@ priv fn fetch(mut m: Machine, p: Program, src: Source, buffers: [Buffer], id: u3
             if (if a.enabled { a.integer } else { src.whole[loc] }) != int { return false }
             if a.enabled {
                 if a.buffer == 0 { return false }
-                let packs = a.kind == 36255 || a.kind == 33640
+                let packs = is_packed(a.kind)
                 let stride = component_size(a.kind)
-                let bytes = if packs { 4 } else { stride*a.size }
-                let pitch = if a.stride == 0 { bytes } else { a.stride }
+                let (bytes,pitch) = spacing(a)
                 let j = if a.divisor == 0 { id } else { instance/a.divisor }
                 let off = a.offset.to_u64()+j.to_u64()*pitch.to_u64()
                 let data: [u8] = buffers[a.buffer].data
@@ -319,7 +325,8 @@ priv fn clipped(mut t: Target, s: State, p: Program, mut m: Machine, a: Vertex, 
     }
     .Done
 }
-priv fn draw(mut t: Target, s: State, p: Program, src: Source, buffers: [Buffer], tex: Textures, mut output: Stream, mut fuel: i64) -> u32 {
+/// What is wrong with a draw before it begins, or zero.
+priv fn refused(t: Target, s: State, p: Program, src: Source, buffers: [Buffer]) -> u32 {
     if !p.linked || p.vertex.seed.len() < 21 || p.fragment.seed.len() < 21 { return 1282 }
     if !t.color.is_empty() || !t.fp.is_empty() {
         // Integers for an integer target, floats for others.
@@ -329,6 +336,11 @@ priv fn draw(mut t: Target, s: State, p: Program, src: Source, buffers: [Buffer]
     if src.count == 0 || src.instances == 0 { return 0 }
     if src.count.to_u64()*src.instances.to_u64() > 4000000 { return 1285 }
     if src.index != 0 && (src.vao.index == 0 || src.first.to_u64()+src.count.to_u64()*src.index.to_u64() > buffers[src.vao.index].data.len()) { return 1282 }
+    0
+}
+priv fn draw(mut t: Target, s: State, p: Program, src: Source, buffers: [Buffer], tex: Textures, mut output: Stream, mut fuel: i64) -> u32 {
+    let err = refused(t,s,p,src,buffers)
+    if err != 0 || src.count == 0 || src.instances == 0 { return err }
     let vm = machine(p.vertex)
     let fm = machine(p.fragment)
     vm.r[18] = splat(s.near)

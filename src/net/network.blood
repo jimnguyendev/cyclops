@@ -135,6 +135,8 @@ priv struct Conn {
     keep: Option<Vec<(str, str)>> = .None
     /// The server is asked for TLS 1.2 because it did not understand the first greeting.
     is_older: bool = false
+    /// How often the handshake was cut off.
+    resets: u64 = 0
     /// The other side has said that this was all, in a way that nobody else can say it.
     ended_well: bool = false
     /// Redirects followed so far.
@@ -397,6 +399,9 @@ fn Network.free_place(mut n: Network) -> u64 {
     n.conns.push(Conn {})
     n.conns.len() - 1
 }
+
+/// How many handshakes of one connection may be cut off before we believe that it is meant so.
+priv const MOST_RESETS: u64 = 2
 
 /// Tries the next address of the host.
 priv fn Network.connect_next(mut n: Network, i: u64)
@@ -782,6 +787,14 @@ fn Network.move_bytes(mut n: Network, i: u64) -> Moved
                         let addresses: Vec<std.sys.SocketAddr> = [address]
                         for a in n.conns[i].addresses { addresses.push(a) }
                         n.conns[i].addresses = addresses
+                        n.connect_next(i)
+                        return .Blocked
+                    }
+                    // Nothing was asked yet, so asking again can do no harm. Lines that lose
+                    // connections are often fine the next time.
+                    if error is .Io { .. } && n.conns[i].resets < MOST_RESETS && n.conns[i].address is .Some(address) {
+                        n.conns[i].resets += 1
+                        n.conns[i].addresses.push(address)
                         n.connect_next(i)
                         return .Blocked
                     }

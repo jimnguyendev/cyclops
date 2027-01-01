@@ -32,6 +32,8 @@ test "clip, interpolate, shade four at once, scissor, read back bottom up" {
     let _ = call(mut g,"enable",[3089])
     let _ = call(mut g,"scissor",[1,0,7,8])
     let _ = call(mut g,"drawArrays",[4,0,3])
+    assert g.error == 0 && g.waits()
+    g.finish()
     assert g.error == 0
     assert g.target.color[3] == 0
     assert g.target.color[4] == 48
@@ -81,11 +83,13 @@ test "point coordinates and line rasterization do not cull" {
     g.state.cull = true
     g.state.face = 1032
     let _ = call(mut g,"drawArrays",[0,0,1])
+    g.finish()
     assert g.error == 0
     assert g.target.color[72] == 32
     assert g.target.color[73] == 223
     assert g.target.color[79] == 255
     let _ = call(mut g,"drawArrays",[1,0,2])
+    g.finish()
     assert g.target.color[(3*8+7)*4+3] != 0 || g.target.color[(4*8+7)*4+3] != 0
 }
 
@@ -104,12 +108,14 @@ test "stencil planes and deadline" {
     g.programs[0].fragment = compile("void main(){}",false)?
     g.deadline_ns = 1
     let _ = call(mut g,"drawArrays",[4,0,3])
+    g.finish()
     assert g.error == 1285
     assert !g.draw_cut_off
     // Fuel exhaustion remains OUT_OF_MEMORY but must not be attributed to time.
     g.deadline_ns = 0
     g.fuel = 0
     let _ = call(mut g,"drawArrays",[4,0,3])
+    g.finish()
     assert g.error == 1285 && !g.draw_cut_off
 }
 
@@ -190,9 +196,11 @@ test "a canvas has an allowance for long draws, and after it a short limit" {
     g.program = 1
     let before = std.perf.now_ns()
     let _ = call(mut g,"drawArrays",[4,0,3])
+    g.finish()
     assert g.error == 0 && g.state.until >= before+1200000000 && g.spent > 0
     g.spent = DRAW_ALLOWANCE
     let _ = call(mut g,"drawArrays",[4,0,3])
+    g.finish()
     assert g.state.until < std.perf.now_ns()+400000000
     // Nothing gives the allowance back: not a cheap draw, a clear or the time between draws.
     for _ in 0..4 {
@@ -201,6 +209,7 @@ test "a canvas has an allowance for long draws, and after it a short limit" {
         let _ = call(mut g,"clear",[16640])
         assert g.spent == spent
         let _ = call(mut g,"drawArrays",[4,0,3])
+        g.finish()
         assert g.error == 0 && g.spent >= spent && g.spent >= DRAW_ALLOWANCE
         assert !g.generous_draw_limit && g.fuel <= 150000000
     }
@@ -271,4 +280,84 @@ test "layers behind a finished one fit the instruction budget of a late draw" {
     assert layers*quad*128*128 > budget
     assert t.samples == 256*256
     assert budget-fuel == quad*128*128+(layers-1)*4*128*128
+}
+
+priv fn paint(mut g: Context, red: f64, x: u32) {
+    let _ = call(mut g,"scissor",[x,0,1,4])
+    let _ = execute(mut g,"uniform4fv",Args { id:[1,0,0],parent:1,values:[red,0.0,0.0,1.0] })
+    let _ = call(mut g,"drawArrays",[4,0,3])
+}
+
+test "what nobody has looked at is drawn late or never, with the state it was drawn with" {
+    let v = Shader { vertex:true,source:"#version 300 es\nvoid main(){gl_Position=vec4(float(gl_VertexID==1)*4.-1.,float(gl_VertexID==2)*4.-1.,0.,1.);}" }
+    let f = Shader { source:"precision highp float;uniform vec4 c;void main(){gl_FragColor=c;}" }
+    compile_shader(mut v)
+    compile_shader(mut f)
+    let g = Context.new(Attributes { two:true },4,4)
+    g.shaders.push(move v)
+    g.shaders.push(move f)
+    g.programs.push(Program { vs:1,fs:2 })
+    link(mut g.programs[1],g.shaders)
+    g.program = 1
+    g.at(1,0.0)
+    let _ = call(mut g,"enable",[3089])
+    paint(mut g,1.0,0)
+    paint(mut g,0.2,1)
+    assert g.later.len() == 2 && g.target.color[3] == 0
+    // Each has its own colour and place, and the state of now is as it was.
+    let _ = call(mut g,"scissor",[3,0,1,4])
+    g.finish()
+    assert g.target.color[0] == 255 && g.target.color[4] == 51 && g.target.color[11] == 0
+    assert g.state.scissor[0] == 3 && !g.waits() && g.error == 0
+    // The next picture begins empty, and the one before it is not drawn at all.
+    g.at(2,20.0)
+    paint(mut g,1.0,1)
+    g.at(3,40.0)
+    paint(mut g,1.0,2)
+    assert g.later.len() == 2
+    g.finish()
+    assert g.target.color[3] == 0 && g.target.color[7] == 0 && g.target.color[8] == 255
+    // Drawing somewhere else begins no new picture, and nobody has seen one of a canvas that is not on the page.
+    let _ = call(mut g,"createFramebuffer",[])
+    assert g.error == 0 && g.frames.fb.len() > 1
+    let _ = execute(mut g,"bindFramebuffer",Args { id:[0,1,0],u:[36160,0,0,0,0,0,0,0,0,0,0,0] })
+    assert g.frames.draw == 1
+    g.at(31,50.0)
+    paint(mut g,1.0,0)
+    let _ = call(mut g,"bindFramebuffer",[36160,0])
+    assert g.frames.draw == 0 && g.target.color[8] == 255 && g.later.is_empty()
+    g.seen(false)
+    g.at(32,58.0)
+    paint(mut g,1.0,1)
+    g.finish()
+    assert g.target.color[4] == 255 && g.target.color[8] == 255
+    g.seen(true)
+    // All of one turn belongs together, however long it takes.
+    g.at(4,60.0)
+    paint(mut g,1.0,0)
+    g.at(4,90.0)
+    paint(mut g,1.0,1)
+    let _ = call(mut g,"readPixels",[0,0,1,1,6408,5121])
+    assert g.target.color[0] == 255 && g.target.color[4] == 255 && g.target.color[8] == 0
+    // Clearing everything makes what came before needless, clearing a part does not.
+    paint(mut g,1.0,0)
+    let _ = call(mut g,"clear",[16384])
+    assert g.later.len() == 2
+    let _ = call(mut g,"disable",[3089])
+    let _ = call(mut g,"clear",[16384])
+    assert g.later.len() == 1
+}
+
+test "a canvas that keeps its picture is painted over" {
+    let g = Context.new(Attributes { preserve:true },2,1)
+    g.at(1,0.0)
+    let _ = execute(mut g,"clearColor",Args { f:[1.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0] })
+    let _ = call(mut g,"clear",[16384])
+    g.at(2,100.0)
+    let _ = call(mut g,"enable",[3089])
+    let _ = call(mut g,"scissor",[1,0,1,1])
+    let _ = execute(mut g,"clearColor",Args {})
+    let _ = call(mut g,"clear",[16384])
+    g.finish()
+    assert g.target.color[0] == 255 && g.target.color[4] == 0
 }

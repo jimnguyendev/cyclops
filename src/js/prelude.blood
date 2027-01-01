@@ -1623,7 +1623,7 @@ const putBeside = function (where, make) {
 const upper = (n) => n.replace(/[a-z]+/g, (m) => m.toUpperCase()), lower = (n) => n.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 const PREFIXED = host.PREFIXED = field(); // elements whose name has a prefix that means something
 class Element extends Node {
-  get tagName() { const n = host.name(this); return host.space(this) === 0 && !(host.foreign && NAMESPACE.has(this)) && host.isHtmlDocument(ownerOf(this)) ? upper(n) : n; }
+  get tagName() { const n = host.name(this); return host.space(this) === 0 && !(host.hasOtherSpaces && NAMESPACE.has(this)) && host.isHtmlDocument(ownerOf(this)) ? upper(n) : n; }
   get localName() { const n = host.name(this); return host.prefixes && PREFIXED.has(this) ? n.slice(n.indexOf(":") + 1) : n; } get prefix() { const n = host.name(this); return host.prefixes && PREFIXED.has(this) ? n.slice(0, n.indexOf(":")) : null; }
   get namespaceURI() { return NAMESPACE.has(this) ? NAMESPACE.get(this) : [HTML, SVG, MATH][host.space(this)]; }
   get id() { return host.attr(this, "id") ?? ""; } set id(v) { setAttr(this, "id", String(v)); }
@@ -1831,9 +1831,9 @@ class Document extends Node {
   set title(v) { let t = host.query(this, "title", false); if (t === null) { if (!this.head) return; t = this.createElement("title"); this.head.appendChild(t); } t.textContent = v; }
   createElement(name, options = undefined) {
     if (this === document && options === undefined && TAGS.has(name)) return host.createNode(ELEMENT, TAGS.get(name), 0);
-    enough(arguments, 1, "createElement' on 'Document'"); name = String(name); if (!isTagName(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); const { isHtml, type } = infoOf(this), e = make(this, isHtml ? lower(name) : name, 0, options); if (!isHtml && type !== "application/xhtml+xml") { host.foreign = true; NAMESPACE.set(e, null); setPrototypeOf(e, Element.prototype); } else if (isHtml && this === document && !name.includes("-") && TAGS.size < 300) TAGS.set(name, lower(name)); return e;
+    enough(arguments, 1, "createElement' on 'Document'"); name = String(name); if (!isTagName(name)) throw fault("InvalidCharacterError", `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`); const { isHtml, type } = infoOf(this), e = make(this, isHtml ? lower(name) : name, 0, options); if (!isHtml && type !== "application/xhtml+xml") { host.hasOtherSpaces = true; NAMESPACE.set(e, null); setPrototypeOf(e, Element.prototype); } else if (isHtml && this === document && !name.includes("-") && TAGS.size < 300) TAGS.set(name, lower(name)); return e;
   }
-  createElementNS(ns, name, options = undefined) { enough(arguments, 2, "createElementNS' on 'Document'"); name = String(name); const [space, prefix] = extract(ns, name, isTagName), e = make(this, name, space === SVG ? 1 : space === MATH ? 2 : 0, options); if (prefix !== null) { host.prefixes = true; PREFIXED.set(e, true); } if (space !== HTML && space !== SVG && space !== MATH) { host.foreign = true; NAMESPACE.set(e, space); setPrototypeOf(e, Element.prototype); } return e; }
+  createElementNS(ns, name, options = undefined) { enough(arguments, 2, "createElementNS' on 'Document'"); name = String(name); const [space, prefix] = extract(ns, name, isTagName), e = make(this, name, space === SVG ? 1 : space === MATH ? 2 : 0, options); if (prefix !== null) { host.prefixes = true; PREFIXED.set(e, true); } if (space !== HTML && space !== SVG && space !== MATH) { host.hasOtherSpaces = true; NAMESPACE.set(e, space); setPrototypeOf(e, Element.prototype); } return e; }
   createTextNode(data) { const n = host.createNode(TEXT, String(data)); if (this !== document) disown(n, this); return n; }
   createComment(data) { const n = host.createNode(COMMENT, String(data)); if (this !== document) disown(n, this); return n; }
   createCDATASection(data) { enough(arguments, 1, "createCDATASection' on 'Document'"); data = String(data); if (infoOf(this).isHtml) throw fault("NotSupportedError", "This operation is not supported for HTML documents."); if (data.includes("]]>")) throw fault("InvalidCharacterError", "String cannot contain ']]>' since that is the end delimiter of a CData section."); return cdata(this, data); }
@@ -2424,7 +2424,7 @@ host.setHook("adopt", (node) => {
   else setPrototypeOf(node, space === 1 ? SVG_PROTOS[name] ?? SVGElement.prototype : MathMLElement.prototype);
 });
 // The state of controls goes along with a copy.
-host.onClone = host.onCloneDocument = (from, to) => { if (host.foreign || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, roots: i.roots, ready: "complete" }); host.setQuirky(to, host.isQuirky(from)); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea, script", true)], b = [to, ...host.query(to, "input, textarea, script", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED, host.started]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
+host.onClone = host.onCloneDocument = (from, to) => { if (host.hasOtherSpaces || host.prefixes) { const a = host.query(from, "*", true), b = host.query(to, "*", true); if (host.kind(from) === 1) { a.push(from); b.push(to); } for (let i = 0; i < b.length; i++) { const known = host.NS.get(a[i]); if (known !== undefined) host.NS.set(b[i], new Map(known)); if (host.PREFIXED.has(a[i])) { host.PREFIXED.set(b[i], true); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } if (host.NAMESPACE.has(a[i])) { host.NAMESPACE.set(b[i], host.NAMESPACE.get(a[i])); setPrototypeOf(b[i], Object.getPrototypeOf(a[i])); } } } if (host.kind(from) === 9) { const i = host.infoOf(from); host.docInfo.set(to, { url: i.url, type: i.type, isHtml: i.isHtml, mode: from.compatMode, roots: i.roots, ready: "complete" }); host.setQuirky(to, host.isQuirky(from)); setPrototypeOf(to, Object.getPrototypeOf(from)); for (const n of [to, ...host.query(to, "*", true)]) host.own(n, to); for (const s of host.byTag(to, "script")) host.started.set(s, true); } const a = [from, ...host.query(from, "input, textarea, script", true)], b = [to, ...host.query(to, "input, textarea, script", true)]; for (let i = 0; i < b.length; i++) for (const f of [VALUE, CHECKED, MIXED, host.started]) if (f.has(a[i])) f.set(b[i], f.get(a[i])); };
 Object.assign(host, { isHtml, above, parentElement, VALUE, CHECKED, FILES, optionsOf, focusOn, HTMLElement });
 })
 "##
@@ -2684,7 +2684,15 @@ platform(CSSRule, { STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 
 const mapOf = (r) => { const a = RULE.get(r); return a.map ??= loosely(SHEET.get(a.sheet)?.owner ?? document, () => readBlock(a.body)); };
 const styled = (r) => { const a = RULE.get(r); return a.style ??= declaration({ read: () => mapOf(r), write: (m) => { a.map = m; a.number = undefined; sheetChanges++; }, rule: r }); };
 class CSSStyleRule extends CSSRule { get type() { return 1; } get selectorText() { return RULE.get(this).selector; } set selectorText(v) { const s = host.selectorText(String(v)); if (s === null) return; RULE.get(this).selector = s; sheetChanges++; } get style() { return styled(this); } set style(v) { styled(this).cssText = v; } get cssText() { const b = writeBlock(mapOf(this)); return `${this.selectorText} { ${b}${b && " "}}`; } get cssRules() { return ruleList(RULE.get(this).rules ?? []); } } platform(CSSStyleRule);
-class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return /(?:url\()?["']?([^"')]+)/.exec(RULE.get(this).head.slice(7).trim())?.[1] ?? ""; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return null; } } platform(CSSImportRule);
+class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return importOf(this).address; } get media() { const t = importOf(this).media; return { mediaText: t, length: t ? 1 : 0, item: () => t || null, toString: () => t }; } get layerName() { return importOf(this).layer ?? null; } get supportsText() { return importOf(this).supports ?? null; } get cssText() { return RULE.get(this).head + ";"; } get styleSheet() { return RULE.get(this).child ?? null; } } platform(CSSImportRule);
+/** `@import url(a.css) layer(x) supports(...) screen`, in its parts. An empty `layer` is one without a name. */
+const importOf = (r) => {
+  const a = RULE.get(r); if (a.parts !== undefined) return a.parts;
+  const p = split(a.head.slice(7).trim()), address = unquoted((p.shift() ?? "").replace(/^url\(\s*([^]*?)\s*\)$/i, "$1")), parts = { address, layer: undefined, supports: undefined };
+  const layer = /^layer(?:\(\s*([^]*?)\s*\))?$/i.exec(p[0] ?? ""); if (layer !== null) { parts.layer = layer[1] ?? ""; p.shift(); }
+  const needs = /^supports\(([^]*)\)$/i.exec(p[0] ?? ""); if (needs !== null) { parts.supports = needs[1]; p.shift(); }
+  parts.media = p.join(" "); return a.parts = parts;
+};
 class CSSLayerStatementRule extends CSSRule { get nameList() { return split(RULE.get(this).head.slice(6), ","); } get cssText() { return RULE.get(this).head + ";"; } } platform(CSSLayerStatementRule);
 class CSSGroupingRule extends CSSRule { get cssRules() { return ruleList(cleaned(rulesOf(this))); } insertRule(t, i = 0) { return addRule(rulesOf(this), t, i, RULE.get(this).sheet, this); } deleteRule(i) { rulesOf(this).splice(i, 1); sheetChanges++; } get cssText() { return `@${this.word} ${RULE.get(this).condition} {\n${rulesOf(this).map((r) => "  " + r.cssText).join("\n")}\n}`; } } platform(CSSGroupingRule);
 const rulesOf = (r) => { const a = RULE.get(r); return a.rules ??= readRules(a.body, a.sheet, r); };
@@ -2733,11 +2741,36 @@ class CSSStyleSheet {
 }
 Object.setPrototypeOf(CSSStyleSheet.prototype, StyleSheet.prototype); platform(CSSStyleSheet);
 const sheetRules = (sheet) => { const s = SHEET.get(sheet); return s.rules ??= readRules(s.text, sheet); };
-const newSheet = (text, owner, href) => { const s = new CSSStyleSheet(); Object.assign(SHEET.get(s), { text, owner, href, media: attr(owner, "media") ?? "" }); sheetChanges++; return s; };
+const newSheet = (text, owner, href) => { const s = new CSSStyleSheet(); Object.assign(SHEET.get(s), { text, owner, href, media: owner === null ? "" : attr(owner, "media") ?? "" }); sheetChanges++; return s; };
+/** The `@import` rules of a sheet. They count only before all others. */
+const importsIn = (sheet) => {
+  const out = []; if (!/^(?:\s|\/\*[^]*?\*\/|@charset[^;]*;|@layer[^;{]*;)*@import\b/i.test(SHEET.get(sheet).text)) return out;
+  for (const r of sheetRules(sheet)) { if (r instanceof CSSImportRule) out.push(r); else if (!(r instanceof CSSLayerStatementRule)) break; }
+  return out;
+};
+const addressOf = (r) => { const { address } = importOf(r); try { return new window.URL(address, SHEET.get(r.parentStyleSheet)?.href ?? document.baseURI).href; } catch { return ""; } };
+/** A sheet that the page may not read is read in another world, see `src/js/foreign.blood`. Here it is a number. */
+const readElsewhere = (sheet, text, href) => { const a = SHEET.get(sheet), said = host.foreign("read", text, href ?? "", host.isQuirky(a.owner ?? document)); Object.assign(a, { isClosed: true, text: "", key: undefined, imports: [] }, said === undefined ? {} : JSON.parse(said)); };
+/** Fetches what a sheet imports, and what that imports, then goes on. */
+host.loadImports = (sheet, then, above = []) => {
+  const a = SHEET.get(sheet), rules = a.isClosed ? [] : importsIn(sheet), wanted = a.isClosed ? a.imports : rules.map(addressOf);
+  let left = wanted.length + 1; const one = () => { if (--left === 0) then(); };
+  if (above.length < 8) wanted.forEach((url, i) => {
+    if (url === "" || above.includes(url)) return one();
+    host.fetchSheet(url, {}, (text, isClosed) => {
+      if (text === null) return one();
+      const child = newSheet(a.isClosed || isClosed ? "" : text, null, url);
+      if (a.isClosed || isClosed) readElsewhere(child, text, url);
+      if (!a.isClosed) RULE.get(rules[i]).child = child; else if (SHEET.get(child).key !== undefined) host.foreign("import", a.key, i, SHEET.get(child).key);
+      sheetChanges++; host.loadImports(child, one, [...above, url]);
+    });
+  }); else left = 1;
+  one();
+};
 const OWN_SHEET = field();
 /** What a loaded `<link rel=stylesheet>` holds; called when the file has come. */
 /** `isClosed`: it is from another site, so the page may use it but not read it. */
-host.setSheet = (link, text, href, isClosed = false) => { const sheet = newSheet(text, link, href); SHEET.get(sheet).isClosed = isClosed; OWN_SHEET.set(link, { text: null, sheet }); };
+host.setSheet = (link, text, href, isClosed = false) => { const sheet = newSheet(isClosed ? "" : text, link, href); if (isClosed) readElsewhere(sheet, text, href); OWN_SHEET.set(link, { text: null, sheet }); return sheet; };
 host.sheetOf = (e) => { const known = OWN_SHEET.get(e); if (host.isHtml(e, "style")) { if (!host.isConnected(e)) return null; const text = host.text(e); if (known === undefined || known.text !== text) return OWN_SHEET.set(e, { text, sheet: newSheet(text, e, null) }).sheet; } return known?.sheet ?? null; };
 host.styleSheets = (doc) => { const found = host.query(doc, "style, link", true).map(host.sheetOf).filter((s) => s !== null); const l = host.create(StyleSheetList.prototype); found.forEach((s, i) => { l[i] = s; }); defineProperty(l, "length", { value: found.length }); return l; };
 class StyleSheetList { constructor() { throw new TypeError("Illegal constructor"); } item(i) { return this[i] ?? null; } } platform(StyleSheetList);
@@ -2867,12 +2900,25 @@ const measured = new Set(), ruleIndex = (root) => {
   if (index !== undefined && index.key === key && index.at === now) return;
   const sheets = [...host.styleSheets(root), ...root.adoptedStyleSheets];
   if (index !== undefined && index.key === key && index.sheets.length === sheets.length && index.sheets.every((s, i) => s === sheets[i])) { index.at = now; return; }
-  const id = host.startIndex(root); let order = 0;
-  const generated = {selectors:[], names:new Set()};
-  generatedRules.set(root,generated);
-  const faces = [], papers = []; let base;
-  const layers = [], rank = (name) => { let i = layers.indexOf(name); if (i < 0) i = layers.push(name) - 1; return i; };
-  const walk = (rules, layer = "", outer = null, when = undefined) => { for (const r of rules) {
+  const about = { id: host.startIndex(root), size, mark: "", order: 0, faces: [], papers: [], generated: { selectors: [], names: new Set() } };
+  generatedRules.set(root, about.generated);
+  for (const r of ownRules()) { const a = RULE.get(r); a.number ??= numberOf(r); host.addRule(about.id, a.number, 0, a.selector); }
+  for (const s of sheets) { const a = SHEET.get(s); if (!a.disabled && mediaMatches(a.media, size)) handOver(about, s); }
+  if (root === document) { host.setFontRules?.(about.faces); host.paperRules = about.papers; }
+  INDEX.set(root, { key, at: host.changes(), sheets });
+};
+/** Hands the rules of a sheet over to the layout. `about` is the index that they belong to, `layer` and `when` are around them. */
+const handOver = (about, sheet, layer = "", when = undefined) => {
+  const a = SHEET.get(sheet), { id, size, generated, faces, papers } = about;
+  if (a.isClosed) {
+    const said = a.key === undefined ? undefined : host.foreign("index", a.key, id, JSON.stringify({ ...view, ...size }), layer, when); if (said === undefined) return;
+    const all = JSON.parse(said); if (all.containers) host.asksContainers = true;
+    for (const n of all.names) generated.names.add(n);
+    papers.push(...all.papers); a.faces ??= new Map();
+    for (const [body, base] of all.faces) { let r = a.faces.get(body); if (r === undefined) a.faces.set(body, r = makeRule(CSSFontFaceRule, { condition: "", body, sheet, parent: null })); faces.push([r, base]); }
+    return;
+  }
+  const rank = (name) => host.layerAt(name), walk = (rules, layer, outer, when) => { for (const r of rules) {
     if (r instanceof CSSStyleRule) {
       const a = RULE.get(r), all = outer === null ? a.selector : split(a.selector, ",").map((s) => /&/.test(s) ? s.replace(/&/g, `:is(${outer.selector})`) : `:is(${outer.selector}) ${s}`).join(", ");
       if (/:before|:after/i.test(all) && (a.map !== undefined ? a.map.has("animation-name") : /animation(-name)?\s*:/i.test(a.body))) {
@@ -2881,45 +2927,37 @@ const measured = new Set(), ruleIndex = (root) => {
           if (m) generated.selectors.push([m[1].trim() || "*","::"+m[3].toLowerCase()]);
         }
       }
-      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { if (a.number === undefined) a.number = NUMBERED.push(r) - 1; host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
+      if ((a.map !== undefined ? a.map.size : a.body.trim() !== "")) { a.number ??= numberOf(r); host.addRule(id, a.number, layer === "" ? 1e6 : rank(layer) + 1, all, when); }
       if (a.rules) walk(a.rules, layer, { selector: all }, when);
     }
-    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [NUMBERED.push([r, /^(from|0%)$/i]) - 1, NUMBERED.push([r, /^(to|100%)$/i]) - 1]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
-    else if (r instanceof CSSFontFaceRule) faces.push([r, base]);
+    else if (r instanceof CSSKeyframesRule) { const a = RULE.get(r); generated.names.add(a.condition); a.ends ??= [numberOf([r, /^(from|0%)$/i]), numberOf([r, /^(to|100%)$/i])]; host.addFrames(a.condition.replace(/^(["'])(.*)\1$/, "$2"), ...a.ends); }
+    else if (r instanceof CSSFontFaceRule) faces.push([r, a.href]);
     else if (r instanceof CSSPageRule) papers.push({ of: RULE.get(r).condition, body: RULE.get(r).body });
     else if (r instanceof CSSPropertyRule) registered(r);
+    else if (r instanceof CSSImportRule) {
+      const { child } = RULE.get(r), { layer: own, supports, media } = importOf(r);
+      if (supports !== undefined && !((/^[\w-]+\s*:/.test(supports) ? null : holds(supports, inSupports)) ?? holds(`(${supports})`, inSupports)) || !mediaMatches(media, size)) continue;
+      const name = own === undefined ? layer : `${layer === "" ? "" : layer + "."}${own || `anonymous ${about.mark}${about.order++}`}`; if (own !== undefined) rank(name);
+      if (child !== undefined) handOver(about, child, name, when);
+    }
     else if (r instanceof CSSLayerStatementRule) for (const n of r.nameList) rank(layer === "" ? n : `${layer}.${n}`);
     else if (r instanceof CSSMediaRule) { if (mediaMatches(RULE.get(r).condition, size)) walk(inside(r, outer), layer, outer, when); }
     else if (r instanceof CSSSupportsRule) { if (holds(RULE.get(r).condition, inSupports)) walk(inside(r, outer), layer, outer, when); }
     else if (r instanceof CSSContainerRule) { host.asksContainers = true; walk(inside(r, outer), layer, outer, host.addCondition(id, when, RULE.get(r).condition)); }
-    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer, when); }
+    else if (r instanceof CSSLayerBlockRule) { const n = RULE.get(r).condition || `anonymous ${about.mark}${about.order++}`, full = layer === "" ? n : `${layer}.${n}`; rank(full); walk(inside(r, outer), full, outer, when); }
   } };
   // The initial value of a registered property is a rule below all others: on every element, or on the root if it is inherited.
   const registered = (r) => {
     const a = RULE.get(r), value = r.initialValue; if (!a.condition.startsWith("--") || value === null) return;
     const made = a.made ??= makeRule(CSSStyleRule, { selector: r.inherits ? ":root" : "*", body: `${a.condition}: ${value}`, sheet: a.sheet, parent: null }), m = RULE.get(made);
-    m.number ??= NUMBERED.push(made) - 1; host.addRule(id, m.number, 0, m.selector);
+    m.number ??= numberOf(made); host.addRule(id, m.number, 0, m.selector);
   };
-  for (const r of ownRules()) { const a = RULE.get(r); a.number ??= NUMBERED.push(r) - 1; host.addRule(id, a.number, 0, a.selector); }
-  for (const s of sheets) {
-    const a = SHEET.get(s);
-    if (a.disabled || !mediaMatches(a.media, size)) continue;
-    base = s.href;
-    if (!a.isClosed) walk(sheetRules(s));
-    else if (a.text) {
-      // Keep the bytes and the parsed rules outside the page realm. Reserve
-      // stable slots even for media groups which do not currently match.
-      const first = a.first ??= NUMBERED.length;
-      const count = host.addRule(id, first, 1e6, a.text, view.print);
-      if (first + count > NUMBERED.length) NUMBERED.length = first + count;
-    }
-  }
-  if (root === document) { host.setFontRules?.(faces); host.paperRules = papers; }
-  INDEX.set(root, { key, at: host.changes(), sheets });
+  walk(sheetRules(sheet), layer, null, when);
 };
 /** Rules by the number they have on the other side, in `src/layout`. A frame of an animation is there as its rule and which one it is. */
-const NUMBERED = [];
-const declaredBy = (n) => { const r = NUMBERED[n]; if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
+const NUMBERED = new Map();
+const numberOf = (r) => { const n = host.nextRule(); NUMBERED.set(n, r); return n; };
+const declaredBy = (n) => { const r = NUMBERED.get(n); if (!Array.isArray(r)) return placed(flat(mapOf(r)), SHEET.get(r.parentStyleSheet)?.href); const [frames, which] = r, found = framesOf(frames).findLast((f) => split(RULE.get(f).selector, ",").some((t) => which.test(t.trim()))); return found === undefined ? [] : placed(flat(mapOf(found)), SHEET.get(frames.parentStyleSheet)?.href); };
 const flat = (map) => { const out = []; for (const [n, d] of map) out.push(n, d.value, d.important); return out; };
 let indexedAt = -1, indexedKey = -1;
 /** Hands over the rules of every tree if a style sheet or the page changed. */
@@ -2927,7 +2965,7 @@ const index = (root) => { host.beforeStyles(); const now = host.changes(); if (i
 /** Asks the layout something. It answers with a list if it needs declarations first. */
 /** Addresses count from the style sheet they stand in. */
 const placed = (list, base) => { for (let i = 1; i < list.length; i += 3) if (list[i].includes("url(")) list[i] = list[i].replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)/gi, (all, a, b, c) => { const u = a ?? b ?? c; if (u === "" || u.startsWith("#") || u.startsWith("data:")) return all; try { return `url("${new window.URL(u, base ?? document.baseURI).href}")`; } catch { return all; } }); return list; };
-const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
+const ask = host.askStyle = (f, ...args) => { for (;;) { const r = f(...args); if (!Array.isArray(r) || typeof r[0] === "object") return r; for (const n of r) if (typeof n === "number" && !NUMBERED.has(n)) { if (host.foreign("block", n) !== true) host.setBlock(n, []); } else host.setBlock(n, typeof n === "number" ? declaredBy(n) : placed(flat(loosely(host.isNode(args[0]) ? args[0] : document, () => readBlock(n))))); } };
 /** The value that applies, before lengths are worked out. */
 const specified = host.specified = (e, name) => { index(host.rootOf(e)); return settled(host.styleValue, e, name); };
 const fontSize = host.fontSize = (e) => { index(host.rootOf(e)); return settled(host.fontSizeAt, e); };
@@ -3014,6 +3052,7 @@ host.indexStyles = index;
 /** Another number whenever a style may be another one. */
 host.stylesAt = () => host.changes() + sheetChanges * 2 ** 32;
 Object.assign(host, { split });
+host.sheets = { ruleOf: (n) => [NUMBERED.get(n)].flat()[0], make: newSheet, RULE, handOver, importsIn, addressOf, declaredBy };
 })
 "##
 
@@ -5729,7 +5768,9 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         n[i]=Number.isFinite(+v)?+v:0;
       }
     }
-    const r=host.glCall(c.hold.surface,name,n,text,values,bytes);
+    // Only what draws may begin a new picture, and only on a canvas that somebody could see.
+    const isSeen=(name[0]==="d" || name[0]==="c") && host.isNode(c.canvas) && host.isConnected(c.canvas);
+    const r=host.glCall(c.hold.surface,name,n,text,values,bytes,isSeen);
     if (target) { if (r) target.set(new Uint8Array(r)); return; }
     if (!Array.isArray(r)) return r;
     const [tag,k,id,size]=r;
@@ -6414,11 +6455,11 @@ const BAR = "\u0001", END = "\u0002";
 
 const VALUES = field(); // an element -> what its properties were at the last look
 const running = new Set(); // { e, isAnimation, name, to, last, wait, rounds, begun, timers, shown }, times in milliseconds
-let isLooking = false, lookedAt = -1, soon = false, cost = 0;
+let isLooking = false, lookedAt = -1, soon = false;
 host.wantsLook = false;
 host.onMotionHeard = () => { if (host.wantsLook) return; host.wantsLook = true; look(null); };
 /** After a change, like the next picture in a browser. A page that takes long to look at is looked at less often. */
-host.lookSoon = () => { if (soon) return; soon = true; host.setTimer(() => { soon = false; look(null); }, Math.max(16, Math.min(cost * 10, 500)), false); };
+host.lookSoon = () => { if (soon) return; soon = true; host.setTimer(() => { soon = false; look(null); }, Math.max(16, host.lookBreak()), false); };
 /** Before a script gets to know a style of `e`, or a place if there is no `e`. */
 host.motionsAt = (e) => { if (!host.wantsLook) { host.wantsLook = true; look(null); } look(e); };
 
@@ -6428,10 +6469,10 @@ const look = (e) => {
   try {
     host.indexStyles(e === null ? undefined : host.rootOf(e));
     const now = host.stylesAt(); if (now === lookedAt) return;
-    const start = host.now(), found = ask(host.movingAt, e === null ? undefined : e);
+    const found = ask(host.movingAt, e === null ? undefined : e);
     if (e === null) lookedAt = now;
     if (found !== undefined) for (let i = 0; i < found.length; i += 4) compare(found[i], found[i + 1], found[i + 2], found[i + 3]);
-    if (e === null) { sampleGenerated(); for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); cost = host.now() - start; }
+    if (e === null) { sampleGenerated(); for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); }
   } finally { isLooking = false; }
 };
 
@@ -8632,7 +8673,12 @@ const isUnstyled = () => { for (const e of coming) if (host.isConnected(e)) retu
 const styled = (e) => { coming.delete(e); if (onStyled !== undefined && !isUnstyled()) { const f = onStyled; onStyled = undefined; later(f); } host.settleFonts(); };
 /** Whether the page is read to its end and no style sheet is on its way. */
 host.isStyled = () => isParsed && !isUnstyled();
-const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { host.setSheet(e, text ?? "", url, isClosed); host.fire(e, text === null ? "error" : "load", {}); styled(e); pendingLoad(-1); }; pendingLoad(1); if (!has(e, "disabled") && !/(^|\s)alternate(\s|$)/i.test(attr(e, "rel")) && host.mediaMatches(attr(e, "media") ?? "") && !isStarted) coming.add(e); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || !head.isGood ? null : head.opaque ? bytes : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", charset: host.encodingName(attr(e, "charset") ?? "") ?? info.charset }); };
+const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, cors = attr(e, "crossorigin"), done = (text, isClosed) => host.loadImports(host.setSheet(e, text ?? "", url, isClosed), () => { host.fire(e, text === null ? "error" : "load", {}); styled(e); pendingLoad(-1); }, [url]); pendingLoad(1); if (!has(e, "disabled") && !/(^|\s)alternate(\s|$)/i.test(attr(e, "rel")) && host.mediaMatches(attr(e, "media") ?? "") && !isStarted) coming.add(e); host.fetchSheet(url, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", charset: host.encodingName(attr(e, "charset") ?? "") ?? info.charset }, done); };
+/** Goes on with the text of a style sheet or `null`, and whether only the browser may read it. */
+host.fetchSheet = (url, { mode = "no-cors", credentials = "include", charset = info.charset }, then) => {
+  const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : host.decode(known.bytes), false)); return; }
+  host.loadFile(url, "Stylesheet", (error, head, bytes) => then(error !== null || !head.isGood ? null : head.opaque ? bytes : host.decode(bytes), !!head?.opaque), { mode, credentials, charset });
+};
 /**
  * A picture is only fetched if somebody would notice: who listens for `load` or `error`, asks for its
  * size, or paints with it. The others say they are there, and as wide as the page says they will be.
@@ -8712,7 +8758,14 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (host.name(e) === "meta") { refreshLate(e); return; } if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || attr(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+/** A `style` element is there at once, but what it imports has to come first. */
+const startStyle = (e) => {
+  if (!/@import\b/i.test(childText(e))) { later(() => host.fire(e, "load", {})); return; }
+  const sheet = host.sheetOf(e); if (sheet === null) return;
+  pendingLoad(1); if (!isStarted && host.mediaMatches(attr(e, "media") ?? "")) coming.add(e);
+  host.loadImports(sheet, () => { host.fire(e, "load", {}); styled(e); pendingLoad(-1); });
+};
+host.onInsert = (e) => { const d = host.ownerOf(e); if (host.name(e) === "meta") { refreshLate(e); return; } if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || attr(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": startStyle(e); break; } };
 host.write = (doc, text) => {
   if (closed === doc && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
   if (doc !== document) { writeFrame(doc, text); return; }
@@ -9640,6 +9693,9 @@ const sourceOf = (e) => {
   const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
+/** Whether a canvas may be in the picture. What waits to be drawn on it takes long, see `src/webgl/later.blood`. */
+const isNear = (e, area, d) => { const r = host.rectOf(e), { x, y } = host.scrollOf(d), edge = 200; return r.x + x < area.x + area.width + edge && r.x + r.width + x > area.x - edge && r.y + y < area.y + area.height + edge && r.y + r.height + y > area.y - edge; };
+
 /** Brings the fonts, every image of a document that is in or near `area` and what frames show, then goes on. */
 const gather = (area, scale, patience, then, d = document) => {
   for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
@@ -9650,7 +9706,7 @@ const gather = (area, scale, patience, then, d = document) => {
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(d, "canvas,video", true)) { const surface = host.surfaceOf(host.videoSource(e) ?? e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  for (const e of host.query(d, "canvas,video", true)) { const surface = host.surfaceOf(host.videoSource(e) ?? e); if (surface !== undefined && host.boxAt(e) !== undefined && isNear(e, area, d)) host.showSurface(e, surface); }
   const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
@@ -11054,4 +11110,57 @@ commands["Cyclops.end"] = (p) => {
 /// For a page that an agent reads and works with. Wants DEBUG_TOOLS first.
 pub const AGENT_TOOLS: [(str, str); 1] = [
     ("agent.js", JS_AGENT),
+]
+
+priv const JS_TOOLS_CLEAN: str = r#"// What `40_url.js` and `52_style.js` find around them in the world where style sheets of other sites are
+// read, see `src/js/foreign.blood`. There is no page here, only rules and what becomes of them.
+(function (host, window) {
+"use strict";
+const nothing = () => {}, { setHook } = host;
+const field = () => { const m = new WeakMap(); return { get: (o) => m.get(o), set: (o, v) => { m.set(o, v); return v; }, has: (o) => m.has(o), drop: (o) => { m.delete(o); } }; };
+Object.assign(host, {
+  field, platform: (C) => host.expose({ [C.name]: C }), handlers: nothing, changeAttr: nothing, setHook: nothing,
+  /** For `foreign.js`: the hooks that the page's own scripts have set stay as they are. */
+  answerAs: setHook,
+  fault: (name, text) => new Error(text), attr: () => null, isHtml: () => false, shadows: new Set(),
+  isQuirky: () => host.isLoose === true,
+  // `@supports selector(...)` asks this way whether a selector can be read.
+  matches: (e, text) => { if (host.selectorText(text) === null) throw new Error("not a selector"); return false; },
+});
+window.EventTarget = class {}; window.Event = class {};
+window.document = { documentElement: {}, baseURI: "about:blank" };
+})
+"#
+
+priv const JS_TOOLS_FOREIGN: str = r#"// Answers the page's `host.foreign(...)` about style sheets of other sites, see `src/js/foreign.blood`.
+// What is answered here the page can get to know, so it is no more than it could find out in Chrome.
+(function (host, window) {
+"use strict";
+const { JSON, view, sheets: { make, RULE, handOver, importsIn, addressOf, declaredBy, ruleOf } } = host, known = [], LOOSE = new WeakMap();
+/** From here on things are read as in the document that the sheet belongs to: old pages forgive more. */
+const readAs = (sheet) => { host.isLoose = LOOSE.get(sheet) === true; return sheet; };
+const DOES = {
+  /** A new sheet: its number, and the addresses of those that it imports. */
+  read(text, href, isLoose) { const s = make(text.replace(/^\ufeff/, ""), null, href); LOOSE.set(s, isLoose); readAs(s); return JSON.stringify({ key: known.push(s) - 1, imports: importsIn(s).map((r) => addressOf(r)) }); },
+  import(key, i, child) { RULE.get(importsIn(known[key])[i]).child = known[child]; },
+  /** Hands the rules over to the layout that is being given its index. */
+  index(key, id, seen, layer, when) {
+    Object.assign(view, JSON.parse(seen)); host.asksContainers = false;
+    const about = { id, size: undefined, mark: `of ${key}, `, order: 0, faces: [], papers: [], generated: { selectors: [], names: new Set() } };
+    handOver(about, readAs(known[key]), layer, when);
+    return JSON.stringify({ containers: host.asksContainers, names: [...about.generated.names], papers: about.papers, faces: about.faces.map(([r, base]) => [RULE.get(r).body, base]) });
+  },
+  block(n) { readAs(ruleOf(n)?.parentStyleSheet); host.setBlock(n, declaredBy(n)); return true; },
+};
+host.answerAs("foreign", (what, ...args) => DOES[what](...args));
+})
+"#
+
+/// For style sheets that the page may not read, see foreign.blood.
+const FOREIGN_TOOLS: [(str, str); 5] = [
+    ("00_core.js", JS_00_CORE),
+    ("tools/clean.js", JS_TOOLS_CLEAN),
+    ("40_url.js", JS_40_URL),
+    ("52_style.js", JS_52_STYLE),
+    ("tools/foreign.js", JS_TOOLS_FOREIGN),
 ]

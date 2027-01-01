@@ -39,6 +39,12 @@ pub struct Context {
     /// Extensions: floats can be drawn on.
     float_color: bool = false
     bytes: u64 = 0
+    /// See `finish`.
+    later: Vec<Later> = []
+    /// The turn and the clock of the page now, and when it began the picture at hand.
+    now: Moment = Moment {}
+    picture: Moment = Moment {}
+    is_seen: bool = true
     fuel: i64 = 150000000
     /// Time all draws took.
     spent: u64 = 0
@@ -150,6 +156,7 @@ pub fn Context.resize(mut g: Context, width: u32, height: u32) {
     let w = std.num.max(1u32,width)
     let h = std.num.max(1u32,height)
     let n = w.to_u64()*h.to_u64()
+    g.later = []
     if w > 16384 || h > 16384 || n > 16777216 {
         g.target = Target {}
         g.lost = true

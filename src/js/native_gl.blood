@@ -3,7 +3,7 @@
 namespace cyclops.js
 
 fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
-    let s = vm.surface(vm.arg(args, 0))?
+    let s = vm.surface_number(vm.arg(args, 0))?
     let name = vm.to_utf8(vm.arg(args, 1))?
     let nums = vm.numbers_of(vm.arg(args, 2))
     if name == "restore" {
@@ -18,7 +18,7 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
         // Changing the size discards only the default drawing buffer. The old
         // surface may outlive the canvas, so transfer the context and its charge.
         if name == "resize" {
-            let old = vm.surface(vm.arg(args, 3))?
+            let old = vm.surface_number(vm.arg(args, 3))?
             let prior = vm.surfaces[old].pixels.len()
             if w*h > prior { vm.make_room((w*h-prior)*9)? }
             let ctx = vm.gl.remove(old) ?? return .Bool(false)
@@ -59,17 +59,11 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
     a.bytes = vm.bytes_of(vm.arg(args, 5)) ?? []
     let ctx = vm.gl.remove(s) ?? return .Undefined
     let before = ctx.memory()
+    ctx.at(vm.turns_run, vm.clock())
+    ctx.seen(vm.truthy(vm.arg(args, 6)))
     let result = cyclops.webgl.execute(mut ctx, name, a)
     let after = ctx.memory()
-    if ctx.dirty() {
-        let bytes = std.Vec.filled(vm.surfaces[s].pixels.len() * 4, 0u8)
-        ctx.present(mut bytes[..])
-        for i in 0..bytes.len()/4 {
-            let k = i*4
-            vm.surfaces[s].pixels[i] = (bytes[k+3].to_u32()<<24) | (bytes[k].to_u32()<<16) | (bytes[k+1].to_u32()<<8) | bytes[k+2].to_u32()
-        }
-        ctx.presented()
-    }
+    vm.gl_present(mut ctx, s)
     vm.gl.insert(s, move ctx)
     if before != after {
         vm.pixel_bytes = vm.pixel_bytes - before + after
@@ -97,6 +91,29 @@ fn Vm.gl_call(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } 
         .List(list, flags) => vm.gl_list(8.0,[if flags { Value.Bool(v != 0) } else { Value.Number(v.to_f64()) } for v in list]),
         .Copy(data, _) => .Object(vm.new_buffer(data)),
     }
+}
+
+/// Puts the picture of a context on its surface.
+fn Vm.gl_present(mut vm: Vm, mut ctx: cyclops.webgl.Context, s: u64) {
+    if ctx.dirty() {
+        let bytes = std.Vec.filled(vm.surfaces[s].pixels.len() * 4, 0u8)
+        ctx.present(mut bytes[..])
+        for i in 0..bytes.len()/4 {
+            let k = i*4
+            vm.surfaces[s].pixels[i] = (bytes[k+3].to_u32()<<24) | (bytes[k].to_u32()<<16) | (bytes[k+1].to_u32()<<8) | bytes[k+2].to_u32()
+        }
+        ctx.presented()
+    }
+}
+
+/// Somebody looks at a surface: what was to be drawn there is drawn now.
+fn Vm.gl_finish(mut vm: Vm, s: u64) {
+    let ctx = vm.gl.remove(s) ?? return
+    if ctx.waits() {
+        ctx.finish()
+        vm.gl_present(mut ctx, s)
+    }
+    vm.gl.insert(s, move ctx)
 }
 
 fn Vm.gl_list(mut vm: Vm, tag: f64, values: Vec<Value>) -> Value needs { Engine } {

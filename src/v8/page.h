@@ -14,7 +14,7 @@ enum { DONE, THREW, NATIVE, WAITS };
 typedef struct { uint32_t native, count; Value value; } Note;
 
 /* What Blood wants of a script. */
-enum { CALL, LOAD, TO_TEXT, TO_NUMBER, JOBS, GET, ANSWER };
+enum { CALL, LOAD, TO_TEXT, TO_NUMBER, JOBS, GET, ASIDE, ANSWER };
 typedef struct {
   int kind, count;
   const Value *f, *self, *args;
@@ -42,6 +42,7 @@ typedef struct { const X *script, *text; Name name; uint64_t since; bool is_modu
 typedef struct Page {
   X *isolate, *buffers;
   const X *context, *template, *envelope; /* what nodes are made of, and what is sealed, see value.c */
+  const X *aside; /* the world that is not in use, see `cyv8_step_aside` */
   uint64_t scope[8]; /* where values live that Blood holds between two tasks */
   List locals, globals, things[2]; /* nodes and surfaces, by their numbers */
   uint32_t *spare; uint32_t spare_len, spare_room; /* free places in `globals` */

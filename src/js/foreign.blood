@@ -1,0 +1,46 @@
+/// Style sheets of other sites, which a page may use but not read.
+///
+/// They go through the same scripts as all others. But the page can replace what those stand on, such as
+/// `String.prototype.replace`, and listen in. So for these the scripts run once more in a world of their own,
+/// and the page only hears numbers, and what it could find out anyway: the fonts, `@page` and the addresses of
+/// imported sheets. `prelude/52_style.js` asks, `tools/foreign.js` answers.
+namespace cyclops.js
+
+/// foreign(what, ...): only plain values go in, and only plain values come out. The text that is to be read
+/// may be a sealed style sheet. Nothing else is opened: an address, for one, comes back out.
+fn Vm.foreign(mut vm: Vm, args: Args) -> Value needs { Engine } fails { Throw } {
+    let given: Vec<Value> = []
+    for i in 0..args.len {
+        let v = vm.arg(args, i)
+        if v is .Object(_) {
+            let is_sheet = cyclops.html.lower(vm.seal_text(v, false)).starts_with("xstext/css")
+            if i != 1 || vm.to_utf8(given[0])? != "read" || !is_sheet { return .Undefined }
+            let bytes = vm.unseal(v) ?? return .Undefined
+            v = vm.str_(std.text.from_utf8_lossy(bytes))
+        }
+        given.push(v)
+    }
+    let state = Engine.step_aside(vm.page, mut vm.note)
+    if state == 0 { return .Undefined }
+    if state == 1 {
+        let (host, global) = (vm.host, vm.global)
+        vm.host = .Object(Engine.host(vm.page))
+        vm.global = .Object(Engine.global(vm.page))
+        vm.install_natives_again()
+        let wrong = vm.load_parts(FOREIGN_TOOLS)
+        vm.host = host
+        vm.global = global
+        // The error is an object of that world, so the page must not hear of it. The next one starts anew.
+        if wrong.is_some() {
+            Engine.step_back(vm.page)
+            Engine.drop_aside(vm.page)
+            return .Undefined
+        }
+    }
+    let said: Result<Value, Throw> = try vm.call_hook("foreign", given)
+    Engine.step_back(vm.page)
+    match said {
+        .Ok(.Object(_)) | .Err(_) => .Undefined,
+        .Ok(v) => v,
+    }
+}

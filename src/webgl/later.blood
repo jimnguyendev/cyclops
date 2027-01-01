@@ -1,0 +1,133 @@
+namespace cyclops.webgl
+
+/// What is drawn on the canvas itself waits until somebody looks at it. Most pictures of an animation are
+/// never seen here, and a shader that fills a screen takes a processor a quarter of a second.
+/// Each entry has all that may change without `finish`: see `may_wait`.
+priv enum Later {
+    Clear(State, u32)
+    Draw(Waiting)
+}
+@derive(Copy)
+priv struct Moment { turn: u64 = 0, ms: f64 = 0.0 }
+priv struct Waiting {
+    state: State
+    source: Source
+    program: u32
+    /// The registers of its two stages, and so the uniforms.
+    vertex: Vec<f32>
+    fragment: Vec<f32>
+    units: [[u32;4];32]
+    sampler: [u32;32]
+}
+/// More than these are drawn at once: a list may not grow for ever.
+priv const MOST_WAITING: u64 = 1024
+/// A screen takes a picture from the canvas this often.
+priv const PICTURE_MS: f64 = 16.0
+priv const COLOR: u32 = 16384
+priv const DEPTH: u32 = 256
+priv const STENCIL: u32 = 1024
+
+/// Says when the next call is made: the number of the turn of the page, and its clock.
+pub fn Context.at(mut g: Context, turn: u64, ms: f64) { g.now = Moment { turn,ms } }
+
+/// Says whether the canvas is on the page. No screen takes a picture from one that is not.
+pub fn Context.seen(mut g: Context, is_seen: bool) { g.is_seen = is_seen }
+
+/// Once a screen has taken the picture, the canvas is empty for the next one, unless it asked to keep it.
+/// What one turn draws is never torn apart.
+priv fn next_picture(mut g: Context) {
+    if g.settings.preserve || !g.is_seen || g.now.turn == g.picture.turn || g.now.ms < g.picture.ms+PICTURE_MS { return }
+    let is_first = g.picture.turn == 0
+    g.picture = g.now
+    if is_first { return }
+    g.later = [.Clear(State {},COLOR|DEPTH|STENCIL)]
+}
+
+priv fn is_drawing(name: str) -> bool {
+    name.starts_with("draw") && name != "drawBuffers" || name.starts_with("clear") && !(name is "clearColor" | "clearDepth" | "clearStencil")
+}
+/// Calls that change nothing of what an entry still needs. Buffers, textures and programs are not copied.
+priv fn may_wait(g: Context, name: str) -> bool {
+    if is_drawing(name) { return g.frames.draw == 0 }
+    for start in ["uniform","get","bind","blend","stencil","vertexAttrib","create","clear","is","enable","disable","depth","invalid"] { if name.starts_with(start) { return true } }
+    name is "viewport" | "scissor" | "colorMask" | "cullFace" | "frontFace" | "sampleCoverage" | "hint" | "lineWidth" | "polygonOffset" |
+        "useProgram" | "activeTexture" | "pixelStorei" | "checkFramebufferStatus" | "flush" | "finish" | "shaderSource" | "compileShader" | "float_color" | "indices32"
+}
+
+/// What an entry changes: the same bits as those of `clear`.
+priv fn changes(l: Later) -> u32 {
+    match l {
+        .Clear(_,mask) => mask
+        .Draw(w) => COLOR | (if w.state.depth && w.state.write_z { DEPTH } else { 0 }) | (if w.state.stencil { STENCIL } else { 0 })
+    }
+}
+priv fn clear_later(mut g: Context, s: State, mask: u32) {
+    let whole = if s.clip || s.rgba != [true;4] { 0 } else { mask & COLOR }
+    if !s.clip && s.write_z { whole |= mask & DEPTH }
+    if !s.clip && s.front.write == 255 { whole |= mask & STENCIL }
+    if g.target.depth.is_empty() { whole |= DEPTH }
+    if g.target.stencil.is_empty() { whole |= STENCIL }
+    if g.later.all({ l => (changes(l) & ~whole) == 0 }) { g.later = [] }
+    g.later.push(.Clear(s,mask))
+    if g.later.len() >= MOST_WAITING { g.finish() }
+}
+/// Answers an error that the draw would end in, or zero once it waits.
+priv fn draw_later(mut g: Context, src: Source) -> u32 {
+    let p = g.program.to_u64()
+    let err = refused(g.target,g.state,g.programs[p],src,g.buffers)
+    if err != 0 || src.count == 0 || src.instances == 0 { return err }
+    if !attributes_fit(g.programs[p],src,g.buffers) { return 1282 }
+    g.later.push(.Draw(Waiting { state:g.state,source:src,program:g.program,vertex:g.programs[p].vertex.seed.clone(),fragment:g.programs[p].fragment.seed.clone(),units:g.tex.units,sampler:g.tex.sampler }))
+    if g.later.len() >= MOST_WAITING { g.finish() }
+    0
+}
+/// Whether the buffers reach as far as the last vertex.
+priv fn attributes_fit(p: Program, src: Source, buffers: [Buffer]) -> bool {
+    let last = src.first.to_u64()+src.count.to_u64()-1
+    if src.index != 0 {
+        last = 0
+        for j in 0u32..src.count { last = std.num.max(last,bits(buffers[src.vao.index].data,src.first.to_u64()+(j*src.index).to_u64(),src.index).to_u64()) }
+    }
+    for item in p.attrs {
+        let int = whole(family(item.kind))
+        for col in 0u32..cols(item.kind) {
+            let a = src.vao.attrs[item.loc+col]
+            if (if a.enabled { a.integer } else { src.whole[item.loc+col] }) != int { return false }
+            if !a.enabled { continue }
+            if a.buffer == 0 { return false }
+            let (bytes,pitch) = spacing(a)
+            let j = if a.divisor == 0 { last } else { ((src.instances-1)/a.divisor).to_u64() }
+            if a.offset.to_u64()+j*pitch.to_u64()+bytes.to_u64() > buffers[a.buffer].data.len() { return false }
+        }
+    }
+    true
+}
+
+pub fn Context.waits(g: Context) -> bool { !g.later.is_empty() }
+/// Draws what has waited. Only while the canvas itself is the target.
+pub fn Context.finish(mut g: Context) {
+    for item in move std.mem.take(mut g.later) {
+        match item {
+            .Clear(s,mask) => clear(mut g.target,s,mask)
+            .Draw(w) => {
+                let p = w.program.to_u64()
+                let state = std.mem.replace(mut g.state,w.state)
+                let vertex = std.mem.replace(mut g.programs[p].vertex.seed,w.vertex)
+                let fragment = std.mem.replace(mut g.programs[p].fragment.seed,w.fragment)
+                let (units,sampler) = (g.tex.units,g.tex.sampler)
+                g.tex.units = w.units
+                g.tex.sampler = w.sampler
+                let output = Stream { on:false }
+                let err = draw_now(mut g,w.program,w.source,mut output)
+                if err != 0 { let _ = error(mut g,err) }
+                g.tex.units = units
+                g.tex.sampler = sampler
+                g.programs[p].vertex.seed = vertex
+                g.programs[p].fragment.seed = fragment
+                let until = g.state.until
+                g.state = state
+                g.state.until = until
+            }
+        }
+    }
+}

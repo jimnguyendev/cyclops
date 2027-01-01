@@ -79,6 +79,7 @@ static void obey(Page *p) {
     case TO_TEXT: v = v8__Value__ToString(local_of(p, c.f), p->context); break;
     case TO_NUMBER: v = v8__Value__ToNumber(local_of(p, c.f), p->context); break;
     case GET: v = c.f->tag >= OBJECT ? v8__Object__Get(local_of(p, c.f), p->context, text_of(p, c.name, c.name_len)) : v8__Undefined(p->isolate); break;
+    case ASIDE: { const X *made = new_context(p, 0); if (made) p->aside = v8__Global__New(p->isolate, made); } v = v8__Undefined(p->isolate); break;
     case JOBS:
       v8__Isolate__PerformMicrotaskCheckpoint(p->isolate);
       if (p->depth == 1) while (v8__Platform__PumpMessageLoop(platform, p->isolate, false)) v8__Isolate__PerformMicrotaskCheckpoint(p->isolate);
@@ -281,6 +282,7 @@ void close_contents(Page *p) {
   v8__Global__Reset(p->template);
   if (p->envelope) v8__Global__Reset(p->envelope);
   v8__Context__Exit(p->context); v8__Global__Reset(p->context);
+  if (p->aside) v8__Global__Reset(p->aside);
   v8__HandleScope__DESTRUCT(p->scope);
   v8__Isolate__Exit(p->isolate); inside = 0;
 }
@@ -303,6 +305,22 @@ void cyv8_close(uint64_t page) {
   close_rest(p);
 }
 uint32_t cyv8_global(uint64_t page) { Page *p = page_in(page); return list_add(&p->locals, v8__Context__Global(p->context)); }
+/* A page has a second world: the same machine, with objects of its own. No script of the page has a way
+ * there, so what the page may not know is read there, see `src/js/foreign.blood`. Everything that Blood does
+ * happens in the world that is in use. Answers 1 if the other one is new, and then it is empty, 2 if it was
+ * there, and 0 if there is no room for it: then nothing has changed. */
+static void change_world(Page *p) { const X *other = p->aside; p->aside = p->context; p->context = other; }
+uint32_t cyv8_step_aside(uint64_t page, Note *out) {
+  Page *p = page_in(page);
+  bool is_new = !p->aside;
+  if (is_new) turn(p, (Command){ .kind = ASIDE }, out);
+  if (!p->aside) return 0;
+  change_world(p); v8__Context__Enter(p->context);
+  return is_new ? 1 : 2;
+}
+void cyv8_drop_aside(uint64_t page) { Page *p = page_in(page); if (p->aside) v8__Global__Reset(p->aside); p->aside = 0; }
+void cyv8_step_back(uint64_t page) { Page *p = page_in(page); v8__Context__Exit(p->context); change_world(p); }
+
 /* An object with the functions that only the prelude may use. */
 uint32_t cyv8_host(uint64_t page) { Page *p = page_in(page); const X *o = v8__Object__New(p->isolate); install_host(p, o); return list_add(&p->locals, o); }
 void cyv8_install(uint64_t page, const Value *host, const char *name, size_t len, uint32_t native) {

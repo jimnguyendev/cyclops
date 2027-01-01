@@ -15,7 +15,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**[Cyclops v0.16.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.16.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
+**[Cyclops v0.17.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.17.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
 
 This release also adds [local WebDriver commands](docs/integrations.md#local-webdriver), native Temporal support and VP8 decoding. [See the rendering limits](#what-does-not-work) and [compare the three-page dashboard benchmark with Chromium](docs/trials/dashboard-native.md).
 
@@ -35,7 +35,7 @@ This release also adds [local WebDriver commands](docs/integrations.md#local-web
 Run the [learning dashboard demo](docs/integrations.md#export-a-learning-dashboard) with Node 22+ on Apple silicon or Linux x86-64/arm64. It uses sample data and prints the directory containing `report.html`, `dashboard.png` and `report.pdf`.
 
 ```sh
-npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.16.0/cyclops-agent.tgz cyclops demo
+npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.17.0/cyclops-agent.tgz cyclops demo
 ```
 
 From a checkout, run `packaging/agent.sh demo`. Set `CYCLOPS_BIN` to an absolute path to use a [local build](CONTRIBUTING.md#building).
@@ -271,7 +271,8 @@ Medians of seven rounds from one session on the same day, and of three for the t
 - Text needs the usual fonts on the machine. On Linux install `fonts-liberation`, `fonts-dejavu` and, for emoji, `fonts-noto-color-emoji`; without any, bars stand where the text is.
 - "Sign in with Google" has not been tried to the end. Its script loads.
 - Sites behind a bot check, such as Cloudflare's. You get the check instead of the page. Cyclops names itself in its `User-Agent` and does not hide that it is automated, and will not.
-- Some large sites come out only in part.
+- Very large sites are slow. In three runs on an Apple silicon Mac, cnn.com took 10 seconds to open and 8 to 15 more for the first picture.
+- Pages written from right to left. Text and boxes of `dir="rtl"` start at the left edge.
 
 [docs/roadmap.md](docs/roadmap.md) says what comes next. A page that comes out wrong for you moves up: [send its address](https://github.com/jimnguyendev/cyclops/issues/new).
 

@@ -29,6 +29,8 @@ pub struct Node {
     /// Content of a text or comment node.
     pub text: str
     pub attrs: Vec<Attr>
+    /// The `mark_of` every class of it, in one number: what is not in here it does not have.
+    pub classes: u64
     pub parent: u64
     pub first: u64
     pub last: u64
@@ -40,6 +42,8 @@ pub struct Node {
     /// When it last got or lost a child, or something about one of them changed.
     grown: u64
     restyled: u64
+    /// When it last got or lost a name that reaches some of what is in it, see `Document.hints`.
+    hinted: u64
     /// When an attribute other than `class` and `style` changed, or the node was made.
     renamed: u64
 }
@@ -48,11 +52,12 @@ pub struct Document {
     pub nodes: Vec<Node>
     /// Goes up with every change, so that answers can be kept until then.
     pub changes: u64
+    /// The last change that was to a `style` attribute no rule looks at, and the one before all such in a row.
+    styled: u64 = 0
+    styled_from: u64 = 0
     /// Generated boxes whose text changed. Start with the box itself, since even a `::before`
     /// can have a cached size of its own. Layout marks its ancestors as well.
     pub reworded: Vec<u64> = []
-    /// Whether a style sheet looks at `style` attributes, as in `[style*="none"]`.
-    pub style_is_matched: bool
     /// Written for the browsers of the nineties, which had rules of their own.
     pub is_quirky: bool
     /// Documents in which that is the other way round.
@@ -63,6 +68,19 @@ pub struct Document {
     pub watched: u32
     /// Names of elements that style sheets judge by what is beside or in them, see `Selector.names_by_place`.
     by_place: Set<str> = Set.new()
+    /// How far the names reach that style sheets ask for, `.class` and `[attribute`, or `*` for all: places in `reaches`.
+    reach_of: Map<str, u32> = Map.new()
+    reaches: Vec<Reach> = []
+    /// Those of the names that ask something of a class or style attribute as a whole.
+    tests: Vec<str> = []
+    /// The classes that elements have had, and those with which everything goes by its place, see `learn_places`.
+    met: Set<str> = Set.new()
+    awaited: Set<str> = Set.new()
+    /// What changed on a node and when, of the names that reach what is in it. See `Node.hinted`.
+    hints: Map<u64, Vec<(u32, u64)>> = Map.new()
+    /// The last change, if it was one that no style can depend on, and the last one before it that was not.
+    idle: u64 = 0
+    idle_from: u64 = 0
     /// Scripts after which the parser goes on with a `<b>` or its like that is not around them.
     pub unsettled: Vec<u64>
     /// The names of custom elements that a script has defined.
@@ -107,7 +125,7 @@ const MOST_NAMES: u64 = 10_000
 const NEAR: u64 = 8
 
 pub fn Document.new() -> Document {
-    let doc = Document { nodes: [], changes: 0, style_is_matched: false, is_quirky: false, otherwise: std.Set.new(), shadows: Map.new(), hosts: Map.new(), declared: [], ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [], foreign: std.Set.new(), twice: std.Set.new() }
+    let doc = Document { nodes: [], changes: 0, is_quirky: false, otherwise: std.Set.new(), shadows: Map.new(), hosts: Map.new(), declared: [], ghosts: Map.new(), states: Map.new(), contents: Map.new(), ids: Map.new(), names: std.Set.new(), rare: std.Set.new(), places: [], moods: Map.new(), watched: 0, unsettled: [], defined: std.Set.new(), raised: [], lively: [], foreign: std.Set.new(), twice: std.Set.new() }
     let _ = doc.add(.Document, "", "")
     doc
 }
@@ -116,8 +134,8 @@ pub fn Document.add(mut doc: Document, kind: Kind, name: view str, text: view st
     let id = doc.nodes.len()
     if kind == Kind.Element && is_rare(name) { doc.rare.insert(name.to_owned()) }
     doc.nodes.push(Node {
-        kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: []
-        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, grown: 0, restyled: 0, renamed: doc.changes
+        kind, name: name.to_owned(), space: .Html, text: text.to_owned(), attrs: [], classes: 0
+        parent: NIL, first: NIL, last: NIL, next: NIL, prev: NIL, touched: 0, grown: 0, restyled: 0, hinted: 0, renamed: doc.changes
     })
     id
 }
@@ -350,11 +368,9 @@ pub fn Document.has_attr(doc: Document, id: u64, name: str) -> bool {
 fn Document.touch(mut doc: Document, id: u64, name: view str) {
     doc.changes += 1
     if !(name is "style" | "class") { doc.nodes[id].renamed = doc.changes }
-    if name == "style" && !doc.style_is_matched { doc.nodes[id].restyled = doc.changes } else {
-        doc.nodes[id].touched = doc.changes
-        let parent = doc.nodes[id].parent
-        if parent != NIL { doc.nodes[parent].grown = doc.changes }
-    }
+    doc.nodes[id].touched = doc.changes
+    let parent = doc.nodes[id].parent
+    if parent != NIL { doc.nodes[parent].grown = doc.changes }
 }
 
 pub fn Document.has_mood(doc: Document, id: u64, bit: u32) -> bool { doc.moods.len() > 0 && ((doc.moods.lookup(id) ?? 0) & bit) != 0 }
@@ -443,6 +459,8 @@ pub fn Document.forget(mut doc: Document, id: u64) {
     if doc.nodes[id].kind is .Element && doc.states.len() > 0 { for k in 0..4u64 { let _ = doc.states.remove(id * 4 + k) } }
     doc.nodes[id].text = ""
     doc.nodes[id].attrs = []
+    doc.nodes[id].classes = 0
+    if doc.hints.len() > 0 { let _ = doc.hints.remove(id) }
     doc.nodes[id].parent = NIL
     doc.nodes[id].first = NIL
     doc.nodes[id].last = NIL
@@ -567,14 +585,24 @@ pub fn Document.shown_children(doc: Document, id: u64) -> Vec<u64> {
     doc.children(id)
 }
 
+/// Whether `id` has the rules it had before change `at`, `:has` and its kind included, because nothing has
+/// changed since then but `style` attributes of others. An animation changes little else. False if unsure.
+pub fn Document.keeps_rules(doc: Document, id: u64, at: u64) -> bool {
+    doc.styled == doc.stirred() && doc.styled_from < at && doc.nodes[id].restyled < at && !doc.may_switch(id)
+}
+
+/// What a control holds counts for some rules, and is no change of the document.
+fn Document.may_switch(doc: Document, id: u64) -> bool { doc.nodes[id].name is "input" | "button" | "option" | "progress" && doc.by_place.contains("^") }
+
 /// The last change that can have given `id` other rules. `:has` looks further than this knows. `judged`
-/// is where the answers of `goes_by_place` are kept, by the node.
-pub fn Document.styled_at(doc: Document, id: u64, mut judged: Vec<u64>) -> u64 {
-    if doc.nodes[id].name is "input" | "button" | "option" | "progress" && doc.by_place.contains("^") { return doc.changes }
+/// is where the answers of `goes_by_place` are kept, by the node. Of what was before `since` it may say less.
+pub fn Document.styled_at(doc: Document, id: u64, since: u64, mut judged: Vec<u64>) -> u64 {
+    if doc.may_switch(id) { return doc.changes }
     let last = doc.nodes[id].restyled
     let at = id
     while at != NIL {
         last = std.num.max(last, doc.nodes[at].touched)
+        if at != id && doc.nodes[at].hinted >= since && doc.nodes[at].hinted > last && doc.is_reached(at, id, since) { last = doc.nodes[at].hinted }
         let parent = doc.nodes[at].parent
         // Something beside it, or in it.
         let near = if parent == NIL { doc.nodes[at].grown } else { std.num.max(doc.nodes[at].grown, doc.nodes[parent].grown) }
@@ -590,30 +618,39 @@ pub fn Document.styled_at(doc: Document, id: u64, mut judged: Vec<u64>) -> u64 {
     last
 }
 
-/// Whether some rule looks at what is beside or in `id`. Shadow trees and old pages have rules of their own.
+/// Whether some rule looks at what is beside or in `id`. Old pages have rules of their own.
 fn Document.goes_by_place(doc: Document, id: u64, mut judged: Vec<u64>) -> bool {
-    if doc.nodes[id].kind != Kind.Element || doc.hosts.len() > 0 || doc.is_quirky || doc.otherwise.len() > 0 { return true }
+    if doc.nodes[id].kind != Kind.Element || doc.is_quirky || doc.otherwise.len() > 0 { return true }
     if doc.by_place.is_empty() { return false }
     if doc.by_place.contains("*") { return true }
-    // Both only go up, so the sum is another one as soon as one of them is. The lowest bit is the answer.
-    let stamp = (doc.nodes[id].touched + doc.by_place.len()) * 2
+    // The latest of these is later than all before as soon as one of them is another one. The lowest bit is the answer.
+    let latest = std.num.max(doc.nodes[id].touched, doc.nodes[id].restyled)
+    let parent = doc.nodes[id].parent
+    if parent != NIL { latest = std.num.max(latest, std.num.max(doc.nodes[parent].touched, doc.nodes[parent].restyled)) }
+    let stamp = (latest + doc.by_place.len()) * 2
     while judged.len() <= id { judged.push(0) }
     if (judged[id] & ~1) != stamp { judged[id] = stamp + (if doc.is_named_by_place(id) { 1 } else { 0 }) }
     (judged[id] & 1) == 1
 }
 
-fn Document.is_named_by_place(doc: Document, id: u64) -> bool {
-    if doc.by_place.contains(doc.nodes[id].name) || doc.by_place.contains(doc.nodes[id].name.lower()) { return true }
+fn Document.is_named_by_place(doc: Document, id: u64) -> bool { doc.is_named(id, "") || (doc.is_element(doc.nodes[id].parent) && doc.is_named(doc.nodes[id].parent, ">")) }
+
+fn Document.is_named(doc: Document, id: u64, before: str) -> bool {
+    if doc.by_place.contains("${before}${doc.nodes[id].name}") || doc.by_place.contains("${before}${doc.nodes[id].name.lower()}") { return true }
     for attr in doc.nodes[id].attrs {
-        if attr.name == "id" && doc.by_place.contains("#${attr.value}") { return true }
-        if attr.name == "class" { for name in cyclops.css.classes(attr.value) { if doc.by_place.contains(".${name}") { return true } } }
+        if attr.name == "id" && doc.by_place.contains("${before}#${attr.value}") { return true }
+        if attr.name == "class" { for name in cyclops.css.classes(attr.value) { if doc.by_place.contains("${before}.${name}") { return true } } }
     }
     false
 }
 
 /// Takes up what `Selector.names_by_place` says. With very many names, everything goes by its place.
 pub fn Document.learn_places(mut doc: Document, names: Vec<str>) {
-    for name in names { doc.by_place.insert(if doc.by_place.len() < MOST_NAMES { name.clone() } else { "*" }) }
+    for name in names {
+        if name.starts_with("*.") && doc.met.len() <= MOST_NAMES && !doc.met.contains(name[2..]) { doc.awaited.insert(name[2..].clone()) } else {
+            doc.by_place.insert(if name.starts_with("*") || doc.by_place.len() >= MOST_NAMES { "*" } else { name.clone() })
+        }
+    }
 }
 
 /// The last change to `id` itself, its children or their attributes.
@@ -634,14 +671,14 @@ pub fn Document.slot_of(doc: Document, id: u64) -> u64 {
 pub fn Document.holder_of(doc: Document, root: u64) -> u64 { if doc.hosts.len() == 0 { NIL } else { doc.hosts.lookup(root) ?? NIL } }
 
 pub fn Document.set_attr(mut doc: Document, id: u64, name: view str, value: view str) {
-    doc.touch(id, name)
-    if name == "id" { doc.remember(value, id) } else if name == "name" { doc.names.insert(value.to_owned()) }
-    for i in 0..doc.nodes[id].attrs.len() {
-        if doc.nodes[id].attrs[i].name == name {
-            doc.nodes[id].attrs[i].value = value.to_owned()
-            return
-        }
-    }
+    let found = doc.nodes[id].attrs.len()
+    for i in 0..found { if doc.nodes[id].attrs[i].name == name { found = i; break } }
+    let is_there = found < doc.nodes[id].attrs.len()
+    // Scripts write down what is there already more often than one would think.
+    if is_there && doc.nodes[id].attrs[found].value == value { return doc.touch_idly() }
+    doc.touch_attr(id, name, if is_there { .Some(doc.nodes[id].attrs[found].value.clone()) } else { .None }, .Some(value.to_owned()))
+    if name == "id" { doc.remember(value, id) } else if name == "name" { doc.names.insert(value.to_owned()) } else if name == "class" { doc.nodes[id].classes = marks_of(value); doc.meet(value) }
+    if is_there { doc.nodes[id].attrs[found].value = value.to_owned(); return }
     doc.nodes[id].attrs.push(Attr { name: name.to_owned(), value: value.to_owned() })
 }
 
@@ -664,15 +701,40 @@ pub fn Document.set_attrs(mut doc: Document, id: u64, move attrs: Vec<Attr>) {
     // Most of them never get another one, so they take only the room that they need.
     let all: Vec<Attr> = Vec.with_capacity(attrs.len())
     for a in move attrs {
-        if a.name == "id" { doc.remember(a.value, id) } else if a.name == "name" { doc.names.insert(a.value.clone()) }
+        if a.name == "id" { doc.remember(a.value, id) } else if a.name == "name" { doc.names.insert(a.value.clone()) } else if a.name == "class" { doc.nodes[id].classes = marks_of(a.value); doc.meet(a.value) }
         all.push(move a)
     }
     doc.nodes[id].attrs = move all
 }
 
 pub fn Document.remove_attr(mut doc: Document, id: u64, name: str) {
-    doc.touch(id, name)
+    let .Some(old) = doc.attr(id, name) else { return doc.touch_idly() }
+    doc.touch_attr(id, name, .Some(old), .None)
     doc.nodes[id].attrs.retain { attr => attr.name != name }
+    if name == "class" { doc.nodes[id].classes = 0 }
+}
+
+/// One of 64 bits for the name of a class. Capital letters count as small ones, which is how pages
+/// of the old kind compare them.
+@overflow(wrap)
+pub fn mark_of(name: view str) -> u64 {
+    let hash: u64 = 14695981039346656037
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        hash = (hash ^ (if c >= 'A' && c <= 'Z' { c + 32 } else { c }).to_u64()) * 1099511628211
+    }
+    1u64 << (hash >> 58)
+}
+
+fn marks_of(classes: view str) -> u64 {
+    let (all, from): (u64, u64) = (0, 0)
+    while from < classes.len() {
+        let to = from
+        while to < classes.len() && !(classes.byte(to) is ' ' | '\n' | '\t' | '\r' | 12) { to += 1 }
+        if to > from { all |= mark_of(classes[from..to]) }
+        from = to + 1
+    }
+    all
 }
 
 /// The node after `id` in document order, without leaving `root`; `NIL` at the end.
@@ -834,6 +896,7 @@ fn Document.copy_one(mut doc: Document, id: u64) -> u64 {
     let made = doc.add(doc.nodes[id].kind, doc.nodes[id].name.clone(), doc.nodes[id].text.clone())
     doc.nodes[made].space = doc.nodes[id].space
     doc.nodes[made].attrs = doc.nodes[id].attrs.clone()
+    doc.nodes[made].classes = doc.nodes[id].classes
     made
 }
 

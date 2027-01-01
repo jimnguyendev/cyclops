@@ -301,7 +301,7 @@ pub fn Browser.end_journeys(mut b: Browser, tab: u64, document: u64, trouble: st
 /// A tab that nobody knows of yet. It looks like the one that has made it.
 pub fn Browser.new_tab(mut b: Browser, context: u64, maker: Option<cyclops.page.Maker>) -> cyclops.page.Tab needs { std.sys.Clock, cyclops.js.Engine } {
     let tab = cyclops.page.Tab.new(b.fresh(), context)
-    tab.attend(true, std.sys.Clock.now())
+    tab.attend(!b.is_single, std.sys.Clock.now())
     tab.maker = maker
     if maker is .Some(m) && b.target(m.tab) is .Some(o) {
         let from: view cyclops.page.Tab = b.targets[o].tab

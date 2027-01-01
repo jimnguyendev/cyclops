@@ -57,7 +57,7 @@ struct Merged { rules: Vec<u32>, own: u32, values: Map<u32, u32>, moves: bool, a
 
 /// What is known about one element. It holds as long as nothing near the element changed.
 struct Known {
-    /// One more than `Document.changes` when this was last known to be true.
+    /// One more than `Document.stirred` when this was last known to be true.
     at: u64
     generation: u64
     merged: u32
@@ -119,6 +119,8 @@ pub struct Styles {
     pub watched: u32
     /// What has come since somebody last took it, see `Document.by_place`.
     pub by_place: Vec<str> = []
+    /// The same, see `Document.learn_reach`.
+    pub reach: Vec<(str, str)> = []
     /// See `Document.styled_at`.
     judged: Vec<u64> = []
     motions: Motions
@@ -162,10 +164,9 @@ fn put(mut map: Map<str, Vec<u32>>, move key: str, item: u32) {
     map.insert(move key, move list)
 }
 
-/// Adds rule number `rule`, if all its selectors can be read. Answers whether one of them
-/// looks at `style` attributes. `when` is what `add_condition` answered for the `@container` around it, or `NONE`.
-pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str, when: u32) -> bool {
-    let reads_style = selectors.contains("[style")
+/// Adds rule number `rule`, if all its selectors can be read.
+/// `when` is what `add_condition` answered for the `@container` around it, or `NONE`.
+pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selectors: str, when: u32) {
     while s.blocks.len() <= rule.to_u64() { s.blocks.push(.Unknown) }
     // One that cannot be read spoils the whole rule.
     let ready: Vec<(cyclops.css.Selector, str, bool)> = []
@@ -176,18 +177,21 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
             continue
         }
         let (plain, pseudo) = without_pseudo(part)
-        if !pseudo.is_empty() && !cyclops.css.is_known_element(pseudo) { return reads_style }
+        if !pseudo.is_empty() && !cyclops.css.is_known_element(pseudo) { return }
         // Alone, it is about an element outside the tree. In `:host([open]) p` it says where `p` stands.
         let is_host = is_host_only(plain)
         if is_host { plain = if plain == ":host" { "*" } else { plain[6..plain.len() - 1].clone() } }
         let parsed: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(plain)
-        match move parsed { .Ok(good) => ready.push((good, pseudo, is_host)), .Err(_) => return reads_style }
+        match move parsed { .Ok(good) => ready.push((good, pseudo, is_host)), .Err(_) => return }
     }
     for part in across { let _ = s.add_across(index, rule, layer, part, when) }
     for (selector, pseudo, is_host) in move ready {
         s.watched |= selector.moods()
-        s.by_place.append_move(selector.names_by_place())
         let far = selector.looks_around()
+        // Those are looked at again after every change, see `merged_of`, but not for what stands `::before`.
+        let is_always = far && pseudo.is_empty()
+        for name in selector.names_by_place() { if !is_always || name == "^" { s.by_place.push(name.clone()) } }
+        s.reach.append_move(selector.reach(is_always))
         let weight = selector.weight() + (if pseudo.is_empty() { 0 } else { 1 })
         let at = index.to_u64()
         let key = if s.indexes[at].is_loose { in_small_letters(selector.key()) } else { selector.key() }
@@ -201,7 +205,6 @@ pub fn Styles.add_rule(mut s: Styles, index: u32, rule: u32, layer: u32, selecto
         s.indexes[at].items.push(Item { selector, pseudo, weight: if is_host { weight + 1000 } else { weight }, layer: if is_host { 0 } else { layer + 1 }, rule, far, when })
         if is_plain { s.indexes[at].plain.add(move key, is_host, item) } else { s.indexes[at].pseudo.add(move key, is_host, item) }
     }
-    reads_style
 }
 
 fn in_small_letters(key: cyclops.css.Key) -> cyclops.css.Key {
@@ -242,6 +245,8 @@ fn Styles.add_across(mut s: Styles, index: u32, rule: u32, layer: u32, text: str
     let place = match move parsed { .Ok(good) => good, .Err(_) => return true }
     let own: Result<cyclops.css.Selector, cyclops.css.BadSelector> = try cyclops.css.parse(if is_part { "*" } else { what })
     let selector = match move own { .Ok(good) => good, .Err(_) => return true }
+    s.reach.append_move(place.reach(true))
+    s.reach.append_move(selector.reach(true))
     let i = index.to_u64()
     let item = s.indexes[i].items.len().to_u32()
     let weight = place.weight() + selector.weight() + 1
@@ -305,36 +310,6 @@ pub fn Styles.set_own(mut s: Styles, text: str, names: Vec<str>, values: Vec<str
     s.own_blocks[id.to_u64()] = block
 }
 
-/// A no-CORS style sheet. Keep selectors and declarations in the layout
-/// engine. Count inactive slots too, as switching to print reuses the index.
-pub fn Styles.closed_sheet(mut s: Styles, index: u32, first: u32, layer: u32, text: str, print: bool, active: bool, depth: u32) -> (u32, bool) {
-    let next = first
-    let matched = false
-    if depth >= 16 { return (0, false) }
-    for rule in cyclops.css.rules(text) {
-        if rule.is_statement { continue }
-        if rule.head.starts_with("@") {
-            let head = cyclops.html.lower(rule.head)
-            if head.starts_with("@media ") || head.starts_with("@layer ") || head == "@layer" {
-                let applies = if head.starts_with("@media ") {
-                    head[7..head.len()].clone().split(",").any({ item => item.trim() == "all" || item.trim() == (if print { "print" } else { "screen" }) })
-                } else { true }
-                let (count, hit) = s.closed_sheet(index, next, layer, rule.body, print, active && applies, depth + 1)
-                next += count
-                if hit { matched = true }
-            }
-            continue
-        }
-        if active {
-            let (names, values, important) = declarations(rule.body)
-            s.set_rule(next, names, values, important)
-            if s.add_rule(index, next, layer, rule.head, NONE) { matched = true }
-        }
-        next += 1
-    }
-    (next - first, matched)
-}
-
 /// Reads the style sheets and `style` attributes of an image file, where no script does it.
 fn Styles.read_alone(mut s: Styles, doc: cyclops.dom.Document) {
     let index = s.start_index(cyclops.dom.ROOT, false)
@@ -344,7 +319,7 @@ fn Styles.read_alone(mut s: Styles, doc: cyclops.dom.Document) {
         if doc.nodes[node].name != "style" { continue }
         for rule in cyclops.css.rules(doc.text_content(node)) {
             if rule.is_statement || rule.head.starts_with("@") { continue }
-            let _ = s.add_rule(index, bodies.len().to_u32(), 0, rule.head, NONE)
+            s.add_rule(index, bodies.len().to_u32(), 0, rule.head, NONE)
             bodies.push(rule.body.clone())
         }
     }
@@ -545,10 +520,14 @@ fn Styles.index_at(s: Styles, root: u64) -> u32 { s.roots.lookup(root) ?? NONE }
 /// The table of declarations for `node`, or `NONE` while blocks are missing.
 fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 {
     if doc.is_ghost(node) { return s.ghost_table(doc.nodes[node].parent, doc.nodes[node].name == "::after") }
-    let now = doc.changes + 1
+    let now = doc.stirred() + 1
     while s.known.len() <= node { s.known.push(Known { at: 0, generation: 0, merged: NONE, far: [], rules: [], own: NONE }) }
     let is_current = s.known[node].at == now && s.known[node].generation == s.generation
     if is_current && s.known[node].merged != NONE { return s.known[node].merged }
+    if !s.has_conditions && s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.keeps_rules(node, s.known[node].at) {
+        s.known[node].at = now
+        return s.known[node].merged
+    }
     if !is_current {
         let root = doc.root_of(node)
         let index = s.index_at(root)
@@ -560,7 +539,7 @@ fn Styles.merged_of(mut s: Styles, doc: cyclops.dom.Document, node: u64) -> u32 
         if doc.has_shadows() { s.matching_across(doc, node, root, mut far) }
         let around = if s.has_conditions { box_around(doc, node) } else { cyclops.dom.NIL }
         let far_rules = s.in_order(doc, around, far)
-        let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node, mut s.judged) < s.known[node].at && far_rules == s.known[node].far
+        let stays = s.known[node].merged != NONE && s.known[node].generation == s.generation && doc.styled_at(node, s.known[node].at, mut s.judged) < s.known[node].at && far_rules == s.known[node].far
         s.known[node].at = now
         if stays { return s.known[node].merged }
         s.matching(doc, node, index, inner, "", false, mut far)

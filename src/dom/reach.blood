@@ -1,0 +1,133 @@
+/// What can look different once a class or an attribute comes or goes. Style sheets name tens of
+/// thousands of classes, and pages switch a few of them on and off all the time, often on `<body>`.
+/// Looking at all elements again for each of them is most of what such a page would cost.
+namespace cyclops.dom
+
+/// The elements that are to be looked at again when a name changes on something above them.
+struct Reach { ids: Set<str>, tags: Set<str>, classes: Set<str>, marks: u64 }
+
+/// Places in `Document.reaches` with a meaning of their own: only the element that has the name, and
+/// everything in and beside it.
+const OWN: u32 = 0
+const WIDE: u32 = 1
+
+/// Takes up what `Selector.reach` says: names, and how far each of them reaches.
+pub fn Document.learn_reach(mut doc: Document, names: Vec<(str, str)>) { for (name, key) in names { doc.learn_one(name, key) } }
+
+fn Document.learn_one(mut doc: Document, name: str, key: str) {
+    let old = doc.reach_of.get_view(name)
+    if old.is_none() && (name.starts_with("[class") || name.starts_with("[style")) && name.len() > 6 { doc.tests.push(name.clone()) }
+    if key.is_empty() {
+        if old.is_none() { doc.reach_of.insert(name.clone(), OWN) }
+        return
+    }
+    if old is .Some(n) && n == WIDE { return }
+    if key == "*" {
+        doc.reach_of.insert(name.clone(), WIDE)
+        return
+    }
+    let at = OWN
+    if old is .Some(n) { at = n }
+    if at == OWN {
+        while doc.reaches.len() < 2 { doc.reaches.push(Reach { ids: std.Set.new(), tags: std.Set.new(), classes: std.Set.new(), marks: 0 }) }
+        at = doc.reaches.len().to_u32()
+        doc.reaches.push(Reach { ids: std.Set.new(), tags: std.Set.new(), classes: std.Set.new(), marks: 0 })
+        doc.reach_of.insert(name.clone(), at)
+    }
+    let i = at.to_u64()
+    if key.starts_with("#") { let _ = doc.reaches[i].ids.insert(key[1..].clone()) } else if key.starts_with(".") {
+        doc.reaches[i].classes.insert(key[1..].clone())
+        doc.reaches[i].marks |= mark_of(key[1..])
+    } else { let _ = doc.reaches[i].tags.insert(key.clone()) }
+}
+
+/// Takes up the attributes that a declaration writes out with `attr(...)`.
+pub fn Document.learn_attrs(mut doc: Document, value: str) {
+    let from: u64 = 0
+    while true {
+        from += (value[from..].find("attr(") ?? break) + 5
+        while from < value.len() && is_space(value.byte(from)) { from += 1 }
+        let to = from
+        while to < value.len() && is_name_byte(value.byte(to)) { to += 1 }
+        let is_plain = to > from && to < value.len() && (is_space(value.byte(to)) || value.byte(to) is ')' | ',')
+        doc.learn_one(if is_plain { "[${value[from..to].lower()}" } else { "*" }, "*")
+        from = to
+    }
+}
+
+fn is_space(c: u8) -> bool { c is ' ' | '\n' | '\t' | '\r' | 12 }
+
+fn is_name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
+
+/// The last of the `changes` after which something may look different.
+pub fn Document.stirred(doc: Document) -> u64 { if doc.idle == doc.changes { doc.idle_from } else { doc.changes } }
+
+/// Counts a change that nothing can look different after.
+fn Document.touch_idly(mut doc: Document) {
+    let before = doc.stirred()
+    doc.changes += 1
+    doc.idle = doc.changes
+    doc.idle_from = before
+}
+
+/// The attribute `name` of `id` is now `now` and was `old`.
+fn Document.touch_attr(mut doc: Document, id: u64, name: view str, old: Option<str>, now: Option<str>) {
+    let (is_class, is_style) = (name == "class", name == "style")
+    if !is_class && !is_style && !name.starts_with("data-") && !name.starts_with("aria-") { return doc.touch(id, name) }
+    let names: Vec<str> = [if is_class { "[class" } else { "[${name.to_owned().lower()}" }]
+    if is_class || is_style { for asked in doc.tests { if asked.starts_with(names[0]) && !cyclops.css.is_judged_alike(asked, old, now) { names.push(asked.clone()) } } }
+    if is_class {
+        let (was, is) = (cyclops.css.classes((old ?? "").lower()), cyclops.css.classes((now ?? "").lower()))
+        for c in was { if !is.contains(c) { names.push(".${c}") } }
+        for c in is { if !was.contains(c) { names.push(".${c}") } }
+    }
+    let (is_known, below): (bool, Vec<u32>) = (false, [])
+    if doc.reach_of.contains("*") { return doc.touch(id, name) }
+    for one in names {
+        let Option.Some(n) = doc.reach_of.get_view(one) else { continue }
+        if n == WIDE { return doc.touch(id, name) }
+        is_known = true
+        if n != OWN { below.push(n) }
+    }
+    if !is_known { return if is_style { doc.touch_style(id) } else { doc.touch_idly() } }
+    doc.changes += 1
+    doc.nodes[id].restyled = doc.changes
+    if below.is_empty() { return }
+    doc.nodes[id].hinted = doc.changes
+    let all = doc.hints.remove(id) ?? []
+    all.retain { h => !below.contains(h.0) }
+    for n in below { all.push((n, doc.changes)) }
+    doc.hints.insert(id, move all)
+}
+
+/// Counts a change of the `style` of `id` that no selector can tell.
+fn Document.touch_style(mut doc: Document, id: u64) {
+    let goes_on = doc.styled == doc.stirred()
+    doc.changes += 1
+    doc.nodes[id].restyled = doc.changes
+    if !goes_on { doc.styled_from = doc.changes - 1 }
+    doc.styled = doc.changes
+}
+
+/// Notes the classes that elements have had, for rules that count for everything once there is one.
+fn Document.meet(mut doc: Document, classes: view str) {
+    if doc.awaited.len() == 0 && doc.met.len() > MOST_NAMES { return }
+    for class in cyclops.css.classes(classes.to_owned()) {
+        if doc.met.contains(class) { continue }
+        if doc.awaited.contains(class) { doc.by_place.insert("*") }
+        doc.met.insert(class.clone())
+    }
+}
+
+/// Whether a name that changed on `above` at `since` or later can matter to `id`, which is in it.
+fn Document.is_reached(doc: Document, above: u64, id: u64, since: u64) -> bool {
+    for (n, at) in doc.hints.lookup(above) ?? [] {
+        if at < since { continue }
+        let i = n.to_u64()
+        if doc.reaches[i].tags.len() > 0 && (doc.reaches[i].tags.contains(doc.nodes[id].name) || doc.reaches[i].tags.contains(doc.nodes[id].name.lower())) { return true }
+        if doc.reaches[i].ids.len() > 0 && doc.attr(id, "id") is .Some(own) && doc.reaches[i].ids.contains(own.lower()) { return true }
+        if doc.reaches[i].marks & doc.nodes[id].classes == 0 { continue }
+        for class in cyclops.css.classes(doc.attr(id, "class") ?? "") { if doc.reaches[i].classes.contains(class.lower()) { return true } }
+    }
+    false
+}

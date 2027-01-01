@@ -227,7 +227,12 @@ const isUnstyled = () => { for (const e of coming) if (host.isConnected(e)) retu
 const styled = (e) => { coming.delete(e); if (onStyled !== undefined && !isUnstyled()) { const f = onStyled; onStyled = undefined; later(f); } host.settleFonts(); };
 /** Whether the page is read to its end and no style sheet is on its way. */
 host.isStyled = () => isParsed && !isUnstyled();
-const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, known = host.localAnswer(url), cors = attr(e, "crossorigin"), done = (text, isClosed) => { host.setSheet(e, text ?? "", url, isClosed); host.fire(e, text === null ? "error" : "load", {}); styled(e); pendingLoad(-1); }; pendingLoad(1); if (!has(e, "disabled") && !/(^|\s)alternate(\s|$)/i.test(attr(e, "rel")) && host.mediaMatches(attr(e, "media") ?? "") && !isStarted) coming.add(e); if (known !== null) { later(() => done(known.error ? null : host.decode(known.bytes))); return; } host.loadFile(url, "Stylesheet", (error, head, bytes) => done(error !== null || !head.isGood ? null : head.opaque ? bytes : host.decode(bytes), head?.opaque), { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", charset: host.encodingName(attr(e, "charset") ?? "") ?? info.charset }); };
+const loadStyle = (e) => { if (!/(^|\s)stylesheet(\s|$)/i.test(attr(e, "rel") ?? "") || !has(e, "href") || attr(e, "href") === "") { if (/(^|\s)(preload|modulepreload|prefetch)(\s|$)/i.test(attr(e, "rel") ?? "") && has(e, "href")) later(() => host.fire(e, "load", {})); return; } const url = e.href, cors = attr(e, "crossorigin"), done = (text, isClosed) => host.loadImports(host.setSheet(e, text ?? "", url, isClosed), () => { host.fire(e, text === null ? "error" : "load", {}); styled(e); pendingLoad(-1); }, [url]); pendingLoad(1); if (!has(e, "disabled") && !/(^|\s)alternate(\s|$)/i.test(attr(e, "rel")) && host.mediaMatches(attr(e, "media") ?? "") && !isStarted) coming.add(e); host.fetchSheet(url, { mode: cors === null ? "no-cors" : "cors", credentials: cors === null || cors === "use-credentials" ? "include" : "same-origin", charset: host.encodingName(attr(e, "charset") ?? "") ?? info.charset }, done); };
+/** Goes on with the text of a style sheet or `null`, and whether only the browser may read it. */
+host.fetchSheet = (url, { mode = "no-cors", credentials = "include", charset = info.charset }, then) => {
+  const known = host.localAnswer(url); if (known !== null) { later(() => then(known.error ? null : host.decode(known.bytes), false)); return; }
+  host.loadFile(url, "Stylesheet", (error, head, bytes) => then(error !== null || !head.isGood ? null : head.opaque ? bytes : host.decode(bytes), !!head?.opaque), { mode, credentials, charset });
+};
 /**
  * A picture is only fetched if somebody would notice: who listens for `load` or `error`, asks for its
  * size, or paints with it. The others say they are there, and as wide as the page says they will be.
@@ -307,7 +312,14 @@ host.changeSource = (e) => {
 host.onSource = (e, name, value) => { if (name === "iframe") { if (host.isConnected(e)) host.loadFrame(e); } else if (name === "script" && host.isConnected(e)) startScript(e); };
 host.attrHooks.set("href", (e, value) => { if (value !== null && isHtml(e, "link") && host.isConnected(e)) loadStyle(e); }); host.attrHooks.set("srcdoc", (e) => { if (isHtml(e, "iframe") && host.isConnected(e)) host.loadFrame(e); });
 host.startImages = (d) => { for (const e of host.byTag(d, "img")) if (!host.images.has(e)) loadImage(e); };
-host.onInsert = (e) => { const d = host.ownerOf(e); if (host.name(e) === "meta") { refreshLate(e); return; } if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || attr(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": later(() => host.fire(e, "load", {})); break; } };
+/** A `style` element is there at once, but what it imports has to come first. */
+const startStyle = (e) => {
+  if (!/@import\b/i.test(childText(e))) { later(() => host.fire(e, "load", {})); return; }
+  const sheet = host.sheetOf(e); if (sheet === null) return;
+  pendingLoad(1); if (!isStarted && host.mediaMatches(attr(e, "media") ?? "")) coming.add(e);
+  host.loadImports(sheet, () => { host.fire(e, "load", {}); styled(e); pendingLoad(-1); });
+};
+host.onInsert = (e) => { const d = host.ownerOf(e); if (host.name(e) === "meta") { refreshLate(e); return; } if (d !== document) { if (host.infoOf(d).frame === undefined) return; switch (host.name(e)) { case "img": if (!host.images.has(e)) loadImage(e); break; case "script": startScript(e); break; case "iframe": host.loadFrame(e); break; } return; } switch (host.name(e)) { case "script": startScript(e); break; case "link": if (!early.delete(e)) loadStyle(e); break; case "iframe": host.loadFrame(e); break; case "img": if ((has(e, "src") || has(e, "srcset") || attr(e, "alt")) && !host.images.has(e)) loadImage(e); break; case "style": startStyle(e); break; } };
 host.write = (doc, text) => {
   if (closed === doc && !WRITING.has(doc)) { host.log("warning", "Failed to execute 'write' on 'Document': It isn't possible to write into a document from an asynchronously-loaded external script unless it is explicitly opened."); return; }
   if (doc !== document) { writeFrame(doc, text); return; }

@@ -1425,13 +1425,29 @@ priv const COMING: u64 = 60_000_000_000
 /// A page that draws all the time, above all one with shaders, would keep a processor busy for good.
 /// After its frames it waits this many times as long as they took, but no longer than `LONGEST_BREAK`.
 /// Not while an agent waits: what its step has set off may take several frames to show.
+/// The layout after a frame counts as well, but no more than `SHORT_BREAK`: it may be other work. Where the
+/// clock stands still while scripts run, no break is longer than that, so that what comes late is not missed,
+/// and there is none as long as pictures are as short as those of a screen: each time is like the last.
 priv const BREAK: f64 = 3.0
 priv const LONGEST_BREAK: f64 = 1000.0
+priv const SHORT_BREAK: f64 = 100.0
 /// The same for the timers of a page that sleeps, and its shortest and longest break. A socket that says
 /// nothing for much longer is closed by many servers.
 priv const DOZE: f64 = 100.0
 priv const SHORTEST_DOZE: f64 = 1000.0
 priv const LONGEST_DOZE: f64 = 20_000.0
+
+/// The time between two frames, as on a screen.
+priv const FRAME_MS: f64 = 16.0
+
+/// Longer than this nothing counts as the work of one picture.
+priv const LONGEST_PICTURE: f64 = 250.0
+
+/// The break after the last frames.
+priv fn Tab.break_ms(tab: Tab) -> f64 {
+    let whole = if tab.vm.picture_ms > FRAME_MS { std.f64.min(tab.vm.picture_ms * BREAK, SHORT_BREAK) } else { 0.0 }
+    if tab.vm.real_from == 0 { whole } else { std.f64.max(whole, std.f64.min(tab.vm.drew_ms * BREAK, LONGEST_BREAK)) }
+}
 
 /// When a timer may run. Frames wait until the page is awake.
 priv fn Tab.time_of(tab: Tab, i: u64) -> f64 {
@@ -1445,11 +1461,18 @@ pub fn Tab.run_timers(mut tab: Tab, mut shared: Shared)
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let end = tab.vm.now_ms
     let number = tab.number
+    tab.vm.turns_run += 1
     // All frames that are due are one picture, so the break comes after the last of them.
     let (has_run, began, drew): (bool, f64, f64) = (false, tab.vm.clock(), 0.0)
     defer if has_run && tab.number == number {
         let over = tab.vm.clock()
-        if tab.is_dozing { tab.timers_from = over + std.f64.min(std.f64.max((over - began) * DOZE, SHORTEST_DOZE), LONGEST_DOZE) } else if drew > 0.0 { tab.vm.frames_from = over + std.f64.min(drew * BREAK, LONGEST_BREAK) }
+        if tab.is_dozing { tab.timers_from = over + std.f64.min(std.f64.max((over - began) * DOZE, SHORTEST_DOZE), LONGEST_DOZE) } else {
+            if drew > 0.0 {
+                tab.vm.drew_ms = drew
+                tab.vm.drawn_at = over
+            }
+            tab.vm.frames_from = tab.vm.drawn_at + tab.break_ms()
+        }
     }
     for _ in 0..1000 {
         let due: Option<u64> = .None
@@ -1459,12 +1482,18 @@ pub fn Tab.run_timers(mut tab: Tab, mut shared: Shared)
             due = .Some(i)
         }
         let .Some(i) = due else { return }
-        let (is_frame, from) = (tab.vm.timers[i].is_frame, tab.vm.clock())
+        let (is_frame, from) = (tab.vm.timers[i].is_frame, std.sys.Clock.now())
         has_run = true
+        if is_frame && drew == 0.0 {
+            tab.vm.frames_over += std.f64.min(std.f64.max(0.0, tab.vm.picture_ms - FRAME_MS), LONGEST_PICTURE)
+            tab.vm.picture_ms = 0.0
+        }
         tab.vm.run_timer(i)
         tab.pump(mut shared)
-        if is_frame { drew += tab.vm.clock() - from }
         if tab.number != number { return }
+        let took = (std.sys.Clock.now() - from).to_f64() / 1.0e6
+        tab.vm.picture_ms += took
+        if is_frame { drew += took }
     }
 }
 

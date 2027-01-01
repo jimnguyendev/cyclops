@@ -159,6 +159,24 @@ priv fn uniform_size(name: str) -> u32 {
 
 priv const DRAW_ALLOWANCE: u64 = 2400000000
 
+priv fn draw_now(mut g: Context, program: u32, src: Source, mut output: Stream) -> u32 {
+    // Preparing a scene has a few long draws, as those that blur an environment map. An animation may not
+    // take that long for every frame: when the allowance is used up, a draw is cut off much earlier.
+    let began = std.perf.now_ns()
+    let generous = g.spent < DRAW_ALLOWANCE
+    g.target.draw_stop = began+(if generous { 1200000000u64 } else { 350000000u64 })
+    g.state.until = if g.deadline_ns == 0 { g.target.draw_stop } else { std.num.min(g.target.draw_stop,g.deadline_ns) }
+    g.fuel = if generous { 600000000 } else { 150000000 }
+    g.draw_cut_off = false
+    g.generous_draw_limit = generous
+    let stop = g.target.draw_stop
+    let err = draw(mut g.target,g.state,g.programs[program],src,g.buffers,g.tex,mut output,mut g.fuel)
+    g.spent += std.perf.now_ns()-began
+    // OUT_OF_MEMORY also reports genuine allocation and object-count limits.
+    // Warn only when the wall-clock cap, not the instruction budget, ended a draw.
+    if err == 1286 && g.state.until == stop { g.draw_cut_off = true }
+    if err == 1286 { 1285 } else { err }
+}
 priv fn draw_call(mut g: Context, name: str, a: Args) -> Reply {
     let indexed = name.starts_with("drawElements")
     let instanced = name.ends_with("Instanced")
@@ -173,16 +191,6 @@ priv fn draw_call(mut g: Context, name: str, a: Args) -> Reply {
     if indexed && first%size != 0 { return error(mut g,1282) }
     let src = Source { vao:g.vaos[g.vao],generic:g.generic,whole:g.whole,mode:u[0],index:size,first,count,instances }
     if !load_blocks(mut g.programs[g.program],g.bindings,g.buffers) { return error(mut g,1282) }
-    // Preparing a scene has a few long draws, as those that blur an environment map. An animation may not
-    // take that long for every frame: when the allowance is used up, a draw is cut off much earlier.
-    let began = std.perf.now_ns()
-    let generous = g.spent < DRAW_ALLOWANCE
-    g.target.draw_stop = began+(if generous { 1200000000u64 } else { 350000000u64 })
-    g.state.until = if g.deadline_ns == 0 { g.target.draw_stop } else { std.num.min(g.target.draw_stop,g.deadline_ns) }
-    g.fuel = if generous { 600000000 } else { 150000000 }
-    g.draw_cut_off = false
-    g.generous_draw_limit = generous
-    let stop = g.target.draw_stop
     let stream = g.streams[g.feedback]
     let output = Stream { on:stream.active && !stream.paused }
     if output.on {
@@ -190,14 +198,14 @@ priv fn draw_call(mut g: Context, name: str, a: Args) -> Reply {
         if u[0] != stream.mode || g.programs[g.program].out_words == 0 { return error(mut g,1282) }
         if n > 4000000 || n*g.programs[g.program].out_words.to_u64() > 4194304 { return error(mut g,1285) }
     }
+    if g.frames.draw == 0 && !output.on && g.counters.occlusion == 0 {
+        let err = draw_later(mut g,src)
+        return if err == 0 { .Void } else { error(mut g,err) }
+    }
     let before = g.target.samples
-    let err = draw(mut g.target,g.state,g.programs[g.program],src,g.buffers,g.tex,mut output,mut g.fuel)
-    let ended = std.perf.now_ns()
-    g.spent += ended-began
-    // OUT_OF_MEMORY also reports genuine allocation and object-count limits.
-    // Warn only when the wall-clock cap, not the instruction budget, ended a draw.
-    if err == 1286 && g.state.until == stop { g.draw_cut_off = true }
-    if err != 0 { return error(mut g,if err == 1286 { 1285 } else { err }) }
+    let program = g.program
+    let err = draw_now(mut g,program,src,mut output)
+    if err != 0 { return error(mut g,err) }
     if output.on && !finish_feedback(mut g,output,count*instances) { return error(mut g,1282) }
     if g.counters.occlusion != 0 && g.target.samples != before {
         g.counters.queries[g.counters.occlusion].count = 1
@@ -276,6 +284,9 @@ priv fn clear_buffer(mut g: Context, name: str, a: Args) -> Reply {
     .Void
 }
 pub fn execute(mut g: Context, name: str, a: Args) -> Reply {
+    if is_drawing(name) && g.frames.draw == 0 { next_picture(mut g) }
+    // An occlusion query and the separate clears want their target at once.
+    if g.waits() && (!may_wait(g,name) || name.starts_with("clearBuffer") || name == "beginQuery" || g.counters.occlusion != 0 || g.streams[g.feedback].active) { g.finish() }
     let read = name == "readPixels" || name.starts_with("copyTex")
     let fb = if read { g.frames.read } else { g.frames.draw }
     if fb != 0 && (read || name.starts_with("clear") && !(name is "clearColor" | "clearDepth" | "clearStencil") || name.starts_with("drawArrays") || name.starts_with("drawElements") || name == "drawRangeElements") {
@@ -432,7 +443,7 @@ priv fn bound(mut g: Context, name: str, a: Args) -> Reply {
         }
         "clear" => {
             if (k & ~17664u32) != 0 { return error(mut g,1281) }
-            clear(mut g.target,g.state,k)
+            if g.frames.draw == 0 { let state = g.state; clear_later(mut g,state,k) } else { clear(mut g.target,g.state,k) }
         }
         "drawRangeElements" => {
             if u[2] < u[1] { return error(mut g,1281) }

@@ -760,7 +760,9 @@ const build = host.lazy([...types.filter(Boolean),"WebGLRenderingContext","WebGL
         n[i]=Number.isFinite(+v)?+v:0;
       }
     }
-    const r=host.glCall(c.hold.surface,name,n,text,values,bytes);
+    // Only what draws may begin a new picture, and only on a canvas that somebody could see.
+    const isSeen=(name[0]==="d" || name[0]==="c") && host.isNode(c.canvas) && host.isConnected(c.canvas);
+    const r=host.glCall(c.hold.surface,name,n,text,values,bytes,isSeen);
     if (target) { if (r) target.set(new Uint8Array(r)); return; }
     if (!Array.isArray(r)) return r;
     const [tag,k,id,size]=r;

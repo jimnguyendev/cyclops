@@ -33,6 +33,8 @@ struct Deed {
     loaded_at: u64
     /// How far the clock has run ahead since everything was in.
     ahead: f64
+    /// `Vm.frames_over` of its pages when they were last looked at.
+    over: f64
     trouble: str
     /// The clock was moved, so there is something to do at once.
     is_hasty: bool
@@ -59,7 +61,7 @@ fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
     let tab = b.targets[i].tab.id
     let deed = Deed {
         client: b.sessions[s].client, session: b.sessions[s].id.clone(), command: id, tab, what: what.clone(), document: b.targets[i].tab.number, before: b.shared.net.open_requests(tab)
-        began: now, ends: now + (if limit == 0 { LIMIT_MS } else { limit }) * 1_000_000, ready_at: 0, loaded_at: 0, ahead: 0.0, trouble: "", is_hasty: true, lines: b.targets[i].tab.vm.console.len(), is_moved: false, step: if cyclops.page.text(params, "do") == "steps" { 1 } else { 0 }
+        began: now, ends: now + (if limit == 0 { LIMIT_MS } else { limit }) * 1_000_000, ready_at: 0, loaded_at: 0, ahead: 0.0, over: 0.0, trouble: "", is_hasty: true, lines: b.targets[i].tab.vm.console.len(), is_moved: false, step: if cyclops.page.text(params, "do") == "steps" { 1 } else { 0 }
     }
     if cyclops.page.text(params, "do") == "open" {
         let url = address_of(cyclops.page.text(params, "url"))
@@ -164,14 +166,18 @@ priv fn Browser.tend(mut b: Browser, mut d: Deed) -> Option<str>
     let is_late = now >= d.ends || (d.ready_at != 0 && now > std.num.max(d.ready_at, d.loaded_at) + LATE_NS) || (is_old && now > d.began + LATE_NS)
     let is_calm = (d.loaded_at != 0 || is_old) && b.is_mail_done()
     let family: Vec<u64> = [k for k in 0..b.targets.len() if b.top_of(k) == d.tab]
-    let due: Option<f64> = .None
+    let (due, over): (Option<f64>, f64) = (.None, 0.0)
     for k in family {
+        over += b.targets[k].tab.vm.frames_over
         let t: view cyclops.page.Tab = b.targets[k].tab
         is_calm = is_calm && !t.is_travelling() && b.shared.net.open_requests(t.id).all({ r => t.id == d.tab && d.before.contains(r) }) && t.vm.requests.is_empty()
         if t.next_due() is .Some(at) { due = .Some(std.f64.min(due ?? at - t.vm.now_ms, at - t.vm.now_ms)) }
     }
     // Workers live elsewhere, and nobody here sees whether they are busy.
     if b.hired.any({ m => m.top == d.tab }) && now < std.num.max(d.began, d.loaded_at) + WORKERS_NS { is_calm = false }
+    // A frame that took long has used up the time of those that a screen would have left out.
+    if is_calm { d.ahead += std.f64.max(0.0, over - d.over) }
+    d.over = over
     if !is_calm && !is_late { return .None }
     let wait = std.f64.max(0.0, due ?? 1.0e12)
     if !is_late && d.ahead + wait <= AHEAD_MS { return b.hurry(mut d, family, wait) }

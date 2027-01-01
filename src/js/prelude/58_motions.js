@@ -13,11 +13,11 @@ const BAR = "\u0001", END = "\u0002";
 
 const VALUES = field(); // an element -> what its properties were at the last look
 const running = new Set(); // { e, isAnimation, name, to, last, wait, rounds, begun, timers, shown }, times in milliseconds
-let isLooking = false, lookedAt = -1, soon = false, cost = 0;
+let isLooking = false, lookedAt = -1, soon = false;
 host.wantsLook = false;
 host.onMotionHeard = () => { if (host.wantsLook) return; host.wantsLook = true; look(null); };
 /** After a change, like the next picture in a browser. A page that takes long to look at is looked at less often. */
-host.lookSoon = () => { if (soon) return; soon = true; host.setTimer(() => { soon = false; look(null); }, Math.max(16, Math.min(cost * 10, 500)), false); };
+host.lookSoon = () => { if (soon) return; soon = true; host.setTimer(() => { soon = false; look(null); }, Math.max(16, host.lookBreak()), false); };
 /** Before a script gets to know a style of `e`, or a place if there is no `e`. */
 host.motionsAt = (e) => { if (!host.wantsLook) { host.wantsLook = true; look(null); } look(e); };
 
@@ -27,10 +27,10 @@ const look = (e) => {
   try {
     host.indexStyles(e === null ? undefined : host.rootOf(e));
     const now = host.stylesAt(); if (now === lookedAt) return;
-    const start = host.now(), found = ask(host.movingAt, e === null ? undefined : e);
+    const found = ask(host.movingAt, e === null ? undefined : e);
     if (e === null) lookedAt = now;
     if (found !== undefined) for (let i = 0; i < found.length; i += 4) compare(found[i], found[i + 1], found[i + 2], found[i + 3]);
-    if (e === null) { sampleGenerated(); for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); cost = host.now() - start; }
+    if (e === null) { sampleGenerated(); for (const r of [...running]) if (!host.isConnected(r.e) || !host.wasSeen(r.e)) cancel(r); }
   } finally { isLooking = false; }
 };
 

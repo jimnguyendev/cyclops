@@ -257,6 +257,12 @@ fn Vm.new_surface(mut vm: Vm, move canvas: cyclops.paint.Canvas) -> Value needs 
 }
 
 fn Vm.surface(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } {
+    let s = vm.surface_number(value)?
+    vm.gl_finish(s)
+    s
+}
+
+fn Vm.surface_number(mut vm: Vm, value: Value) -> u64 needs { Engine } fails { Throw } {
     if value is .Surface(i) { return i.to_u64() }
     fail vm.type_error("Illegal invocation: this is not a surface")
 }

@@ -36,9 +36,10 @@ const serve = async (options) => {
   });
   s.on("tlsClientError", () => {}); await new Promise((d) => s.listen(0, "127.0.0.1", d)); servers.push(s); return `https://localhost:${s.address().port}`;
 };
-/** A server in between that may change what goes by. `change(bytes, isAnswer, number)` answers the bytes to pass on, or null to hang up. */
+const RESET = Symbol();
+/** A server in between that may change what goes by. `change(bytes, isAnswer, number)` answers the bytes to pass on, null to hang up, or RESET to do it rudely. */
 const between = async (to, change) => {
-  const s = listen((a) => { const b = dial(Number(new URL(to).port), "127.0.0.1"), n = [0, 0]; const pass = (x, y, k) => { x.on("data", (d) => { const out = change(d, k === 1, n[k]++); if (out === null) { x.destroy(); y.destroy(); } else y.write(out); }); x.on("close", () => y.destroy()); x.on("error", () => {}); }; pass(a, b, 0); pass(b, a, 1); });
+  const s = listen((a) => { const b = dial(Number(new URL(to).port), "127.0.0.1"), n = [0, 0]; const pass = (x, y, k) => { x.on("data", (d) => { const out = change(d, k === 1, n[k]++); if (out === null || out === RESET) { x[out === RESET ? "resetAndDestroy" : "destroy"](); y.destroy(); } else y.write(out); }); x.on("close", () => y.destroy()); x.on("error", () => {}); }; pass(a, b, 0); pass(b, a, 1); });
   await new Promise((d) => s.listen(0, "127.0.0.1", d)); servers.push(s); return `https://localhost:${s.address().port}`;
 };
 const fetched = (url, ...more) => new Promise((d) => execFile(process.env.CYCLOPS ?? "./cyclops", ["fetch", url, "--text", "--wait", "50", "--ca-file", at("ours.pem"), ...more], { timeout: 15_000 }, (e, out, err) => d(e?.killed ? "stopped by this test" : (out + err).trim())));
@@ -69,6 +70,13 @@ const cases = {
     // Somebody in between lets no greeting of TLS 1.3 through, so that a good server uses the older one.
     const is13 = (d) => d.includes(Buffer.from([0, 43, 0, 3, 2, 3, 4])) || d.includes(Buffer.from([0, 43, 0, 5, 4, 3, 4, 3, 3])), good = await serve(ec);
     await refused(await between(good, (d, isAnswer, n) => (!isAnswer && n === 0 && is13(d) ? null : d)), "ERR_SSL_VERSION_INTERFERENCE", "a server that was made to look old");
+  },
+  async "a handshake that was cut off is tried again"() {
+    // Nothing was asked by then. A line that always does it is believed after the third time.
+    for (const [times, want] of [[2, "TLSv1.3, localhost"], [99, "ERR_CONNECTION_CLOSED"]]) {
+      let cut = 0; const said = await fetched(await between(await serve(ec), (d, isAnswer, n) => (!isAnswer && n === 0 && cut < times ? (cut++, RESET) : d)));
+      check(said.includes(want), `cut off ${times} times: got ${said}, want ${want}`); same(cut, Math.min(times, 3), "how often it was tried");
+    }
   },
   async "an end that nobody signed is not kept"() {
     // Without a length only the end of the connection says that a script is whole, and in TLS a proper end is signed.

@@ -25,6 +25,9 @@ const sourceOf = (e) => {
   const first = (attr(e, "data-srcset") ?? "").trim().split(/\s+/)[0].replace(/,$/, ""); return first ? host.resolve(first, e) : "";
 };
 
+/** Whether a canvas may be in the picture. What waits to be drawn on it takes long, see `src/webgl/later.blood`. */
+const isNear = (e, area, d) => { const r = host.rectOf(e), { x, y } = host.scrollOf(d), edge = 200; return r.x + x < area.x + area.width + edge && r.x + r.width + x > area.x - edge && r.y + y < area.y + area.height + edge && r.y + r.height + y > area.y - edge; };
+
 /** Brings the fonts, every image of a document that is in or near `area` and what frames show, then goes on. */
 const gather = (area, scale, patience, then, d = document) => {
   for (const e of host.raisedOnes()) window.getComputedStyle(e, "::backdrop").backgroundColor; // so that it is known when it is painted
@@ -35,7 +38,7 @@ const gather = (area, scale, patience, then, d = document) => {
     if (attr(e, "loading") === "lazy" && (b[1] > area.y + area.height + 1000 || b[1] + b[3] < area.y - 1000)) continue;
     want(sourceOf(e), e);
   }
-  for (const e of host.query(d, "canvas,video", true)) { const surface = host.surfaceOf(host.videoSource(e) ?? e); if (surface !== undefined && host.boxAt(e) !== undefined) host.showSurface(e, surface); }
+  for (const e of host.query(d, "canvas,video", true)) { const surface = host.surfaceOf(host.videoSource(e) ?? e); if (surface !== undefined && host.boxAt(e) !== undefined && isNear(e, area, d)) host.showSurface(e, surface); }
   const frames = host.query(d, "iframe", true).map((e) => [e, host.windowIn(e), host.boxAt(e)]).filter(([, , b]) => b !== undefined && b[2] > 1 && b[3] > 1 && b[0] < area.x + area.width && b[1] < area.y + area.height && b[0] + b[2] > area.x && b[1] + b[3] > area.y);
   let left = wanted.size + frames.length + 2, isOver = false; const running = new Set();
   const finish = () => { if (isOver) return; isOver = true; host.clearTimer(timer); for (const id of running) host.giveUp(id); then(); };
