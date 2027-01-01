@@ -15,7 +15,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jimnguyendev/cyclops" alt="MIT license"></a>
 </p>
 
-**[Cyclops v0.15.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.15.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
+**[Cyclops v0.16.0](https://github.com/jimnguyendev/cyclops/releases/tag/v0.16.0) renders dashboards and exports multi-page PDFs.** Capture a full-page PNG and a searchable PDF from the same tab. [Vector printing](docs/integrations.md#selectable-text-and-complex-dashboards) keeps text sharp and lets you set the resolution of rasterized regions. The [report SDK](docs/integrations.md#smaller-pdfs-and-repeated-exports) can reuse a warm dashboard and verify the data revision before and after printing.
 
 This release also adds [local WebDriver commands](docs/integrations.md#local-webdriver), native Temporal support and VP8 decoding. [See the rendering limits](#what-does-not-work) and [compare the three-page dashboard benchmark with Chromium](docs/trials/dashboard-native.md).
 
@@ -35,7 +35,7 @@ This release also adds [local WebDriver commands](docs/integrations.md#local-web
 Run the [learning dashboard demo](docs/integrations.md#export-a-learning-dashboard) with Node 22+ on Apple silicon or Linux x86-64/arm64. It uses sample data and prints the directory containing `report.html`, `dashboard.png` and `report.pdf`.
 
 ```sh
-npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.15.0/cyclops-agent.tgz cyclops demo
+npx -y --package=https://github.com/jimnguyendev/cyclops/releases/download/v0.16.0/cyclops-agent.tgz cyclops demo
 ```
 
 From a checkout, run `packaging/agent.sh demo`. Set `CYCLOPS_BIN` to an absolute path to use a [local build](CONTRIBUTING.md#building).
@@ -106,7 +106,7 @@ cyclops fetch https://example.com --query "documentation" --max-bytes 512 --bloc
 
 Add `brief: true` to `open`, `read`, `click` or `type` for a short reply. Expand with `read` or focus on one region with `target`. Use `read` with `delta: true` to check what changed since a complete read. See [examples and agent costs](docs/agent-cost.md).
 
-Links, buttons and fields carry a mark in the Markdown, `[Sign in](/login){e9}`, and `click` takes `e9`. So an agent neither guesses selectors nor needs a picture to find a button. Nor does it wait: every answer comes when the page has come to rest, and the page's clock runs ahead to its next timer. Several agents can share one server, since every call names its page.
+Links, buttons and fields carry a mark in the Markdown, `[Sign in]{e9}`, and `click` takes `e9`. A link to another site also names it, `[Docs](example.org){e10}`, and `as: "links"` gives whole addresses. So an agent neither guesses selectors nor needs a picture to find a button. Nor does it wait: every answer comes when the page has come to rest, and the page's clock runs ahead to its next timer. Several agents can share one server, since every call names its page. A page that nobody has used for five seconds goes to sleep and takes next to no CPU until the next call.
 
 It opens no port. Pages read no files unless `--files DIR` names a folder, and `--profile-dir`, `--block-private-networks` and `--ca-file` work [as with `serve`](#drive-it-with-puppeteer-or-playwright). There is a [skill](skills/cyclops/SKILL.md) that tells an agent when to use which command: copy the folder `skills/cyclops` to where your agent looks for skills, such as `~/.claude/skills`.
 
@@ -203,27 +203,27 @@ Cyclops led on the complete export and at ten orders. **moli led at 25 orders.**
 
 ### What does an AI agent pay per verified task?
 
-DeepSeek V4.1 Flash ran three local tasks once on each browser through the OpenCode CLI on 29 Dec 2026, with Cyclops 0.13.0. Costs include failed attempts, at token list prices plus sampled browser CPU. We have not repeated this trial on 0.15.0.
+DeepSeek V4.1 Flash got a task and one MCP server, with the tools as that server describes them. Twelve tasks on public practice sites, three rounds, 1 Jan 2027. We wrote them after the last change to Cyclops. Prices are list prices plus browser CPU, and failed attempts are paid for too.
 
 <!-- cost -->
-| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
-| --- | ---: | ---: | ---: | ---: |
-| Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
-| Blood Browser 0.1.12 | 2/3 | 3 | $0.003696 | $0.000874 |
-| Lightpanda 1.0.11 | 2/3 | 4 | $0.005261 | $0.001046 |
-| obscura 0.3.0 | 2/3 | 3 | $0.003751 | $0.000665 |
-| moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
-| Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
-| Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
+| Browser | Verified | Calls per task | Input tokens per task | USD per 1,000, no cache | USD per 1,000, cache as observed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cyclops | 36/36 | 4.4 | 12,781 | $2.09 | $0.55 |
+| Playwright MCP, Chrome | 35/36 | 7.0 | 49,592 | $7.92 (3.8×) | $1.09 (2.0×) |
+| obscura | 33/36 | 8.5 | 49,763 | $8.49 (4.1×) | $1.10 (2.0×) |
+| moli, Playwright MCP | 33/36 | 8.8 | 62,626 | $10.57 (5.1×) | $1.23 (2.2×) |
+| Blood Browser | 32/36 | 9.7 | 66,258 | $11.55 (5.5×) | $1.25 (2.3×) |
+| Chrome DevTools MCP | 35/36 | 6.9 | 78,264 | $12.38 (5.9×) | $1.34 (2.4×) |
+| Lightpanda | 33/36 | 9.4 | 127,002 | $21.15 (10.1×) | $1.49 (2.7×) |
 <!-- /cost -->
 
-With every input token priced as fresh, **moli cost least** among the browsers that finished 3/3. Cyclops cost 2.4% less than Chrome headless shell and 16.8% less than Chrome, where the model skipped a step and failed one task. On the two tasks both finished, Cyclops cost 8.5% less than Chrome. With the cache discounts we observed, Cyclops cost least. We have **not established [30% savings](docs/strategy.md)**.
+**Cyclops cost 74% to 90% less without a prompt cache, and 49% to 63% less with the cache as we observed it.** Its list of tools is 5 KB, the others send 13 to 39 KB with every call, and it needs about half the calls. This is one model and one harness on small tasks. Ten of the 15 failures of the others are one vaguely worded question about Wikipedia. Without it Cyclops is still 68% cheaper than the next browser, or 37% with the cache. [Method, the tasks we tuned on, and where the gap closes](docs/agent-cost.md).
 
 **Starting with a plain-language goal?** [Plan browser actions](docs/integrations.md#plan-actions-from-an-instruction). In a small MiniWoB++ trial Cyclops completed 9/12 tasks and our moli agent completed 5/12. Estimated cost per success was 37.26% lower on the five both finished. [See all results and limitations](docs/trials/miniwob/README.md).
 
 **Already have the data to fill a form?** [Send only field descriptions and key names to the model](docs/integrations.md#fill-a-new-form-from-a-record). Cyclops filled 34 fields on eight new form excerpts with one call per form. [See the comparison and limitations](docs/agent-cost.md#direct-opencode-go-api).
 
-[Change the task mix](https://jimnguyendev.github.io/cyclops/#cost) · [Inspect all 21 attempts](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
+[Inspect all 406 attempts](docs/agent-cost.md) · [Plan three tasks in one API call](docs/integrations.md#direct-api-planning)
 
 <details>
 <summary>Startup, memory and install size</summary>

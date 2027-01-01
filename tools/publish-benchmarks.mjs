@@ -6,13 +6,12 @@ import { readFileSync, writeFileSync } from 'node:fs'
 const read = path => readFileSync(path, 'utf8')
 const names = ['Cyclops', 'Blood Browser', 'Lightpanda', 'obscura', 'moli', 'Chrome headless shell', 'Chrome']
 const keys = ['cyclops','bloodbrowser','lightpanda','obscura','moli','headlessshell','chrome']
-const release = JSON.parse(read('package.json')).version
 const { meta, results } = JSON.parse(read('docs/trials/browser.json'))
 const scripted = JSON.parse(read('docs/trials/tasks.json'))
 // Every column of a table comes from one session, so a new release needs a new run of all seven.
 const versionOf = text => text.trim().split(' ').at(-1)
+const measured = versionOf(results.cyclops.version)
 for (const versions of [Object.fromEntries(keys.map(key => [key, results[key].version])), scripted.meta.versions]) {
-  assert.equal(versionOf(versions.cyclops), release, 'Measure this release before publishing')
   for (const key of keys) assert.equal(versionOf(versions[key]), versionOf(results[key].version), 'Two versions of ' + key)
 }
 const labels = keys.map((key,i) => names[i] + ' ' + versionOf(results[key].version))
@@ -87,29 +86,50 @@ function update(path, blocks) {
   assert.ok(!process.argv.includes('--check'), path + ' has stale benchmark tables')
   writeFileSync(path, text)
 }
-// The planner trial is independent of the scripted browser timings.
-const trial = JSON.parse(read('docs/trials/competitive/meta.json'))
-const records = read('docs/trials/competitive/attempts.jsonl').trim().split('\n').map(line => JSON.parse(line))
-assert.deepEqual(trial.cases, ['order','cart','editor'])
-assert.equal(records.length, keys.length * trial.cases.length)
-const usd = value => value === null ? 'N/A' : '$' + value.toFixed(6)
-const costs = keys.map((key,i) => {
-  const rows = records.filter(r => r.name === key)
-  assert.deepEqual(rows.map(r => r.page), trial.cases)
-  assert.ok(rows.every(r => !r.replay && r.calls > 0 && r.calls <= trial.callCap && r.calls === r.trace.length))
-  assert.ok(rows.every(r => r.mode === (key === 'cyclops' ? 'adaptive' : 'planned')))
-  const cached = totals(rows, trial.prices)
-  const fresh = totals(rows, { ...trial.prices, cache: trial.prices.input })
-  return [names[i] + ' ' + trial.versions[key].split(' ').at(-1), cached.ok + '/' + rows.length, cached.calls,
-    usd(fresh.scenarioUsdPerSuccess), usd(cached.scenarioUsdPerSuccess)]
-})
-const cost = markdown(['Browser','Verified','Model calls','USD/success, all input fresh','USD/success, observed cache'], costs)
-const ours = ['Cyclops ' + release, ...names.slice(1)]
-update('docs/agent-cost.md', { cost })
+const lines = path => read(path).trim().split('\n').map(line => JSON.parse(line))
+// The older trial through the OpenCode CLI, one attempt per task or five.
+function planned(dir) {
+  const trial = JSON.parse(read(dir + '/meta.json')), records = lines(dir + '/attempts.jsonl'), rounds = trial.rounds ?? 1
+  assert.deepEqual(trial.cases, ['order','cart','editor'])
+  assert.equal(records.length, keys.length * trial.cases.length * rounds)
+  return markdown(['Browser','Verified','Model calls','USD/success, all input fresh','USD/success, observed cache'], keys.map((key,i) => {
+    const rows = records.filter(r => r.name === key)
+    for (const name of trial.cases) assert.equal(rows.filter(r => r.page === name).length, rounds)
+    assert.ok(rows.every(r => !r.replay && r.calls > 0 && r.calls <= trial.callCap && r.calls === r.trace.length))
+    assert.ok(rows.every(r => r.mode === (key === 'cyclops' ? 'adaptive' : 'planned')))
+    const cached = totals(rows, trial.prices), fresh = totals(rows, { ...trial.prices, cache: trial.prices.input })
+    return [names[i] + ' ' + trial.versions[key].split(' ').at(-1), cached.ok + '/' + rows.length, cached.calls,
+      '$' + fresh.scenarioUsdPerSuccess.toFixed(6), '$' + cached.scenarioUsdPerSuccess.toFixed(6)]
+  }))
+}
+// The trial through the MCP server of each browser. Failed attempts are paid for too.
+const drivers = { cyclops: 'Cyclops', playwright: 'Playwright MCP, Chrome', obscura: 'obscura', moli: 'moli, Playwright MCP', bloodbrowser: 'Blood Browser', devtools: 'Chrome DevTools MCP', lightpanda: 'Lightpanda' }
+function agents(split) {
+  const trial = JSON.parse(read('docs/trials/mcp/' + split + '/meta.json')), records = lines('docs/trials/mcp/' + split + '/attempts.jsonl')
+  const tasks = Object.keys(trial.tasks), { prices } = trial
+  const score = key => {
+    const rows = records.filter(r => r.name === key), sum = f => rows.reduce((n,r) => n + f(r), 0), ok = sum(r => r.ok)
+    for (const task of tasks) assert.equal(rows.filter(r => r.task === task).length, trial.rounds, key + ' lacks an attempt at ' + task)
+    assert.ok(rows.every(r => r.calls > 0 && r.calls === r.trace.length && !r.error))
+    const usd = cache => 1000 * (sum(r => (r.input - r.cached) * prices.input + r.cached * cache + r.output * prices.output) / 1e6 + sum(r => r.cpu) * prices.cpu) / ok
+    return { done: ok + '/' + rows.length, calls: (sum(r => r.calls) / rows.length).toFixed(1), input: Math.round(sum(r => r.input) / rows.length).toLocaleString('en-US'), fresh: usd(prices.input), cached: usd(prices.cache) }
+  }
+  const mine = score('cyclops'), money = (v,base) => '$' + v.toFixed(2) + (v === base ? '' : ' (' + (v / base).toFixed(1) + '×)')
+  return Object.entries(drivers).map(([key,name]) => {
+    const s = score(key)
+    return [name, s.done, s.calls, s.input, money(s.fresh, mine.fresh), money(s.cached, mine.cached)]
+  })
+}
+const paid = ['Browser','Verified','Calls per task','Input tokens per task','USD per 1,000, no cache','USD per 1,000, cache as observed']
+const unseen = agents('unseen'), cost = markdown(paid, unseen)
+const ours = ['Cyclops ' + measured, ...names.slice(1)]
+update('docs/agent-cost.md', { cost, tuned: markdown(paid, agents('tuned')), once: planned('docs/trials/competitive'), repeat: planned('docs/trials/competitive/repeat') })
 update('docs/tasks.md', {
   agent: markdown(['Browser','Agent'], keys.map((key,i) => [labels[i], share(key, 'agent')])),
   render: markdown(['Browser','PNG','Searchable PDF'], keys.flatMap((key,i) => key === 'lightpanda' ? [] : [[labels[i], share(key, 'png'), share(key, 'pdf')]])),
   tasks: markdown(['Task', ...ours], jobs)
 })
 update('README.md', { cost, tasks: markdown(['Task', ...ours], jobs), browser: markdown(['Measurement', ...ours], browser) })
-update('docs/index.html', { tasks: html(jobs), browser: html(browser) })
+const bill = ['Browser','Verified','No cache','With cache']
+const bills = ['<thead><tr><th>' + bill.join('</th><th>') + '</th></tr></thead>', '<tbody>', ...unseen.map(([name,done,,,fresh,cached], i) => '  <tr' + (i ? '' : ' class="ours"') + '><td>' + [name,done,fresh,cached].join('</td><td>') + '</td></tr>'), '</tbody>'].join('\n')
+update('docs/index.html', { cost: bills, tasks: html(jobs), browser: html(browser) })

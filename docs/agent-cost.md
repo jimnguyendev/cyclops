@@ -1,6 +1,57 @@
 # What a web task costs an agent
 
-Cyclops 0.13 adds short reads, changes since a previous read and a single MCP call that captures a PNG and a PDF from the current document. The [browser comparison](tasks.md) runs deterministic tasks separately.
+Most of the bill is the prompt, and most of the prompt is the list of tools and the pages an agent has read so far. This page measures that, first with the browsers' own tools and then in narrower experiments. The [browser comparison](tasks.md) runs deterministic tasks without a model.
+
+## Through MCP servers
+
+On 1 Jan 2027 DeepSeek V4.1 Flash got a task and one MCP server, with the tools and instructions exactly as that server sends them. Nothing else differed: the same system prompt of two sentences, temperature 0, at most 20 calls. A pattern checked each answer.
+
+**Twelve tasks we had not tuned on, three rounds.** We wrote them after the last change to Cyclops: log in, wait for a late text, add and delete elements, look up a country, read a table that a script loads, check out in a shop, fill two forms, search by author and tag, walk a catalogue, read a table, answer from Wikipedia. All are public practice sites.
+
+<!-- cost -->
+| Browser | Verified | Calls per task | Input tokens per task | USD per 1,000, no cache | USD per 1,000, cache as observed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cyclops | 36/36 | 4.4 | 12,781 | $2.09 | $0.55 |
+| Playwright MCP, Chrome | 35/36 | 7.0 | 49,592 | $7.92 (3.8×) | $1.09 (2.0×) |
+| obscura | 33/36 | 8.5 | 49,763 | $8.49 (4.1×) | $1.10 (2.0×) |
+| moli, Playwright MCP | 33/36 | 8.8 | 62,626 | $10.57 (5.1×) | $1.23 (2.2×) |
+| Blood Browser | 32/36 | 9.7 | 66,258 | $11.55 (5.5×) | $1.25 (2.3×) |
+| Chrome DevTools MCP | 35/36 | 6.9 | 78,264 | $12.38 (5.9×) | $1.34 (2.4×) |
+| Lightpanda | 33/36 | 9.4 | 127,002 | $21.15 (10.1×) | $1.49 (2.7×) |
+<!-- /cost -->
+
+**Eleven tasks we did tune on, two rounds.** Five local fixtures and six public sites. We read these recordings while changing the tools of Cyclops, so this table flatters it.
+
+<!-- tuned -->
+| Browser | Verified | Calls per task | Input tokens per task | USD per 1,000, no cache | USD per 1,000, cache as observed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cyclops | 22/22 | 4.1 | 11,324 | $1.83 | $0.49 |
+| Playwright MCP, Chrome | 21/22 | 7.2 | 48,915 | $7.95 (4.4×) | $1.07 (2.2×) |
+| obscura | 20/22 | 9.7 | 49,917 | $8.53 (4.7×) | $1.10 (2.2×) |
+| moli, Playwright MCP | 22/22 | 8.5 | 59,027 | $9.12 (5.0×) | $1.03 (2.1×) |
+| Blood Browser | 21/22 | 9.2 | 59,692 | $9.61 (5.3×) | $1.02 (2.1×) |
+| Chrome DevTools MCP | 21/22 | 8.1 | 97,990 | $15.76 (8.6×) | $1.51 (3.1×) |
+| Lightpanda | 22/22 | 9.3 | 123,633 | $18.80 (10.3×) | $1.15 (2.3×) |
+<!-- /tuned -->
+
+The dollar columns divide the cost of all attempts, failed ones too, by verified successes. We priced 1M input tokens at $0.15, a cache read at $0.003, output at $0.60 and an hour of browser CPU at $0.04. The column without a cache prices every input token as new. Neither is a bill.
+
+### Where the difference comes from
+
+- **The list of tools.** It goes to the model with every call. Cyclops sends 5 KB, obscura 13, Blood Browser 17, Playwright MCP 19, Chrome DevTools MCP 36 and Lightpanda 45 with its instructions.
+- **The answers.** A page of Cyclops is Markdown in which `[Sign in]{e9}` marks what can be clicked. Links come without addresses, which an agent seldom needs: `as: "links"` has them. After a click it gets what changed, and not the whole page.
+- **The number of calls.** `steps` takes a whole form with `enter` at its end. Every answer comes when the page has come to rest, so nobody has to call a tool that waits.
+
+### What this does not show
+
+- It is one model and one harness with a very short prompt. An agent that brings a long prompt of its own pays that on every browser, and the share of the browser shrinks. [Through the OpenCode CLI](#through-the-opencode-cli), with 15,500 fixed tokens per call, the gap is small.
+- A session with a warm cache pays the right column, where Cyclops costs 49% to 63% less, not 74% to 90%. The provider decides what it caches.
+- The Wikipedia question is worded vaguely and made five of the six others wander, for 10 of their 15 failures. Without it Cyclops costs 68% less than the next browser, obscura, and 37% less with the cache.
+- moli ran behind Playwright MCP, which was made for Chrome. obscura and Blood Browser needed a flag to open the local fixtures.
+- The sites are public and small. None has a login that matters, a bot check or a heavy app. We have not tested 100 independent workflows, which our [adoption target](strategy.md) asks for.
+- Cyclops was a release candidate of 0.16.0. After the trial we fixed sliders, the `dir` attribute and the way it asks macOS for root certificates. The tools and what they answer stayed the same.
+
+[406 attempts, tasks and versions](trials/mcp/README.md) · `tools/bench-mcp.mjs` runs it again
 
 ## Direct OpenCode Go API
 
@@ -39,13 +90,29 @@ All prices scale measured attempts to 1,000 successes. We priced model tokens an
 
 [Use the local actions](integrations.md#local-form-and-counter-actions) · [Four rounds, accounting and reproduction](trials/bindings/README.md) · [Earlier direct API data and failed experiments](trials/direct/README.md)
 
-## Cyclops 0.13.0 vs six browsers
+## Through the OpenCode CLI
 
-**16.8% lower estimated cost per verified task than Chrome** with all inputs priced fresh. Cyclops finished three jobs and Chrome finished two. On the two jobs both completed, the difference was 8.5%. moli also finished three and cost least at those prices. Cyclops cost 2.4% less than Chrome headless shell. This separate experiment used the OpenCode CLI for each decision, so its dollar figures include the CLI context.
+An older experiment. Here every decision is a new session of the OpenCode CLI, which adds about 15,500 tokens of its own, and a shared adapter drives the other browsers instead of their own tools. Three local jobs, which we used in development, at most three decisions each. A separate verifier checked the exact parcel and pickup details, the React receipt for three seats at $105, and the Quill note after saving and navigating.
 
-On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One live attempt per browser per task, with at most three decisions per attempt. We used the public 0.13.0 macOS arm64 binary. A separate verifier checked the exact parcel and pickup details, the React receipt for three seats at $105, and the Quill note after saving and navigating.
+**Five rounds with Cyclops 0.15.0 on 1 Jan 2027.**
 
-<!-- cost -->
+<!-- repeat -->
+| Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
+| --- | ---: | ---: | ---: | ---: |
+| Cyclops 0.15.0 | 15/15 | 15 | $0.002490 | $0.000706 |
+| Blood Browser 0.1.14 | 15/15 | 16 | $0.002740 | $0.000768 |
+| Lightpanda 1.0.11 | 14/15 | 16 | $0.002973 | $0.000575 |
+| obscura 0.3.0 | 10/15 | 15 | $0.003827 | $0.001054 |
+| moli 1.1.39 | 13/15 | 21 | $0.004296 | $0.000987 |
+| Chrome headless shell 159.0.8154.112 | 15/15 | 16 | $0.002735 | $0.000597 |
+| Chrome 159.0.8154.113 | 13/15 | 17 | $0.003339 | $0.000736 |
+<!-- /repeat -->
+
+Cyclops and two others finished everything. Without a cache it cost 9% less than Chrome headless shell and Blood Browser. With the cache as observed, Lightpanda and the shell cost less than Cyclops, and the order changes from round to round.
+
+**One round with Cyclops 0.13.0 on 29 Dec 2026.** We used to quote this as 16.8% cheaper than Chrome. That was one attempt per task, and one skipped click decided it. In the first of the five new rounds the difference to Chrome was 0.4%.
+
+<!-- once -->
 | Browser | Verified | Model calls | USD/success, all input fresh | USD/success, observed cache |
 | --- | ---: | ---: | ---: | ---: |
 | Cyclops 0.13.0 | 3/3 | 4 | $0.003220 | $0.000422 |
@@ -55,10 +122,10 @@ On 29 Dec 2026 we ran DeepSeek V4.1 Flash through OpenCode Go on an M1 Max. One 
 | moli 1.1.37 | 3/3 | 3 | $0.002549 | $0.000504 |
 | Chrome headless shell 159.0.8154.112 | 3/3 | 4 | $0.003299 | $0.000489 |
 | Chrome 159.0.8154.113 | 2/3 | 3 | $0.003871 | $0.001764 |
-<!-- /cost -->
+<!-- /once -->
 
 <details>
-<summary>Failed attempts, cache effects and reproduction</summary>
+<summary>The single round: failed attempts, cache effects and reproduction</summary>
 
 Each dollar column divides the cost of **all attempts** by verified completions. We priced 1M input tokens at $0.15, 1M output tokens including reasoning at $0.60 and one browser CPU hour at $0.04. The first estimate prices every input token as fresh. The second prices recorded cache reads at $0.003 per million. These are scenarios applied to one recording, not bills or separate runs. The CLI reported $0 in extra charges.
 
@@ -71,11 +138,11 @@ Each dollar column divides the cost of **all attempts** by verified completions.
 
 The same prompt allowed batching on every browser. Cyclops used its built-in semantic read and plan execution (`adaptive`). The others used a shared CDP adapter with numbered controls and short plans (`planned`). Observations and execution differ. Each task started a fresh browser, each decision a fresh CLI session with substantial fixed context. The starting browser rotated by task. These fixtures were used in development. A single sample cannot separate model randomness from browser behavior or establish a [30% competitive advantage](strategy.md).
 
-CPU samples include the live browser process tree before shutdown, with 10 ms resolution. We excluded CLI CPU, subscription fees, RAM, network, storage, integration and exports. The [calculator](https://jimnguyendev.github.io/cyclops/#cost) reweights the same records. It never makes model calls.
+CPU samples include the live browser process tree before shutdown, with 10 ms resolution. We excluded CLI CPU, subscription fees, RAM, network, storage, integration and exports.
 
 ### Reproduce the comparison
 
-[21 attempts](trials/competitive/attempts.jsonl) · [Versions, settings and prices](trials/competitive/meta.json)
+[21 attempts](trials/competitive/attempts.jsonl) · [Versions, settings and prices](trials/competitive/meta.json) · [The five rounds](trials/competitive/repeat/)
 
 Verify the published tables offline from the repository root with `node tools/publish-benchmarks.mjs --check`. For a fresh run, prepare the [fixtures and browser binaries](tasks.md#reproduce) and connect OpenCode Go. This consumes up to 63 remote calls.
 

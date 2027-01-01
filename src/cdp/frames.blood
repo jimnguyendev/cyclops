@@ -118,6 +118,14 @@ priv fn Browser.may_talk(b: Browser, i: u64, k: u64) -> bool {
     false
 }
 
+/// A window that signs somebody in says so to the page that has opened it, and closes at once. What it
+/// has written by then still arrives.
+fn Browser.send_last(mut b: Browser, tab: u64) needs { std.sys.Clock, cyclops.js.Engine } {
+    let others: std.VecDeque<Letter> = std.VecDeque.new()
+    while b.mail.pop_front() is .Some(letter) { if letter.from == tab { b.deliver(move letter) } else { others.push_back(move letter) } }
+    b.mail = move others
+}
+
 /// Brings a message to its page.
 pub fn Browser.deliver(mut b: Browser, move letter: Letter) needs { std.sys.Clock, cyclops.js.Engine } {
     let Letter { from: sender, document, window, tab, target, json, body } = move letter

@@ -247,7 +247,8 @@ const cases = {
     });
   },
   async "many that are given up"() {
-    const s = await serve(); await browser([], async (c) => { const p = await c.page(); same(await go(p, s.url + "/"), "", "page"); same(await p.run(`(async () => { let n = 0; for (let k = 0; k < 10; k++) { const a = new AbortController(), all = Array.from({ length: 60 }, () => fetch("/bytes", { signal: a.signal }).then((r) => r.arrayBuffer()).catch(() => n++)); await new Promise((d) => setTimeout(d, 10)); a.abort(); await Promise.all(all); } return n > 0; })()`), true, "aborts"); same(await p.run(`fetch("/bytes").then((r) => r.arrayBuffer()).then((b) => b.byteLength)`), 700000, "afterwards"); same(s.sockets, 1, "connections"); });
+    // Node ends a connection that owes more than 10 MB, and 60 answers of 700 KB are 42, ten times over.
+    const s = await serve({ maxSessionMemory: 1000 }); await browser([], async (c) => { const p = await c.page(); same(await go(p, s.url + "/"), "", "page"); same(await p.run(`(async () => { let n = 0; for (let k = 0; k < 10; k++) { const a = new AbortController(), all = Array.from({ length: 60 }, () => fetch("/bytes", { signal: a.signal }).then((r) => r.arrayBuffer()).catch(() => n++)); await new Promise((d) => setTimeout(d, 10)); a.abort(); await Promise.all(all); } return n > 0; })()`), true, "aborts"); same(await p.run(`fetch("/bytes").then((r) => r.arrayBuffer()).then((b) => b.byteLength)`), 700000, "afterwards"); same(s.sockets, 1, "connections"); });
   },
 };
 

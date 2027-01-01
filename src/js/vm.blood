@@ -32,6 +32,8 @@ pub struct Vm {
     pub url: str
     pub timers: Vec<Timer> = []
     pub next_timer: u64 = 1
+    /// No animation frame of a page that is awake runs before this time of the page. See `Tab.run_timers`.
+    pub frames_from: f64 = 0.0
     /// Milliseconds the page has lived, as far as its timers can tell, and when that started.
     pub now_ms: f64 = 0.0
     /// What the real clock said at `now_ms`, or 0 if the page does not follow it.
@@ -77,7 +79,9 @@ pub struct Vm {
 }
 
 /// `handler` and `args` are kept until the timer is gone.
-pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, handler: Value, args: Vec<Value> }
+pub struct Timer { pub id: u64, pub due_ms: f64, pub every_ms: Option<f64>, pub is_frame: bool = false, handler: Value, args: Vec<Value> }
+
+const FRAME_MS: f64 = 16.0
 
 /// `text` is JSON for everything but the body.
 pub struct Request {

@@ -1,11 +1,12 @@
 # Roadmap
 
-Updated 31 December 2026. The [strategy](strategy.md) measures the cost of a verified result across a complete workflow, including failures and retries.
+Updated 1 January 2027. The [strategy](strategy.md) measures the cost of a verified result across a complete workflow, including failures and retries.
 
 ## What works today
 
 | Build | What to try | How to verify |
 | --- | --- | --- |
+| [0.16.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.16.0) | Give an agent short tool descriptions and short pages. Leave pages open without using CPU. | Run `node tools/mcp.mjs` and compare the [cost of 23 tasks](agent-cost.md#through-mcp-servers) with six other sets of browser tools. |
 | [0.15.0 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.15.0) | Render dashboards, export multi-page vector PDFs and run independent report jobs. | [Run the native report checks](integrations.md#selectable-text-and-complex-dashboards) and compare the [benchmark](trials/dashboard-native.md). |
 | [0.14.1 release](https://github.com/jimnguyendev/cyclops/releases/tag/v0.14.1) | Search visible text by relevance through MCP or `fetch --query`. Expand by rank and recheck quoted lines with the SDK. | [Compare the CLI and MCP](integrations.md#find-and-quote-a-passage) on the same page. Run `node tools/check-citations.mjs` against the local build to test repeated text and changed pages. |
 | 0.14.1 SDK | Map structured values to fields and bind a plan to current controls. | [Field mapping](trials/fields/README.md) and [MiniWoB++](trials/miniwob/README.md) cover different parts of the workflow. |

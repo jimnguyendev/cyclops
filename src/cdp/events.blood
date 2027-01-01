@@ -249,7 +249,10 @@ priv fn Browser.report(mut b: Browser, tab: u64, move notice: cyclops.page.Notic
             made.cage = b.targets[i].tab.cage.for_window()
             b.open(move made, cyclops.page.Visit { referrer: if has_opener { b.targets[i].tab.referrer_to(url) } else { "" }, from: b.targets[i].tab.sender(), url })
         },
-        .Close => if !b.is_single && !b.targets[i].tab.is_frame() { b.shut(tab) },
+        .Close => if !b.is_single && !b.targets[i].tab.is_frame() {
+            b.send_last(tab)
+            b.shut(tab)
+        },
         .Frame { window, around, levels, name, size, visit, cage } => {
             // A window that was opened from here has got its own already.
             let is_window = if b.window(i, window) is .Some(k) { !b.targets[k].tab.is_frame() } else { false }

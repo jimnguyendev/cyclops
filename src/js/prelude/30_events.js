@@ -270,7 +270,7 @@ const asFunction = (f) => typeof f === "function" ? f : () => (0, eval)(String(f
 def(window, {
   setTimeout(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, false, ...args); }, setInterval(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, true, ...args); },
   clearTimeout(id = undefined) { host.clearTimer(id); }, clearInterval(id = undefined) { host.clearTimer(id); },
-  requestAnimationFrame(f) { need(f); return host.setTimer(() => f(host.now()), 16, false); }, cancelAnimationFrame(id) { host.clearTimer(id); },
+  requestAnimationFrame(f) { need(f); return host.setFrame(() => f(host.now())); }, cancelAnimationFrame(id) { host.clearTimer(id); },
   requestIdleCallback(f, options) { need(f); return host.setTimer(() => f({ didTimeout: false, timeRemaining: () => 50 }), 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); },
   queueMicrotask(f) { need(f); host.defer(f); },
   reportError(e) { host.report(e); },

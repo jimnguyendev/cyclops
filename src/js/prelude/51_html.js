@@ -250,18 +250,27 @@ const validityOf = (e) => {
     if (type === "url") v.typeMismatch = host.parseUrl(value) === null;
     const pattern = attr(e, "pattern"); if (pattern !== null && /^(text|search|url|tel|email|password)$/.test(type)) try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, "u").test(value); } catch {}
     if (TYPED.has(e)) { const max = integer(attr(e, "maxlength")), min = integer(attr(e, "minlength")); v.tooLong = max !== null && max >= 0 && value.length > max; v.tooShort = min !== null && value.length < min; }
-    if (/^(number|range|date|month|week|time|datetime-local)$/.test(type)) { const n = numberOf(type, value), low = numberOf(type, attr(e, "min") ?? ""), high = numberOf(type, attr(e, "max") ?? ""); v.rangeUnderflow = low !== null && n < low; v.rangeOverflow = high !== null && n > high; if (type === "number" || type === "range") { const step = attr(e, "step"), s = step === "any" ? 0 : +step > 0 ? +step : 1; if (s) { const off = Math.abs((n - (low ?? 0)) / s); v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; } } }
+    // A slider has no value that it cannot have.
+    if (/^(number|date|month|week|time|datetime-local)$/.test(type)) { const n = numberOf(type, value), low = numberOf(type, attr(e, "min") ?? ""), high = numberOf(type, attr(e, "max") ?? ""); v.rangeUnderflow = low !== null && n < low; v.rangeOverflow = high !== null && n > high; if (type === "number") { const step = attr(e, "step"), s = step === "any" ? 0 : +step > 0 ? +step : 1; if (s) { const off = Math.abs((n - (low ?? 0)) / s); v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; } } }
   }
   v.valid = !Object.values(v).includes(true);
   return Object.assign(host.create(ValidityState.prototype), v);
 };
 const messageFor = (e, v) => v.valueMissing ? (e.type === "checkbox" ? "Please check this box if you want to proceed." : isHtml(e, "select") ? "Please select an item in the list." : "Please fill out this field.") : v.typeMismatch ? (e.type === "email" ? "Please enter an email address." : "Please enter a URL.") : v.patternMismatch ? "Please match the requested format." : v.rangeUnderflow ? `Value must be greater than or equal to ${attr(e, "min")}.` : v.rangeOverflow ? `Value must be less than or equal to ${attr(e, "max")}.` : v.stepMismatch ? "Please enter a valid value." : v.tooLong ? "Please shorten this text." : v.tooShort ? "Please lengthen this text." : "Invalid value.";
 const numberOf = (type, v) => { if (v === "") return null; if (type === "number" || type === "range") return /^-?(\d+(\.\d+)?|\.\d+)(e[+-]?\d+)?$/i.test(v) ? +v : null; if (type === "time") { const m = /^(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?$/.exec(v); return m === null ? null : (m[1] * 60 + +m[2]) * 60000 + (m[3] ?? 0) * 1000; } if (type === "week") { const m = /^(\d{4,})-W(\d\d)$/.exec(v); if (m === null) return null; const jan4 = Date.UTC(m[1], 0, 4); return jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * 864e5 + (m[2] - 1) * 6048e5; } const n = Date.parse(type === "month" ? v + "-01" : type === "datetime-local" ? v + "Z" : v); return Number.isNaN(n) ? null : n; };
-const clean = (type, v) => {
+const plain = (n) => String(+n.toFixed(10));
+/** Where a slider begins and ends, how far it goes at once, and from where its steps count. */
+const track = (e) => { const low = numberOf("range", attr(e, "min") ?? "") ?? 0, high = Math.max(low, numberOf("range", attr(e, "max") ?? "") ?? 100), s = attr(e, "step"); return { low, high, step: /^any$/i.test(s ?? "") ? 0 : +s > 0 ? +s : 1, from: numberOf("range", attr(e, "min") ?? "") ?? numberOf("range", attr(e, "value") ?? "") ?? 0 }; };
+/** The nearest value that a slider can have; without one it stands in the middle. */
+const slid = (e, n) => {
+  const { low, high, step, from } = track(e); n = Math.min(high, Math.max(low, n ?? low + (high - low) / 2)); if (step === 0) return plain(n);
+  const about = 1e-9; n = from + Math.floor((n - from) / step + 0.5 + about) * step; if (n > high + about) n -= step; if (n < low - about) n += step; return plain(n > high + about ? low : n);
+};
+const clean = (type, v, e) => {
   if (/^(text|search|tel|password)$/.test(type)) return v.replace(/[\r\n]/g, "");
   if (type === "email" || type === "url") return v.replace(/[\r\n]/g, "").trim();
   if (type === "number") return numberOf(type, v) === null ? "" : v;
-  if (type === "range") return numberOf(type, v) === null ? "50" : v;
+  if (type === "range") return slid(e, numberOf(type, v));
   if (type === "color") return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : "#000000";
   if (/^(date|month|week|time|datetime-local)$/.test(type)) return numberOf(type, v) === null ? "" : v;
   return v;
@@ -294,11 +303,15 @@ const caret = (C, works) => {
   });
 };
 host.caret = CARET; host.span = span;
-const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
+const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); VALUE.set(this, clean(this.type, plain(v), this)); };
+// Like a key that writes, these go past a setter that a script has put on the element: React looks at that one to tell its own changes from the user's.
+/** Moves a slider and answers whether it went anywhere. */
+const slide = (e, n) => { const was = e.value, now = slid(e, n); if (now === was) return false; VALUE.set(e, now); return true; };
+host.slide = slide; host.trackOf = track;
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }
-  get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return VALUE.has(this) ? clean(t, VALUE.get(this)) : clean(t, attr(this, "value") ?? ""); }
-  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } const was = this.value; VALUE.set(this, clean(t, v)); caretToEnd(this, was); }
+  get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return clean(t, VALUE.has(this) ? VALUE.get(this) : attr(this, "value") ?? "", this); }
+  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } const was = this.value; VALUE.set(this, clean(t, v, this)); caretToEnd(this, was); }
   get checked() { return CHECKED.has(this) ? CHECKED.get(this) : has(this, "checked"); } set checked(v) { check(this, !!v); }
   get indeterminate() { return MIXED.get(this) === true; } set indeterminate(v) { MIXED.set(this, !!v); }
   get files() { return this.type === "file" ? FILES.get(this) ?? FILES.set(this, host.fileList([])) : null; } set files(v) { if (this.type === "file" && v) FILES.set(this, v); }

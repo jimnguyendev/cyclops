@@ -33,12 +33,14 @@ const INSIDE = "a[href], button, input, select, textarea, summary, [role=button]
 const isOff = (e) => e.disabled === true || attr(e, "aria-disabled") === "true";
 /** Addresses on the same server without its name: they are long, and there are many of them. */
 const near = (href) => { const here = document.location.href.split("#")[0]; if (href.startsWith(`${here}#`)) return href.slice(here.length); const o = document.location.origin; return o !== "null" && href.startsWith(`${o}/`) ? href.slice(o.length) : short(href, 300); };
+/** What an agent reads of an address. Its mark opens the link, so only another site is worth a word. `links` and `controls` say it all. */
+const whither = (to) => { const m = /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(to); return m ? `(${short(m[1], 60)})` : /^[a-z][a-z0-9+.-]*:/i.test(to) ? `(${short(to, 80)})` : ""; };
 let seen = null;
 const note = (e, kind, name) => { const m = markOf(e); if (seen !== null) seen.push(`${m} ${kind}${name ? ` "${short(name, 120)}"` : ""}`); return `{${m}}`; };
 /** What stands in the text for an element that one can do something with. Nothing for the others. */
 const mark = (e, style, inline) => {
   const name = host.name(e);
-  if (name === "a" && host.hasAttr(e, "href")) { const t = inline(e) || squash(nameOf(e)); if (!t) return ""; const href = e.href, to = /^javascript:/i.test(href) ? "" : near(href); return `[${t}](${to})${note(e, "link", squash(t) + (to ? ` ${to}` : ""))} `; }
+  if (name === "a" && host.hasAttr(e, "href")) { const t = inline(e) || squash(nameOf(e)); if (!t) return ""; const href = e.href, to = /^javascript:/i.test(href) ? "" : near(href); return `[${t}]${whither(to)}${note(e, "link", squash(t) + (to ? ` ${to}` : ""))} `; }
   if (name === "input") {
     const type = e.type; if (type === "hidden") return "";
     if (type === "checkbox" || type === "radio") return `${e.checked ? "[x]" : "[ ]"}${isOff(e) ? "(off)" : note(e, type + (e.checked ? ", checked" : ""), squash(nameOf(e)))} `;
@@ -151,7 +153,7 @@ const validateSteps = ({ steps, values = {}, reusable, at, expect }) => {
         continue;
       }
       if (!reusable && keys.includes("target") && typeof step.target === "string" && /^e\d+$/.test(step.target) &&
-          (keys.length === 1 || (keys.length === 2 && keys.includes("text") && typeof step.text === "string"))) {
+          (keys.length === 1 || keys.includes("text") && typeof step.text === "string" && (keys.length === 2 || keys.length === 3 && typeof step.enter === "boolean"))) {
         // Catch an invalid plan before an earlier click can have side effects.
         if (keys.includes("text")) {
           const e = find(step.target);
@@ -163,7 +165,7 @@ const validateSteps = ({ steps, values = {}, reusable, at, expect }) => {
         continue;
       }
     }
-    refuse("Invalid step " + (i + 1) + ". Use a label or a field and param. Marks are for one-off steps.");
+    refuse("Invalid step " + (i + 1) + ". Use {target} to click, {target, text, enter} to fill in a mark such as e1, {label} to click by name, or {field, param}." + (reusable ? " A saved plan cannot use marks." : ""));
   }
 };
 // An actionable descendant can sit inside an invisible container. Do not let
@@ -195,7 +197,7 @@ const stepAt = (p, index) => {
     } else {
       const e = find(step.target);
       if (!visibleStep(e)) refuse("The marked control is hidden.");
-      if (Object.hasOwn(step, "text")) fill(e, step.text); else press(e);
+      if (Object.hasOwn(step, "text")) { fill(e, step.text); if (step.enter) key("Enter", 13, "\r"); } else press(e);
     }
   } catch (error) {
     refuse("Step " + (index + 1) + " failed. Earlier steps may have taken effect. " + error.message);
@@ -487,6 +489,8 @@ const passages = (root, query, from, budget) => {
   semantic(root, "", 0, budget, null, text => {
     size += bytesIn(text);
     if (++lines > 20000 || size > 1048576) refuse("Narrow the query with target or mainOnly.");
+    // A heading or a term says little without the line below it.
+    const above = rows.at(-1); if (above?.line === lines - 1 && above.text.length < 120) above.then = text.slice(0, 300);
     const tokens = words(text), hits = new Map(), phrases = new Set();
     length += tokens.length;
     for (let i = 0; i < tokens.length; i++) {
@@ -510,7 +514,8 @@ const passages = (root, query, from, budget) => {
   const items = [];
   let left = budget - 40, next = null;
   for (let i = from; i < rows.length; i++) {
-    const { line, text } = rows[i], json = JSON.stringify({ line, text }), bytes = bytesIn(json) + 1;
+    const { line, text, then } = rows[i]; let json = JSON.stringify({ line, text, then }), bytes = bytesIn(json) + 1;
+    if (bytes > left && then) { json = JSON.stringify({ line, text }); bytes = bytesIn(json) + 1; }
     if (bytes > left) {
       if (!items.length) refuse("Passage exceeds maxTokens. Increase the budget or narrow target.");
       next = i;
@@ -610,7 +615,11 @@ commands["Cyclops.end"] = (p) => {
   else if (act !== null && act.before !== undefined) {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
-    out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+    const all = fresh.join("\n"), text = p.brief ? preview(all, most) : cut(all, 0, most);
+    out.text = fresh.length ? `New on the page:\n\n${text}` : gone ? "" : "Nothing on the page has changed.";
+    // Not if something new was left out: then the rest is not as it was.
+    const rest = [gone ? `${gone} lines are gone.` : "", text === all && (gone || fresh.length) ? "The rest of the page is as it was." : ""].filter(Boolean).join(" ");
+    if (rest) out.text += `${fresh.length ? "\n\n" : ""}(${rest})`;
   } else if (p.do === "read" && p.as === "actions") {
     forget(); previous = null;
     const actions = [], budget = p.maxTokens ?? 4096;

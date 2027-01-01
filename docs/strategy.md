@@ -8,10 +8,11 @@ Our first pilot is for developers who render dashboards and print reports from w
 
 The north star is **verified weekly web tasks completed by external projects**. Count distinct retained projects and report volume per project alongside the total. Keep synthetic tests, CI runs, downloads and stars separate. Collect usage only from opt-in pilots. Keep identifiers and content with the operator.
 
-## Evidence as of 30 December 2026
+## Evidence as of 1 January 2027
 
-The [release demo](integrations.md) verifies a repeated lookup. Two development trials show what to test next.
+The [release demo](integrations.md) verifies a repeated lookup. Three trials show what to test next.
 
+- [Twelve web tasks through MCP](agent-cost.md#through-mcp-servers), written after the last change to the browser, cost 74% less than with the next cheapest tools at fresh prices and 49% less with the cache as observed. Cyclops finished 36/36, the others 32 to 35. This is above the 30% below, on one model, one harness and small public sites. It is 12 tasks and not the 100 that the adoption target asks for.
 - [Long pages](trials/passages/README.md) used 27,731 input tokens across ten questions with local ranking, compared with 103,344 for full-page reads. Exact matches were 6/10 and 4/10. In a [separate retrieval test](trials/retrieval/README.md) at 13,500 bytes, Cyclops found the reference paragraph in 95 of 100 articles and TF-IDF in 96. Answer accuracy with this baseline remains open.
 - [Interactive tasks](trials/miniwob/README.md) finished 9/12 versus 5/12 on the comparison agent. Search, food ordering and phone book navigation failed on both. Count these as regression cases from now on.
 

@@ -832,6 +832,9 @@ priv fn Network.speak(mut n: Network, i: u64, move fd: std.os.Fd) -> Moved
     let .Some(who) = n.identity(i, if older { 80 } else { 32 }) else {
         std.sys.Net.close_quiet(move fd)
         n.conns[i].fd = -1
+        // The system has not said whom it trusts, see `trust.blood`. Then nobody is.
+        let is_unsure = n.commons.with_mutex { mut c => c.trust().is_none() }
+        if is_unsure { n.conns[i].trouble = "net::ERR_CERT_AUTHORITY_INVALID" }
         return .Broken
     }
     if older {

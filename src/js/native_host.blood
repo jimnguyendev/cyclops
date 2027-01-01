@@ -3,14 +3,14 @@ namespace cyclops.js
 
 @derive(Copy, Eq)
 enum HostFn {
-    SetHook, SetProto, Log, DecodePcm, MixPcm, Now, WallTime, SetTimer, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
+    SetHook, SetProto, Log, DecodePcm, MixPcm, Now, WallTime, SetTimer, SetFrame, ClearTimer, Request, Cancel, RandomBytes, Binding, Unpark, BytesHave
     SetUrl, Report, Digest, Cipher, Derive, Pack, Unpack, SplitCss, ConditionCss, ContainerCss, ColorParts, CssRules, BytesOf, TextOf, FromBase64, ToBase64
     EncodingName, ReadText, EncodeText, ReadPage, ReadPart
 }
 
 fn host_table() -> Vec<(str, HostFn)> {
     [
-        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("decodePcm", .DecodePcm), ("mixPcm", .MixPcm), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer)
+        ("setHook", .SetHook), ("setProto", .SetProto), ("log", .Log), ("decodePcm", .DecodePcm), ("mixPcm", .MixPcm), ("now", .Now), ("wallTime", .WallTime), ("setTimer", .SetTimer), ("setFrame", .SetFrame)
         ("clearTimer", .ClearTimer), ("request", .Request), ("cancel", .Cancel), ("randomBytes", .RandomBytes), ("binding", .Binding)
         ("unpark", .Unpark), ("bytesHave", .BytesHave), ("setUrl", .SetUrl), ("report", .Report), ("digest", .Digest), ("cipher", .Cipher), ("derive", .Derive)
         ("pack", .Pack), ("unpack", .Unpack), ("splitCss", .SplitCss), ("conditionCss", .ConditionCss), ("isContainerCss", .ContainerCss), ("colorParts", .ColorParts), ("cssRules", .CssRules)
@@ -72,6 +72,13 @@ fn Vm.host_native(mut vm: Vm, f: HostFn, args: Args) -> Value needs { Engine } f
             let every: Option<f64> = if vm.truthy(vm.arg(args, 2)) { .Some(std.f64.max(wait, 1.0)) } else { .None }
             let given = [vm.keep(vm.arg(args, i)) for i in 3..std.num.max(args.len, 3)]
             vm.timers.push(Timer { id, due_ms: vm.clock() + wait, every_ms: every, handler: vm.keep(a), args: given })
+            return .Number(id.to_f64())
+        },
+        // For the next picture, see `Vm.frames_from`.
+        .SetFrame => {
+            let id = vm.next_timer
+            vm.next_timer += 1
+            vm.timers.push(Timer { id, due_ms: vm.clock() + FRAME_MS, every_ms: .None, is_frame: true, handler: vm.keep(a), args: [] })
             return .Number(id.to_f64())
         },
         .ClearTimer => {

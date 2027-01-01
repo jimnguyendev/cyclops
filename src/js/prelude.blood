@@ -408,7 +408,7 @@ const asFunction = (f) => typeof f === "function" ? f : () => (0, eval)(String(f
 def(window, {
   setTimeout(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, false, ...args); }, setInterval(f, ms = 0, ...args) { return host.setTimer(asFunction(f), ms, true, ...args); },
   clearTimeout(id = undefined) { host.clearTimer(id); }, clearInterval(id = undefined) { host.clearTimer(id); },
-  requestAnimationFrame(f) { need(f); return host.setTimer(() => f(host.now()), 16, false); }, cancelAnimationFrame(id) { host.clearTimer(id); },
+  requestAnimationFrame(f) { need(f); return host.setFrame(() => f(host.now())); }, cancelAnimationFrame(id) { host.clearTimer(id); },
   requestIdleCallback(f, options) { need(f); return host.setTimer(() => f({ didTimeout: false, timeRemaining: () => 50 }), 1, false); }, cancelIdleCallback(id) { host.clearTimer(id); },
   queueMicrotask(f) { need(f); host.defer(f); },
   reportError(e) { host.report(e); },
@@ -2157,18 +2157,27 @@ const validityOf = (e) => {
     if (type === "url") v.typeMismatch = host.parseUrl(value) === null;
     const pattern = attr(e, "pattern"); if (pattern !== null && /^(text|search|url|tel|email|password)$/.test(type)) try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, "u").test(value); } catch {}
     if (TYPED.has(e)) { const max = integer(attr(e, "maxlength")), min = integer(attr(e, "minlength")); v.tooLong = max !== null && max >= 0 && value.length > max; v.tooShort = min !== null && value.length < min; }
-    if (/^(number|range|date|month|week|time|datetime-local)$/.test(type)) { const n = numberOf(type, value), low = numberOf(type, attr(e, "min") ?? ""), high = numberOf(type, attr(e, "max") ?? ""); v.rangeUnderflow = low !== null && n < low; v.rangeOverflow = high !== null && n > high; if (type === "number" || type === "range") { const step = attr(e, "step"), s = step === "any" ? 0 : +step > 0 ? +step : 1; if (s) { const off = Math.abs((n - (low ?? 0)) / s); v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; } } }
+    // A slider has no value that it cannot have.
+    if (/^(number|date|month|week|time|datetime-local)$/.test(type)) { const n = numberOf(type, value), low = numberOf(type, attr(e, "min") ?? ""), high = numberOf(type, attr(e, "max") ?? ""); v.rangeUnderflow = low !== null && n < low; v.rangeOverflow = high !== null && n > high; if (type === "number") { const step = attr(e, "step"), s = step === "any" ? 0 : +step > 0 ? +step : 1; if (s) { const off = Math.abs((n - (low ?? 0)) / s); v.stepMismatch = Math.abs(off - Math.round(off)) > 1e-9; } } }
   }
   v.valid = !Object.values(v).includes(true);
   return Object.assign(host.create(ValidityState.prototype), v);
 };
 const messageFor = (e, v) => v.valueMissing ? (e.type === "checkbox" ? "Please check this box if you want to proceed." : isHtml(e, "select") ? "Please select an item in the list." : "Please fill out this field.") : v.typeMismatch ? (e.type === "email" ? "Please enter an email address." : "Please enter a URL.") : v.patternMismatch ? "Please match the requested format." : v.rangeUnderflow ? `Value must be greater than or equal to ${attr(e, "min")}.` : v.rangeOverflow ? `Value must be less than or equal to ${attr(e, "max")}.` : v.stepMismatch ? "Please enter a valid value." : v.tooLong ? "Please shorten this text." : v.tooShort ? "Please lengthen this text." : "Invalid value.";
 const numberOf = (type, v) => { if (v === "") return null; if (type === "number" || type === "range") return /^-?(\d+(\.\d+)?|\.\d+)(e[+-]?\d+)?$/i.test(v) ? +v : null; if (type === "time") { const m = /^(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?$/.exec(v); return m === null ? null : (m[1] * 60 + +m[2]) * 60000 + (m[3] ?? 0) * 1000; } if (type === "week") { const m = /^(\d{4,})-W(\d\d)$/.exec(v); if (m === null) return null; const jan4 = Date.UTC(m[1], 0, 4); return jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * 864e5 + (m[2] - 1) * 6048e5; } const n = Date.parse(type === "month" ? v + "-01" : type === "datetime-local" ? v + "Z" : v); return Number.isNaN(n) ? null : n; };
-const clean = (type, v) => {
+const plain = (n) => String(+n.toFixed(10));
+/** Where a slider begins and ends, how far it goes at once, and from where its steps count. */
+const track = (e) => { const low = numberOf("range", attr(e, "min") ?? "") ?? 0, high = Math.max(low, numberOf("range", attr(e, "max") ?? "") ?? 100), s = attr(e, "step"); return { low, high, step: /^any$/i.test(s ?? "") ? 0 : +s > 0 ? +s : 1, from: numberOf("range", attr(e, "min") ?? "") ?? numberOf("range", attr(e, "value") ?? "") ?? 0 }; };
+/** The nearest value that a slider can have; without one it stands in the middle. */
+const slid = (e, n) => {
+  const { low, high, step, from } = track(e); n = Math.min(high, Math.max(low, n ?? low + (high - low) / 2)); if (step === 0) return plain(n);
+  const about = 1e-9; n = from + Math.floor((n - from) / step + 0.5 + about) * step; if (n > high + about) n -= step; if (n < low - about) n += step; return plain(n > high + about ? low : n);
+};
+const clean = (type, v, e) => {
   if (/^(text|search|tel|password)$/.test(type)) return v.replace(/[\r\n]/g, "");
   if (type === "email" || type === "url") return v.replace(/[\r\n]/g, "").trim();
   if (type === "number") return numberOf(type, v) === null ? "" : v;
-  if (type === "range") return numberOf(type, v) === null ? "50" : v;
+  if (type === "range") return slid(e, numberOf(type, v));
   if (type === "color") return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : "#000000";
   if (/^(date|month|week|time|datetime-local)$/.test(type)) return numberOf(type, v) === null ? "" : v;
   return v;
@@ -2201,11 +2210,15 @@ const caret = (C, works) => {
   });
 };
 host.caret = CARET; host.span = span;
-const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); this.value = String(+v.toFixed(10)); };
+const stepBy = function (n, by) { const s = +attr(this, "step") > 0 ? +attr(this, "step") : 1; const low = numberOf(this.type, attr(this, "min") ?? ""), high = numberOf(this.type, attr(this, "max") ?? ""); let v = (this.valueAsNumber || 0) + n * by * s; if (low !== null) v = Math.max(v, low); if (high !== null) v = Math.min(v, high); VALUE.set(this, clean(this.type, plain(v), this)); };
+// Like a key that writes, these go past a setter that a script has put on the element: React looks at that one to tell its own changes from the user's.
+/** Moves a slider and answers whether it went anywhere. */
+const slide = (e, n) => { const was = e.value, now = slid(e, n); if (now === was) return false; VALUE.set(e, now); return true; };
+host.slide = slide; host.trackOf = track;
 class HTMLInputElement extends HTMLElement {
   get type() { const t = (attr(this, "type") ?? "text").toLowerCase(); return TYPES.includes(t) ? t : "text"; } set type(v) { setAttr(this, "type", String(v)); }
-  get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return VALUE.has(this) ? clean(t, VALUE.get(this)) : clean(t, attr(this, "value") ?? ""); }
-  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } const was = this.value; VALUE.set(this, clean(t, v)); caretToEnd(this, was); }
+  get value() { const t = this.type; if (t === "file") { const f = FILES.get(this); return f?.length ? "C:\\fakepath\\" + f[0].name : ""; } if (/^(hidden|submit|image|reset|button)$/.test(t)) return attr(this, "value") ?? ""; if (t === "checkbox" || t === "radio") return attr(this, "value") ?? "on"; return clean(t, VALUE.has(this) ? VALUE.get(this) : attr(this, "value") ?? "", this); }
+  set value(v) { v = v === null ? "" : String(v); const t = this.type; if (t === "file") { if (v !== "") throw fault("InvalidStateError", "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string."); FILES.set(this, host.fileList([])); return; } if (/^(hidden|submit|image|reset|button|checkbox|radio)$/.test(t)) { setAttr(this, "value", v); return; } const was = this.value; VALUE.set(this, clean(t, v, this)); caretToEnd(this, was); }
   get checked() { return CHECKED.has(this) ? CHECKED.get(this) : has(this, "checked"); } set checked(v) { check(this, !!v); }
   get indeterminate() { return MIXED.get(this) === true; } set indeterminate(v) { MIXED.set(this, !!v); }
   get files() { return this.type === "file" ? FILES.get(this) ?? FILES.set(this, host.fileList([])) : null; } set files(v) { if (this.type === "file" && v) FILES.set(this, v); }
@@ -9159,7 +9172,7 @@ const worldOf = (f) => {
     open(url = "", target = "_blank", features = "") { const to = url === "" ? "about:blank" : at(url); if (/^_(self|top|parent)$/i.test(target)) { host.lead(f.document, target, to); return g; } return f.cage & NOT.windows ? null : web.open(to, target, features); },
     ...(f.cage & NOT.dialogs ? { alert() {}, confirm() { return false; }, prompt() { return null; } } : {}),
     addEventListener(...a) { host.call(listen.addEventListener, this ?? g, ...a); }, removeEventListener(...a) { host.call(listen.removeEventListener, this ?? g, ...a); }, dispatchEvent(event) { return host.call(listen.dispatchEvent, this ?? g, event); }, postMessage: host.deliverTo(g),
-    setTimeout(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, false); }, setInterval(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, true); }, requestAnimationFrame(task) { const run = guarded(task); return timer(() => run(host.now()), 16, false); },
+    setTimeout(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, false); }, setInterval(task, ms = 0, ...a) { const run = guarded(task); return timer(() => run(...a), ms, true); }, requestAnimationFrame(task) { const run = guarded(task); const id = host.setFrame(() => { timers.delete(id); run(host.now()); }); timers.add(id); return id; },
     clearTimeout(id = undefined) { stop(id); }, clearInterval(id = undefined) { stop(id); }, cancelAnimationFrame(id) { stop(id); }, matchMedia(q) { return host.queryList(q, size); },
     fetch(what, options = undefined) { return web.fetch(typeof what === "string" || what instanceof window.URL ? at(what) : what, options); }, XMLHttpRequest: class XMLHttpRequest extends web.XMLHttpRequest { open(method, url, ...rest) { super.open(method, at(url), ...rest); } },
     history: define(host.create(web.History.prototype), { get length() { return 1; }, get state() { return state; }, scrollRestoration: "auto", pushState(s, _, url) { move("push", s, url); }, replaceState(s, _, url) { move("replace", s, url); }, back() {}, forward() {}, go() {} }),
@@ -10154,8 +10167,21 @@ const wordIn = (text, at) => {
 };
 const canSelect = (e) => { for (let x = e; x !== null; x = above(x)) { if (boxOf(x) !== null) return true; if (isHtml(x, "button", "select", "option") || attr(x, "draggable") === "true") return false; } return !/^none/.test(window.getComputedStyle(e).userSelect); };
 const spanTo = (e, a, b, back) => { if (a === b) host.caret.set(e, [a, a, "none"]); else host.span(e, a, b, back ? "backward" : "forward"); };
+const isSlider = (e) => isHtml(e, "input") && e.type === "range";
+/** Keys on a slider. Each is a change of its own. Answers false for a key that it does not know. */
+const slideBy = (e, key) => {
+  const { low, high, step } = host.trackOf(e), one = step || (high - low) / 100, far = Math.max(one, (high - low) / 10), back = /^rtl$/.test(window.getComputedStyle(e).direction) ? 1 : -1, now = +e.value;
+  const to = { Home: low, End: high, ArrowLeft: now + back * one, ArrowRight: now - back * one, ArrowDown: now - one, ArrowUp: now + one, PageDown: now - far, PageUp: now + far }[key]; if (typeof to !== "number") return false;
+  if (host.slide(e, to)) { host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); } return true;
+};
+/** Its knob comes under the pointer. It is 16 pixels wide and stays within the track. */
+const slideTo = (e, p) => {
+  const r = host.rectOf(e), { low, high } = host.trackOf(e), part = Math.min(1, Math.max(0, (p.x - host.outerOf(e).x - r.x - 8) / Math.max(1, r.width - 16)));
+  if (host.slide(e, low + (high - low) * (/^rtl$/.test(window.getComputedStyle(e).direction) ? 1 - part : part))) host.fire(e, "input", { bubbles: true });
+};
 const pressAt = (target, field, p) => {
-  pointer.drag = null; const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
+  pointer.drag = null; if (isSlider(target)) { if (!target.matches(":disabled")) { pointer.drag = { slider: loose(target), was: target.value }; slideTo(target, p); } return; }
+  const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
   const at = spotAt(e ?? target, p.x, p.y); if (at === null) return;
   const s = window.getSelection(), count = p.clickCount ?? 1;
   if (e !== null) {
@@ -10171,6 +10197,7 @@ const pressAt = (target, field, p) => {
   pointer.drag = { field: null, from: [loose(s.anchorNode), s.anchorOffset] };
 };
 const dragTo = (p) => {
+  if (pointer.drag.slider) { const e = firm(pointer.drag.slider); if (e !== null && host.isInPage(e) && isSlider(e)) slideTo(e, p); return; }
   const { field, from } = pointer.drag, e = firm(field);
   if (field !== null) { if (e === null || !host.isInPage(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
   const n = firm(from[0]); if (n === null || !host.isInPage(n)) return;
@@ -10208,7 +10235,7 @@ const input = {
       pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
-      host.setActive(null); pointer.drag = null;
+      host.setActive(null); const { slider, was } = pointer.drag ?? {}, slid = firm(slider); pointer.drag = null; if (slid !== null && slid.value !== was) host.fire(slid, "change", { bubbles: true });
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
       const down = pointer.down; pointer.down = null; const at = down === null || !host.isInPage(down) || !host.isInPage(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }
@@ -10237,6 +10264,7 @@ const input = {
     if (p.type !== "char" && !send("keydown")) return {};
     const text = p.text ?? "", focus = host.focusedElement() ?? target, isEdit = Object.hasOwn(EDITS, key), named = p.commands?.length ? p.commands.map((c) => c.replace(/:$/, "")) : SHORTCUTS[`${init.metaKey || init.ctrlKey ? "Ctrl+" : ""}${init.shiftKey ? "Shift+" : ""}${key.toLowerCase()}`];
     if (named !== undefined && !init.altKey) { editing.stopComposing(); for (const c of [named].flat()) if (c === "insertNewline") enter(focus, {}); else editing.command(focus, c); return {}; }
+    if (isSlider(focus) && !(init.ctrlKey || init.altKey || init.metaKey) && slideBy(focus, key)) return {};
     if (key in SCROLLS && isIdle(focus) && !(init.shiftKey || init.ctrlKey || init.altKey || init.metaKey)) { scrollBy(focus, ...SCROLLS[key]); return {}; }
     if (isEdit) { editing.stopComposing(); EDITS[key](focus, init); return {}; }
     if (text !== "" && !init.ctrlKey && !init.metaKey) { editing.stopComposing(); const code = text === "\r" ? 13 : text.codePointAt(0); if (!send("keypress", { keyCode: code, charCode: code, which: code })) return {}; if (text === "\r" || text === "\n") enter(focus, init); else if (text === " " && isIdle(focus)) { if (!isHtml(focus, "button", "summary")) scrollBy(focus, 0, init.shiftKey ? (h) => -page(h) : page); } else editing.insertText(focus, text); }
@@ -10410,12 +10438,14 @@ const INSIDE = "a[href], button, input, select, textarea, summary, [role=button]
 const isOff = (e) => e.disabled === true || attr(e, "aria-disabled") === "true";
 /** Addresses on the same server without its name: they are long, and there are many of them. */
 const near = (href) => { const here = document.location.href.split("#")[0]; if (href.startsWith(`${here}#`)) return href.slice(here.length); const o = document.location.origin; return o !== "null" && href.startsWith(`${o}/`) ? href.slice(o.length) : short(href, 300); };
+/** What an agent reads of an address. Its mark opens the link, so only another site is worth a word. `links` and `controls` say it all. */
+const whither = (to) => { const m = /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(to); return m ? `(${short(m[1], 60)})` : /^[a-z][a-z0-9+.-]*:/i.test(to) ? `(${short(to, 80)})` : ""; };
 let seen = null;
 const note = (e, kind, name) => { const m = markOf(e); if (seen !== null) seen.push(`${m} ${kind}${name ? ` "${short(name, 120)}"` : ""}`); return `{${m}}`; };
 /** What stands in the text for an element that one can do something with. Nothing for the others. */
 const mark = (e, style, inline) => {
   const name = host.name(e);
-  if (name === "a" && host.hasAttr(e, "href")) { const t = inline(e) || squash(nameOf(e)); if (!t) return ""; const href = e.href, to = /^javascript:/i.test(href) ? "" : near(href); return `[${t}](${to})${note(e, "link", squash(t) + (to ? ` ${to}` : ""))} `; }
+  if (name === "a" && host.hasAttr(e, "href")) { const t = inline(e) || squash(nameOf(e)); if (!t) return ""; const href = e.href, to = /^javascript:/i.test(href) ? "" : near(href); return `[${t}]${whither(to)}${note(e, "link", squash(t) + (to ? ` ${to}` : ""))} `; }
   if (name === "input") {
     const type = e.type; if (type === "hidden") return "";
     if (type === "checkbox" || type === "radio") return `${e.checked ? "[x]" : "[ ]"}${isOff(e) ? "(off)" : note(e, type + (e.checked ? ", checked" : ""), squash(nameOf(e)))} `;
@@ -10528,7 +10558,7 @@ const validateSteps = ({ steps, values = {}, reusable, at, expect }) => {
         continue;
       }
       if (!reusable && keys.includes("target") && typeof step.target === "string" && /^e\d+$/.test(step.target) &&
-          (keys.length === 1 || (keys.length === 2 && keys.includes("text") && typeof step.text === "string"))) {
+          (keys.length === 1 || keys.includes("text") && typeof step.text === "string" && (keys.length === 2 || keys.length === 3 && typeof step.enter === "boolean"))) {
         // Catch an invalid plan before an earlier click can have side effects.
         if (keys.includes("text")) {
           const e = find(step.target);
@@ -10540,7 +10570,7 @@ const validateSteps = ({ steps, values = {}, reusable, at, expect }) => {
         continue;
       }
     }
-    refuse("Invalid step " + (i + 1) + ". Use a label or a field and param. Marks are for one-off steps.");
+    refuse("Invalid step " + (i + 1) + ". Use {target} to click, {target, text, enter} to fill in a mark such as e1, {label} to click by name, or {field, param}." + (reusable ? " A saved plan cannot use marks." : ""));
   }
 };
 // An actionable descendant can sit inside an invisible container. Do not let
@@ -10572,7 +10602,7 @@ const stepAt = (p, index) => {
     } else {
       const e = find(step.target);
       if (!visibleStep(e)) refuse("The marked control is hidden.");
-      if (Object.hasOwn(step, "text")) fill(e, step.text); else press(e);
+      if (Object.hasOwn(step, "text")) { fill(e, step.text); if (step.enter) key("Enter", 13, "\r"); } else press(e);
     }
   } catch (error) {
     refuse("Step " + (index + 1) + " failed. Earlier steps may have taken effect. " + error.message);
@@ -10864,6 +10894,8 @@ const passages = (root, query, from, budget) => {
   semantic(root, "", 0, budget, null, text => {
     size += bytesIn(text);
     if (++lines > 20000 || size > 1048576) refuse("Narrow the query with target or mainOnly.");
+    // A heading or a term says little without the line below it.
+    const above = rows.at(-1); if (above?.line === lines - 1 && above.text.length < 120) above.then = text.slice(0, 300);
     const tokens = words(text), hits = new Map(), phrases = new Set();
     length += tokens.length;
     for (let i = 0; i < tokens.length; i++) {
@@ -10887,7 +10919,8 @@ const passages = (root, query, from, budget) => {
   const items = [];
   let left = budget - 40, next = null;
   for (let i = from; i < rows.length; i++) {
-    const { line, text } = rows[i], json = JSON.stringify({ line, text }), bytes = bytesIn(json) + 1;
+    const { line, text, then } = rows[i]; let json = JSON.stringify({ line, text, then }), bytes = bytesIn(json) + 1;
+    if (bytes > left && then) { json = JSON.stringify({ line, text }); bytes = bytesIn(json) + 1; }
     if (bytes > left) {
       if (!items.length) refuse("Passage exceeds maxTokens. Increase the budget or narrow target.");
       next = i;
@@ -10987,7 +11020,11 @@ commands["Cyclops.end"] = (p) => {
   else if (act !== null && act.before !== undefined) {
     const count = new Map(); for (const l of act.before) count.set(l, (count.get(l) ?? 0) + 1);
     const now = lines(markdown()), fresh = now.filter((l) => { const n = count.get(l) ?? 0; if (n > 0) count.set(l, n - 1); return n === 0; }), gone = [...count.values()].reduce((a, b) => a + b, 0); forget();
-    out.text = fresh.length ? `New on the page:\n\n${p.brief ? preview(fresh.join("\n"), most) : cut(fresh.join("\n"), 0, most)}` : gone ? "" : "Nothing on the page has changed."; if (gone) out.text += `${fresh.length ? "\n\n" : ""}(${gone} lines are gone.)`;
+    const all = fresh.join("\n"), text = p.brief ? preview(all, most) : cut(all, 0, most);
+    out.text = fresh.length ? `New on the page:\n\n${text}` : gone ? "" : "Nothing on the page has changed.";
+    // Not if something new was left out: then the rest is not as it was.
+    const rest = [gone ? `${gone} lines are gone.` : "", text === all && (gone || fresh.length) ? "The rest of the page is as it was." : ""].filter(Boolean).join(" ");
+    if (rest) out.text += `${fresh.length ? "\n\n" : ""}(${rest})`;
   } else if (p.do === "read" && p.as === "actions") {
     forget(); previous = null;
     const actions = [], budget = p.maxTokens ?? 4096;

@@ -66,8 +66,12 @@ fn Layout.paint_replaced(mut l: Layout, doc: cyclops.dom.Document, mut s: Scene,
                 "checkbox" | "radio" | "range" | "color" | "image" => {
                     if kind == "range" {
                         let k = 2.0
+                        let low = cyclops.layout.read_number(doc.attr(node, "min") ?? "") ?? 0.0
+                        let high = std.num.max(low, cyclops.layout.read_number(doc.attr(node, "max") ?? "") ?? 100.0)
+                        let part = if high > low { std.num.clamp(((cyclops.layout.read_number(value) ?? (low + high) / 2.0) - low) / (high - low), 0.0, 1.0) } else { 0.0 }
+                        if l.styles.words.text(l.styles.specified(doc, node, P_DIRECTION)) == "rtl" { part = 1.0 - part }
                         s.fill_with(Rect { x: r.x, y: r.y + r.height / 2.0 - k, width: r.width, height: k * 2.0 }, cyclops.paint.Corners { a: k, b: k, c: k, d: k }, .Plain(grey(200.0)))
-                        s.fill_with(Rect { x: r.x + r.width / 2.0 - 8.0, y: r.y + r.height / 2.0 - 8.0, width: 16.0, height: 16.0 }, cyclops.paint.Corners { a: 8.0, b: 8.0, c: 8.0, d: 8.0 }, .Plain(cyclops.css.Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 }))
+                        s.fill_with(Rect { x: r.x + part * std.num.max(r.width - 16.0, 0.0), y: r.y + r.height / 2.0 - 8.0, width: 16.0, height: 16.0 }, cyclops.paint.Corners { a: 8.0, b: 8.0, c: 8.0, d: 8.0 }, .Plain(cyclops.css.Color { r: 0.0, g: 0.459, b: 1.0, a: 1.0 }))
                     }
                 },
                 "submit" | "reset" | "button" => l.paint_label(doc, mut s, node, if value.is_empty() { if kind == "submit" { "Submit" } else if kind == "reset" { "Reset" } else { "" } } else { value }, inner, true, false),

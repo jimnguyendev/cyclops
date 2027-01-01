@@ -4,6 +4,7 @@
  * not get to it. And the answer takes 0.2 s. So before the fence goes up the program starts itself a
  * second time, as `cyclops trust`: that one asks, writes down what it hears and is gone. A thread takes
  * it in meanwhile, and the first server that needs it finds it here. */
+#include <errno.h>
 #include <pthread.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -55,7 +56,7 @@ static void *listen_to(void *unused) {
   size_t room = 0; ssize_t n = 1;
   while (n > 0) {
     if (size == room) { uint8_t *more = realloc(heard, room += 262144); if (!more) break; heard = more; }
-    n = read(line, heard + size, room - size);
+    do n = read(line, heard + size, room - size); while (n < 0 && errno == EINTR);
     if (n > 0) size += (size_t)n;
   }
   close(line);
@@ -89,5 +90,5 @@ size_t cy_trust_heard(uint8_t *out, size_t room) {
 
 /* What the helper says. */
 void cy_trust_say(const uint8_t *bytes, size_t len) {
-  while (len) { ssize_t n = write(1, bytes, len); if (n <= 0) return; bytes += n; len -= (size_t)n; }
+  while (len) { ssize_t n = write(1, bytes, len); if (n < 0 && errno == EINTR) continue; if (n <= 0) return; bytes += n; len -= (size_t)n; }
 }

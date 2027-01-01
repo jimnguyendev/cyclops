@@ -28,6 +28,7 @@ fn Styles.hint(mut s: Styles, doc: cyclops.dom.Document, node: u64, name: u32) -
     let is_cell = n is "td" | "th"
     let is_part = is_cell || (n is "table" | "tr" | "tbody" | "thead" | "tfoot")
     match name {
+        P_DIRECTION => match cyclops.html.lower(doc.attr(node, "dir") ?? return NONE) { "rtl" => s.words.id("rtl"), "ltr" => s.words.id("ltr"), _ => NONE },
         P_WIDTH => if is_cell || (n is "table" | "col" | "colgroup" | "hr" | "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "width") } else { NONE },
         P_HEIGHT => if is_part || (n is "img" | "iframe" | "video" | "object" | "embed") { s.size_hint(doc, node, "height") } else { NONE },
         P_BACKGROUND_COLOR => if is_part || n == "body" { s.color_hint(doc, node, "bgcolor") } else { NONE },

@@ -40,6 +40,12 @@ const PAGES = {
     JSON.stringify = () => '{"result":'; JSON.parse = () => ({}); String.prototype.slice = function () { return this + "x".repeat(3e6); };</script>`,
   "/older": `<title>Older</title><p id=p>quiet</p><button onclick="fetch('/slow').then((r) => r.text()).then((t) => { p.textContent = t; })">Go</button><script>fetch("/first")</script>`,
   "/stuck": `<title>Stuck</title><p id=p>here</p><script async src="/never"></script>`,
+  "/frames": `<title>Frames</title><p id=p>0</p><script>window.drawn = []; window.ticks = []; const draw = () => { drawn.push(performance.now()); p.textContent = drawn.length; requestAnimationFrame(draw); }; draw(); setInterval(() => ticks.push(performance.now()), 50);</script>`,
+  // Each picture takes long, and the result shows only after the second.
+  "/drawn": `<title>Drawn</title><p id=p>start</p><button onclick="draw(() => draw(() => { p.textContent = 'drawn at last'; }))">Draw</button><script>const draw = (then) => requestAnimationFrame(() => { const end = performance.now() + 250; while (performance.now() < end); then(); });</script>`,
+  "/login": `<title>Login</title><p id=p>nobody</p><button onclick="window.open('/popup')">Sign in</button><script>onmessage = (e) => { p.textContent = "signed in as " + e.data; };</script>`,
+  "/popup": `<title>Popup</title><script>let n = 0; const hop = () => { if (++n < 40) return requestAnimationFrame(hop); opener.postMessage("Ann", "*"); close(); }; hop();</script>`,
+  "/term": `<title>Term</title><h2>Zebra crossing</h2><p>${"stripes on a road ".repeat(16)}</p>`,
   "/spin": `<title>Spin</title><button onclick="setTimeout(() => { for (;;); })">Spin</button>`,
 };
 const waiting = [];
@@ -87,7 +93,7 @@ const cases = {
     await s.ask("tools/list"); await s.stop(); same(s.lines.slice(0, -1).map((m) => [m.id, m.error.code]), [[null, -32700], [null, -32600], [null, -32600], ['q"\n1', -32602]], "answers");
   },
   async "open and read"(s) {
-    const t = await s.use("open", { url: at }), page = t.slice(0, t.indexOf(":")); lacks(t, "lamp.png"); has(t, "(image: a picture)", "](#list){e", ": Shop", `${at}/`, "# Shop", "[A lamp](/item?n=1){e", "(https://example.com/far){e", "[Show more]{e", "[Never](off)", "[A div that acts]{e"); lacks(t, "isLate", "still loading");
+    const t = await s.use("open", { url: at }), page = t.slice(0, t.indexOf(":")); lacks(t, "lamp.png"); has(t, "(image: a picture)", "[Down]{e", ": Shop", `${at}/`, "# Shop", "[A lamp]{e", "[Far](example.com){e", "[Show more]{e", "[Never](off)", "[A div that acts]{e"); lacks(t, "isLate", "still loading");
     has(await s.use("read", { page, as: "links" }), `${at}/item?n=1\tA lamp`); const c = await s.use("read", { page, as: "controls" }); has(c, 'link "A lamp /item?n=1"', 'button "Show more"'); lacks(c, "Two things"); has(await s.use("read", { page, as: "text" }), "Two things");
     same(mark(await s.use("read", { page }), "[A lamp]"), mark(t, "[A lamp]"), "marks stay"); has(await s.use("open", { url: `${at}/form`, page }), `${page}: Form`); has(await s.use("open", { url: `${at}/nowhere`, page }), "(the server says 404)", "none here");
     const l = await s.use("open", { url: `${at}/late`, page }); has(l, "came in and later"); has(await s.use("open", { url: `${at}/bad`, page }), "Errors in the console", "nothing is not defined");
@@ -340,6 +346,23 @@ const cases = {
     const one = await s.use("open", { url: `${at}/spin` }), page = one.slice(0, one.indexOf(":")), slow = s.call("click", { page, target: "button" }), from = Date.now(); const many = await Promise.all([1, 2, 3, 4].map((n) => s.use("open", { url: `${at}/item?n=${n}` }))); many.forEach((t, i) => has(t, `got ?n=${i + 1}`)); check(Date.now() - from < 4000, `they took ${Date.now() - from} ms`);
     await slow; for (const t of many) await s.use("close", { page: t.slice(0, t.indexOf(":")) }); has(await s.use("open", { url: at, page }), "Shop"); await s.use("close", { page }); await s.fails("read", { page }, "There is no page");
     const both = await Promise.all([s.use("open", { url: at }), s.use("open", { url: `${at}/form` })]); const name = both[0].slice(0, both[0].indexOf(":")); const [a, b] = await Promise.all([s.use("click", { page: name, target: "#more" }), s.use("run", { page: name, script: "document.querySelectorAll('li').length" })]); has(a, "A third thing"); has(b, "\n2"); for (const t of both) await s.use("close", { page: t.slice(0, t.indexOf(":")) });
+  },
+  async "addresses, Enter in a sequence, and the line below a hit"(s) {
+    const t = await s.use("open", { url: at }), page = t.slice(0, t.indexOf(":")); lacks(t, "/item?n=1"); has(await s.use("read", { page, as: "links" }), "/item?n=1", "https://example.com/far"); await s.use("close", { page });
+    const k = await s.use("open", { url: `${at}/form` }), form = k.slice(0, k.indexOf(":")), who = mark(k, "[Name");
+    await s.fails("steps", { page: form, steps: [{ target: who, enter: true }] }, "{target, text, enter}"); has(await s.use("steps", { page: form, steps: [{ target: who, text: "Ann", enter: true }] }), "got ?who=Ann"); await s.use("close", { page: form });
+    const f = await s.use("open", { url: `${at}/records`, query: "Products" }); has(f, '"text":"Products","then":"Hà Nội 0'); await s.use("close", { page: f.slice(0, f.indexOf(":")) });
+  },
+  async "a page that is left alone sleeps, and wakes"(s) {
+    const t = await s.use("open", { url: `${at}/frames` }), page = t.slice(0, t.indexOf(":")); await pause(9000);
+    // The clock of a page may run ahead by a second in a step, so the gaps say more than the sums.
+    const told = await s.use("run", { page, script: `new Promise((d) => setTimeout(() => { const gaps = (l) => l.slice(1).map((t, i) => t - l[i]); const g = gaps(drawn), k = g.indexOf(Math.max(...g)); d(JSON.stringify({ nap: Math.round(g[k]), since: g.length - k, ticks: gaps(ticks).filter((x) => x > 900).length })); }, 500))` });
+    const { nap, since, ticks } = JSON.parse(/\{.*\}/s.exec(told)[0].replaceAll("\\", "")); check(nap > 2500, `it slept for ${nap} ms`); check(since > 5, `${since} frames after it woke`); check(ticks >= 2, `${ticks} seldom ticks`); await s.use("close", { page });
+  },
+  async "what takes several pictures to show"(s) {
+    let t = await s.use("open", { url: `${at}/drawn` }), page = t.slice(0, t.indexOf(":")); has(await s.use("click", { page, target: "button" }), "drawn at last"); await s.use("close", { page });
+    t = await s.use("open", { url: `${at}/login` }); page = t.slice(0, t.indexOf(":")); await pause(6000); await s.use("click", { page, target: "button" }); await pause(2000); has(await s.use("read", { page }), "signed in as Ann"); await s.use("close", { page });
+    has(await s.use("open", { url: `${at}/term`, query: "zebra", maxTokens: 128 }), "Zebra crossing");
   },
   async "windows while other pages open"() {
     const s = begin(), t = await s.use("open", { url: at }), page = t.slice(0, t.indexOf(":")); let isOver = false;

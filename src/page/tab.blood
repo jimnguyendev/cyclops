@@ -149,6 +149,14 @@ pub struct Tab {
     pub is_watched: bool = false
     /// Whether an agent works with its pages, see `cdp/agent.blood`.
     pub is_for_agent: bool = false
+    /// Nobody but an agent sees its pages, and only when it asks. So they may rest in between.
+    pub is_alone: bool = false
+    /// See `Tab.attend`.
+    priv is_awaited: bool = false
+    priv is_dozing: bool = false
+    priv seen_at: u64 = 0
+    /// No timer runs before this time of the page while it sleeps.
+    priv timers_from: f64 = 0.0
     /// The highest number that an element of any document here has had, see js/tools/agent.js.
     pub marks: u64 = 0
     /// Whether somebody wants to know where the time of its scripts goes, see `js/profile.blood`.
@@ -484,6 +492,7 @@ priv fn Tab.commit(mut tab: Tab, mut shared: Shared, move arrival: Arrival)
     tab.mime = mime.clone()
     tab.status = arrival.status
     tab.number = arrival.number
+    tab.timers_from = 0.0
     tab.is_ready = false
     tab.is_loaded = false
     tab.quiet_since = .None
@@ -1398,21 +1407,63 @@ pub fn Tab.settle_arrival(mut tab: Tab, mut shared: Shared)
     }
 }
 
+/// Says whether somebody waits for the page. A page that nobody has asked anything for a while
+/// sleeps, like a tab in the background: it draws nothing, and its timers run together and seldom.
+/// The next step of the agent wakes it. What is on its way to a page keeps it awake, but not for ever.
+pub fn Tab.attend(mut tab: Tab, is_awaited: bool, now: u64) {
+    tab.is_awaited = is_awaited
+    let is_coming = tab.is_travelling() || (!tab.is_loaded && now < tab.started + COMING)
+    if is_awaited || is_coming || !tab.is_alone { tab.seen_at = now }
+    tab.is_dozing = now > tab.seen_at + AWAKE
+    if !tab.is_dozing { tab.timers_from = 0.0 }
+}
+
+/// How long a page stays awake after the last step. What is late may still come in.
+priv const AWAKE: u64 = 5_000_000_000
+priv const COMING: u64 = 60_000_000_000
+
+/// A page that draws all the time, above all one with shaders, would keep a processor busy for good.
+/// After its frames it waits this many times as long as they took, but no longer than `LONGEST_BREAK`.
+/// Not while an agent waits: what its step has set off may take several frames to show.
+priv const BREAK: f64 = 3.0
+priv const LONGEST_BREAK: f64 = 1000.0
+/// The same for the timers of a page that sleeps, and its shortest and longest break. A socket that says
+/// nothing for much longer is closed by many servers.
+priv const DOZE: f64 = 100.0
+priv const SHORTEST_DOZE: f64 = 1000.0
+priv const LONGEST_DOZE: f64 = 20_000.0
+
+/// When a timer may run. Frames wait until the page is awake.
+priv fn Tab.time_of(tab: Tab, i: u64) -> f64 {
+    let due = tab.vm.timers[i].due_ms
+    if tab.is_dozing { return if tab.vm.timers[i].is_frame { std.f64.INFINITY } else { std.f64.max(due, tab.timers_from) } }
+    if tab.vm.timers[i].is_frame && !tab.is_awaited { std.f64.max(due, tab.vm.frames_from) } else { due }
+}
+
 /// Runs the timers whose time has come, in their order.
 pub fn Tab.run_timers(mut tab: Tab, mut shared: Shared)
     needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, cyclops.js.Engine } {
     let end = tab.vm.now_ms
     let number = tab.number
+    // All frames that are due are one picture, so the break comes after the last of them.
+    let (has_run, began, drew): (bool, f64, f64) = (false, tab.vm.clock(), 0.0)
+    defer if has_run && tab.number == number {
+        let over = tab.vm.clock()
+        if tab.is_dozing { tab.timers_from = over + std.f64.min(std.f64.max((over - began) * DOZE, SHORTEST_DOZE), LONGEST_DOZE) } else if drew > 0.0 { tab.vm.frames_from = over + std.f64.min(drew * BREAK, LONGEST_BREAK) }
+    }
     for _ in 0..1000 {
         let due: Option<u64> = .None
         for i in 0..tab.vm.timers.len() {
-            if tab.vm.timers[i].due_ms > end { continue }
+            if tab.time_of(i) > end { continue }
             if due is .Some(best) { if tab.vm.timers[best].due_ms <= tab.vm.timers[i].due_ms { continue } }
             due = .Some(i)
         }
         let .Some(i) = due else { return }
+        let (is_frame, from) = (tab.vm.timers[i].is_frame, tab.vm.clock())
+        has_run = true
         tab.vm.run_timer(i)
         tab.pump(mut shared)
+        if is_frame { drew += tab.vm.clock() - from }
         if tab.number != number { return }
     }
 }
@@ -1430,9 +1481,10 @@ pub fn Tab.wait_ms(tab: Tab, now: u64) -> f64 {
 
 pub fn Tab.next_due(tab: Tab) -> Option<f64> {
     let next: Option<f64> = .None
-    for timer in tab.vm.timers {
-        if next is .Some(best) { if best <= timer.due_ms { continue } }
-        next = .Some(timer.due_ms)
+    for i in 0..tab.vm.timers.len() {
+        let time = tab.time_of(i)
+        if next is .Some(best) { if best <= time { continue } }
+        next = .Some(time)
     }
     next
 }

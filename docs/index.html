@@ -198,13 +198,13 @@ footer nav { display: flex; gap: 1.6em; }
     <p class="lead">A <a class="stamp" href="#sees">headless browser</a> for AI agents. Plan several steps in one model call. Run them in Cyclops and verify the result.</p>
     <div class="proof">
       <h2>Cost per verified task</h2>
-      <p>We tried three local tasks in seven browsers. At uniform input prices, we estimated <strong>$0.003220</strong> per verified task on Cyclops (3/3) and <strong>$0.003871</strong> on Chrome (2/3).</p>
+      <p>The same agent did twelve web tasks with seven sets of browser tools. Cyclops finished all of them for <strong>$2.09</strong> per 1,000 tasks. The cheapest way to Chrome cost <strong>$7.92</strong>. With a prompt cache it was $0.55 against $1.09.</p>
     </div>
     <p class="actions"><a href="#cost">Compare task costs ↓</a><a href="#demo">Try the demo ↓</a></p>
     <p class="young"><b>Unaudited.</b> Keep sensitive accounts out of Cyclops.</p>
     <div class="tabset" data-label="Set it up">
       <div class="panels">
-        <div data-tab="export a dashboard"><div class="box"><pre>npx -y <b>github:jimnguyendev/cyclops#v0.15.0</b> demo</pre></div></div>
+        <div data-tab="export a dashboard"><div class="box"><pre>npx -y <b>github:jimnguyendev/cyclops#v0.16.0</b> demo</pre></div></div>
         <div data-tab="macOS, Linux"><div class="box"><pre>curl -fsSL <b>https://raw.githubusercontent.com/jimnguyendev/cyclops/main/install.sh</b> | sh</pre></div></div>
       </div>
     </div>
@@ -215,46 +215,30 @@ footer nav { display: flex; gap: 1.6em; }
 
 <section id="cost" aria-labelledby="cost-title">
   <div class="rail">
-    <h2 id="cost-title">What changed the cost?</h2>
-    <p>DeepSeek V4.1 Flash could plan several actions per call on every browser. We tried each task once per browser with a fresh CLI session per call.</p>
-    <p>We divided estimated token and CPU costs for all attempts by verified successes. The CLI reported $0 in extra charges. Exports are separate.</p>
-    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">See all 21 attempts</a>
+    <h2 id="cost-title">What does an agent pay?</h2>
+    <p>DeepSeek V4.1 Flash got a task and one MCP server, with the tools as that server describes them. We checked every answer. Twelve tasks on public practice sites, three times each, 1 Jan 2027.</p>
+    <p>We wrote these tasks after the last change to Cyclops. Failed attempts are paid for too.</p>
+    <a class="out" href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md">Method and all 406 attempts</a>
     <a href="fewer-calls.html">How short plans work →</a>
   </div>
-  <div>
-    <p>The agent skipped Search on Chrome, so the shipment lookup failed. That one miss matters. Pricing every input token as fresh, Cyclops 0.13.0 cost an estimated <strong>16.8% less per success</strong> across all attempts and <strong>8.5% less</strong> on the two tasks both finished.</p>
-    <form id="mix" hidden data-skip aria-label="Compare task costs">
-      <div>
-        <label>Compare with
-          <select name="rival">
-            <option value="chrome">Chrome</option>
-            <option value="headlessshell">Chrome shell</option>
-            <option value="bloodbrowser">Blood Browser</option>
-            <option value="lightpanda">Lightpanda</option>
-            <option value="moli">moli</option>
-            <option value="obscura">obscura</option>
-          </select>
-        </label>
-        <p>Each slider repeats one recorded attempt. Set shipments to zero to compare just checkout and note saving.</p>
-        <label>Shipments <input type="range" name="order" min="0" max="10" value="1"><span data-count="order"></span></label>
-        <label>Checkouts <input type="range" name="cart" min="0" max="10" value="1"><span data-count="cart"></span></label>
-        <label>Notes <input type="range" name="editor" min="0" max="10" value="1"><span data-count="editor"></span></label>
-        <label><input type="checkbox" name="cold" checked> Ignore cache discounts</label>
-        <button type="reset">Reset mix</button>
-      </div>
-      <div class="totals" aria-live="polite">
-        <p data-pair></p>
-        <output></output>
-        <strong data-cost></strong>
-        <p>Estimated USD per verified task</p>
-        <p data-calls></p>
-        <p data-pass></p>
-        <p data-target></p>
-      </div>
-    </form>
-    <script type="module" src="trials/mix.js"></script>
-    <p class="scope">Among the browsers that finished all three, moli cost least with every input token priced as fresh. Cyclops cost 2.4% less than Chrome shell, and least of all with the cache hits we observed.</p>
-    <p class="scope"><a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md#direct-opencode-go-api">From instruction to verified result</a> · In a separate MiniWoB++ trial, the development build finished 9 of 12 tasks. Our moli agent finished 5. On those five shared successes, Cyclops cost an estimated 37% less per task.</p>
+  <div class="comparison">
+    <table id="bill" aria-label="What 1,000 verified tasks cost with seven sets of browser tools">
+      <!-- cost -->
+      <thead><tr><th>Browser</th><th>Verified</th><th>No cache</th><th>With cache</th></tr></thead>
+      <tbody>
+        <tr class="ours"><td>Cyclops</td><td>36/36</td><td>$2.09</td><td>$0.55</td></tr>
+        <tr><td>Playwright MCP, Chrome</td><td>35/36</td><td>$7.92 (3.8×)</td><td>$1.09 (2.0×)</td></tr>
+        <tr><td>obscura</td><td>33/36</td><td>$8.49 (4.1×)</td><td>$1.10 (2.0×)</td></tr>
+        <tr><td>moli, Playwright MCP</td><td>33/36</td><td>$10.57 (5.1×)</td><td>$1.23 (2.2×)</td></tr>
+        <tr><td>Blood Browser</td><td>32/36</td><td>$11.55 (5.5×)</td><td>$1.25 (2.3×)</td></tr>
+        <tr><td>Chrome DevTools MCP</td><td>35/36</td><td>$12.38 (5.9×)</td><td>$1.34 (2.4×)</td></tr>
+        <tr><td>Lightpanda</td><td>33/36</td><td>$21.15 (10.1×)</td><td>$1.49 (2.7×)</td></tr>
+      </tbody>
+      <!-- /cost -->
+    </table>
+    <p class="scope">USD per 1,000 verified tasks, at list prices and with browser CPU. Providers charge less for a prompt they have just seen, so the last column is what a busy agent pays. There Cyclops costs half as much as the next one.</p>
+    <p class="scope"><strong>Where it comes from.</strong> The list of tools goes to the model with every call. Ours has 5 KB, the others 13 to 39 KB. And Cyclops needs 4 to 5 calls for a task, the others 7 to 10, since the answer to a click already says what changed.</p>
+    <p class="scope">One model, one harness and small tasks. Your sites will differ. An agent that brings a long prompt of its own saves less: in <a href="https://github.com/jimnguyendev/cyclops/blob/main/docs/agent-cost.md#through-the-opencode-cli">an older trial</a> with 15,500 tokens of fixed prompt, Cyclops was 9% cheaper than the next browser without a cache, and Lightpanda was cheaper with one.</p>
     <p class="links"><a href="#workflow">Watch an order lookup ↓</a><a href="#speed">Compare browsers ↓</a></p>
   </div>
 </section>

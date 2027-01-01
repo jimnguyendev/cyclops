@@ -46,12 +46,18 @@ priv fn read_down(all: Vec<u8>) -> std.sys.RootSource {
 }
 
 /// `cyclops trust`: the helper.
-fn tell_trust() -> u8 needs { std.sys.TlsRoots, cyclops.js.Engine } {
-    let found: Result<std.sys.RootSource, std.sys.IoError> = try std.sys.TlsRoots.system_roots()
-    if move found is .Ok(.Der { certs, ca_only, denied }) {
-        let bytes = write_down(certs, denied, ca_only)
-        cyclops.js.Engine.trust_say(bytes[..])
-        return 0
+///
+/// On a busy Mac the service behind this question gives up ("timed out" in the system's log). Whoever has
+/// started us can not ask again from behind the fence, and would reach no server over TLS until it ends.
+fn tell_trust() -> u8 needs { std.sys.TlsRoots, std.sys.Clock, cyclops.js.Engine } {
+    for pause in [200i64, 400, 800, 1600, 0] {
+        let found: Result<std.sys.RootSource, std.sys.IoError> = try std.sys.TlsRoots.system_roots()
+        if move found is .Ok(.Der { certs, ca_only, denied }) {
+            let bytes = write_down(certs, denied, ca_only)
+            cyclops.js.Engine.trust_say(bytes[..])
+            return 0
+        }
+        if pause > 0 { std.sys.Clock.sleep(std.time.millis(pause)) }
     }
     1
 }

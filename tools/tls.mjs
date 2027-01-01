@@ -41,7 +41,7 @@ const between = async (to, change) => {
   const s = listen((a) => { const b = dial(Number(new URL(to).port), "127.0.0.1"), n = [0, 0]; const pass = (x, y, k) => { x.on("data", (d) => { const out = change(d, k === 1, n[k]++); if (out === null) { x.destroy(); y.destroy(); } else y.write(out); }); x.on("close", () => y.destroy()); x.on("error", () => {}); }; pass(a, b, 0); pass(b, a, 1); });
   await new Promise((d) => s.listen(0, "127.0.0.1", d)); servers.push(s); return `https://localhost:${s.address().port}`;
 };
-const fetched = (url, ...more) => new Promise((d) => execFile(process.env.CYCLOPS ?? "./cyclops", ["fetch", url, "--text", "--wait", "50", "--ca-file", at("ours.pem"), ...more], { timeout: 15_000 }, (_, out, err) => d((out + err).trim())));
+const fetched = (url, ...more) => new Promise((d) => execFile(process.env.CYCLOPS ?? "./cyclops", ["fetch", url, "--text", "--wait", "50", "--ca-file", at("ours.pem"), ...more], { timeout: 15_000 }, (e, out, err) => d(e?.killed ? "stopped by this test" : (out + err).trim())));
 const refused = async (url, why, what) => { const said = await fetched(url); check(said.includes(why), `${what}: got ${said}, want ${why}`); };
 
 const cases = {
@@ -93,11 +93,12 @@ const cases = {
     const at = (d, part) => { const i = Math.floor(part * (d.length - 1)); return idle(d).includes(i) ? i + 1 : i; };
     let read = 0, changed = 0;
     for (let i = 0; i < 40; i += 8) await Promise.all(Array.from({ length: 8 }, async (_, k) => {
-      const said = await fetched(await between(url, (d, isAnswer) => { if (!isAnswer || d.length < 500) return d; changed++; return flip(d, at(d, (i + k) / 39)); }), "--timeout", "10000");
+      const ask = async () => fetched(await between(url, (d, isAnswer) => { if (!isAnswer || d.length < 500) return d; changed++; return flip(d, at(d, (i + k) / 39)); }), "--timeout", "10000");
+      let said = await ask(); if (said === "stopped by this test") said = await ask(); // A busy machine says nothing about what was believed.
       if (!said.includes("net::")) { read++; console.log(`part ${(i + k) / 39}: ${said}`); }
     }));
     check(changed >= 20, `only ${changed} answers were changed`);
-    same(read, 0, "changed answers that were believed");
+    same(read, 0, "changed answers that were not refused");
     for (const n of [1, 2]) await refused(await between(url, (d, isAnswer, i) => (isAnswer && i === n ? flip(d, -3) : d)), "net::", `what came as number ${n}`);
   },
 };

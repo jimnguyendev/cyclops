@@ -307,8 +307,21 @@ const wordIn = (text, at) => {
 };
 const canSelect = (e) => { for (let x = e; x !== null; x = above(x)) { if (boxOf(x) !== null) return true; if (isHtml(x, "button", "select", "option") || attr(x, "draggable") === "true") return false; } return !/^none/.test(window.getComputedStyle(e).userSelect); };
 const spanTo = (e, a, b, back) => { if (a === b) host.caret.set(e, [a, a, "none"]); else host.span(e, a, b, back ? "backward" : "forward"); };
+const isSlider = (e) => isHtml(e, "input") && e.type === "range";
+/** Keys on a slider. Each is a change of its own. Answers false for a key that it does not know. */
+const slideBy = (e, key) => {
+  const { low, high, step } = host.trackOf(e), one = step || (high - low) / 100, far = Math.max(one, (high - low) / 10), back = /^rtl$/.test(window.getComputedStyle(e).direction) ? 1 : -1, now = +e.value;
+  const to = { Home: low, End: high, ArrowLeft: now + back * one, ArrowRight: now - back * one, ArrowDown: now - one, ArrowUp: now + one, PageDown: now - far, PageUp: now + far }[key]; if (typeof to !== "number") return false;
+  if (host.slide(e, to)) { host.fire(e, "input", { bubbles: true }); host.fire(e, "change", { bubbles: true }); } return true;
+};
+/** Its knob comes under the pointer. It is 16 pixels wide and stays within the track. */
+const slideTo = (e, p) => {
+  const r = host.rectOf(e), { low, high } = host.trackOf(e), part = Math.min(1, Math.max(0, (p.x - host.outerOf(e).x - r.x - 8) / Math.max(1, r.width - 16)));
+  if (host.slide(e, low + (high - low) * (/^rtl$/.test(window.getComputedStyle(e).direction) ? 1 - part : part))) host.fire(e, "input", { bubbles: true });
+};
 const pressAt = (target, field, p) => {
-  pointer.drag = null; const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
+  pointer.drag = null; if (isSlider(target)) { if (!target.matches(":disabled")) { pointer.drag = { slider: loose(target), was: target.value }; slideTo(target, p); } return; }
+  const e = isField(field ?? null) ? field : null; if (e === null && !canSelect(target)) return;
   const at = spotAt(e ?? target, p.x, p.y); if (at === null) return;
   const s = window.getSelection(), count = p.clickCount ?? 1;
   if (e !== null) {
@@ -324,6 +337,7 @@ const pressAt = (target, field, p) => {
   pointer.drag = { field: null, from: [loose(s.anchorNode), s.anchorOffset] };
 };
 const dragTo = (p) => {
+  if (pointer.drag.slider) { const e = firm(pointer.drag.slider); if (e !== null && host.isInPage(e) && isSlider(e)) slideTo(e, p); return; }
   const { field, from } = pointer.drag, e = firm(field);
   if (field !== null) { if (e === null || !host.isInPage(e)) return; const at = spotAt(e, p.x, p.y); spanTo(e, Math.min(from, at), Math.max(from, at), at < from); return; }
   const n = firm(from[0]); if (n === null || !host.isInPage(n)) return;
@@ -361,7 +375,7 @@ const input = {
       pointer.drag = null; if (go) { const e = focusFrom(target); if (p.button === "left" || p.button === undefined) pressAt(target, e, p); }
       if (p.button === "right") mouse(target, "contextmenu", p);
     } else if (p.type === "mouseReleased") {
-      host.setActive(null); pointer.drag = null;
+      host.setActive(null); const { slider, was } = pointer.drag ?? {}, slid = firm(slider); pointer.drag = null; if (slid !== null && slid.value !== was) host.fire(slid, "change", { bubbles: true });
       mouse(target, "pointerup", { ...p, buttons: 0 }); mouse(target, "mouseup", { ...p, buttons: 0 });
       const down = pointer.down; pointer.down = null; const at = down === null || !host.isInPage(down) || !host.isInPage(target) ? null : nearestCommon(down, target);
       if (at !== null) { if (p.button === "left" || p.button === undefined) { mouse(at, "click", { ...p, buttons: 0 }); if (p.clickCount === 2) mouse(at, "dblclick", { ...p, buttons: 0 }); } else if (p.button !== "none") mouse(at, "auxclick", { ...p, buttons: 0 }); }
@@ -390,6 +404,7 @@ const input = {
     if (p.type !== "char" && !send("keydown")) return {};
     const text = p.text ?? "", focus = host.focusedElement() ?? target, isEdit = Object.hasOwn(EDITS, key), named = p.commands?.length ? p.commands.map((c) => c.replace(/:$/, "")) : SHORTCUTS[`${init.metaKey || init.ctrlKey ? "Ctrl+" : ""}${init.shiftKey ? "Shift+" : ""}${key.toLowerCase()}`];
     if (named !== undefined && !init.altKey) { editing.stopComposing(); for (const c of [named].flat()) if (c === "insertNewline") enter(focus, {}); else editing.command(focus, c); return {}; }
+    if (isSlider(focus) && !(init.ctrlKey || init.altKey || init.metaKey) && slideBy(focus, key)) return {};
     if (key in SCROLLS && isIdle(focus) && !(init.shiftKey || init.ctrlKey || init.altKey || init.metaKey)) { scrollBy(focus, ...SCROLLS[key]); return {}; }
     if (isEdit) { editing.stopComposing(); EDITS[key](focus, init); return {}; }
     if (text !== "" && !init.ctrlKey && !init.metaKey) { editing.stopComposing(); const code = text === "\r" ? 13 : text.codePointAt(0); if (!send("keypress", { keyCode: code, charCode: code, which: code })) return {}; if (text === "\r" || text === "\n") enter(focus, init); else if (text === " " && isIdle(focus)) { if (!isHtml(focus, "button", "summary")) scrollBy(focus, 0, init.shiftKey ? (h) => -page(h) : page); } else editing.insertText(focus, text); }

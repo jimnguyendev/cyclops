@@ -53,6 +53,7 @@ fn Browser.start_deed(mut b: Browser, s: u64, i: u64, id: i64, what: str)
         b.targets[i].tab.is_for_agent = true
         if !b.targets[i].tab.is_bare { b.targets[i].tab.vm.load_tools(cyclops.js.AGENT_TOOLS) }
     }
+    b.targets[i].tab.is_alone = cyclops.page.flag(params, "isAlone")
     let now = std.sys.Clock.now()
     let limit = cyclops.page.number(params, "limit")
     let tab = b.targets[i].tab.id
@@ -113,6 +114,14 @@ fn Browser.deeds_wait_ms(b: Browser) -> f64 {
     let wait: f64 = 1000.0
     for d in b.deeds { wait = std.f64.min(wait, if d.is_hasty { 0.0 } else { 50.0 }) }
     wait
+}
+
+/// Tells every page whether an agent waits for it. Pages that others look at too always count as seen.
+fn Browser.attend(mut b: Browser, now: u64) {
+    for i in 0..b.targets.len() {
+        let top = b.top_of(i)
+        b.targets[i].tab.attend(b.deeds.any({ d => d.tab == top }), now)
+    }
 }
 
 /// Ends the steps whose pages have come to rest, and moves the clocks of the others.
