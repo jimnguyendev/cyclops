@@ -86,7 +86,7 @@ function render() {
   result.scrollTop = 0;
   const local = sample === "custom";
   command.parentElement.hidden = local;
-  if (!local) command.textContent = "cyclops fetch https://jimnguyendev.github.io/cyclops/demo/" + sample + ".html --" + format;
+  if (!local) command.textContent = "cyclops fetch https://cyclops.oflight.dev/demo/" + sample + ".html --" + format;
   const input = local ? draft : samples?.[sample]?.html;
   if (input == null || (local && !host.extract)) {
     result.textContent = "Loading…";

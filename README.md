@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://jimnguyendev.github.io/cyclops/"><img src="docs/drawn.png" alt="The front page of Cyclops, as Cyclops itself draws it" width="860"></a><br>
-  <sub>This picture was taken by Cyclops: <code>cyclops fetch https://jimnguyendev.github.io/cyclops/ --screenshot page.png</code></sub>
+  <a href="https://cyclops.oflight.dev/"><img src="docs/drawn.png" alt="The front page of Cyclops, as Cyclops itself draws it" width="860"></a><br>
+  <sub>This picture was taken by Cyclops: <code>cyclops fetch https://cyclops.oflight.dev/ --screenshot page.png</code></sub>
 </p>
 
 <h1 align="center">Cyclops</h1>
@@ -19,7 +19,7 @@ Built in <a href="https://blood-lang.org/">Blood</a> with V8. Runs without Chrom
 
 This release also adds [local WebDriver commands](docs/integrations.md#local-webdriver), native Temporal support and VP8 decoding. [See the rendering limits](#what-does-not-work) and [compare the three-page dashboard benchmark with Chromium](docs/trials/dashboard-native.md).
 
-[Compare task costs](https://jimnguyendev.github.io/cyclops/#cost) · [Try the demo without installing](https://jimnguyendev.github.io/cyclops/#demo)
+[Compare task costs](https://cyclops.oflight.dev/#cost) · [Try the demo without installing](https://cyclops.oflight.dev/#demo)
 
 - **Repeat a verified workflow.** Reuse a plan with a different input and check the result before you save it.
 - **It paints.** Real screenshots and PDFs, with fonts, images, gradients and shadows, and no Chrome installed.
@@ -42,7 +42,7 @@ From a checkout, run `packaging/agent.sh demo`. Set `CYCLOPS_BIN` to an absolute
 
 [Three local tasks](docs/agent-cost.md) took 4 model calls with short plans, down from 9 one action at a time. The measurements include a failed first experiment and the assumptions behind the estimated cost.
 
-[Try Cyclops without installing it](https://jimnguyendev.github.io/cyclops/#demo).
+[Try Cyclops without installing it](https://cyclops.oflight.dev/#demo).
 Compare screenshots and PDFs with the Markdown, text and links from three pages, or paste HTML to run the extractor in your browser.
 
 On macOS (Apple silicon) or Linux (x86-64 and arm64):
@@ -292,7 +292,7 @@ Medians of seven rounds from one session on the same day, and of three for the t
 
 Cyclops implements HTML parsing, the DOM, CSS, layout, painting, HTTP, WebSocket and DevTools in this repository. Blood provides the language and TLS 1.3 packages. A C bridge connects V8, which runs the page scripts and the JavaScript implementations of web APIs.
 
-Up to version 0.6.0 the JavaScript engine was written from scratch too, with a compiler to machine code. It is still there to read, in the tag [`v0.6.0`](https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js). [The story](https://jimnguyendev.github.io/cyclops/blog.html) tells why it had to go.
+Up to version 0.6.0 the JavaScript engine was written from scratch too, with a compiler to machine code. It is still there to read, in the tag [`v0.6.0`](https://github.com/jimnguyendev/cyclops/tree/v0.6.0/src/js). [The story](https://cyclops.oflight.dev/blog.html) tells why it had to go.
 
 The [roadmap](docs/roadmap.md) tracks the goal of lowering the cost per verified task. [A tour](docs/tour.md) follows a page from its address to its pixels, with something to try at every stop. [CONTRIBUTING.md](CONTRIBUTING.md) has the build, the modules and the tests.
 

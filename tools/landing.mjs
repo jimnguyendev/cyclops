@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 const { chromium: client } = createRequire(import.meta.url)(process.argv[3] || 'playwright-core')
 const root = new URL(process.argv[2])
-if (!['localhost','127.0.0.1','[::1]','jimnguyendev.github.io'].includes(root.hostname)) throw Error('Expected the local site or GitHub Pages')
+if (!['localhost','127.0.0.1','[::1]','cyclops.oflight.dev'].includes(root.hostname)) throw Error('Expected the local site or cyclops.oflight.dev')
 import {openBrowserJob} from '../packaging/browser.mjs'
 const job = await openBrowserJob()
 let browser
